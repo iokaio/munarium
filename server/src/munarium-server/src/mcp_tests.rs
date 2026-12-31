@@ -42,6 +42,7 @@ fn config(database_url: Option<String>, tenant: &str, instance: &str) -> Config 
             crate::config::StaticRole::Rw,
         )]),
         shutdown_grace_secs: 1,
+        token_keys: Default::default(),
         token_secret: Some(SECRET.to_vec()),
         token_ttl_secs: 3600,
         require_uid: false,
@@ -319,6 +320,9 @@ fn settings_default_off_and_validate() {
         "/nonexistent/policy.json"
     ));
     assert!(bad("MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS", "60"));
+    for value in ["0", "301", "-1", "15s"] {
+        assert!(bad("MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS", value));
+    }
     let on = McpSettings::from_lookup(|k| match k {
         "MUNARIUM_MCP" => Some("enabled".into()),
         "MUNARIUM_MCP_EXECUTION" => Some("recovery-only".into()),
@@ -341,6 +345,112 @@ fn settings_default_off_and_validate() {
     c.auth = AuthMode::Disabled;
     assert!(on.check_compatible(&c).is_err());
     assert!(McpSettings::default().check_compatible(&c).is_ok());
+}
+
+/// Startup reads the policy file through this function. An allowance that the store
+/// cannot hold stops it, and the message names the variable and the setting.
+#[test]
+fn a_policy_allowance_above_the_signed_limit_stops_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = |daily: &str| {
+        let path = dir.path().join("policy.json");
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"version":1,"collections":[{{"tenant":"acme","collection":"legal",
+                "budget_owner":"shared","request_tokens":2000,"daily_tokens":{daily}}}]}}"#
+            ),
+        )
+        .unwrap();
+        McpSettings::from_lookup(|k| {
+            (k == "MUNARIUM_MCP_GENERATION_POLICY").then(|| path.to_string_lossy().into_owned())
+        })
+    };
+    assert_eq!(load("9223372036854775807").unwrap().generation.len(), 1);
+    let error = load("9223372036854775808").unwrap_err();
+    for part in ["MUNARIUM_MCP_GENERATION_POLICY", "daily_tokens", "'legal'"] {
+        assert!(error.contains(part), "{error}");
+    }
+}
+
+/// D20-4: the spend of an affected invocation is readable, exactly, by the caller
+/// entitled to it. Everyone else still gets the response for an absent key.
+#[tokio::test]
+async fn a_receipt_reads_spend_above_the_signed_limit_for_its_caller_only() {
+    let Some(url) = database() else { return };
+    let f = fixture(url, enabled()).await;
+    let (_, r) = replica(
+        &f,
+        McpSettings {
+            generation: policy(&f.tenant, Some("o"), Some(100_000), Some(1_000_000)),
+            ..paid()
+        },
+        "mcp-limit",
+    )
+    .await;
+    let uid = "limit-user";
+    let tok = f.reader(uid);
+    let key = fresh_key();
+    let asked = tool(&r, &tok, "ask", json!({"operation_key": key.clone(), "question": "What is described?", "collections": ["alpha"]})).await;
+    assert_eq!(asked["isError"], false, "{asked}");
+    let recover = |token: String| {
+        let (r, key) = (r.clone(), key.clone());
+        async move { tool(&r, &token, "ask", json!({"operation_key": key})).await }
+    };
+    let ordinary = recover(tok.clone()).await["structuredContent"].clone();
+    let spend = &ordinary["spend"];
+    let base = spend["settled_tokens"].as_u64().unwrap();
+    assert!(
+        spend.get("settled_tokens_exact").is_none(),
+        "an ordinary receipt is unchanged: {spend}"
+    );
+
+    // Two more attempts of the same invocation settle at the largest stored value.
+    let pool = f.a.pg_pool().unwrap();
+    let c = ctx(
+        &f.tenant,
+        ordinary["invocation_id"].as_str().unwrap(),
+        shared(1_000_000, &[("collection", &f.alpha, 1_000_000)]),
+    );
+    let mut attempts = Vec::new();
+    for _ in 0..2 {
+        attempts.push(
+            crate::mcp_generation::admit_attempt(Some(pool), &c, "fixture", "m", 100)
+                .await
+                .unwrap(),
+        );
+    }
+    for attempt in &attempts {
+        crate::mcp_generation::settle(Some(pool), attempt, Some(i64::MAX as u64))
+            .await
+            .unwrap();
+    }
+    let exact = (2 * u128::from(i64::MAX as u64) + u128::from(base)).to_string();
+    let entitled = recover(f.reader(uid)).await["structuredContent"].clone();
+    assert_eq!(entitled["status"], "completed", "{entitled}");
+    assert_eq!(
+        entitled["spend"],
+        json!({
+            "attempts": spend["attempts"].as_i64().unwrap() + 2,
+            "settled_tokens": i64::MAX,
+            "settled_tokens_exact": exact,
+            "outstanding_reserved_tokens": 0,
+        })
+    );
+
+    // Another user, another tenant, and the same user without the collection's scope.
+    let foreign = token("another-tenant", uid, 0, &["mcp", "query"], None);
+    for (who, token) in [("user", f.reader("limit-other")), ("tenant", foreign)] {
+        let other = recover(token).await;
+        assert_eq!(
+            other["structuredContent"],
+            json!({"kind": "operation_receipt", "tool": "ask",
+                   "operation_key": entitled["operation_key"], "status": "not_found"}),
+            "{who}"
+        );
+        assert!(!other.to_string().contains(&exact), "{who}");
+        assert!(!other.to_string().contains("settled_tokens"), "{who}");
+    }
 }
 
 #[test]
@@ -2075,6 +2185,12 @@ fn database() -> Option<String> {
     }
 }
 
+/// The database of a test that is ignored when it is built without one. Built
+/// with one and run without it, the test fails: it checked nothing.
+fn required_database() -> String {
+    database().expect("MUNARIUM_TEST_DATABASE_URL must be set to run this test")
+}
+
 fn session_of(result: &Value) -> String {
     result["structuredContent"]["session_id"]
         .as_str()
@@ -2171,9 +2287,320 @@ async fn a2_live_policy_mismatch_refuses_generation_until_fleet_converges() {
     );
 }
 
+#[tokio::test]
+async fn multi_collection_history_level() {
+    check_comparison_history(4, vec![], "beta").await;
+}
+
+#[tokio::test]
+async fn multi_collection_history_compartment() {
+    check_comparison_history(0, vec!["internal"], "beta").await;
+}
+
+#[tokio::test]
+async fn multi_collection_history_missing_name() {
+    check_comparison_history(0, vec![], "renamed").await;
+}
+
+async fn check_comparison_history(level: i32, compartments: Vec<&str>, name: &str) {
+    use munarium_proto::mmp::v1::{session_service_server::SessionService, GetSessionRequest};
+    use prost::Message;
+    let Some(url) = database() else { return };
+    let f = fixture(url, paid()).await;
+    let pool = f.a.pg_pool().unwrap();
+    let uid = "history-reader";
+    let reader = f.reader(uid);
+    let yaml: String = sqlx::query_scalar(
+        "SELECT yaml FROM runbooks WHERE tenant_id=$1 AND runbook_ref='handbook@1'",
+    )
+    .bind(&f.tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let yaml = yaml
+        .replace("name: handbook,", "name: comparison,")
+        .replace("promptTemplate:", "multiCollection: true, promptTemplate:");
+    sqlx::query(
+        "INSERT INTO runbooks (tenant_id, runbook_ref, yaml) VALUES ($1, 'comparison@1', $2)",
+    )
+    .bind(&f.tenant)
+    .bind(yaml)
+    .execute(pool)
+    .await
+    .unwrap();
+    let id = native_session(&f, &reader, uid, "comparison").await;
+    let legacy = native_session(&f, &reader, uid, "handbook").await;
+    let path = format!("/v1/sessions/{id}");
+    let old = format!("/v1/sessions/{legacy}");
+    for session in [&path, &old] {
+        let (status, _) = f
+            .native(
+                "POST",
+                &format!("{session}/turns"),
+                &reader,
+                uid,
+                Some(json!({"query":"orchid","complete":true})),
+            )
+            .await;
+        assert_eq!(status, 200);
+    }
+    let (status, original) = f.native("GET", &path, &reader, uid, None).await;
+    assert_eq!(status, 200);
+    let transcript: Value = serde_json::from_slice(&original).unwrap();
+    let report = &transcript["turns"][0]["completion"]["multi_collection"];
+    assert_eq!(report["compared"], json!(["alpha", "beta"]));
+    assert_eq!(report["conflicts"], json!([]));
+    let service = crate::grpc_platform::SessionSvc { state: f.a.clone() };
+    let request = || {
+        let mut r = tonic::Request::new(GetSessionRequest {
+            session_id: id.clone(),
+        });
+        r.metadata_mut()
+            .insert("authorization", format!("Bearer {reader}").parse().unwrap());
+        r.metadata_mut()
+            .insert("munarium-uid", uid.parse().unwrap());
+        r
+    };
+    let original_grpc = service
+        .get_session(request())
+        .await
+        .unwrap()
+        .into_inner()
+        .encode_to_vec();
+    {
+        sqlx::query("UPDATE collections SET access_level=$3,compartments=$4,name=$5 WHERE tenant_id=$1 AND id=$2")
+            .bind(&f.tenant).bind(&f.beta).bind(level).bind(compartments).bind(name).execute(pool).await.unwrap();
+        for (method, route) in [("GET", path.clone()), ("POST", format!("{path}/close"))] {
+            let (status, problem) = f.native(method, &route, &reader, uid, None).await;
+            assert_eq!(status, 403, "{method}");
+            let error = String::from_utf8(problem).unwrap();
+            assert!(error.contains("session access required") && !error.contains("beta"));
+        }
+        for problem in [
+            service.get_session(request()).await.unwrap_err(),
+            service
+                .close_session(
+                    request().map(|r| munarium_proto::mmp::v1::CloseSessionRequest {
+                        session_id: r.session_id,
+                    }),
+                )
+                .await
+                .unwrap_err(),
+        ] {
+            assert_eq!(problem.code(), tonic::Code::PermissionDenied);
+            assert!(!problem.message().contains("beta"));
+        }
+        let projection = tool(
+            &f.ra,
+            &reader,
+            "get_session",
+            json!({"session_id":id,"ordinal":1}),
+        )
+        .await;
+        assert_eq!(problem_slug(&projection), "forbidden", "{projection}");
+        assert!(!projection.to_string().contains("beta"));
+        assert_eq!(f.native("GET", &old, &reader, uid, None).await.0, 200);
+        assert_eq!(f.native("GET", &path, RW, uid, None).await.1, original);
+        if level > 0 {
+            let manager = AppState::new_with_mcp(
+                broker_config(Some(f.url.clone()), &f.tenant, "history-manager", 3600),
+                paid(),
+            )
+            .await
+            .unwrap();
+            let mut r = request();
+            r.metadata_mut()
+                .insert("authorization", format!("Bearer {MGMT}").parse().unwrap());
+            let service = crate::grpc_platform::SessionSvc { state: manager };
+            assert_eq!(
+                service
+                    .get_session(r)
+                    .await
+                    .unwrap()
+                    .into_inner()
+                    .encode_to_vec(),
+                original_grpc
+            );
+        }
+        sqlx::query("UPDATE collections SET access_level=0,compartments='{}',name='beta' WHERE tenant_id=$1 AND id=$2")
+            .bind(&f.tenant).bind(&f.beta).execute(pool).await.unwrap();
+        assert_eq!(f.native("GET", &path, &reader, uid, None).await.1, original);
+        assert_eq!(
+            service
+                .get_session(request())
+                .await
+                .unwrap()
+                .into_inner()
+                .encode_to_vec(),
+            original_grpc
+        );
+    }
+    if level > 0 {
+        sqlx::query("UPDATE collections SET status='removed' WHERE tenant_id=$1 AND id=$2")
+            .bind(&f.tenant)
+            .bind(&f.beta)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(f.native("GET", &path, &reader, uid, None).await.0, 403);
+        sqlx::query("UPDATE collections SET status='active' WHERE tenant_id=$1 AND id=$2")
+            .bind(&f.tenant)
+            .bind(&f.beta)
+            .execute(pool)
+            .await
+            .unwrap();
+        munarium_store_pg::source_retention::change(pool, &f.tenant, "alpha.txt", "deny")
+            .await
+            .unwrap();
+        let (status, problem) = f.native("GET", &path, &reader, uid, None).await;
+        assert_eq!(status, 410);
+        assert!(!String::from_utf8(problem)
+            .unwrap()
+            .contains("multi_collection"));
+    }
+}
+
+#[tokio::test]
+async fn multi_collection_mcp_turn() {
+    let Some(url) = database() else { return };
+    let f = fixture(url, paid()).await;
+    let mut settings = paid();
+    settings.generation = policy(&f.tenant, Some("library"), Some(100_000), Some(1_000_000));
+    let (_, router) = replica(&f, settings, "mcp-comparison").await;
+    let token = f.reader("comparison-reader");
+    let pool = f.a.pg_pool().unwrap();
+    let template: String = sqlx::query_scalar(
+        "SELECT yaml FROM runbooks WHERE tenant_id = $1 AND runbook_ref = 'handbook@1'",
+    )
+    .bind(&f.tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let mut previous = None;
+    for (name, option) in [
+        ("original", ""),
+        ("disabled", "multiCollection: false, "),
+        ("enabled", "multiCollection: true, "),
+    ] {
+        let yaml = template
+            .replace("name: handbook,", &format!("name: {name},"))
+            .replace("promptTemplate:", &format!("{option}promptTemplate:"));
+        sqlx::query("INSERT INTO runbooks (tenant_id, runbook_ref, yaml) VALUES ($1, $2, $3)")
+            .bind(&f.tenant)
+            .bind(format!("{name}@1"))
+            .bind(yaml)
+            .execute(pool)
+            .await
+            .unwrap();
+        let wire = rpc(
+            &router,
+            &token,
+            "tools/call",
+            json!({"name":"ask","arguments":{
+                "operation_key":fresh_key(),"runbook":name,"query":"orchid","complete":true
+            }}),
+        )
+        .await;
+        assert_eq!(wire.status, 200);
+        let res = wire.body["result"].clone();
+        assert_eq!(res["isError"], false, "{res}");
+        let turn = &res["structuredContent"];
+        if name != "enabled" {
+            assert!(turn["completion"].get("multi_collection").is_none());
+            let bytes = std::str::from_utf8(&wire.bytes)
+                .unwrap()
+                .replace(&session_of(&res), "session");
+            if let Some(first) = previous {
+                assert_eq!(bytes, first);
+            }
+            previous = Some(bytes);
+            continue;
+        }
+        let report = &turn["completion"]["multi_collection"];
+        assert_eq!(report["exhaustive"], false, "{turn}");
+        let page = tool(
+            &router,
+            &token,
+            "get_session",
+            json!({"session_id":session_of(&res),"ordinal":turn["ordinal"]}),
+        )
+        .await;
+        assert_eq!(
+            page["structuredContent"]["turns"][0]["completion"]["multi_collection"],
+            *report
+        );
+    }
+}
+
 /// A5-T1 / A5-T4: all six tools through `/mcp`, each compared with its
 /// actual native result where one exists; the filtered listings and their
 /// page boundaries; the session projection's native field values.
+#[tokio::test]
+async fn statement_support_in_mcp_ask_and_stored_turn() {
+    let Some(url) = database() else { return };
+    let f = fixture(url, paid()).await;
+    let mut settings = paid();
+    settings.generation = policy(&f.tenant, Some("library"), Some(100_000), Some(1_000_000));
+    let (_, router) = replica(&f, settings, "mcp-support").await;
+    let token = f.reader("support-reader");
+    let pool = f.a.pg_pool().unwrap();
+    let template: String = sqlx::query_scalar(
+        "SELECT yaml FROM runbooks WHERE tenant_id = $1 AND runbook_ref = 'handbook@1'",
+    )
+    .bind(&f.tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    for mode in ["disclose", "refuse"] {
+        let name = format!("receipt-{mode}");
+        let yaml = template
+            .replace("name: handbook,", &format!("name: {name},"))
+            .replace(
+                "promptTemplate:",
+                &format!("statementSupport: {mode}, promptTemplate:"),
+            );
+        sqlx::query("INSERT INTO runbooks (tenant_id, runbook_ref, yaml) VALUES ($1, $2, $3)")
+            .bind(&f.tenant)
+            .bind(format!("{name}@1"))
+            .bind(yaml)
+            .execute(pool)
+            .await
+            .unwrap();
+        let res = tool(
+            &router,
+            &token,
+            "ask",
+            json!({
+                "operation_key":fresh_key(),"runbook":name,"query":"orchid","complete":true
+            }),
+        )
+        .await;
+        if mode == "refuse" {
+            assert_eq!(problem_slug(&res), "statement-support-refused", "{res}");
+            assert!(!res
+                .to_string()
+                .contains("The fictional orchid archive is described"));
+        } else {
+            assert_eq!(res["isError"], false, "{res}");
+            let receipt = &res["structuredContent"]["completion"]["statement_support"];
+            assert_eq!(receipt["unsupported"], 1, "{res}");
+            let projection = tool(
+                &router,
+                &token,
+                "get_session",
+                json!({
+                    "session_id":session_of(&res),"ordinal":res["structuredContent"]["ordinal"]
+                }),
+            )
+            .await;
+            assert_eq!(
+                &projection["structuredContent"]["turns"][0]["completion"]["statement_support"],
+                receipt
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a5_the_six_tools_with_native_parity() {
     let Some(url) = database() else { return };
@@ -2299,6 +2726,18 @@ async fn a5_the_six_tools_with_native_parity() {
         serde_json::from_str::<Value>(mcp["content"][0]["text"].as_str().unwrap()).unwrap(),
         mcp["structuredContent"]
     );
+    let filter = json!({"source_path_prefixes":["beta"]});
+    let restricted = tool(
+        r,
+        &tok,
+        "search",
+        json!({
+            "operation_key": fresh_key(), "query":"orchid", "collection":"alpha", "filter":filter
+        }),
+    )
+    .await;
+    assert_eq!(restricted["structuredContent"]["hits"], json!([]));
+    assert_eq!(restricted["structuredContent"]["filter"], filter);
     // A hidden collection is refused exactly as natively (no disclosure).
     let hidden = tool(
         r,
@@ -2308,6 +2747,18 @@ async fn a5_the_six_tools_with_native_parity() {
     )
     .await;
     assert_eq!(problem_slug(&hidden), "not-found");
+    let hidden_match = tool(
+        r,
+        &tok,
+        "search",
+        json!({
+            "operation_key": fresh_key(), "query":"orchid", "collection":"hidden",
+            "filter":{"source_path_prefixes":["hidden"]}
+        }),
+    )
+    .await;
+    assert_eq!(problem_slug(&hidden_match), "not-found");
+    assert!(!hidden_match.to_string().contains("restricted."));
     let (status, native) = f
         .native(
             "POST",
@@ -2571,6 +3022,12 @@ async fn a5_the_six_tools_with_native_parity() {
 const CSV: &str = "region,amount\nEMEA,2770001.00\nAMER,900000.50\n";
 
 async fn seal(f: &Fixture) -> String {
+    seal_table(f, CSV, '2', 0).await
+}
+
+/// Seal `csv` as its own table. A different `result` digit gives a different
+/// logical result, so the seal is not a replay of an earlier one.
+async fn seal_table(f: &Fixture, csv: &str, result: char, access_level: i32) -> String {
     use base64::Engine as _;
     use sha2::Digest as _;
     let sha = |b: &[u8]| format!("sha256:{}", hex::encode(sha2::Sha256::digest(b)));
@@ -2579,9 +3036,9 @@ async fn seal(f: &Fixture) -> String {
         "canon": "canon@1",
         "tenant": f.tenant,
         "kind": "table",
-        "logical_result_hash": format!("sha256:{}", "2".repeat(64)),
-        "artifact_hash": sha(CSV.as_bytes()),
-        "bytes_len": CSV.len(),
+        "logical_result_hash": format!("sha256:{}", result.to_string().repeat(64)),
+        "artifact_hash": sha(csv.as_bytes()),
+        "bytes_len": csv.len(),
         "media_type": "text/csv; charset=utf-8",
         "source": { "source_id": "fiction", "source_version": 1, "adapter": "postgres" },
         "versions": { "policy": "policy@1" },
@@ -2589,15 +3046,15 @@ async fn seal(f: &Fixture) -> String {
             {"id": "c1", "name": "region", "type": "string", "nullable": false, "key": true},
             {"id": "c2", "name": "amount", "type": "decimal", "nullable": false, "scale": 2}
         ]},
-        "identity": { "row_id_rule": "keys", "rows": 2 },
+        "identity": { "row_id_rule": "keys", "rows": csv.lines().count() - 1 },
         "completeness": { "truncated": false },
         "snapshot_vector": [{ "source_id": "fiction", "replay_level": "sealed_result" }],
         "execution": { "started_at": "2026-11-20T10:00:00Z", "ended_at": "2026-11-20T10:00:01Z" },
-        "authorization_class": { "access_level": 0, "compartments": [] }
+        "authorization_class": { "access_level": access_level, "compartments": [] }
     });
     let body = json!({
         "manifest": manifest,
-        "bytes_base64": base64::engine::general_purpose::STANDARD.encode(CSV.as_bytes()),
+        "bytes_base64": base64::engine::general_purpose::STANDARD.encode(csv.as_bytes()),
     });
     let (status, out) = f
         .native("POST", "/v1/evidence", RW, "sealer", Some(body))
@@ -2695,6 +3152,1635 @@ async fn a4_the_read_only_evidence_grant() {
         .native("GET", &format!("/v1/evidence/{id}"), &v14, "matrix", None)
         .await;
     assert_eq!(status, 200);
+}
+
+/// Two tokens each read both pages of the same two-row table. A third reads
+/// only one page. Expect two whole-table reads in size class 1-100 and one
+/// unlinked native read. Another tenant sees all zeros.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_whole_table_read_summary_is_tenant_scoped_over_postgres() {
+    let url = required_database();
+    let f = fixture(url, enabled()).await;
+    let id = seal(&f).await;
+
+    let reader_a = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    let reader_b = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    let partial_reader = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    // With cursor ordering alone, at most one reader's pages can be adjacent
+    // across the boundary between page 0 and page 1. Both need token grouping.
+    for (reader, cursor) in [
+        (&reader_a, 1),
+        (&reader_b, 1),
+        (&partial_reader, 0),
+        (&reader_a, 0),
+        (&reader_b, 0),
+    ] {
+        let res = tool(
+            &f.ra,
+            reader,
+            "get_evidence",
+            json!({"evidence_id": id, "rows": {"cursor": cursor, "limit": 1}}),
+        )
+        .await;
+        assert_eq!(res["isError"], false, "page {cursor}: {res}");
+    }
+
+    let native_reader = f.tok("auditor", 0, &["evidence_read"]);
+    let (status, _) = f
+        .native(
+            "GET",
+            &format!("/v1/evidence/{id}/rows?from=0&limit=2"),
+            &native_reader,
+            "auditor",
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let summary = crate::evidence_reads::summary_for_tenant(&f.a, &f.tenant)
+        .await
+        .unwrap();
+    assert_eq!(summary.total, 2, "{summary:?}");
+    assert_eq!(
+        summary.count_for(crate::evidence_reads::TableSizeClass::UpTo100),
+        2,
+        "{summary:?}"
+    );
+    for class in crate::evidence_reads::TableSizeClass::ALL {
+        if class != crate::evidence_reads::TableSizeClass::UpTo100 {
+            assert_eq!(summary.count_for(class), 0, "{class:?}: {summary:?}");
+        }
+    }
+    assert_eq!(summary.unlinked_row_reads, 1, "{summary:?}");
+
+    let other_tenant = format!("other-{}", uuid::Uuid::new_v4().simple());
+    let other = crate::evidence_reads::summary_for_tenant(&f.a, &other_tenant)
+        .await
+        .unwrap();
+    assert_eq!(
+        other,
+        crate::evidence_reads::WholeTableReadSummary::default()
+    );
+}
+
+/// UX13 over PostgreSQL: a page over the reply bound is not a delivered page,
+/// and deleting the records of the calls moves their reads to the row reads
+/// with no recorded MCP call.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_undelivered_pages_and_deleted_calls_over_postgres() {
+    let url = required_database();
+    const LIMIT: usize = 4096;
+    let settings = McpSettings {
+        result_max_bytes: LIMIT,
+        ..enabled()
+    };
+    // Seal and read through one replica so all requests see the same bytes.
+    let f = fixture(url, settings).await;
+    let id = seal(&f).await;
+    let whole = json!({"evidence_id": id, "rows": {"cursor": 0, "limit": 2}});
+    let params = json!({"name": "get_evidence", "arguments": whole});
+
+    // Measure the full modern reply, including metadata. Use a separate token
+    // so this successful read cannot mask lost coverage at the boundary.
+    let probe = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    let baseline = rpc(&f.ra, &probe, "tools/call", params.clone()).await;
+    assert_eq!(
+        baseline.body["result"]["isError"], false,
+        "{}",
+        baseline.body
+    );
+    let id_len = serde_json::to_vec(&baseline.body["id"]).unwrap().len();
+    let room = LIMIT - (baseline.bytes.len() - id_len) - 2; // string quotes
+    assert!(room > 0);
+
+    let reader = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    let mut headers = JSON_HEADERS.to_vec();
+    headers.extend([
+        ("mcp-protocol-version", MODERN),
+        ("mcp-method", "tools/call"),
+        ("mcp-name", "get_evidence"),
+    ]);
+    let call = |rpc_id: String| {
+        let mut request = modern("tools/call", params.clone());
+        request["id"] = Value::String(rpc_id);
+        send_raw(
+            &f.ra,
+            "POST",
+            Some(&reader),
+            &headers,
+            serde_json::to_vec(&request).unwrap(),
+        )
+    };
+    // The escaped newline takes two bytes, putting this reply one byte over.
+    let over = "a".repeat(room - 1) + "\n";
+    let refused = call(over.clone()).await;
+    assert_eq!(refused.status, 200);
+    assert_eq!(refused.body["id"], over);
+    assert_eq!(refused.body["error"]["code"], -32600, "{}", refused.body);
+    assert!(refused.body.get("result").is_none());
+    let records: Vec<(Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT outcome, evidence_table_rows FROM mcp_invocations
+          WHERE tenant_id = $1 AND tool = 'get_evidence'
+          ORDER BY evidence_table_rows NULLS FIRST",
+    )
+    .bind(&f.tenant)
+    .fetch_all(f.a.pg_pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(
+        records,
+        vec![
+            (Some("completed".into()), None),
+            (Some("completed".into()), Some(2))
+        ]
+    );
+    let summary = crate::evidence_reads::summary_for_tenant(&f.a, &f.tenant)
+        .await
+        .unwrap();
+    assert_eq!((summary.total, summary.unlinked_row_reads), (1, 0));
+
+    let exact = "a".repeat(room);
+    let page = call(exact.clone()).await;
+    assert_eq!(page.status, 200);
+    assert_eq!(page.body["id"], exact);
+    assert_eq!(page.bytes.len(), LIMIT);
+    assert_eq!(page.body["result"]["isError"], false, "{}", page.body);
+    let summary = crate::evidence_reads::summary_for_tenant(&f.a, &f.tenant)
+        .await
+        .unwrap();
+    assert_eq!((summary.total, summary.unlinked_row_reads), (2, 0));
+
+    sqlx::query("DELETE FROM mcp_invocations WHERE tenant_id = $1")
+        .bind(&f.tenant)
+        .execute(f.a.pg_pool().unwrap())
+        .await
+        .unwrap();
+    let summary = crate::evidence_reads::summary_for_tenant(&f.a, &f.tenant)
+        .await
+        .unwrap();
+    assert_eq!((summary.total, summary.unlinked_row_reads), (0, 3));
+}
+
+/// UX13 over PostgreSQL: a token that completes two tables counts once for
+/// each, and an empty table counts from row 0. A denied read, and an allowed
+/// read whose call then fails, add nothing and are not unlinked reads.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_two_tables_and_refused_reads_over_postgres() {
+    use crate::evidence_reads::{summary_for_tenant, TableSizeClass};
+
+    let url = required_database();
+    let f = fixture(url, enabled()).await;
+    let first = seal(&f).await;
+    let second = seal_table(&f, "region,amount\nAPAC,10.00\nLATAM,20.00\n", '3', 0).await;
+    let empty = seal_table(&f, "region,amount\n", '4', 0).await;
+    // Sealing checks the hash and length. Only a read finds the short row.
+    let malformed = seal_table(&f, "region,amount\nAPAC\n", '5', 0).await;
+    let restricted = seal_table(&f, "region,amount\nEMEA,30.00\n", '6', 3).await;
+    let ids = std::collections::BTreeSet::from([&first, &second, &empty, &malformed, &restricted]);
+    assert_eq!(ids.len(), 5, "each seal must be a separate table");
+
+    let a = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    let b = f.tok("auditor", 0, &["mcp", "evidence_read"]);
+    // (reader, table, cursor, refused, whole-table reads, of them empty tables)
+    for (step, (reader, table, cursor, refused, total, zero)) in [
+        (&a, &first, 1, false, 0, 0),
+        (&b, &second, 1, false, 0, 0),
+        (&a, &second, 1, false, 0, 0),
+        (&a, &malformed, 0, true, 0, 0),
+        (&a, &restricted, 0, true, 0, 0),
+        (&a, &second, 0, false, 1, 0),
+        (&a, &first, 0, false, 2, 0),
+        (&a, &empty, 0, false, 3, 1),
+        (&b, &first, 0, false, 3, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let args = json!({"evidence_id": table, "rows": {"cursor": cursor, "limit": 1}});
+        let res = tool(&f.ra, reader, "get_evidence", args).await;
+        assert_eq!(res["isError"], refused, "step {step}: {res}");
+        let summary = summary_for_tenant(&f.a, &f.tenant).await.unwrap();
+        assert_eq!(
+            (
+                summary.total,
+                summary.count_for(TableSizeClass::Zero),
+                summary.count_for(TableSizeClass::UpTo100),
+                summary.unlinked_row_reads
+            ),
+            (total, zero, total - zero, 0),
+            "step {step}: {summary:?}"
+        );
+    }
+
+    // The two refusals differ in the records they leave.
+    let pool = f.a.pg_pool().unwrap();
+    for (table, access) in [(&malformed, "ok"), (&restricted, "denied")] {
+        let row: (String, Option<String>, Option<i64>) = sqlx::query_as(
+            "SELECT a.outcome, i.outcome, i.evidence_table_rows
+               FROM evidence_access a
+               JOIN mcp_invocations i ON i.invocation_id = a.mcp_invocation_id
+              WHERE a.tenant_id = $1 AND a.evidence_id = $2",
+        )
+        .bind(&f.tenant)
+        .bind(table)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(row, (access.into(), Some("refused".into()), None));
+    }
+
+    // Synthetic: change only the access outcome of one page of `second`.
+    for (outcome, total) in [("denied", 2), ("ok", 3)] {
+        let changed = sqlx::query(
+            "UPDATE evidence_access a SET outcome = $3
+               FROM mcp_invocations i
+              WHERE a.tenant_id = $1 AND a.evidence_id = $2 AND a.row_from = 0
+                AND i.invocation_id = a.mcp_invocation_id",
+        )
+        .bind(&f.tenant)
+        .bind(&second)
+        .bind(outcome)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+        let summary = summary_for_tenant(&f.a, &f.tenant).await.unwrap();
+        assert_eq!(
+            (summary.total, summary.unlinked_row_reads),
+            (total, 0),
+            "{outcome}: {summary:?}"
+        );
+    }
+}
+
+/// Migration 0105 leaves existing accesses and calls in place with NULL in the
+/// new columns, can run twice, and accepts writers that do not name them.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_pg_upgrade_preserves_pre_0105_rows() {
+    let url = required_database();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("pre_0105_{}", uuid::Uuid::new_v4().simple());
+    let mut conn = pool.acquire().await.unwrap();
+    for sql in [
+        format!("CREATE SCHEMA {schema}"),
+        format!("SET search_path TO {schema}"),
+    ] {
+        sqlx::query(&sql).execute(&mut *conn).await.unwrap();
+    }
+    for ddl in [
+        include_str!("../../munarium-store-pg/migrations/0023_evidence.sql"),
+        include_str!("../../munarium-store-pg/migrations/0070_mcp_endpoint.sql"),
+    ] {
+        sqlx::raw_sql(ddl).execute(&mut *conn).await.unwrap();
+    }
+
+    // The statements of a writer from before 0105, run on both sides of it.
+    let access = "INSERT INTO evidence_access
+            (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome)
+         VALUES ('north-library', 'ev-old', 'reader-old', 'rows', 0, 100, 'ok')";
+    let call = |id: &str| {
+        format!(
+            "INSERT INTO mcp_invocations
+                (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version, form, instance_id)
+             VALUES ('{id}', 'north-library', 'reader-old', 'tok-old', 'req-old', 'get_evidence', '2026-07-28', 'read', 'inst-old')"
+        )
+    };
+    sqlx::query(access).execute(&mut *conn).await.unwrap();
+    sqlx::query(&call("mci-before"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        sqlx::raw_sql(include_str!(
+            "../../munarium-store-pg/migrations/0105_evidence_read_measurement.sql"
+        ))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
+    sqlx::query(access).execute(&mut *conn).await.unwrap();
+    sqlx::query(&call("mci-after"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+    let accesses: (i64, i64) =
+        sqlx::query_as("SELECT count(*), count(mcp_invocation_id) FROM evidence_access")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(accesses, (2, 0));
+    let calls: (i64, i64) =
+        sqlx::query_as("SELECT count(*), count(evidence_table_rows) FROM mcp_invocations")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(calls, (2, 0));
+
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+}
+
+/// UX13 over PostgreSQL: `GET /admin/mcp/whole-table-reads` renders exact
+/// tenant-scoped totals, all seven table-size classes, and unlinked row
+/// accesses from live rows, returns all zeros for another tenant, and omits
+/// token IDs, uids, evidence IDs, and served row values; `GET /admin/mcp`
+/// links to the separate view without loading totals or exposing evidence IDs
+/// or row values.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_populated_admin_mcp_page_over_postgres() {
+    use crate::evidence_reads::TableSizeClass;
+
+    let url = required_database();
+    let f = fixture(url.clone(), enabled()).await;
+    let first = seal_table(
+        &f,
+        "region,amount\nEMEA-SENTINEL-901,2770001.00\nAMER-SENTINEL-902,900000.50\n",
+        '7',
+        0,
+    )
+    .await;
+    let empty = seal_table(&f, "region,amount\n", '8', 0).await;
+    assert_ne!(first, empty, "each seal must be a distinct table");
+
+    const UID: &str = "ux13-page-auditor-771";
+    let reader = f.tok(UID, 0, &["mcp", "evidence_read"]);
+    let reader_jti = munarium_access::verify(SECRET, &reader).unwrap().jti;
+
+    let p0 = tool(
+        &f.ra,
+        &reader,
+        "get_evidence",
+        json!({"evidence_id": first, "rows": {"cursor": 0, "limit": 1}}),
+    )
+    .await;
+    assert_eq!(p0["isError"], false, "{p0}");
+    assert!(
+        p0.to_string().contains("EMEA-SENTINEL-901"),
+        "page 0 must serve the first sentinel row value: {p0}"
+    );
+    let p1 = tool(
+        &f.ra,
+        &reader,
+        "get_evidence",
+        json!({"evidence_id": first, "rows": {"cursor": 1, "limit": 1}}),
+    )
+    .await;
+    assert_eq!(p1["isError"], false, "{p1}");
+    assert!(
+        p1.to_string().contains("AMER-SENTINEL-902"),
+        "page 1 must serve the second sentinel row value: {p1}"
+    );
+    let p_empty = tool(
+        &f.ra,
+        &reader,
+        "get_evidence",
+        json!({"evidence_id": empty, "rows": {"cursor": 0, "limit": 1}}),
+    )
+    .await;
+    assert_eq!(p_empty["isError"], false, "{p_empty}");
+
+    let native_reader = f.tok(UID, 0, &["evidence_read"]);
+    let (status, native_body) = f
+        .native(
+            "GET",
+            &format!("/v1/evidence/{first}/rows?from=0&limit=2"),
+            &native_reader,
+            UID,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        String::from_utf8_lossy(&native_body).contains("EMEA-SENTINEL-901"),
+        "native read must serve the sentinel row value"
+    );
+
+    // Confirm token ID, uid, and evidence IDs are present in PostgreSQL before
+    // checking their absence from the rendered card.
+    let pool = f.a.pg_pool().unwrap();
+    let inv_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mcp_invocations
+          WHERE tenant_id = $1 AND token_jti = $2 AND uid = $3",
+    )
+    .bind(&f.tenant)
+    .bind(&reader_jti)
+    .bind(UID)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(inv_count, 3);
+    let acc_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM evidence_access
+          WHERE tenant_id = $1 AND uid = $2 AND evidence_id IN ($3, $4)",
+    )
+    .bind(&f.tenant)
+    .bind(UID)
+    .bind(&first)
+    .bind(&empty)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(acc_count, 4);
+
+    let other_tenant = format!("other-{}", uuid::Uuid::new_v4().simple());
+    const MGMT_A: &str = "ux13-page-mgmt-a";
+    const MGMT_B: &str = "ux13-page-mgmt-b";
+    let mut admin_cfg = config(Some(url), &f.tenant, "mcp-admin-page");
+    admin_cfg.auth = AuthMode::Static(vec![
+        (
+            MGMT_A.into(),
+            f.tenant.clone(),
+            crate::config::StaticRole::Mgmt,
+        ),
+        (
+            MGMT_B.into(),
+            other_tenant.clone(),
+            crate::config::StaticRole::Mgmt,
+        ),
+    ]);
+    let admin_state = AppState::new_with_mcp(admin_cfg, enabled()).await.unwrap();
+    let admin_router = crate::rest::router(admin_state);
+
+    let mcp_a = send_at(
+        &admin_router,
+        "/admin/mcp",
+        "GET",
+        Some(MGMT_A),
+        &[("x-munarium-uid", "operator")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(mcp_a.status, 200);
+    let mcp_html_a = String::from_utf8(mcp_a.bytes.to_vec()).unwrap();
+    let (_, mcp_rest_a) = mcp_html_a
+        .split_once("<h2>Whole-table evidence reads</h2>")
+        .unwrap_or_else(|| panic!("missing whole-table link card on /admin/mcp: {mcp_html_a}"));
+    let mcp_card_a = mcp_rest_a.split(r#"<div class="card">"#).next().unwrap();
+    assert!(
+        mcp_card_a.contains(
+            r#"<a href="/admin/mcp/whole-table-reads">Load exact whole-table evidence read totals</a>"#
+        ),
+        "missing link to totals view on /admin/mcp: {mcp_card_a}"
+    );
+    assert!(
+        mcp_card_a.contains("not loaded on this page")
+            && !mcp_card_a.contains("<td>")
+            && !mcp_card_a.contains("no recorded MCP call"),
+        "/admin/mcp card must not load totals inline: {mcp_card_a}"
+    );
+    for omitted in [
+        first.as_str(),
+        empty.as_str(),
+        "EMEA-SENTINEL-901",
+        "AMER-SENTINEL-902",
+    ] {
+        assert!(
+            !mcp_html_a.contains(omitted),
+            "/admin/mcp page must omit evidence ID and row values ({omitted})"
+        );
+    }
+
+    let reply_a = send_at(
+        &admin_router,
+        "/admin/mcp/whole-table-reads",
+        "GET",
+        Some(MGMT_A),
+        &[("x-munarium-uid", "operator")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(reply_a.status, 200);
+    let html_a = String::from_utf8(reply_a.bytes.to_vec()).unwrap();
+    assert!(
+        html_a.contains("<h1>MCP whole-table evidence reads</h1>")
+            && html_a.contains(r#"<a href="/admin/mcp">Back to MCP</a>"#),
+        "missing heading or return link on /admin/mcp/whole-table-reads: {html_a}"
+    );
+    let (_, rest_a) = html_a
+        .split_once("<h2>Whole-table evidence reads</h2>")
+        .unwrap_or_else(|| {
+            panic!("missing whole-table card on /admin/mcp/whole-table-reads: {html_a}")
+        });
+    let card_a = rest_a.split(r#"<div class="card">"#).next().unwrap();
+
+    assert!(card_a.contains("<p>2</p>"), "expected total 2: {card_a}");
+    for class in TableSizeClass::ALL {
+        let expected = match class {
+            TableSizeClass::Zero | TableSizeClass::UpTo100 => 1,
+            _ => 0,
+        };
+        let row_html = format!("<td>{}</td><td>{expected}</td>", class.label());
+        assert!(
+            card_a.contains(&row_html),
+            "missing size class row {row_html}: {card_a}"
+        );
+    }
+    assert!(
+        card_a.contains("Row accesses with no recorded MCP call: 1"),
+        "expected unlinked count 1: {card_a}"
+    );
+    assert!(
+        card_a.contains("All retained records of this tenant."),
+        "missing scope text: {card_a}"
+    );
+    for omitted in [
+        reader_jti.as_str(),
+        UID,
+        first.as_str(),
+        empty.as_str(),
+        "EMEA-SENTINEL-901",
+        "AMER-SENTINEL-902",
+    ] {
+        assert!(
+            !card_a.contains(omitted),
+            "whole-table card must omit {omitted}: {card_a}"
+        );
+        assert!(
+            !html_a.contains(omitted),
+            "/admin/mcp/whole-table-reads page must omit {omitted}"
+        );
+    }
+
+    let mcp_b = send_at(
+        &admin_router,
+        "/admin/mcp",
+        "GET",
+        Some(MGMT_B),
+        &[("x-munarium-uid", "operator")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(mcp_b.status, 200);
+    let mcp_html_b = String::from_utf8(mcp_b.bytes.to_vec()).unwrap();
+    for omitted in [
+        reader_jti.as_str(),
+        UID,
+        first.as_str(),
+        empty.as_str(),
+        "EMEA-SENTINEL-901",
+        "AMER-SENTINEL-902",
+    ] {
+        assert!(
+            !mcp_html_b.contains(omitted),
+            "other tenant /admin/mcp page must omit {omitted}"
+        );
+    }
+
+    let reply_b = send_at(
+        &admin_router,
+        "/admin/mcp/whole-table-reads",
+        "GET",
+        Some(MGMT_B),
+        &[("x-munarium-uid", "operator")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(reply_b.status, 200);
+    let html_b = String::from_utf8(reply_b.bytes.to_vec()).unwrap();
+    assert!(
+        html_b.contains("<h1>MCP whole-table evidence reads</h1>")
+            && html_b.contains(r#"<a href="/admin/mcp">Back to MCP</a>"#),
+        "missing heading or return link for other tenant: {html_b}"
+    );
+    let (_, rest_b) = html_b
+        .split_once("<h2>Whole-table evidence reads</h2>")
+        .unwrap_or_else(|| panic!("missing whole-table card for other tenant: {html_b}"));
+    let card_b = rest_b.split(r#"<div class="card">"#).next().unwrap();
+    assert!(card_b.contains("<p>0</p>"), "expected total 0: {card_b}");
+    for class in TableSizeClass::ALL {
+        let row_html = format!("<td>{}</td><td>0</td>", class.label());
+        assert!(
+            card_b.contains(&row_html),
+            "expected zero row {row_html}: {card_b}"
+        );
+    }
+    assert!(
+        card_b.contains("Row accesses with no recorded MCP call: 0"),
+        "expected unlinked count 0: {card_b}"
+    );
+    for omitted in [
+        reader_jti.as_str(),
+        UID,
+        first.as_str(),
+        empty.as_str(),
+        "EMEA-SENTINEL-901",
+        "AMER-SENTINEL-902",
+    ] {
+        assert!(
+            !html_b.contains(omitted),
+            "other tenant page must omit {omitted}"
+        );
+    }
+}
+
+/// UX13 over PostgreSQL: `/admin/mcp` never starts, waits for or depends on a
+/// read of the retained access history, and the separate totals page returns the
+/// exact totals, waits only for its own query and reports a failed read as a
+/// notice. Uses its own database because it locks and renames `evidence_access`.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_admin_mcp_page_does_not_read_the_history_over_postgres() {
+    let url = required_database();
+    let admin_pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let db_name = format!("ux13_separate_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {db_name}"))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    let mut db_url = reqwest::Url::parse(&url).unwrap();
+    db_url.set_path(&db_name);
+    let result = tokio::spawn(check_ux13_separate_totals(db_url.to_string())).await;
+    sqlx::query(&format!("DROP DATABASE {db_name} WITH (FORCE)"))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    result.unwrap();
+}
+
+async fn check_ux13_separate_totals(url: String) {
+    use crate::evidence_reads::TableSizeClass;
+    use std::time::Duration;
+
+    const TENANT: &str = "ux13-separate-tenant";
+    const MGMT: &str = "ux13-separate-mgmt";
+    const PAGE: &str = "/admin/mcp";
+    const TOTALS: &str = "/admin/mcp/whole-table-reads";
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    async fn load(router: axum::Router, path: &'static str, view_only: bool) -> String {
+        let headers: &[(&str, &str)] = if view_only {
+            &[(crate::dashboard::VIEW_ONLY_HEADER, "1")]
+        } else {
+            &[]
+        };
+        let reply = send_at(&router, path, "GET", Some(MGMT), headers, Vec::new()).await;
+        assert_eq!(reply.status, 200, "{path}");
+        // A `Link` response header can ask the browser to load another page.
+        assert!(
+            !reply.headers.contains_key(axum::http::header::LINK),
+            "{path}: {:?}",
+            reply.headers
+        );
+        String::from_utf8(reply.bytes.to_vec()).unwrap()
+    }
+    async fn html(router: axum::Router, path: &'static str) -> String {
+        load(router, path, false).await
+    }
+    // The queries waiting to read the history table. They are found by the
+    // table they wait for, not by their text, so any read of it is seen and a
+    // wait for another table is not counted.
+    async fn waiting_for_history(pool: &sqlx::PgPool) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT query FROM pg_stat_activity
+              WHERE datname = current_database() AND backend_type = 'client backend'
+                AND pid IN (SELECT pid FROM pg_locks
+                             WHERE relation = 'evidence_access'::regclass AND NOT granted)",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+    // A query that a page starts without waiting for it can reach PostgreSQL
+    // after the page has answered, so look for a full second. While the table
+    // stays locked such a query keeps waiting, so a later look finds it too.
+    async fn assert_waiting(pool: &sqlx::PgPool, expected: usize, when: &str) {
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let waiting = waiting_for_history(pool).await;
+            assert_eq!(
+                waiting.len(),
+                expected,
+                "{when}: queries waiting for the access history: {waiting:?}"
+            );
+        }
+    }
+    let card = |html: &str| -> String {
+        let (_, rest) = html
+            .split_once("<h2>Whole-table evidence reads</h2>")
+            .unwrap_or_else(|| panic!("missing whole-table card: {html}"));
+        rest.split(r#"<div class="card">"#).next().unwrap().into()
+    };
+    // The activity and token tables are present, and nothing on the page failed.
+    let assert_page = |html: &str, when: &str| {
+        assert!(html.contains("<code>get_evidence</code>"), "{when}: {html}");
+        assert!(html.contains("ux13-separate-token"), "{when}: {html}");
+        assert!(!html.contains("· problem"), "{when}: {html}");
+        let card = card(html);
+        assert!(card.contains(TOTALS), "{when}: {card}");
+        // The link is the only place the page names the totals address.
+        assert!(
+            card.contains(&format!(r#"<a href="{TOTALS}">"#)),
+            "{when}: {card}"
+        );
+        assert_eq!(
+            html.matches("whole-table-reads").count(),
+            1,
+            "{when}: {html}"
+        );
+        for hint in ["prefetch", "preload", "prerender"] {
+            assert!(
+                !html.to_ascii_lowercase().contains(hint),
+                "{when}: {hint}: {html}"
+            );
+        }
+        for number in ["<td>", "no recorded MCP call"] {
+            assert!(!card.contains(number), "{when}: {number}: {card}");
+        }
+    };
+    // Loaded or failed, the totals page has its own heading and a way back.
+    let assert_frame = |html: &str, when: &str| {
+        for part in [
+            "<h1>MCP whole-table evidence reads</h1>",
+            r#"<a href="/admin/mcp">Back to MCP</a>"#,
+        ] {
+            assert!(html.contains(part), "{when}: missing {part}: {html}");
+        }
+    };
+    let assert_totals = |html: &str, when: &str| {
+        assert_frame(html, when);
+        let card = card(html);
+        assert!(card.contains("<p>1</p>"), "{when}: {card}");
+        for class in TableSizeClass::ALL {
+            let expected = usize::from(class == TableSizeClass::UpTo100);
+            let row = format!("<td>{}</td><td>{expected}</td>", class.label());
+            assert!(card.contains(&row), "{when}: missing {row}: {card}");
+        }
+        assert!(
+            card.contains("Row accesses with no recorded MCP call: 1"),
+            "{when}: {card}"
+        );
+    };
+
+    let mut cfg = config(Some(url.clone()), TENANT, "mcp-separate-totals");
+    cfg.auth = AuthMode::Static(vec![(
+        MGMT.into(),
+        TENANT.into(),
+        crate::config::StaticRole::Mgmt,
+    )]);
+    let router = crate::rest::router(AppState::new_with_mcp(cfg, enabled()).await.unwrap());
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO evidence_artifacts
+            (tenant_id, evidence_id, state, manifest, domain_key, logical_result_hash,
+             artifact_hash, bytes_len, media_type, kind, access_level, compartments, blob_path)
+         VALUES
+            ('ux13-separate-tenant', 'ev-1', 'committed', '{}'::jsonb, 'dk-1',
+             'sha256:logical-1', 'sha256:artifact-1', 42, 'text/csv; charset=utf-8',
+             'table', 0, '{}', 'evidence/ev-1');
+         INSERT INTO access_tokens
+            (tenant_id, jti, uid, access_level, scopes, issued_by, expires_at)
+         VALUES
+            ('ux13-separate-tenant', 'ux13-separate-token', 'reader', 0, '{mcp}', 'operator',
+             now() + interval '1 hour');
+         INSERT INTO mcp_invocations
+            (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
+             form, instance_id, outcome, outcome_status, evidence_table_rows)
+         VALUES
+            ('mci-1', 'ux13-separate-tenant', 'reader', 'tok-1', 'req-1', 'get_evidence',
+             '2026-07-28', 'read', 'inst', 'completed', 200, 2);
+         INSERT INTO evidence_access
+            (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome, mcp_invocation_id)
+         VALUES
+            ('ux13-separate-tenant', 'ev-1', 'reader', 'rows', 0, 2, 'ok', 'mci-1'),
+            ('ux13-separate-tenant', 'ev-1', 'reader', 'rows', 0, 2, 'ok', NULL);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Delayed: another session holds the history table.
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE evidence_access IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    for view_only in [false, true] {
+        let page = tokio::time::timeout(LIMIT, load(router.clone(), PAGE, view_only))
+            .await
+            .expect("/admin/mcp waited for the locked access history");
+        assert_page(&page, "history locked");
+    }
+    assert_waiting(&pool, 0, "only /admin/mcp was loaded").await;
+
+    let totals = tokio::spawn(html(router.clone(), TOTALS));
+    // The totals query is really waiting in PostgreSQL, not merely slow to start.
+    tokio::time::timeout(LIMIT, async {
+        loop {
+            let waiting = waiting_for_history(&pool).await;
+            if waiting.len() == 1 && waiting[0].contains("FROM evidence_access a") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the totals page never read the access history");
+    for view_only in [false, true] {
+        let page = tokio::time::timeout(LIMIT, load(router.clone(), PAGE, view_only))
+            .await
+            .expect("/admin/mcp waited for a pending totals request");
+        assert_page(&page, "totals pending");
+    }
+    assert_waiting(&pool, 1, "one totals request is pending").await;
+    assert!(!totals.is_finished(), "the totals page did not wait");
+
+    held.rollback().await.unwrap();
+    let reply = tokio::time::timeout(LIMIT, totals).await.unwrap().unwrap();
+    assert_totals(&reply, "after the wait");
+
+    // Unavailable: the history cannot be read at all.
+    sqlx::query("ALTER TABLE evidence_access RENAME TO evidence_access_away")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_page(&html(router.clone(), PAGE).await, "history unavailable");
+    let failed = html(router.clone(), TOTALS).await;
+    assert_frame(&failed, "history unavailable");
+    let failed_card = card(&failed);
+    assert!(failed_card.contains(r#"class="notice""#), "{failed_card}");
+    assert!(failed_card.contains("· problem"), "{failed_card}");
+    for number in ["<p>0</p>", "<td>", "no recorded MCP call"] {
+        assert!(!failed_card.contains(number), "{number}: {failed_card}");
+    }
+
+    // The failure is not remembered.
+    sqlx::query("ALTER TABLE evidence_access_away RENAME TO evidence_access")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_totals(&html(router.clone(), TOTALS).await, "history back");
+}
+
+/// One Server process over its own database, with a small connection pool and
+/// two tenants whose exact totals differ: tenant A has one whole-table read
+/// and one unlinked access, tenant B has two unlinked accesses.
+struct TotalsServer {
+    state: Arc<AppState>,
+    router: axum::Router,
+    /// Connections of the test itself, outside the Server's pool.
+    observer: sqlx::PgPool,
+}
+
+const TOTALS_PATH: &str = "/admin/mcp/whole-table-reads";
+const TOTALS_A: &str = "ux13-limit-a";
+const TOTALS_B: &str = "ux13-limit-b";
+/// Far below the 30 seconds a request waits for a pool connection.
+const PROMPT: std::time::Duration = std::time::Duration::from_secs(8);
+
+impl TotalsServer {
+    async fn start(url: &str, connections: u32, settings: McpSettings) -> Self {
+        let mut cfg = config(Some(url.into()), TOTALS_A, "mcp-totals-limit");
+        cfg.db_max_conns = connections;
+        cfg.auth = AuthMode::Static(
+            [TOTALS_A, TOTALS_B]
+                .map(|t| (t.into(), t.into(), crate::config::StaticRole::Mgmt))
+                .into(),
+        );
+        let state = AppState::new_with_mcp(cfg, settings).await.unwrap();
+        let observer = sqlx::PgPool::connect(url).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO tenants (id, slug)
+             VALUES ('ux13-limit-a', 'ux13-limit-a'), ('ux13-limit-b', 'ux13-limit-b')
+             ON CONFLICT DO NOTHING;
+             INSERT INTO evidence_artifacts
+                (tenant_id, evidence_id, state, manifest, domain_key, logical_result_hash,
+                 artifact_hash, bytes_len, media_type, kind, access_level, compartments, blob_path)
+             SELECT t, 'ev-1', 'committed', '{}'::jsonb, 'dk-1', 'sha256:logical-1',
+                    'sha256:artifact-1', 42, 'text/csv; charset=utf-8', 'table', 0, '{}',
+                    'evidence/ev-1'
+               FROM unnest(ARRAY['ux13-limit-a', 'ux13-limit-b']) AS t
+             ON CONFLICT DO NOTHING;
+             INSERT INTO mcp_invocations
+                (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
+                 form, instance_id, outcome, outcome_status, evidence_table_rows)
+             VALUES ('mci-1', 'ux13-limit-a', 'reader', 'tok-1', 'req-1', 'get_evidence',
+                     '2026-07-28', 'read', 'inst', 'completed', 200, 2)
+             ON CONFLICT DO NOTHING;
+             DELETE FROM evidence_access;
+             INSERT INTO evidence_access
+                (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome,
+                 mcp_invocation_id)
+             VALUES ('ux13-limit-a', 'ev-1', 'reader', 'rows', 0, 2, 'ok', 'mci-1'),
+                    ('ux13-limit-a', 'ev-1', 'reader', 'rows', 0, 2, 'ok', NULL),
+                    ('ux13-limit-b', 'ev-1', 'reader', 'rows', 0, 2, 'ok', NULL),
+                    ('ux13-limit-b', 'ev-1', 'reader', 'rows', 0, 2, 'ok', NULL);",
+        )
+        .execute(&observer)
+        .await
+        .unwrap();
+        Self {
+            router: crate::rest::router(state.clone()),
+            state,
+            observer,
+        }
+    }
+
+    /// Starts one page load as the tenant's operator.
+    fn load(&self, tenant: &'static str, path: &'static str) -> tokio::task::JoinHandle<Reply> {
+        let router = self.router.clone();
+        tokio::spawn(
+            async move { send_at(&router, path, "GET", Some(tenant), &[], Vec::new()).await },
+        )
+    }
+
+    /// Loads a page that must answer promptly.
+    async fn prompt(&self, tenant: &'static str, path: &'static str, when: &str) -> Reply {
+        tokio::time::timeout(PROMPT, self.load(tenant, path))
+            .await
+            .unwrap_or_else(|_| panic!("{when}: {path} gave no answer within {PROMPT:?}"))
+            .unwrap()
+    }
+
+    /// Makes every read of the access history wait until the result is dropped
+    /// or rolled back.
+    async fn hold_history(&self) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut held = self.observer.begin().await.unwrap();
+        sqlx::query("LOCK TABLE evidence_access IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        held
+    }
+
+    /// The number of queries that wait for the access history.
+    async fn waiting(&self) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks
+              WHERE relation = 'evidence_access'::regclass AND NOT granted
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+        )
+        .fetch_one(&self.observer)
+        .await
+        .unwrap()
+    }
+
+    async fn until_waiting(&self, expected: i64, when: &str) {
+        let mut seen = -1;
+        for _ in 0..(PROMPT.as_millis() / 25) {
+            seen = self.waiting().await;
+            if seen == expected {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("{when}: {seen} queries wait for the access history, expected {expected}");
+    }
+
+    fn outcomes(&self, outcome: &str) -> u64 {
+        counter(
+            &self.state,
+            "munarium_mcp_whole_table_totals_total",
+            outcome,
+        )
+    }
+
+    /// The page without totals: it says so, says how to retry, and shows no
+    /// number and no other tenant.
+    fn assert_unavailable(reply: &Reply, reason: &str, when: &str) {
+        let html = String::from_utf8_lossy(&reply.bytes);
+        assert_eq!(reply.status, 503, "{when}: {html}");
+        assert!(reply.headers.contains_key("retry-after"), "{when}");
+        for part in [
+            "<h1>MCP whole-table evidence reads</h1>",
+            "Exact totals are unavailable",
+            reason,
+            r#"<a href="/admin/mcp/whole-table-reads">Load exact whole-table evidence read totals</a>"#,
+            r#"<a href="/admin/mcp">Back to MCP</a>"#,
+        ] {
+            assert!(html.contains(part), "{when}: missing {part}: {html}");
+        }
+        let (_, card) = html
+            .split_once("<h2>Whole-table evidence reads</h2>")
+            .unwrap();
+        for absent in ["<td>", "<p>0</p>", "<p>1</p>", "no recorded MCP call"] {
+            assert!(!card.contains(absent), "{when}: {absent}: {card}");
+        }
+    }
+
+    /// The tenant's exact totals, which no other tenant shares.
+    fn assert_exact(reply: &Reply, tenant: &str, when: &str) {
+        let html = String::from_utf8_lossy(&reply.bytes);
+        assert_eq!(reply.status, 200, "{when}: {html}");
+        let (reads, unlinked) = if tenant == TOTALS_A { (1, 1) } else { (0, 2) };
+        for part in [
+            format!("<h2>Whole-table evidence reads</h2><p>{reads}</p>"),
+            format!("<td>1-100</td><td>{reads}</td>"),
+            format!("Row accesses with no recorded MCP call: {unlinked}"),
+        ] {
+            assert!(html.contains(&part), "{when}: missing {part}: {html}");
+        }
+    }
+}
+
+/// Runs `check` over a new database and drops the database afterwards, whether
+/// or not the check passed. The checks lock and rename `evidence_access`.
+async fn with_totals_database<F, Fut>(check: F)
+where
+    F: FnOnce(String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let url = required_database();
+    let admin_pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let db_name = format!("ux13_limit_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {db_name}"))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    let mut db_url = reqwest::Url::parse(&url).unwrap();
+    db_url.set_path(&db_name);
+    let result = tokio::spawn(check(db_url.to_string())).await;
+    sqlx::query(&format!("DROP DATABASE {db_name} WITH (FORCE)"))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    result.unwrap();
+}
+
+/// UX13 over PostgreSQL: with a pool of three and three totals requests that
+/// cannot finish, the next console page still answers.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_waiting_totals_leave_connections_for_the_next_page_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 3, enabled()).await;
+        let held = server.hold_history().await;
+        let totals = [TOTALS_A, TOTALS_A, TOTALS_B].map(|t| server.load(t, TOTALS_PATH));
+        // Every request that will reach the database has reached it.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(server.waiting().await >= 1, "no totals query is waiting");
+
+        let page = server
+            .prompt(TOTALS_A, "/admin/mcp", "three totals requests wait")
+            .await;
+        let html = String::from_utf8_lossy(&page.bytes);
+        assert_eq!(page.status, 200, "{html}");
+        assert!(html.contains("<code>get_evidence</code>"), "{html}");
+        assert!(!html.contains("· problem"), "{html}");
+
+        // One request keeps the place. The others were told so at once.
+        assert_eq!(server.waiting().await, 1);
+        let mut running = Vec::new();
+        for (request, tenant) in totals.into_iter().zip([TOTALS_A, TOTALS_A, TOTALS_B]) {
+            if request.is_finished() {
+                let reply = request.await.unwrap();
+                TotalsServer::assert_unavailable(&reply, "already running", "place taken");
+            } else {
+                running.push((request, tenant));
+            }
+        }
+        assert_eq!(running.len(), 1, "requests that hold the place");
+        assert_eq!(server.outcomes("busy"), 2);
+
+        held.rollback().await.unwrap();
+        let (request, tenant) = running.pop().unwrap();
+        let reply = tokio::time::timeout(PROMPT, request)
+            .await
+            .unwrap()
+            .unwrap();
+        TotalsServer::assert_exact(&reply, tenant, "the request with the place");
+        for tenant in [TOTALS_A, TOTALS_B] {
+            let reply = server.prompt(tenant, TOTALS_PATH, "afterwards").await;
+            TotalsServer::assert_exact(&reply, tenant, "afterwards");
+        }
+        assert_eq!(server.outcomes("completed"), 3);
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL: one tenant's running query makes the other tenant's
+/// totals unavailable, never wrong, and each tenant then reads its own.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_of_two_tenants_take_turns_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 3, enabled()).await;
+        for (first, second) in [(TOTALS_A, TOTALS_B), (TOTALS_B, TOTALS_A)] {
+            let held = server.hold_history().await;
+            let running = server.load(first, TOTALS_PATH);
+            server.until_waiting(1, first).await;
+            for view_only in [false, true] {
+                let headers: &[(&str, &str)] = if view_only {
+                    &[(crate::dashboard::VIEW_ONLY_HEADER, "1")]
+                } else {
+                    &[]
+                };
+                let request = send_at(
+                    &server.router,
+                    TOTALS_PATH,
+                    "GET",
+                    Some(second),
+                    headers,
+                    Vec::new(),
+                );
+                let refused = tokio::time::timeout(PROMPT, request)
+                    .await
+                    .unwrap_or_else(|_| panic!("{second} waited for {first}"));
+                TotalsServer::assert_unavailable(&refused, "already running", second);
+                let html = String::from_utf8_lossy(&refused.bytes);
+                assert!(!html.contains(first), "{second} sees {first}: {html}");
+            }
+            held.rollback().await.unwrap();
+            let reply = tokio::time::timeout(PROMPT, running)
+                .await
+                .unwrap()
+                .unwrap();
+            TotalsServer::assert_exact(&reply, first, "the running request");
+            let reply = server.prompt(second, TOTALS_PATH, "its turn").await;
+            TotalsServer::assert_exact(&reply, second, "its turn");
+        }
+    })
+    .await;
+}
+
+fn totals_limit(secs: u64) -> McpSettings {
+    McpSettings {
+        whole_table_reads_timeout_secs: secs,
+        ..enabled()
+    }
+}
+
+/// UX13 over PostgreSQL: a totals query ends at its time limit, the page says
+/// so, and neither the place nor the limit stays behind.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_end_at_their_time_limit_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 3, totals_limit(1)).await;
+        let held = server.hold_history().await;
+        // Twice: the first one must give the place back.
+        for when in ["first", "second"] {
+            let reply = server.prompt(TOTALS_A, TOTALS_PATH, when).await;
+            TotalsServer::assert_unavailable(&reply, "time limit", when);
+            assert_eq!(reply.headers["retry-after"], "1", "{when}");
+            assert_eq!(server.waiting().await, 0, "{when}: the query still runs");
+        }
+        assert_eq!(server.outcomes("timeout"), 2);
+        held.rollback().await.unwrap();
+
+        // Every connection of the pool, the one that ran the query included.
+        let pool = server.state.pg_pool().unwrap();
+        let mut connections = Vec::new();
+        for _ in 0..3 {
+            let mut conn = pool.acquire().await.unwrap();
+            let limit: String = sqlx::query_scalar("SHOW statement_timeout")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+            assert_eq!(limit, "0", "a pooled connection kept the time limit");
+            connections.push(conn);
+        }
+        drop(connections);
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "afterwards").await;
+        TotalsServer::assert_exact(&reply, TOTALS_A, "afterwards");
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL: the database itself ends the query. With every other
+/// connection in use Server cannot ask for that, and the query's connection
+/// must still come back usable.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_time_limit_needs_no_second_connection_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 2, totals_limit(1)).await;
+        let pool = server.state.pg_pool().unwrap().clone();
+        // Open both connections, then keep one of them in use.
+        let (used, spare) = (pool.acquire().await.unwrap(), pool.acquire().await.unwrap());
+        drop(spare);
+        let backends = || async {
+            sqlx::query_scalar::<_, Vec<i32>>(
+                "SELECT array_agg(pid ORDER BY pid) FROM pg_stat_activity
+                  WHERE datname = current_database() AND pid <> pg_backend_pid()
+                    AND client_port IS NOT NULL",
+            )
+            .fetch_one(&server.observer)
+            .await
+            .unwrap()
+        };
+        let held = server.hold_history().await;
+        let before = backends().await;
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "pool in use").await;
+        TotalsServer::assert_unavailable(&reply, "time limit", "pool in use");
+        held.rollback().await.unwrap();
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "afterwards").await;
+        TotalsServer::assert_exact(&reply, TOTALS_A, "afterwards");
+        assert_eq!(backends().await, before, "the connection was replaced");
+        drop(used);
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL: when every shared connection stays in use, the totals
+/// page says so instead of waiting for one, and gives the place back.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_do_not_wait_for_a_busy_pool_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 2, enabled()).await;
+        let pool = server.state.pg_pool().unwrap();
+        let used = [pool.acquire().await.unwrap(), pool.acquire().await.unwrap()];
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "no connection").await;
+        TotalsServer::assert_unavailable(
+            &reply,
+            "database connections are in use",
+            "no connection",
+        );
+        assert_eq!(server.outcomes("no-connection"), 1);
+        drop(used);
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "afterwards").await;
+        TotalsServer::assert_exact(&reply, TOTALS_A, "afterwards");
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL: a stricter `statement_timeout` of the database wins.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_keep_a_stricter_database_limit_over_postgres() {
+    with_totals_database(|url| async move {
+        drop(TotalsServer::start(&url, 2, enabled()).await);
+        let name = reqwest::Url::parse(&url).unwrap().path()[1..].to_string();
+        let admin = sqlx::PgPool::connect(&url).await.unwrap();
+        sqlx::query(&format!(
+            "ALTER DATABASE {name} SET statement_timeout = '3s'"
+        ))
+        .execute(&admin)
+        .await
+        .unwrap();
+        let server = TotalsServer::start(&url, 2, totals_limit(300)).await;
+        let held = server.hold_history().await;
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "stricter limit").await;
+        TotalsServer::assert_unavailable(&reply, "time limit", "stricter limit");
+        held.rollback().await.unwrap();
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL, through a real socket: a client that leaves ends its
+/// query at once, and the next request gets the place.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_stop_when_the_client_leaves_over_postgres() {
+    use tokio::io::AsyncWriteExt as _;
+
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 3, totals_limit(300)).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = server.router.clone();
+        let _serving = Abort(tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap()
+        }));
+
+        let held = server.hold_history().await;
+        for visit in 1..=4 {
+            let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+            client
+                .write_all(
+                    format!(
+                        "GET {TOTALS_PATH} HTTP/1.1\r\nhost: {address}\r\n\
+                         authorization: Bearer {TOTALS_A}\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            server.until_waiting(1, &format!("visit {visit}")).await;
+            drop(client);
+            server
+                .until_waiting(0, &format!("visit {visit}, client gone"))
+                .await;
+        }
+        // The reload that follows a client that left at the same moment.
+        let left = server.load(TOTALS_A, TOTALS_PATH);
+        server.until_waiting(1, "before the reload").await;
+        left.abort();
+        let reloaded = server.load(TOTALS_A, TOTALS_PATH);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(!reloaded.is_finished(), "the reload was refused");
+        server.until_waiting(1, "the reload").await;
+        held.rollback().await.unwrap();
+        let reply = tokio::time::timeout(PROMPT, reloaded)
+            .await
+            .unwrap()
+            .unwrap();
+        TotalsServer::assert_exact(&reply, TOTALS_A, "the reload");
+        assert_eq!(server.outcomes("abandoned"), 5);
+        assert_eq!(server.outcomes("busy"), 0);
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL: while the query of a client that left still runs, its
+/// place stays taken. Otherwise reloads could use every connection. Here no
+/// connection is free to stop it, so it ends at its time limit.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_totals_place_follows_the_query_and_not_the_client_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 3, totals_limit(4)).await;
+        let pool = server.state.pg_pool().unwrap();
+        let held = server.hold_history().await;
+        let left = server.load(TOTALS_A, TOTALS_PATH);
+        server.until_waiting(1, "the first request").await;
+        let used = [pool.acquire().await.unwrap(), pool.acquire().await.unwrap()];
+        left.abort();
+        for _ in 0..3 {
+            let reply = server
+                .prompt(TOTALS_B, TOTALS_PATH, "query still runs")
+                .await;
+            assert_eq!(server.waiting().await, 1, "one query, whoever left");
+            TotalsServer::assert_unavailable(&reply, "already running", "query still runs");
+        }
+        server.until_waiting(0, "at the time limit").await;
+        drop(used);
+        held.rollback().await.unwrap();
+        let reply = server.prompt(TOTALS_B, TOTALS_PATH, "afterwards").await;
+        TotalsServer::assert_exact(&reply, TOTALS_B, "afterwards");
+    })
+    .await;
+}
+
+/// UX13 over PostgreSQL: a failed read gives the place back every time, keeps
+/// its notice and is not remembered.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_failed_totals_give_the_place_back_over_postgres() {
+    with_totals_database(|url| async move {
+        let server = TotalsServer::start(&url, 3, enabled()).await;
+        sqlx::query("ALTER TABLE evidence_access RENAME TO evidence_access_away")
+            .execute(&server.observer)
+            .await
+            .unwrap();
+        for when in ["first", "second", "third"] {
+            let reply = server.prompt(TOTALS_A, TOTALS_PATH, when).await;
+            let html = String::from_utf8_lossy(&reply.bytes);
+            assert_eq!(reply.status, 200, "{when}: {html}");
+            assert!(html.contains("· problem"), "{when}: {html}");
+            assert!(!html.contains("<td>"), "{when}: {html}");
+            assert!(!html.contains("already running"), "{when}: {html}");
+        }
+        assert_eq!(server.outcomes("failed"), 3);
+        sqlx::query("ALTER TABLE evidence_access_away RENAME TO evidence_access")
+            .execute(&server.observer)
+            .await
+            .unwrap();
+        let reply = server.prompt(TOTALS_A, TOTALS_PATH, "afterwards").await;
+        TotalsServer::assert_exact(&reply, TOTALS_A, "afterwards");
+    })
+    .await;
+}
+/// UX13 over PostgreSQL: full migration chain from 0001 through 0104 in an
+/// isolated database with populated rows, upgrade to 0105, replay 0105,
+/// verify pre-0105 rows unchanged, write with both old and new statements,
+/// and verify `summary_for_tenant`.
+#[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "MUNARIUM_TEST_DATABASE_URL was unset when the tests were built"
+)]
+async fn ux13_full_chain_upgrade_0104_to_0105_over_postgres() {
+    let url = required_database();
+    let admin_pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let db_name = format!("ux13_upgrade_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE DATABASE {db_name}"))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    let mut db_url = reqwest::Url::parse(&url).unwrap();
+    db_url.set_path(&db_name);
+    let result = tokio::spawn(check_ux13_full_chain_upgrade(db_url.to_string())).await;
+    sqlx::query(&format!("DROP DATABASE {db_name} WITH (FORCE)"))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
+    result.unwrap();
+}
+
+async fn check_ux13_full_chain_upgrade(url: String) {
+    use crate::evidence_reads::{summary_for_tenant, TableSizeClass};
+    use sqlx::migrate::Migrator;
+
+    const TENANT: &str = "ux13-upgrade-tenant";
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../munarium-store-pg/migrations");
+    // Stop each run at its version, so later migrations do not change this test.
+    let mut to_104 = Migrator::new(path.as_path()).await.unwrap();
+    to_104.migrations.to_mut().retain(|m| m.version <= 104);
+    let mut to_105 = Migrator::new(path.as_path()).await.unwrap();
+    to_105.migrations.to_mut().retain(|m| m.version <= 105);
+
+    to_104.run(&pool).await.unwrap();
+    let pre_ver: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(pre_ver, 104);
+
+    // Populate pre-0105 rows using only pre-0105 columns.
+    sqlx::raw_sql(
+        "INSERT INTO evidence_artifacts
+            (tenant_id, evidence_id, state, manifest, domain_key, logical_result_hash,
+             artifact_hash, bytes_len, media_type, kind, access_level, compartments, blob_path)
+         VALUES
+            ('ux13-upgrade-tenant', 'ev-pre', 'committed', '{}'::jsonb, 'dk-pre',
+             'sha256:pre-logical', 'sha256:pre-artifact', 42, 'text/csv; charset=utf-8',
+             'table', 0, '{}', 'evidence/ev-pre');
+         INSERT INTO evidence_access
+            (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome)
+         VALUES
+            ('ux13-upgrade-tenant', 'ev-pre', 'reader-pre', 'rows', 0, 1, 'ok'),
+            ('ux13-upgrade-tenant', 'ev-pre', 'reader-pre', 'rows', 1, 1, 'ok');
+         INSERT INTO mcp_invocations
+            (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
+             form, instance_id, outcome, outcome_status)
+         VALUES
+            ('mci-pre-0', 'ux13-upgrade-tenant', 'reader-pre', 'tok-pre', 'req-pre-0',
+             'get_evidence', '2026-07-28', 'read', 'inst-old', 'completed', 200),
+            ('mci-pre-1', 'ux13-upgrade-tenant', 'reader-pre', 'tok-pre', 'req-pre-1',
+             'get_evidence', '2026-07-28', 'read', 'inst-old', 'completed', 200);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let snapshot = |upgraded: bool| {
+        let pool = &pool;
+        async move {
+            let artifacts: Vec<Value> = sqlx::query_scalar(
+                "SELECT to_jsonb(e) FROM evidence_artifacts e ORDER BY evidence_id",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            let acc_drop = if upgraded {
+                " - 'mcp_invocation_id'"
+            } else {
+                ""
+            };
+            let accesses: Vec<Value> = sqlx::query_scalar(&format!(
+                "SELECT to_jsonb(a){acc_drop} FROM evidence_access a ORDER BY row_from, uid"
+            ))
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            let inv_drop = if upgraded {
+                " - 'evidence_table_rows'"
+            } else {
+                ""
+            };
+            let calls: Vec<Value> = sqlx::query_scalar(&format!(
+                "SELECT to_jsonb(i){inv_drop} FROM mcp_invocations i ORDER BY invocation_id"
+            ))
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            (artifacts, accesses, calls)
+        }
+    };
+    let before = snapshot(false).await;
+    assert_eq!((before.0.len(), before.1.len(), before.2.len()), (1, 2, 2));
+
+    // Upgrade to 0105, then replay both the migrator and the 0105 DDL.
+    to_105.run(&pool).await.unwrap();
+    to_105.run(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../munarium-store-pg/migrations/0105_evidence_read_measurement.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let post_ver: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(post_ver, 105);
+    let applied_105: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version = 105 AND success")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(applied_105, 1);
+
+    assert_eq!(snapshot(true).await, before);
+    let acc_nulls: (i64, i64) =
+        sqlx::query_as("SELECT count(*), count(mcp_invocation_id) FROM evidence_access")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(acc_nulls, (2, 0));
+    let inv_nulls: (i64, i64) =
+        sqlx::query_as("SELECT count(*), count(evidence_table_rows) FROM mcp_invocations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(inv_nulls, (2, 0));
+
+    // Write post-upgrade rows with both old-writer statements (omitting the new
+    // columns) and new-writer statements (populating both new columns).
+    sqlx::raw_sql(
+        "INSERT INTO evidence_access
+            (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome)
+         VALUES
+            ('ux13-upgrade-tenant', 'ev-pre', 'reader-old-post', 'rows', 0, 2, 'ok');
+         INSERT INTO mcp_invocations
+            (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
+             form, instance_id, outcome, outcome_status)
+         VALUES
+            ('mci-old-post', 'ux13-upgrade-tenant', 'reader-old-post', 'tok-old-post',
+             'req-old-post', 'get_evidence', '2026-07-28', 'read', 'inst-old', 'completed', 200);
+         INSERT INTO mcp_invocations
+            (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
+             form, instance_id, outcome, outcome_status, evidence_table_rows)
+         VALUES
+            ('mci-new-0', 'ux13-upgrade-tenant', 'reader-new', 'tok-new', 'req-new-0',
+             'get_evidence', '2026-07-28', 'read', 'inst-new', 'completed', 200, 2),
+            ('mci-new-1', 'ux13-upgrade-tenant', 'reader-new', 'tok-new', 'req-new-1',
+             'get_evidence', '2026-07-28', 'read', 'inst-new', 'completed', 200, 2),
+            ('mci-part-0', 'ux13-upgrade-tenant', 'reader-part', 'tok-part', 'req-part-0',
+             'get_evidence', '2026-07-28', 'read', 'inst-new', 'completed', 200, 2);
+         INSERT INTO evidence_access
+            (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome, mcp_invocation_id)
+         VALUES
+            ('ux13-upgrade-tenant', 'ev-pre', 'reader-new', 'rows', 1, 1, 'ok', 'mci-new-1'),
+            ('ux13-upgrade-tenant', 'ev-pre', 'reader-new', 'rows', 0, 1, 'ok', 'mci-new-0'),
+            ('ux13-upgrade-tenant', 'ev-pre', 'reader-part', 'rows', 0, 1, 'ok', 'mci-part-0');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let state = AppState::new_with_mcp(config(Some(url), TENANT, "ux13-upg"), enabled())
+        .await
+        .unwrap();
+    let summary = summary_for_tenant(&state, TENANT).await.unwrap();
+    assert_eq!(summary.total, 1, "{summary:?}");
+    assert_eq!(summary.count_for(TableSizeClass::UpTo100), 1, "{summary:?}");
+    for class in TableSizeClass::ALL {
+        if class != TableSizeClass::UpTo100 {
+            assert_eq!(summary.count_for(class), 0, "{class:?}: {summary:?}");
+        }
+    }
+    assert_eq!(summary.unlinked_row_reads, 3, "{summary:?}");
+
+    drop(state);
+    pool.close().await;
 }
 
 /// Session authority (§5.1) and A1-T1's resource rows: another user, a
@@ -4277,15 +6363,38 @@ async fn issue_ok(
 }
 
 #[tokio::test]
-async fn research_tool_sets_preserve_1_6_listing_except_for_evidence_row_limit() {
+async fn research_tool_sets_preserve_1_6_listing_except_for_limits_and_search_filter() {
     use sha2::{Digest, Sha256};
 
     // The evidence page change raised only this maximum from 200 to 10,000.
     // Check the new value before comparing the original bytes with the 1.6 fixtures.
     fn baseline_listing(reply: &Reply, scopes: &[&str]) -> String {
-        let bytes = std::str::from_utf8(&reply.bytes).unwrap();
+        let mut bytes = std::str::from_utf8(&reply.bytes).unwrap().to_owned();
+        // This fixture offers search and receipt recovery only for ask.
+        // The question limit also raised search.query from 8,000 to 32,000 bytes.
+        // Verify the new limit and filter before comparing every old byte.
+        if scopes.contains(&"query") {
+            let search = reply.body["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == "search")
+                .unwrap();
+            assert_eq!(
+                search["inputSchema"]["properties"]["filter"],
+                json!({"type":"object"})
+            );
+            let query = &search["inputSchema"]["properties"]["query"];
+            assert_eq!(query["maxLength"], 32_000);
+            let current = r#""maxLength":32000"#;
+            assert_eq!(bytes.matches(current).count(), 1);
+            bytes = bytes.replacen(current, r#""maxLength":8000"#, 1);
+            let property = r#""filter":{"type":"object"},"#;
+            assert_eq!(bytes.matches(property).count(), 1);
+            bytes = bytes.replacen(property, "", 1);
+        }
         if !scopes.contains(&"evidence_read") {
-            return bytes.to_owned();
+            return bytes;
         }
         let evidence = reply.body["result"]["tools"]
             .as_array()
@@ -5527,6 +7636,7 @@ async fn tool_sets_pg_admission_audit_in_flight_pin_and_cross_set_recovery() {
         &caller,
         &pinned,
         crate::mcp::Revision::Modern,
+        &json!(1),
         "req-pin-v1",
         &json!({
             "name": "search",
@@ -6035,4 +8145,1895 @@ async fn tool_sets_pg_removed_tool_matches_unknown_tool_and_writes_no_admission(
             .await
             .unwrap();
     assert_eq!(admissions, 0);
+}
+
+#[tokio::test]
+async fn completed_mcp_write_is_delivered_and_recorded() {
+    let Some(url) = database() else { return };
+    let f = fixture(
+        url,
+        McpSettings {
+            result_max_bytes: 12 * 1024 * 1024,
+            ..enabled()
+        },
+    )
+    .await;
+    let uid = "mcp-completed-write";
+    let tok = f.reader(uid);
+    let session = native_session(&f, &tok, uid, "handbook").await;
+    let record_count = || {
+        crate::interactions::TEST_TAP
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(id, _, _)| id == uid)
+            .count()
+    };
+    let setup = record_count();
+    let returned = session.clone();
+    let count = Arc::new(AtomicUsize::new(0));
+    let writes = count.clone();
+    let size = crate::body_budget::SMALL + 1;
+    // Use the actual tool ledger and REST capture, with a counted writer
+    // that returns a large result without needing an external provider.
+    let write = move || async move {
+        writes.fetch_add(1, Ordering::Relaxed);
+        axum::Json(json!({"session_id":returned, "result":"x".repeat(size)}))
+    };
+    let inner = axum::Router::new()
+        .route(
+            "/v1/sessions/{id}/close",
+            axum::routing::post(write.clone()),
+        )
+        .route("/v1/sources", axum::routing::put(write))
+        .layer(axum::middleware::from_fn_with_state(
+            f.a.clone(),
+            crate::middleware::capture,
+        ));
+    let service = Arc::new(McpService {
+        state: f.a.clone(),
+        inner: inner.clone(),
+    });
+    let router = axum::Router::new().route(
+        "/mcp",
+        axum::routing::post(move |req: axum::extract::Request| {
+            handle(service.clone(), TargetRoute::DefaultResearch, req)
+        }),
+    );
+    let busy = f.a.memory.reserve(f.a.memory.limit as usize).unwrap();
+    let reply = rpc(
+        &router,
+        &tok,
+        "tools/call",
+        json!({"name":"close_session",
+        "arguments":{"session_id":session,"operation_key":fresh_key()}}),
+    )
+    .await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        reply.body["result"]["structuredContent"]["result"]
+            .as_str()
+            .map(str::len),
+        Some(size),
+        "{}",
+        problem_slug(&reply.body["result"])
+    );
+    assert!(f.a.memory.current.load(Ordering::Relaxed) > f.a.memory.limit);
+    let req = axum::http::Request::put("/v1/sources")
+        .header("authorization", format!("Bearer {RW}"))
+        .body(Body::from(vec![0u8; size]))
+        .unwrap();
+    let refused = inner.oneshot(req).await.unwrap();
+    assert_eq!(refused.status(), 503);
+    assert!(
+        String::from_utf8_lossy(&to_bytes(refused.into_body(), 4096).await.unwrap())
+            .contains("overloaded")
+    );
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert_eq!(record_count() - setup, 1);
+    drop(reply);
+    assert_eq!(f.a.memory.current.load(Ordering::Relaxed), f.a.memory.limit);
+    drop(busy);
+    assert_eq!(f.a.memory.current.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn audit_set_memory_requires_its_own_scope_and_durable_admission() {
+    let tenant = "audit-memory";
+    let state = AppState::new_with_mcp(
+        config(None, tenant, "audit-mem"),
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await
+    .unwrap();
+    let router = crate::rest::router(state.clone());
+    let query = token_with_sets(tenant, "reader", &["mcp", "query"], Some(&["audit"]));
+    let path = "/v1/audit/sessions/s1/turns/1";
+    let get = |token: &str| {
+        let t = token.to_owned();
+        let router = router.clone();
+        async move {
+            send_at(&router, path, "GET", Some(&t), &[], vec![])
+                .await
+                .status
+        }
+    };
+    assert_eq!(get(&query).await, 403);
+    assert_eq!(get(RW).await, 403);
+    let list = rpc_on(&router, "/mcp/audit", &query, "tools/list", json!({})).await;
+    assert_eq!(list.status, 200);
+    assert!(tool_names(&list).is_empty());
+    let auditor = token_with_sets(tenant, "auditor", &["mcp", "audit_read"], Some(&["audit"]));
+    let names = tool_names(&rpc_on(&router, "/mcp/audit", &auditor, "tools/list", json!({})).await);
+    assert_eq!(
+        names,
+        [
+            "audit_search",
+            "usage_report",
+            "mcp_activity",
+            "list_tokens",
+            "trace_answer"
+        ]
+    );
+    let both = token_with_sets(
+        tenant,
+        "auditor",
+        &["mcp", "audit_read", "evidence_read"],
+        Some(&["audit", "research"]),
+    );
+    let six = rpc_on(&router, "/mcp/audit", &both, "tools/list", json!({})).await;
+    assert_eq!(tool_names(&six), crate::mcp_tool_sets::AUDIT_TOOLS);
+    let research = rpc_on(&router, "/mcp", &both, "tools/list", json!({})).await;
+    assert_eq!(
+        six.body["result"]["tools"][5],
+        research.body["result"]["tools"][0]
+    );
+    let no_grant = token(tenant, "auditor", 0, &["mcp", "audit_read"], None);
+    assert_eq!(
+        rpc_on(&router, "/mcp/audit", &no_grant, "tools/list", json!({}))
+            .await
+            .status,
+        403
+    );
+    assert!(
+        tool_names(&rpc_on(&router, "/mcp", &no_grant, "tools/list", json!({})).await).is_empty()
+    );
+    assert_eq!(get(&auditor).await, 503);
+    assert_eq!(
+        grpc_audit(&state, &auditor).await.unwrap_err().code(),
+        tonic::Code::Unavailable
+    );
+    for (name, args) in [
+        ("audit_search", json!({"bodies":true})),
+        ("list_tokens", json!({"limit":101})),
+        ("mcp_activity", json!({"cursor":1})),
+        (
+            "usage_report",
+            json!({"report":"budgets","from":"2026-01-01T00:00:00Z"}),
+        ),
+        ("trace_answer", json!({"session_id":"s1","ordinal":0})),
+    ] {
+        let r = rpc_on(
+            &router,
+            "/mcp/audit",
+            &auditor,
+            "tools/call",
+            json!({"name":name,"arguments":args}),
+        )
+        .await;
+        assert_eq!(r.body["result"]["isError"], true);
+        assert_ne!(problem_slug(&r.body["result"]), "mcp-audit-unavailable");
+    }
+    let dispatches = counter(&state, "munarium_mcp_dispatches_total", "");
+    for (caller, name) in [
+        (&auditor, "list_tokens"),
+        (&auditor, "get_evidence"),
+        (&query, "list_tokens"),
+    ] {
+        let reply = rpc_on(
+            &router,
+            "/mcp/audit",
+            caller,
+            "tools/call",
+            json!({"name":name,"arguments":{}}),
+        )
+        .await;
+        let result = &reply.body["result"];
+        assert_eq!(result["isError"], true);
+        if caller == &auditor && name == "list_tokens" {
+            assert_eq!(problem_slug(result), "mcp-audit-unavailable");
+            assert_eq!(result["structuredContent"]["executed"], false);
+        } else {
+            assert_eq!(problem_slug(result), "scope-missing");
+        }
+    }
+    assert_eq!(
+        counter(&state, "munarium_mcp_dispatches_total", ""),
+        dispatches
+    );
+}
+
+#[tokio::test]
+async fn audit_set_management_issue_is_named_and_expires() {
+    use munarium_proto::mmp::v1::admin_service_server::AdminService as _;
+    let state =
+        AppState::new_with_mcp(broker_config(None, "audit-issue", "issue", 3600), enabled())
+            .await
+            .unwrap();
+    let router = crate::rest::router(state.clone());
+    let body =
+        json!({"uid":"alice","scopes":["audit_read"],"access_level":1,"ttl_secs":90}).to_string();
+    assert_eq!(issue_raw(&router, RW, body.clone()).await.0, 403);
+    let (status, v) = issue_raw(&router, MGMT, body.clone()).await;
+    assert_eq!(status, 200);
+    let token = v["token"].as_str().unwrap();
+    assert_ne!(issue_raw(&router, token, body).await.0, 200);
+    let svc = crate::grpc_platform::AdminSvc { state };
+    let mut req = grpc_issue_request(MGMT, 90);
+    req.get_mut().scopes = vec!["audit_read".into()];
+    let grpc = svc.issue_access_token(req).await.unwrap().into_inner();
+    for raw in [token, &grpc.token] {
+        let claims = munarium_access::verify(SECRET, raw).unwrap();
+        assert_eq!(claims.scopes, ["audit_read"]);
+        assert_eq!(claims.exp - claims.iat, 90);
+    }
+}
+
+async fn grpc_audit(state: &Arc<AppState>, token: &str) -> Result<Value, tonic::Status> {
+    use munarium_proto::mmp::v1::{
+        server_api_service_server::ServerApiService as _, ServerApiRequest,
+    };
+    let mut req = tonic::Request::new(ServerApiRequest {
+        path_parameters: [
+            ("session_id".into(), "s1".into()),
+            ("ordinal".into(), "1".into()),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    req.metadata_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let r = crate::grpc_api::ServerApiSvc::new(state.clone())
+        .trace_answer(req)
+        .await?;
+    Ok(serde_json::from_slice(&r.into_inner().body).unwrap())
+}
+
+#[tokio::test]
+async fn audit_set_pg_trace_clearance_and_activity() {
+    let Some(url) = database() else {
+        return;
+    };
+    let tenant = format!("audit-{}", uuid::Uuid::new_v4());
+    let state = AppState::new_with_mcp(
+        broker_config(Some(url), &tenant, "trace", 3600),
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await
+    .unwrap();
+    let router = crate::rest::router(state.clone());
+    let pool = state.pg_pool().unwrap();
+    for (name, level, compartments) in [("a", 1, vec![]), ("b", 2, vec!["green"])] {
+        sqlx::query("INSERT INTO collections(tenant_id,id,name,shape_ref,access_level,compartments) VALUES($1,$2,$3,'sample', $4,$5)")
+            .bind(&tenant).bind(format!("{tenant}-{name}")).bind(name).bind(level).bind(compartments).execute(pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO sessions(tenant_id,id,uid,runbook_ref,access_level,compartments) VALUES($1,'s1','reader','guide@3',2,'{green}')").bind(&tenant).execute(pool).await.unwrap();
+    // Even a reader cleared for every collection needs clearance for
+    // each independently classified artifact in the recorded hierarchy.
+    sqlx::query(
+        "INSERT INTO evidence_artifacts
+         (tenant_id,evidence_id,state,manifest,domain_key,logical_result_hash,artifact_hash,
+          bytes_len,media_type,kind,access_level,compartments,blob_path)
+         VALUES ($1,'historic','committed','{}','one','private-hash','fixture',
+                 20,'text/csv','table',1,'{}','fixture'),
+                ($1,'restricted','committed','{}','two','private-hash','fixture',
+                 20,'text/csv','table',3,'{blue}','fixture')",
+    )
+    .bind(&tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope,completion,hierarchy) VALUES($1,'s1',1,'reader','private question','{a,b}',$2,$3,$4,$5)")
+        .bind(&tenant).bind(json!([{"collection":"a","chunk_id":"chunk","source_id":"s","source_content_hash":"abc","source_path":"private path","score":1.0,"text":"private passage"}]))
+        .bind(json!([{"collection":"a","envelope":{"index_version":"v2","source_ids":["s"]}},{"collection":"b","envelope":{"index_version":"v4","source_ids":[]}}]))
+        .bind(json!({"provider":"demo","model":"fixture","input_tokens":10,"output_tokens":3,"text":"private answer","filter":{"source_path_prefixes":["private/path"]},"verification":{"checks":["quotes"],"violations":["private words"]},
+            "multi_collection":{"compared":["a","b"],"not_searched":["hidden-collection"],"partial":true,
+            "exhaustive":false,"unverified":2,"statements":[{"quote":"hidden-quotation"}],
+            "conflicts":[{"left":"hidden-quotation","right":"hidden-quotation"}]}}))
+        .bind(json!({
+            "profile":"example", "intent_explicit":true, "completeness_available":false,
+            "conflicts_policy":"disclose",
+            "layers":[{"layer":"metrics","role":"supporting","requirement":"optional",
+                       "block":"count","evidence_id":"historic","supports_completeness":false,
+                       "elapsed_ms":1},
+                      {"layer":"table","role":"primary","requirement":"required",
+                       "block":"complete_table","evidence_id":"restricted",
+                       "supports_completeness":true,"elapsed_ms":1}]
+        }))
+        .execute(pool).await.unwrap();
+    let path = "/v1/audit/sessions/s1/turns/1";
+    // Existing operation receipts identify a turn by all of tenant, subject,
+    // session and ordinal. No inference from the last call in a session.
+    let invocation = format!("inv-{tenant}");
+    sqlx::query(
+        "INSERT INTO mcp_invocations (invocation_id,tenant_id,uid,token_jti,request_id,
+             tool,protocol_version,form,instance_id,tool_set,tool_set_version,client_name,outcome)
+         VALUES ($1,$2,'reader','fixture','fixture','ask','2026-07-28','execute',
+             'fixture','research',1,'example-client','completed')",
+    )
+    .bind(&invocation)
+    .bind(&tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO mcp_operations (tenant_id,uid,tool,key_id,expires_at,args_digest,
+             invocation_id,state,deadline_at,session_id,turn_ordinal)
+         VALUES ($1,'reader','ask','fixture',now(),'fixture',$2,'completed',now(),'s1',1)",
+    )
+    .bind(&tenant)
+    .bind(&invocation)
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut tokens = Vec::new();
+    for (level, cmp, clear) in [
+        (2, vec!["green"], false), // both collections, neither evidence requirement
+        (2, vec!["green", "blue"], false), // evidence level
+        (0, vec![], false),
+        (1, vec!["green"], false),
+        (2, vec![], false),
+        (3, vec!["green"], false), // evidence compartment
+        (3, vec!["green", "blue"], true),
+    ] {
+        let (status, creds) = issue_raw(
+            &router,
+            MGMT,
+            json!({
+                "uid":"alice", "access_level":level, "compartments":cmp,
+                "scopes":["mcp","audit_read"], "mcp_sets":["audit"]
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let t = creds["token"].as_str().unwrap();
+        let reply = send_at(&router, path, "GET", Some(t), &[], vec![]).await;
+        assert_eq!(reply.status, 200);
+        let trace = reply.body;
+        assert_eq!(trace["uid"], "reader");
+        assert_eq!(trace["invocation_id"], invocation);
+        assert_eq!(trace["tool_set"], "research");
+        assert_eq!(trace["client"], "example-client");
+        assert_eq!(trace["indexes"][1]["index_version"], "v4");
+        assert_eq!(trace["citations"][0]["source_content_hash"], "abc");
+        assert_eq!(trace["verification"], "failed");
+        assert_eq!(trace["runbook_ref"], "guide@3");
+        assert_eq!(trace["input_tokens"], 10);
+        assert_eq!(trace["application_id"], json!({"state":"not_recorded"}));
+        assert_eq!(trace["evidence"][0]["evidence_id"], "historic");
+        assert_eq!(trace["evidence"][1]["evidence_id"], "restricted");
+        assert_eq!(
+            trace["evidence"][1]["logical_result_hash"]["state"],
+            "not_recorded"
+        );
+        assert!(!trace.to_string().contains("private-hash"));
+        assert_eq!(
+            trace["evidence"][0]["logical_result_hash"]["state"],
+            "not_recorded"
+        );
+        if clear {
+            assert_eq!(trace["question"], "private question");
+            assert_eq!(trace["answer"], "private answer");
+            assert_eq!(trace["filter"]["source_path_prefixes"][0], "private/path");
+            assert_eq!(trace["citations"][0]["text"], "private passage");
+        } else {
+            assert_eq!(trace["question"], json!({"state":"withheld"}));
+            assert_eq!(trace["answer"]["state"], "withheld");
+            assert_eq!(trace["citations"][0]["text"]["state"], "withheld");
+            assert_eq!(trace["filter"]["state"], "withheld");
+            assert!(!trace.to_string().contains("private"));
+        }
+        assert_eq!(
+            trace["multi_collection"],
+            json!({
+                "compared":["a","b"], "partial":true, "unverified":2, "conflicts":1
+            })
+        );
+        assert!(!trace.to_string().contains("hidden-"));
+        let res = rpc_on(
+            &router,
+            "/mcp/audit",
+            t,
+            "tools/call",
+            json!({"name":"trace_answer","arguments":{"session_id":"s1","ordinal":1}}),
+        )
+        .await;
+        assert_eq!(res.body["result"]["structuredContent"], trace);
+        assert_eq!(grpc_audit(&state, t).await.unwrap(), trace);
+        tokens.push(creds);
+    }
+
+    let t = tokens.last().unwrap()["token"].as_str().unwrap();
+    // The missing id exists in a different tenant and must not grant access.
+    sqlx::query(
+        "INSERT INTO evidence_artifacts
+         (tenant_id,evidence_id,state,manifest,domain_key,logical_result_hash,artifact_hash,
+          bytes_len,media_type,kind,access_level,compartments,blob_path)
+         VALUES ($1,'missing','committed','{}','foreign','private-hash','fixture',
+                 20,'text/csv','table',0,'{}','fixture')",
+    )
+    .bind(format!("foreign-{tenant}"))
+    .execute(pool)
+    .await
+    .unwrap();
+    // Retention and existence apply independently of collection access.
+    // New turns reference different artifact states without changing history.
+    for (ordinal, id, status, expiry, purge) in [
+        (3, "missing", None, false, false),
+        (4, "expired", Some("committed"), true, false),
+        (5, "purged", Some("purged"), false, true),
+        (6, "pending", Some("pending"), false, false),
+    ] {
+        if let Some(status) = status {
+            sqlx::query(
+                "INSERT INTO evidence_artifacts
+                 (tenant_id,evidence_id,state,manifest,domain_key,logical_result_hash,artifact_hash,
+                  bytes_len,media_type,kind,access_level,compartments,blob_path,expires_at,purged_at)
+                 VALUES ($1,$2,$3,'{}',$2,'private-hash','fixture',20,'text/csv','table',1,'{}',
+                     'fixture',CASE WHEN $4 THEN now()-interval '1 hour' END,
+                     CASE WHEN $5 THEN now() END)",
+            )
+            .bind(&tenant).bind(id).bind(status).bind(expiry).bind(purge)
+            .execute(pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope,completion,hierarchy)
+             SELECT tenant_id,session_id,$2,uid,query,collections_searched,hits,envelope,completion,
+                    jsonb_set(hierarchy,'{layers,1,evidence_id}',to_jsonb($3::text))
+             FROM session_turns WHERE tenant_id=$1 AND session_id='s1' AND ordinal=1",
+        ).bind(&tenant).bind(ordinal).bind(id).execute(pool).await.unwrap();
+        let page = rpc_on(
+            &router,
+            "/mcp/audit",
+            t,
+            "tools/call",
+            json!({"name":"trace_answer","arguments":{"session_id":"s1","ordinal":ordinal}}),
+        )
+        .await;
+        let trace = &page.body["result"]["structuredContent"];
+        assert_eq!(trace["question"]["state"], "withheld", "{id}");
+        assert_eq!(trace["evidence"][1]["evidence_id"], id);
+        assert_eq!(
+            trace["evidence"][1]["logical_result_hash"]["state"],
+            "not_recorded"
+        );
+        assert!(!trace.to_string().contains("private"));
+    }
+    // The same stored turns remain off limits to a valid application
+    // credential even when its clearance covers the restricted evidence.
+    let (app_state, app_token) = crate::application_tests::query_application(&tenant).await;
+    let app_router = crate::rest::router(app_state.clone());
+    for ordinal in [1, 3, 4, 5, 6] {
+        let url = format!("/v1/audit/sessions/s1/turns/{ordinal}");
+        let reply = send_at(&app_router, &url, "GET", Some(&app_token), &[], vec![]).await;
+        assert_eq!(reply.status, 403, "{url}");
+        assert!(!String::from_utf8_lossy(&reply.bytes).contains("private"));
+    }
+    assert_eq!(
+        grpc_audit(&app_state, &app_token).await.unwrap_err().code(),
+        tonic::Code::PermissionDenied
+    );
+    // Refusals persist the receipt and an empty answer. The filter can
+    // contain a path, so only cleared readers may see the stored value.
+    let receipt = json!({"mode":"refuse","refused":true,"supported":0,"weak":0,
+        "unsupported":1,"not_checked":0,"not_statement":0,
+        "results":[{"start":0,"end":14,"result":"unsupported","passages":1}]});
+    let filter = json!({"source_path_prefixes":["private/path"]});
+    sqlx::query(
+        "INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope,completion)
+         SELECT tenant_id,session_id,7,uid,query,collections_searched,hits,envelope,$2
+         FROM session_turns WHERE tenant_id=$1 AND session_id='s1' AND ordinal=1"
+    )
+    .bind(&tenant)
+    .bind(json!({
+        "provider":"demo","model":"fixture","input_tokens":10,"output_tokens":3,
+        "text":"","filter":filter,"statement_support":receipt
+    }))
+    .execute(pool)
+    .await
+    .unwrap();
+    for (caller, clear) in [(t, true), (tokens[2]["token"].as_str().unwrap(), false)] {
+        let page = rpc_on(
+            &router,
+            "/mcp/audit",
+            caller,
+            "tools/call",
+            json!({"name":"trace_answer","arguments":{"session_id":"s1","ordinal":7}}),
+        )
+        .await;
+        let trace = &page.body["result"]["structuredContent"];
+        assert_eq!(trace["outcome"], "refused");
+        assert_eq!(trace["statement_support"], receipt);
+        assert_eq!(trace["verification"]["state"], "not_recorded");
+        assert_eq!(trace["multi_collection"]["state"], "not_recorded");
+        if clear {
+            assert_eq!(trace["answer"], "");
+            assert_eq!(trace["filter"], filter);
+        } else {
+            assert_eq!(trace["answer"]["state"], "withheld");
+            assert_eq!(trace["filter"]["state"], "withheld");
+            assert!(!trace.to_string().contains("private"));
+        }
+    }
+    // This older turn lacks the hash, completion and invocation. Never fill
+    // them from the other turn, its session or the active index.
+    sqlx::query(
+        "INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope)
+         SELECT tenant_id,session_id,2,uid,repeat('private ',40000),collections_searched,
+                jsonb_build_array((hits->0)-'source_content_hash'),envelope
+           FROM session_turns WHERE tenant_id=$1 AND session_id='s1' AND ordinal=1",
+    )
+    .bind(&tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (caller, cleared) in [(t, true), (tokens[2]["token"].as_str().unwrap(), false)] {
+        let page = rpc_on(
+            &router,
+            "/mcp/audit",
+            caller,
+            "tools/call",
+            json!({"name":"trace_answer","arguments":{"session_id":"s1","ordinal":2}}),
+        )
+        .await;
+        let result = &page.body["result"];
+        assert!(!result.to_string().contains("private"));
+        if cleared {
+            assert_eq!(problem_slug(result), "result-too-large");
+        } else {
+            let trace = &result["structuredContent"];
+            assert_eq!(trace["question"]["state"], "withheld");
+            assert_eq!(
+                trace["citations"][0]["source_content_hash"]["state"],
+                "not_recorded"
+            );
+            for name in [
+                "answer",
+                "model",
+                "input_tokens",
+                "invocation_id",
+                "client",
+                "filter",
+                "statement_support",
+            ] {
+                assert_eq!(trace[name]["state"], "not_recorded");
+            }
+        }
+    }
+    let other = token("elsewhere", "alice", 5, &["audit_read"], None);
+    let foreign = send_at(&router, path, "GET", Some(&other), &[], vec![]).await;
+    let absent = send_at(
+        &router,
+        "/v1/audit/sessions/missing/turns/1",
+        "GET",
+        Some(&other),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(foreign.status, 404);
+    assert_eq!(foreign.body["detail"], absent.body["detail"]);
+    for route in [
+        "/v1/reports/audit",
+        "/v1/reports/usage",
+        "/v1/reports/cost",
+        "/v1/reports/budgets",
+        "/v1/access-tokens",
+    ] {
+        assert_eq!(
+            send_at(&router, route, "GET", Some(t), &[], vec![])
+                .await
+                .status,
+            403
+        );
+        assert_eq!(
+            send_at(&router, route, "GET", Some(MGMT), &[], vec![])
+                .await
+                .status,
+            200,
+            "{route}"
+        );
+    }
+    assert_eq!(
+        send_at(&router, path, "GET", Some(MGMT), &[], vec![])
+            .await
+            .status,
+        200
+    );
+    sqlx::query("INSERT INTO source_retention(tenant_id,source_id,path,denied) VALUES ($1,'s','fixture',true)").bind(&tenant).execute(pool).await.unwrap();
+    let restricted = grpc_audit(&state, t).await.unwrap();
+    assert_eq!(restricted["answer"], json!({"state":"withheld"}));
+    assert!(!restricted.to_string().contains("private"));
+    for (tool, args) in [
+        ("audit_search", json!({"status":200})),
+        ("mcp_activity", json!({})),
+        (
+            "usage_report",
+            json!({"report":"usage","group_by":"collection"}),
+        ),
+        ("usage_report", json!({"report":"cost"})),
+        ("usage_report", json!({"report":"budgets"})),
+        ("list_tokens", json!({"limit":1})),
+    ] {
+        let reply = rpc_on(
+            &router,
+            "/mcp/audit",
+            t,
+            "tools/call",
+            json!({"name":tool,"arguments":args}),
+        )
+        .await;
+        let result = &reply.body["result"];
+        assert_eq!(result["isError"], false, "{tool}");
+        let page = &result["structuredContent"];
+        assert!(page["items"].is_array());
+        assert!(!page.to_string().contains("private"));
+        if tool == "list_tokens" {
+            let first = &page["items"][0];
+            assert!(first["jti"].is_string());
+            assert_eq!(first.as_object().unwrap().len(), 7);
+            assert!(!page.to_string().contains(t));
+            let cursor = page["next_cursor"].as_str().unwrap();
+            for (token, ok) in [(t, true), (tokens[2]["token"].as_str().unwrap(), false)] {
+                let r = rpc_on(
+                    &router,
+                    "/mcp/audit",
+                    token,
+                    "tools/call",
+                    json!({"name":tool,"arguments":{"cursor":cursor}}),
+                )
+                .await;
+                assert_eq!(r.body["result"]["isError"], !ok);
+                if ok {
+                    assert_ne!(
+                        r.body["result"]["structuredContent"]["items"][0]["jti"],
+                        first["jti"]
+                    );
+                }
+            }
+        }
+    }
+    let reads: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_trace_reads WHERE tenant_id=$1 AND uid='alice'",
+    )
+    .bind(&tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(reads, 2 * tokens.len() as i64 + 1);
+    crate::reports_api::op_revoke_token(
+        &state,
+        &tenant,
+        tokens.last().unwrap()["jti"].as_str().unwrap().to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        send_at(&router, path, "GET", Some(t), &[], vec![])
+            .await
+            .status,
+        401
+    );
+    assert_eq!(
+        grpc_audit(&state, t).await.unwrap_err().code(),
+        tonic::Code::Unauthenticated
+    );
+    assert_eq!(
+        rpc_on(&router, "/mcp/audit", t, "tools/list", json!({}))
+            .await
+            .status,
+        401
+    );
+
+    // A management request reaches the insertion even if token revocation
+    // checks also need the database. The failed write must prevent a reply.
+    pool.close().await;
+    let failed = send_at(&router, path, "GET", Some(MGMT), &[], vec![]).await;
+    assert_eq!(failed.status, 503);
+    assert!(!failed.body.to_string().contains("private"));
+    assert_eq!(
+        grpc_audit(&state, MGMT).await.unwrap_err().code(),
+        tonic::Code::Unavailable
+    );
+}
+
+fn load_set_policy(value: Value) -> Result<McpSettings, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("policy.json");
+    std::fs::write(&file, value.to_string()).unwrap();
+    McpSettings::from_lookup(|key| match key {
+        "MUNARIUM_MCP_SET_POLICY" => Some(file.to_string_lossy().into_owned()),
+        "MUNARIUM_MCP" | "MUNARIUM_MCP_TOOL_SETS" => Some("enabled".into()),
+        _ => None,
+    })
+}
+
+#[test]
+fn set_policy_rejects_unknown_members_and_early_lineage_rules_at_startup() {
+    let rule = json!({"tenant":"library","collection":"alpha","sets":["desk"]});
+    for (field, value) in [
+        ("lineages", json!(["news"])),
+        ("set", json!("desk")),
+        ("sets", json!(["Bad"])),
+        ("sets", json!(["desk", "desk"])),
+        ("sets", Value::Null),
+    ] {
+        let mut entry = rule.clone();
+        entry[field] = value;
+        let error = load_set_policy(json!({"version":1,"collections":[entry]})).unwrap_err();
+        for part in ["MUNARIUM_MCP_SET_POLICY", "library", "alpha", field] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
+    for bad in [
+        json!({"version":2,"collections":[]}),
+        json!({"version":1,"collections":[],"lineages":[]}),
+        json!({"collections":[]}),
+    ] {
+        assert!(load_set_policy(bad).is_err());
+    }
+    let duplicate = load_set_policy(json!({"version":1,"collections":[rule,rule]})).unwrap_err();
+    for part in ["library", "alpha", "duplicate collection"] {
+        assert!(duplicate.contains(part), "{duplicate}");
+    }
+    load_set_policy(json!({"version":1,"collections":[rule]})).unwrap();
+}
+
+async fn set_policy_fixture() -> Option<(Fixture, String)> {
+    let f = fixture(
+        database()?,
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await;
+    crate::mcp_tool_sets::save_operator_set(
+        &f.a,
+        &f.tenant,
+        "desk",
+        &[
+            "list".into(),
+            "search".into(),
+            "ask".into(),
+            "get_session".into(),
+        ],
+        true,
+        "manager",
+        None,
+    )
+    .await
+    .unwrap();
+    let bearer = token_with_sets(
+        &f.tenant,
+        "reader",
+        &["mcp", "query"],
+        Some(&["research", "desk"]),
+    );
+    Some((f, bearer))
+}
+
+fn split_policy(tenant: &str) -> McpSettings {
+    load_set_policy(json!({"version":1,"collections":[
+        {"tenant":tenant,"collection":"alpha","sets":["desk"]},
+        {"tenant":tenant,"collection":"hidden","sets":["research","desk"]},
+        {"tenant":"another","collection":"beta","sets":["desk"]}
+    ]}))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn set_policy_filters_before_counts_paging_and_runbook_resolution() {
+    let Some((f, tok)) = set_policy_fixture().await else {
+        return;
+    };
+    let mut settings = split_policy(&f.tenant);
+    settings.paid_tools = true;
+    let (_, r) = replica(&f, settings, "split").await;
+    for (path, visible, hidden) in [("/mcp", "beta", "alpha"), ("/mcp/desk", "alpha", "beta")] {
+        let call = |name: &str, args: Value| {
+            rpc_on(
+                &r,
+                path,
+                &tok,
+                "tools/call",
+                json!({"name":name,"arguments":args}),
+            )
+        };
+        let page = call("list", json!({"kind":"collections","limit":1})).await;
+        let data = &page.body["result"]["structuredContent"];
+        assert_eq!(data["total"], 1, "{data}");
+        assert!(!data.to_string().contains("hidden"));
+        assert_eq!(data["collections"][0]["name"], visible);
+        assert!(data["next_cursor"].is_null());
+        let books = call("list", json!({"kind":"runbooks"})).await;
+        let books = &books.body["result"]["structuredContent"]["runbooks"];
+        assert!(!books.to_string().contains(hidden));
+        assert_eq!(
+            books
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["name"] == "handbook")
+                .unwrap()["collections"],
+            json!([visible])
+        );
+        let search = |name: &str| {
+            call(
+                "search",
+                json!({"collection":name,"query":"orchid","operation_key":fresh_key()}),
+            )
+        };
+        let absent = search("missing").await;
+        let hidden_id = if hidden == "alpha" { &f.alpha } else { &f.beta };
+        for refused in [hidden, hidden_id.as_str()] {
+            let reply = search(refused).await;
+            assert_eq!(
+                problem_slug(&reply.body["result"]),
+                problem_slug(&absent.body["result"])
+            );
+            let normalize = |v: &Value, name: &str| {
+                let mut error = v["structuredContent"].clone();
+                if let Some(map) = error.as_object_mut() {
+                    map.remove("request_id");
+                    map.remove("instance");
+                }
+                error.to_string().replace(name, "missing")
+            };
+            assert_eq!(
+                normalize(&reply.body["result"], refused),
+                normalize(&absent.body["result"], "missing")
+            );
+        }
+        assert_eq!(search(visible).await.body["result"]["isError"], false);
+        let turn=call("ask",json!({"runbook":"handbook","query":"orchid","complete":false,"operation_key":fresh_key()})).await;
+        let session = session_of(&turn.body["result"]);
+        let transcript = call("get_session", json!({"session_id":session})).await;
+        assert_eq!(
+            transcript.body["result"]["isError"], false,
+            "{}",
+            transcript.body
+        );
+        for result in [&turn.body, &transcript.body] {
+            assert!(result.to_string().contains(visible));
+            assert!(!result.to_string().contains(hidden));
+        }
+    }
+}
+
+#[tokio::test]
+async fn set_policy_rechecks_old_cursors_receipts_and_sessions() {
+    let Some((f, tok)) = set_policy_fixture().await else {
+        return;
+    };
+    let old = tool(&f.ra, &tok, "list", json!({"kind":"collections","limit":1})).await;
+    assert_eq!(old["structuredContent"]["total"], 2);
+    let cursor = old["structuredContent"]["next_cursor"].as_str().unwrap();
+    let key = fresh_key();
+    let result = tool(
+        &f.ra,
+        &tok,
+        "search",
+        json!({"collection":"alpha","query":"orchid","operation_key":key}),
+    )
+    .await;
+    assert_eq!(result["isError"], false);
+    let (_, open) = replica(&f, paid(), "before").await;
+    let turn = tool(
+        &open,
+        &tok,
+        "ask",
+        json!({"runbook":"handbook","query":"orchid","complete":false,"operation_key":fresh_key()}),
+    )
+    .await;
+    let session = session_of(&turn);
+    let (_, r) = replica(&f, split_policy(&f.tenant), "after").await;
+    let result = tool(
+        &r,
+        &tok,
+        "list",
+        json!({"kind":"collections","cursor":cursor}),
+    )
+    .await;
+    assert_eq!(problem_slug(&result), "invalid-input");
+    let result = tool(&r, &tok, "search", json!({"operation_key":key})).await;
+    assert_eq!(result["structuredContent"]["status"], "not_found");
+    let receipt = rpc_on(
+        &r,
+        "/mcp/desk",
+        &tok,
+        "tools/call",
+        json!({"name":"search","arguments":{"operation_key":key}}),
+    )
+    .await;
+    assert_eq!(
+        receipt.body["result"]["structuredContent"]["status"],
+        "completed"
+    );
+    let result = tool(&r, &tok, "get_session", json!({"session_id":session})).await;
+    assert_eq!(problem_slug(&result), "forbidden");
+}
+
+#[tokio::test]
+async fn set_policy_disagreement_also_stops_a_replica_without_a_file() {
+    let Some((f, tok)) = set_policy_fixture().await else {
+        return;
+    };
+    let (a, ra) = replica(&f, split_policy(&f.tenant), "with-file").await;
+    let (b, rb) = replica(
+        &f,
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+        "without-file",
+    )
+    .await;
+    assert_eq!(
+        rpc_on(&ra, "/mcp/desk", &tok, "tools/list", json!({}))
+            .await
+            .status,
+        200
+    );
+    b.fleet.set_environment(&a.fleet.environment());
+    crate::replica_fleet::beat(&b).await.unwrap();
+    let baseline = tool(&f.ra, &tok, "list", json!({"kind":"collections"})).await;
+    let local = tool(&ra, &tok, "list", json!({"kind":"collections"})).await;
+    assert_eq!(local["structuredContent"]["total"], 1);
+    assert!(!local.to_string().contains("alpha"));
+    assert_eq!(
+        tool(&rb, &tok, "list", json!({"kind":"collections"})).await,
+        baseline
+    );
+    for r in [&ra, &rb] {
+        assert_eq!(
+            rpc_on(r, "/mcp/desk", &tok, "tools/list", json!({}))
+                .await
+                .status,
+            404
+        );
+        assert_eq!(rpc(r, &tok, "tools/list", json!({})).await.status, 200);
+    }
+    let report = crate::scale_diagnostics::op_scale_report(&a, &f.tenant).await;
+    let membership = json!(report.replica_membership);
+    assert_eq!(membership["mcp_set_policy_mismatch"], true);
+    assert!(membership.to_string().contains("mcp_set_policy_sha256"));
+}
+
+#[tokio::test]
+async fn set_policy_research_keeps_both_denials_during_a_rollout() {
+    let Some((f, tok)) = set_policy_fixture().await else {
+        return;
+    };
+    let (_, before) = replica(&f, paid(), "before-rollout").await;
+    let ask = || json!({"runbook":"handbook","query":"orchid","complete":false,"operation_key":fresh_key()});
+    let recorded = tool(&before, &tok, "ask", ask()).await;
+    assert!(recorded.to_string().contains("alpha"));
+    let session = session_of(&recorded);
+    let policy = |beta: Vec<&str>| {
+        let mut settings = load_set_policy(json!({"version":1,"collections":[
+            {"tenant":f.tenant,"collection":"alpha","sets":[]},
+            {"tenant":f.tenant,"collection":"beta","sets":beta}
+        ]}))
+        .unwrap();
+        settings.paid_tools = true;
+        settings
+    };
+    let (a, old) = replica(&f, policy(vec!["research"]), "old-policy").await;
+    let (b, new) = replica(&f, policy(vec![]), "new-policy").await;
+    b.fleet.set_environment(&a.fleet.environment());
+    crate::replica_fleet::beat(&b).await.unwrap();
+    for state in [&a, &b] {
+        let report = crate::scale_diagnostics::op_scale_report(state, &f.tenant).await;
+        assert_eq!(
+            report.replica_membership.mcp_set_policy_mismatch,
+            Some(true)
+        );
+    }
+
+    let mut observations = Vec::new();
+    for r in [&old, &new] {
+        assert_eq!(
+            rpc_on(r, "/mcp/desk", &tok, "tools/list", json!({}))
+                .await
+                .status,
+            404
+        );
+        let list = tool(r, &tok, "list", json!({"kind":"collections"})).await;
+        let search = tool(
+            r,
+            &tok,
+            "search",
+            json!({"collection":"alpha","query":"orchid","operation_key":fresh_key()}),
+        )
+        .await;
+        let turn = tool(r, &tok, "ask", ask()).await;
+        let stored = tool(r, &tok, "get_session", json!({"session_id":session})).await;
+        observations.push(json!({
+            "count":list["structuredContent"]["total"],
+            "listed":list.to_string().contains("alpha"),
+            "search_refused":search["isError"],
+            "answer_has_alpha":turn.to_string().contains("alpha"),
+            "answer_has_beta":turn.to_string().contains("beta"),
+            "stored_refused":stored["_meta"][crate::mcp_tools::PROBLEM_SLUG],
+            "stored_has_alpha":stored.to_string().contains("alpha")
+        }));
+    }
+    let expected = |count: u64| {
+        json!({"count":count,"listed":false,"search_refused":true,
+        "answer_has_alpha":false,"answer_has_beta":count==1,"stored_refused":"forbidden","stored_has_alpha":false})
+    };
+    assert_eq!(observations, [expected(1), expected(0)]);
+}
+
+#[tokio::test]
+async fn set_policy_no_file_listing_bytes() {
+    use sha2::{Digest, Sha256};
+    let file=crate::mcp_tool_sets::ToolSetsFile::parse(br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"desk","enabled":true,"version":1,"tools":["list","search","ask","get_evidence"]}]}"#).unwrap();
+    let r = crate::rest::router(
+        mem_state(McpSettings {
+            tool_sets_enabled: true,
+            tool_sets_file: Some(Arc::new(file)),
+            ..enabled()
+        })
+        .await,
+    );
+    let bearer = token_with_sets(
+        "tenant-m",
+        "reader",
+        &["mcp", "query", "evidence_read", "audit_read"],
+        Some(&["research", "desk", "audit"]),
+    );
+    let mut digests = Vec::new();
+    for path in ["/mcp", "/mcp/desk", "/mcp/audit"] {
+        let reply = rpc_on(&r, path, &bearer, "tools/list", json!({})).await;
+        assert_eq!(reply.status, 200);
+        digests.push(hex::encode(Sha256::digest(&reply.bytes)));
+    }
+    // Captured without collection policy after question.bytes rose to 32,000
+    // and mcp.collections to 64. Only search.query changes here because this
+    // token can recover ask receipts but cannot start an ask.
+    assert_eq!(
+        digests,
+        [
+            "4824c0df50c144b6eedf33a3e5d8a541e67c37748211f28af5ccd8d925ef72a1",
+            "6db98b88863c8eb41b633a886bfca743a369adb85896a66b1539b3cbf2215fde",
+            "d1bd98370a0105fb30dbec63e2cf25c012c09dbcfc9524fcd471c089bfb1921d"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn set_policy_empty_rule_refuses_every_set() {
+    let Some((f, tok)) = set_policy_fixture().await else {
+        return;
+    };
+    let policy = load_set_policy(
+        json!({"version":1,"collections":[{"tenant":f.tenant,"collection":f.alpha,"sets":[]}]}),
+    )
+    .unwrap();
+    let (_, r) = replica(&f, policy, "empty").await;
+    for (path, total) in [("/mcp", 1), ("/mcp/desk", 0)] {
+        let page = rpc_on(
+            &r,
+            path,
+            &tok,
+            "tools/call",
+            json!({"name":"list","arguments":{"kind":"collections"}}),
+        )
+        .await;
+        assert_eq!(page.body["result"]["structuredContent"]["total"], total);
+        assert!(!page.body.to_string().contains("alpha"));
+    }
+}
+
+#[tokio::test]
+async fn set_policy_membership_read_failure_never_widens_the_local_view() {
+    let Some((f, _)) = set_policy_fixture().await else {
+        return;
+    };
+    let (state, _) = replica(&f, split_policy(&f.tenant), "membership-unavailable").await;
+    state.pg_pool().unwrap().close().await;
+    let local = crate::mcp_set_policy::effective(&state, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!local.allows(&f.tenant, "research", &f.alpha, "alpha"));
+    assert!(crate::mcp_set_policy::effective(&state, true)
+        .await
+        .is_err());
+    let report = crate::scale_diagnostics::op_scale_report(&state, &f.tenant).await;
+    assert_eq!(report.replica_membership.status, "unavailable");
+    assert!(report.replica_membership.mcp_set_policy_mismatch.is_none());
+}
+
+#[tokio::test]
+async fn set_policy_combined_audit_reads_apply_collection_policy_before_paging() {
+    let Some(url) = database() else {
+        return;
+    };
+    let tenant = format!("ops-policy-{}", uuid::Uuid::new_v4());
+    let settings = load_set_policy(json!({"version":1,"collections":[
+        {"tenant":tenant,"collection":"allowed","sets":["audit"]},
+        {"tenant":tenant,"collection":"private","sets":["research"]}
+    ]}))
+    .unwrap();
+    let state = AppState::new_with_mcp(
+        broker_config(Some(url), &tenant, "ops-policy", 3600),
+        settings,
+    )
+    .await
+    .unwrap();
+    let router = crate::rest::router(state.clone());
+    let pool = state.pg_pool().unwrap();
+    for name in ["private", "allowed"] {
+        sqlx::query(
+            "INSERT INTO collections (tenant_id,id,name,shape_ref,access_level,compartments)
+             VALUES ($1,$2,$3,'sample',0,'{}')",
+        )
+        .bind(&tenant)
+        .bind(format!("{tenant}-{name}"))
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO sessions(tenant_id,id,uid,runbook_ref,access_level,compartments)
+        VALUES ($1,'s','reader','book@1',0,'{}')",
+    )
+    .bind(&tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (ordinal, name) in [(1, "private"), (2, "allowed")] {
+        sqlx::query("INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope)
+            VALUES ($1,'s',$2,'reader','sample',ARRAY[$3],'[]',$4)").bind(&tenant).bind(ordinal).bind(name)
+            .bind(json!([{"collection":name,"envelope":{"source_ids":[]}}])).execute(pool).await.unwrap();
+    }
+    // Permission to read the collection does not grant access to the
+    // independently classified evidence behind this additional turn.
+    sqlx::query(
+        "INSERT INTO evidence_artifacts
+         (tenant_id,evidence_id,state,manifest,domain_key,logical_result_hash,artifact_hash,
+          bytes_len,media_type,kind,access_level,compartments,blob_path)
+         VALUES ($1,'sealed','committed','{}','domain','hash','fixture',
+                 20,'text/csv','table',3,'{}','fixture')",
+    )
+    .bind(&tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,
+                                   hits,envelope,completion,hierarchy)
+         VALUES ($1,'s',4,'reader','sealed question','{allowed}','[]',$2,$3,$4)",
+    )
+    .bind(&tenant)
+    .bind(json!([{"collection":"allowed","envelope":{"source_ids":[]}}]))
+    .bind(json!({"text":"sealed answer"}))
+    .bind(json!({"layers":[{"evidence_id":"sealed"}]}))
+    .execute(pool)
+    .await
+    .unwrap();
+    let token = token_with_sets(&tenant, "auditor", &["mcp", "audit_read"], Some(&["audit"]));
+    let read = |name: &str, args: Value| {
+        let params = json!({"name":name,"arguments":args});
+        let router = router.clone();
+        let token = token.clone();
+        async move {
+            rpc_on(&router, "/mcp/audit", &token, "tools/call", params)
+                .await
+                .body["result"]
+                .clone()
+        }
+    };
+    let hidden = read("trace_answer", json!({"session_id":"s","ordinal":1})).await;
+    let absent = read("trace_answer", json!({"session_id":"s","ordinal":3})).await;
+    let shown = read("trace_answer", json!({"session_id":"s","ordinal":2})).await;
+    assert_eq!(shown["structuredContent"]["question"], "sample");
+    let sealed = read("trace_answer", json!({"session_id":"s","ordinal":4})).await;
+    assert_eq!(
+        sealed["structuredContent"]["collections"],
+        json!(["allowed"])
+    );
+    for field in ["question", "answer"] {
+        assert_eq!(sealed["structuredContent"][field]["state"], "withheld");
+        assert!(!sealed.to_string().contains(&format!("sealed {field}")));
+    }
+    let usage = read(
+        "usage_report",
+        json!({"report":"usage","group_by":"collection","limit":1}),
+    )
+    .await;
+    assert_eq!(
+        shown["structuredContent"]["collections"],
+        json!(["allowed"])
+    );
+    assert_eq!(usage["structuredContent"]["items"][0]["key"], "allowed");
+    assert!(
+        usage["structuredContent"]["next_cursor"].is_null()
+            && !hidden.to_string().contains("private"),
+        "unexpected continuation {} or hidden trace {}",
+        !usage["structuredContent"]["next_cursor"].is_null(),
+        hidden.to_string().contains("private")
+    );
+    assert_eq!(problem_slug(&hidden), problem_slug(&absent));
+    assert_eq!(
+        hidden["structuredContent"]["detail"],
+        absent["structuredContent"]["detail"]
+    );
+    // Native audit remains governed by its own clearance and retention checks.
+    let native = send_at(
+        &router,
+        "/v1/audit/sessions/s/turns/1",
+        "GET",
+        Some(&token),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(native.status, 200);
+    assert_eq!(native.body["collections"], json!(["private"]));
+}
+
+const OP_PATH: &str = "/mcp/operator";
+
+#[tokio::test]
+async fn operator_set_memory_requires_an_explicit_grant_and_durable_admission() {
+    let tenant = "operator-memory";
+    let state = AppState::new_with_mcp(
+        config(None, tenant, "operator-mem"),
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await
+    .unwrap();
+    let router = crate::rest::router(state.clone());
+    let file = crate::mcp_tool_sets::ToolSetsFile::parse(
+        br#"{"version":1,"sets":[{"tenant":"operator-memory","name":"operator","enabled":false}]}"#,
+    )
+    .unwrap();
+    let settings = McpSettings {
+        tool_sets_enabled: true,
+        tool_sets_file: Some(Arc::new(file)),
+        ..enabled()
+    };
+    assert!(crate::mcp_tool_sets::resolve_configured(&settings, tenant, "operator", true).is_err());
+    let read = token_with_sets(
+        tenant,
+        "alex",
+        &["mcp", "audit_read", "query"],
+        Some(&["operator"]),
+    );
+    let listing = rpc_on(&router, OP_PATH, &read, "tools/list", json!({})).await;
+    assert_eq!(listing.status, 200);
+    assert!(tool_names(&listing).is_empty());
+    let args = json!({"name":"status","arguments":{}});
+    let denied = rpc_on(&router, OP_PATH, &read, "tools/call", args.clone()).await;
+    assert_eq!(problem_slug(&denied.body["result"]), "scope-missing");
+    for (scopes, sets) in [
+        (vec!["mcp", "ops_read"], None),
+        (vec!["ops_read"], Some(vec!["operator"])),
+    ] {
+        let missing = token_with_sets(tenant, "alex", &scopes, sets.as_deref());
+        assert_eq!(
+            rpc_on(&router, OP_PATH, &missing, "tools/list", json!({}))
+                .await
+                .status,
+            403
+        );
+    }
+    let ops = token_with_sets(
+        tenant,
+        "alex",
+        &["mcp", "ops_read"],
+        Some(&["operator", "research", "audit"]),
+    );
+    for path in ["/mcp", "/mcp/audit"] {
+        assert!(tool_names(&rpc_on(&router, path, &ops, "tools/list", json!({})).await).is_empty());
+    }
+    let list = rpc_on(&router, OP_PATH, &ops, "tools/list", json!({})).await;
+    assert_eq!(
+        tool_names(&list),
+        [
+            "status",
+            "attention",
+            "list_work",
+            "report",
+            "explain_problem"
+        ]
+    );
+    for tool in list.body["result"]["tools"].as_array().unwrap() {
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    }
+    for (name, arguments) in [
+        ("status", json!({"tenant":"other"})),
+        ("status", json!({(OPS_MARKER):true})),
+        ("attention", json!({"body":true})),
+        ("list_work", json!({"kind":"runs","limit":101})),
+        ("list_work", json!({"kind":"approve"})),
+        ("report", json!({"kind":"traffic","window":"100y"})),
+        ("report", json!({"kind":"raw"})),
+        ("explain_problem", json!({"slug":null})),
+    ] {
+        let reply = rpc_on(
+            &router,
+            OP_PATH,
+            &ops,
+            "tools/call",
+            json!({"name":name,"arguments":arguments}),
+        )
+        .await;
+        assert_eq!(problem_slug(&reply.body["result"]), "invalid-input");
+        assert_ops_projection(&reply.body);
+    }
+    let refused = rpc_on(&router, OP_PATH, &ops, "tools/call", args).await;
+    assert_eq!(
+        problem_slug(&refused.body["result"]),
+        "mcp-audit-unavailable"
+    );
+    assert_eq!(
+        refused.body["result"]["structuredContent"]["executed"],
+        false
+    );
+    for name in ["approve", "revoke", "enroll", "rollback"] {
+        let write = rpc_on(
+            &router,
+            OP_PATH,
+            &ops,
+            "tools/call",
+            json!({"name":name,"arguments":{}}),
+        )
+        .await;
+        assert_eq!(write.body["error"]["code"], -32602);
+    }
+    let all = token_with_sets(
+        tenant,
+        "alex",
+        &["mcp", "query", "audit_read", "evidence_read", "ops_read"],
+        Some(&["research", "audit", "operator"]),
+    );
+    for (path, tools) in [
+        ("/mcp", crate::mcp_tool_sets::RESEARCH_TOOLS),
+        ("/mcp/audit", crate::mcp_tool_sets::AUDIT_TOOLS),
+    ] {
+        let listed = rpc_on(&router, path, &all, "tools/list", json!({})).await;
+        assert_eq!(tool_names(&listed), tools);
+    }
+}
+
+#[tokio::test]
+async fn operator_set_issue_is_management_only_on_both_transports() {
+    use munarium_proto::mmp::v1::admin_service_server::AdminService as _;
+    let state = AppState::new_with_mcp(broker_config(None, "ops-issue", "ops", 3600), enabled())
+        .await
+        .unwrap();
+    let router = crate::rest::router(state.clone());
+    let body=json!({"uid":"alex","scopes":["mcp","ops_read"],"mcp_sets":["operator"],"access_level":0,"ttl_secs":90}).to_string();
+    assert_eq!(issue_raw(&router, RW, body.clone()).await.0, 403);
+    let (code, data) = issue_raw(&router, MGMT, body.clone()).await;
+    assert_eq!(code, 200);
+    let token = data["token"].as_str().unwrap();
+    assert_ne!(issue_raw(&router, token, body.clone()).await.0, 200);
+    let svc = crate::grpc_platform::AdminSvc { state };
+    let request = |credential: &str| {
+        let mut req = grpc_issue_request(credential, 90);
+        req.get_mut().scopes = vec!["mcp".into(), "ops_read".into()];
+        req.get_mut().mcp_sets = vec!["operator".into()];
+        req
+    };
+    assert!(svc.issue_access_token(request(RW)).await.is_err());
+    let mut disabled = broker_config(None, "ops-issue", "disabled", 3600);
+    disabled.auth = AuthMode::Disabled;
+    let state = AppState::new_with_mcp(disabled, McpSettings::default())
+        .await
+        .unwrap();
+    let (code, problem) = issue_raw(&crate::rest::router(state.clone()), MGMT, body).await;
+    assert_eq!(code, 403);
+    assert!(problem["detail"]
+        .as_str()
+        .unwrap()
+        .contains("requested scope requires a management credential"));
+    let disabled = crate::grpc_platform::AdminSvc { state };
+    let error = disabled
+        .issue_access_token(request(MGMT))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::PermissionDenied);
+    assert!(error
+        .message()
+        .contains("requested scope requires a management credential"));
+    let issued = svc
+        .issue_access_token(request(MGMT))
+        .await
+        .unwrap()
+        .into_inner();
+    for raw in [token, &issued.token] {
+        let claims = munarium_access::verify(SECRET, raw).unwrap();
+        assert_eq!(claims.scopes, ["mcp", "ops_read"]);
+        assert_eq!(claims.mcp_sets.unwrap(), ["operator"]);
+        assert_eq!(claims.exp - claims.iat, 90);
+    }
+}
+
+const OPS_MARKER: &str = "fictional-question fictional-username fictional-secret";
+
+fn assert_ops_projection(value: &Value) {
+    let body = value.to_string();
+    assert!(body.len() <= 256 * 1024);
+    for part in OPS_MARKER.split_whitespace() {
+        assert!(
+            !body.contains(part),
+            "operations projection contained fixture text"
+        );
+    }
+}
+
+async fn seed_ops_records(pool: &sqlx::PgPool, tenant: &str) {
+    for statement in [
+        "INSERT INTO runbook_runs(tenant_id,id,runbook_ref,state,created_at)
+         VALUES ($1,'r1',$2,'awaiting_approval',now()),($1,'r2',$2,'failed',now()-interval '1 hour')",
+        "INSERT INTO index_build_jobs(tenant_id,job_id,kind,scope_kind,scope_id,requested_by,state,error)
+         VALUES ($1,'b1','backfill','collection',$2,$2,'failed',$2)",
+        "INSERT INTO command_receipts(tenant_id,key,operation,request_hash,state)
+         VALUES ($1,$2,$2,'fixture','unresolved')",
+        "INSERT INTO mcp_operations(tenant_id,uid,tool,key_id,expires_at,args_digest,invocation_id,state,deadline_at,problem_type)
+         VALUES ($1,$2,'ask','k',now()+interval '1 hour','digest',$2,'pending',now()-interval '1 minute',$2)",
+        "INSERT INTO interactions(tenant_id,id,uid,plane,method,request,response,status,latency_ms)
+         VALUES ($1,'i1',$2,'rest',$2,to_jsonb($2::text),to_jsonb($2::text),500,132417)",
+        "INSERT INTO inference_attempts(tenant_id,attempt_id,purpose,stage,provider_config,model,caller,estimate_units,outcome,reason)
+         VALUES ($1,'a1','serving','embed',$2,$2,$2,1,'failed',$2)",
+        "INSERT INTO sessions(tenant_id,id,uid,runbook_ref,access_level,compartments)
+         VALUES ($1,'s1',$2,$2,0,'{}')",
+    ] {
+        sqlx::query(statement).bind(tenant).bind(OPS_MARKER).execute(pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope,completion,hierarchy)
+        VALUES ($1,'s1',1,$2,$2,ARRAY[$2],$3,'[]',$4,$5)")
+        .bind(tenant).bind(OPS_MARKER).bind(json!([{"text":OPS_MARKER}])).bind(json!({"text":OPS_MARKER}))
+        .bind(json!({"profile":OPS_MARKER,"intent_explicit":true,"completeness_available":false,"conflicts_policy":"disclose",
+            "layers":[{"layer":OPS_MARKER,"role":"supporting","requirement":"optional","block":"refusal",
+            "refusal_code":OPS_MARKER,"supports_completeness":false,"elapsed_ms":3}]}))
+        .execute(pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn operator_set_pg_counts_policy_hidden_builds_without_naming_collections() {
+    let Some(url) = database() else {
+        return;
+    };
+    let tenant = format!("ops-totals-{}", uuid::Uuid::new_v4());
+    let settings = load_set_policy(json!({"version":1,"collections":[
+        {"tenant":tenant,"collection":"sealed-archive","sets":[]},
+        {"tenant":tenant,"collection":"open-archive","sets":["operator"]}
+    ]}))
+    .unwrap();
+    let state = AppState::new_with_mcp(
+        broker_config(Some(url), &tenant, "ops-totals", 3600),
+        settings,
+    )
+    .await
+    .unwrap();
+    let pool = state.pg_pool().unwrap();
+    for owner in [&tenant, &format!("{tenant}-elsewhere")] {
+        sqlx::query(
+            "INSERT INTO collections (tenant_id,id,name,shape_ref,access_level,compartments)
+             VALUES ($1,'sealed-id','sealed-archive','sample',0,'{}'),
+                    ($1,'open-id','open-archive','sample',0,'{}')",
+        )
+        .bind(owner)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO index_build_jobs(tenant_id,job_id,kind,scope_kind,scope_id,requested_by,state,updated_at)
+             VALUES ($1,'b1','backfill','collection','sealed-id',$2,'failed',now()),
+                    ($1,'b2','backfill','collection','open-id',$2,'failed',now())",
+        )
+        .bind(owner)
+        .bind(OPS_MARKER)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    let router = crate::rest::router(state);
+    let ops = token_with_sets(&tenant, "reader", &["mcp", "ops_read"], Some(&["operator"]));
+    for (name, args) in [
+        ("attention", json!({})),
+        ("list_work", json!({"kind":"builds"})),
+    ] {
+        let reply = rpc_on(
+            &router,
+            OP_PATH,
+            &ops,
+            "tools/call",
+            json!({"name":name,"arguments":args}),
+        )
+        .await;
+        assert_ops_projection(&reply.body);
+        for marker in ["sealed-archive", "sealed-id", "open-archive", "open-id"] {
+            assert!(!reply.body.to_string().contains(marker));
+        }
+        let items = reply.body["result"]["structuredContent"]["items"]
+            .as_array()
+            .unwrap();
+        if name == "attention" {
+            assert!(items
+                .iter()
+                .any(|v| v["check"] == "failed_builds_24h" && v["count"] == 2));
+        } else {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["state"], "failed");
+            assert_eq!(items[0]["count"], 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn operator_set_pg_pages_unknown_work_across_equal_times() {
+    let Some(url) = database() else {
+        return;
+    };
+    let tenant = format!("ops-ties-{}", uuid::Uuid::new_v4());
+    let state = AppState::new_with_mcp(
+        broker_config(Some(url), &tenant, "ops-ties", 3600),
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await
+    .unwrap();
+    let pool = state.pg_pool().unwrap();
+    sqlx::query(
+        "INSERT INTO command_receipts(tenant_id,key,operation,request_hash,state,created_at)
+         VALUES ($1,'a',$2,'fixture','unresolved','2026-01-02'),
+                ($1,'b',$2,'fixture','unresolved','2026-01-02'),
+                ($1,'c',$2,'fixture','unresolved','2026-01-01')",
+    )
+    .bind(&tenant)
+    .bind(OPS_MARKER)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO mcp_operations(tenant_id,uid,tool,key_id,expires_at,args_digest,invocation_id,state,deadline_at,created_at)
+         SELECT $1,$2,'ask',k,now()+interval '1 hour','digest',k,status,now()+delta,'2026-01-02'
+         FROM (VALUES ('a','unknown',interval '-1 minute'),('b','pending',interval '-1 minute'),
+                      ('c','pending',interval '1 hour')) AS fixtures(k,status,delta)",
+    )
+    .bind(&tenant)
+    .bind(OPS_MARKER)
+    .execute(pool)
+    .await
+    .unwrap();
+    let router = crate::rest::router(state);
+    let ops = token_with_sets(&tenant, "reader", &["mcp", "ops_read"], Some(&["operator"]));
+    let mut args = json!({"kind":"unknown","limit":1});
+    for (label, count, more) in [
+        ("unresolved", 2, true),
+        ("unknown", 2, true),
+        ("unresolved", 1, false),
+    ] {
+        let reply = rpc_on(
+            &router,
+            OP_PATH,
+            &ops,
+            "tools/call",
+            json!({"name":"list_work","arguments":args}),
+        )
+        .await;
+        assert_ops_projection(&reply.body);
+        let page = &reply.body["result"]["structuredContent"];
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["state"], label);
+        assert_eq!(page["items"][0]["count"], count);
+        assert_eq!(page["next_cursor"].is_string(), more);
+        args["cursor"] = page["next_cursor"].clone();
+    }
+}
+
+#[tokio::test]
+async fn lifecycle_heartbeat_preserves_policy_and_expires_after_drain() {
+    use crate::replica_fleet::{beat, large_vocabularies, live_replicas, HEARTBEAT_INTERVAL};
+    use std::time::Duration;
+    let Some(url) = database() else { return };
+    let tenant = format!("heartbeat-{}", uuid::Uuid::new_v4().simple());
+    let settings = McpSettings {
+        generation: policy(&tenant, Some("library"), Some(100_000), Some(1_000_000)),
+        tool_sets_file: Some(Arc::new(crate::mcp_tool_sets::ToolSetsFile::parse(
+            br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"research","enabled":false}]}"#
+        ).unwrap())),
+        ..split_policy(&tenant)
+    };
+    let mut cfg = config(Some(url.clone()), &tenant, "configured");
+    cfg.matrix_base_url = Some("https://matrix.example".into());
+    let state = AppState::new_with_mcp(cfg, settings).await.unwrap();
+    state.fleet.set_environment(&tenant);
+    let pool = state.pg_pool().unwrap();
+    let mut tasks = crate::Planes::new();
+    let shutdown = crate::lifecycle::tests::listeners()
+        .start(&state, &mut tasks, None, None)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !large_vocabularies(&state, pool).await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let live = live_replicas(&state).await.unwrap();
+    assert_eq!(live.len(), 1);
+    let mine = &live[0];
+    assert!(mine.capabilities.iter().any(|c| c == "indexed-vocabulary"));
+    let settings = &state.mcp.settings;
+    assert_eq!(
+        mine.mcp_generation_policy_sha256.as_deref().unwrap(),
+        settings.generation.digest().unwrap()
+    );
+    assert_eq!(
+        mine.mcp_tool_sets_file_sha256.as_deref().unwrap(),
+        settings.tool_sets_file.as_ref().unwrap().digest()
+    );
+    assert_eq!(
+        mine.mcp_set_policy_sha256.as_ref().unwrap(),
+        &settings.set_policy.as_ref().unwrap().digest
+    );
+
+    shutdown.request();
+    assert!(!crate::drain(&state, tasks, shutdown).await);
+    let next = AppState::new_with_mcp(config(Some(url), &tenant, "default"), enabled())
+        .await
+        .unwrap();
+    next.fleet.set_environment(&tenant);
+    beat(&next).await.unwrap();
+    let access = munarium_access::AccessCtx::unrestricted("reader", &tenant);
+    let status = crate::mcp_operator::read(&state, &access, "status", &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(status["server"]["state"], "not_ready");
+    for field in [
+        "set_policy_mismatch",
+        "tool_sets_mismatch",
+        "generation_policy_mismatch",
+    ] {
+        assert_eq!(status["replicas"][field], true, "{field}");
+    }
+    assert_eq!(
+        status["matrix"],
+        json!({"state":"circuit_closed","consecutive_failures":0})
+    );
+
+    // Keep the old state alive past a renewal. A detached heartbeat would
+    // make the old replica live again and prevent the new one serving alone.
+    assert!(!large_vocabularies(&next, pool).await.unwrap());
+    sqlx::query("UPDATE server_replica_heartbeats SET expires_at=now()-interval '1 second' WHERE environment_id=$1 AND replica_id=$2")
+        .bind(&tenant).bind(&state.fleet.replica_id).execute(pool).await.unwrap();
+    tokio::time::sleep(HEARTBEAT_INTERVAL + Duration::from_secs(1)).await;
+    assert!(large_vocabularies(&next, pool).await.unwrap());
+    assert!(!large_vocabularies(&state, pool).await.unwrap());
+}
+
+#[tokio::test]
+async fn operator_set_pg_projects_only_tenant_counts_and_times() {
+    let Some(url) = database() else {
+        return;
+    };
+    let tenant = format!("ops-{}", uuid::Uuid::new_v4());
+    let state = AppState::new_with_mcp(
+        broker_config(Some(url), &tenant, "ops", 3600),
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await
+    .unwrap();
+    let pool = state.pg_pool().unwrap();
+    seed_ops_records(pool, &tenant).await;
+    seed_ops_records(pool, &format!("{tenant}-elsewhere")).await;
+    let router = crate::rest::router(state.clone());
+    let (code,data)=issue_raw(&router,MGMT,json!({"uid":OPS_MARKER,"scopes":["mcp","ops_read"],"mcp_sets":["operator"],"access_level":0,"ttl_secs":300}).to_string()).await;
+    assert_eq!(code, 200);
+    let ops = data["token"].as_str().unwrap();
+    let claims = munarium_access::verify(SECRET, ops).unwrap();
+    let expired = aged(&claims, 31);
+    let status_call = json!({"name":"status","arguments":{}});
+    assert!(matches!(
+        munarium_access::verify(SECRET, &expired),
+        Err(munarium_access::AccessError::Expired)
+    ));
+    let refused = rpc_on(
+        &router,
+        OP_PATH,
+        &expired,
+        "tools/call",
+        status_call.clone(),
+    )
+    .await;
+    assert_eq!(refused.status, 401);
+    assert!(refused.body["type"]
+        .as_str()
+        .unwrap()
+        .ends_with("/token-expired"));
+    let call = |name: &str, args: Value| {
+        let params = json!({"name":name,"arguments":args});
+        let router = router.clone();
+        async move {
+            let reply = rpc_on(&router, OP_PATH, ops, "tools/call", params).await;
+            assert_eq!(reply.status, 200);
+            assert_ops_projection(&reply.body);
+            assert_eq!(reply.body["result"]["isError"], false);
+            reply.body["result"]["structuredContent"].clone()
+        }
+    };
+    let status = call("status", json!({})).await;
+    assert_eq!(status["server"]["state"], "ready");
+    assert_eq!(status["matrix"]["state"], "not_configured");
+    assert_eq!(status["inference"]["state"], "not_configured");
+    // The configuration record cannot be parsed. No network request is made.
+    sqlx::query("INSERT INTO provider_configs(tenant_id,name,yaml) VALUES ($1,$2,$2)")
+        .bind(&tenant)
+        .bind(OPS_MARKER)
+        .execute(pool)
+        .await
+        .unwrap();
+    let incomplete = call("status", json!({})).await;
+    assert_eq!(incomplete["inference"]["state"], "unknown");
+    assert_eq!(incomplete["inference"]["unknown"], 1);
+    let attention = call("attention", json!({})).await;
+    for key in [
+        "runs_awaiting_approval",
+        "failed_builds_24h",
+        "unresolved_commands",
+    ] {
+        assert!(attention["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["check"] == key && item["count"] == 1));
+    }
+    let page = call("list_work", json!({"kind":"runs","limit":1})).await;
+    assert_eq!(
+        page["items"],
+        json!([{"at":page["items"][0]["at"],"state":"awaiting_approval","count":1}])
+    );
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let second = call("list_work", json!({"kind":"runs","cursor":cursor})).await;
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second["items"][0]["state"], "failed");
+    assert!(second["next_cursor"].is_null());
+    for caller in [
+        ops,
+        &token_with_sets(&tenant, "bob", &["mcp", "ops_read"], Some(&["operator"])),
+    ] {
+        let kind = if caller == ops { "builds" } else { "runs" };
+        let refused = rpc_on(
+            &router,
+            OP_PATH,
+            caller,
+            "tools/call",
+            json!({"name":"list_work","arguments":{"kind":kind,"cursor":cursor}}),
+        )
+        .await;
+        assert_eq!(problem_slug(&refused.body["result"]), "invalid-input");
+        assert_ops_projection(&refused.body);
+    }
+    let builds = call("list_work", json!({"kind":"builds"})).await;
+    assert_eq!(builds["items"].as_array().unwrap().len(), 1);
+    assert_eq!(builds["items"][0]["state"], "failed");
+    let pending = call("list_work", json!({"kind":"unknown"})).await;
+    assert_eq!(pending["items"].as_array().unwrap().len(), 2);
+    for (kind, key) in [
+        ("traffic", "errors_5xx"),
+        ("inference", "attempts"),
+        ("evidence", "refusals"),
+    ] {
+        let report = call("report", json!({"kind":kind,"window":"1h"})).await;
+        assert_eq!(report["state"], "observed", "{kind}");
+        assert_eq!(
+            report["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row[key].as_i64().unwrap())
+                .sum::<i64>(),
+            1,
+            "{kind}"
+        );
+    }
+    // Refused cursor requests are also recorded as errors. Identify the
+    // fixture by its unique elapsed time and count only that endpoint.
+    let endpoint = call("report", json!({"kind":"endpoints","window":"1h"})).await;
+    let rows: Vec<_> = endpoint["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["avg_ms"] == 132417.0)
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["requests"], 1);
+    assert_eq!(rows[0]["errors"], 1);
+    let problem = call("explain_problem", json!({"slug":"storage-error"})).await;
+    assert_eq!(problem["explanation"], "backend failure.");
+    assert_eq!(
+        call("explain_problem", json!({"slug":OPS_MARKER})).await,
+        json!({"state":"unknown"})
+    );
+    let recorded: i64=sqlx::query_scalar("SELECT count(DISTINCT tool) FROM mcp_invocations WHERE tenant_id=$1 AND tool_set='operator' AND outcome='completed' AND dispatched_at IS NOT NULL")
+        .bind(&tenant).fetch_one(pool).await.unwrap();
+    assert_eq!(recorded, 5);
+    for enabled in [false, true] {
+        crate::mcp_tool_sets::set_builtin_enabled(
+            &state,
+            &tenant,
+            "operator",
+            enabled,
+            "manager",
+            Some("review"),
+        )
+        .await
+        .unwrap();
+        let listing = rpc_on(&router, OP_PATH, ops, "tools/list", json!({})).await;
+        assert_eq!(listing.status, if enabled { 200 } else { 404 });
+    }
+    crate::reports_api::op_revoke_token(&state, &tenant, claims.jti.clone())
+        .await
+        .unwrap();
+    let revoked = rpc_on(&router, OP_PATH, ops, "tools/call", status_call.clone()).await;
+    assert_eq!(revoked.status, 401);
+    assert!(revoked.body["type"]
+        .as_str()
+        .unwrap()
+        .ends_with("/token-revoked"));
+
+    // Admission itself must fail closed on a database outage. A source lost
+    // after admission must never be mistaken for an empty or healthy source.
+    let live = token_with_sets(&tenant, "alex", &["mcp", "ops_read"], Some(&["operator"]));
+    let access = munarium_access::AccessCtx::from(munarium_access::verify(SECRET, &live).unwrap());
+    pool.close().await;
+    let denied = rpc_on(&router, OP_PATH, &live, "tools/call", status_call).await;
+    assert!(denied.status >= 500);
+    for (tool, args) in [
+        ("status", json!({})),
+        ("attention", json!({})),
+        ("report", json!({"kind":"traffic"})),
+        ("list_work", json!({"kind":"runs"})),
+    ] {
+        let projection =
+            crate::mcp_operator::read(&state, &access, tool, args.as_object().unwrap())
+                .await
+                .unwrap();
+        assert_ops_projection(&projection);
+        if tool == "status" {
+            for key in ["server", "replicas", "inference"] {
+                assert_eq!(projection[key]["state"], "unknown");
+            }
+        } else {
+            assert_eq!(projection["state"], "unknown");
+        }
+    }
 }

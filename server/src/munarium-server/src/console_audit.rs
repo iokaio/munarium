@@ -26,6 +26,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(crate) enum ServerAction<'a> {
+    Review(&'a str),
     TokenIssue,
     TokenRevoke(&'a str),
     SessionRevoke(&'a str),
@@ -99,6 +100,16 @@ impl MatrixAuthorAction {
 impl ServerAction<'_> {
     fn fields(self) -> (&'static str, Option<String>) {
         match self {
+            Self::Review(id) => {
+                let valid = id.split_once('-').is_some_and(|(kind, key)| match kind {
+                    "flag" | "proposal" | "finding" => key.parse::<i64>().is_ok_and(|n| n > 0),
+                    "dispute" => key
+                        .strip_prefix("claim-")
+                        .is_some_and(|s| Uuid::parse_str(s).is_ok()),
+                    _ => false,
+                });
+                ("review.change", valid.then(|| id.to_owned()))
+            }
             Self::TokenIssue => ("token.issue", None),
             Self::TokenRevoke(id) => ("token.revoke", public_id(id, "tok-")),
             Self::SessionRevoke(id) => ("console-session.revoke", public_id(id, "cs-")),
@@ -149,6 +160,15 @@ pub(crate) fn record_unscoped_signin_refusal(
     reason: SignInRefusal,
     diagnostic: &'static str,
 ) {
+    record_signin_refusal(state, reason, diagnostic, None);
+}
+
+pub(crate) fn record_signin_refusal(
+    state: &AppState,
+    reason: SignInRefusal,
+    diagnostic: &'static str,
+    request_id: Option<Uuid>,
+) {
     let reason = match reason {
         SignInRefusal::InvalidToken => "invalid-token",
         SignInRefusal::UnverifiableIdentity => "unverifiable-identity",
@@ -158,6 +178,7 @@ pub(crate) fn record_unscoped_signin_refusal(
     tracing::warn!(
         reason,
         diagnostic,
+        request_id=?request_id,
         "console sign-in refused before tenant verification"
     );
     state.metrics.inc(
@@ -254,6 +275,11 @@ pub(crate) async fn begin(
     let started = Instant::now();
     let now = Utc::now();
     let (action_key, target) = action.fields();
+    #[cfg(test)]
+    assert!(
+        crate::audit_export::known_action(action_key),
+        "unlisted console action {action_key}"
+    );
     let decision = match action {
         ServerAction::Matrix { decision, .. }
         | ServerAction::MatrixAuthor { decision, .. }
@@ -299,12 +325,17 @@ pub(crate) async fn begin(
     if let Some(pool) = state.pg_pool() {
         let (auth_kind, token_sign_in_kind) = match row.auth_kind.as_str() {
             kind @ ("bootstrap" | "break-glass") => ("token", Some(kind)),
+            "oidc" => ("proxy", None),
             kind => (kind, None),
         };
         sqlx::query(
-            "INSERT INTO console_actions (tenant_id, id, at, instance_id, session_id,
+            "WITH recorded AS (
+             INSERT INTO console_actions (tenant_id, id, at, instance_id, session_id,
                  auth_kind, issuer, subject, display_name, product, action, target, outcome, token_sign_in_kind, decision_id, reason)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'unknown', $13, $14, $15)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'unknown', $13, $14, $15)
+             RETURNING tenant_id, id)
+             INSERT INTO console_oidc_actions (tenant_id, id)
+             SELECT tenant_id, id FROM recorded WHERE $16",
         )
         .bind(&row.tenant_id)
         .bind(row.id)
@@ -321,6 +352,7 @@ pub(crate) async fn begin(
         .bind(token_sign_in_kind)
         .bind(&row.decision_id)
         .bind(&row.reason)
+        .bind(sign_in == SignInKind::Oidc)
         .execute(pool)
         .await
         .map_err(|_| audit_unavailable())?;
@@ -529,7 +561,9 @@ pub(crate) async fn list_matching(
     let mut rows = if let Some(pool) = state.pg_pool() {
         sqlx::query_as::<_, ConsoleAction>(
             "SELECT tenant_id, id, at, instance_id, session_id,
-                    COALESCE(token_sign_in_kind, auth_kind) AS auth_kind, issuer, subject,
+                    CASE WHEN EXISTS (SELECT FROM console_oidc_actions d
+                                      WHERE d.tenant_id = console_actions.tenant_id AND d.id = console_actions.id)
+                         THEN 'oidc' ELSE COALESCE(token_sign_in_kind, auth_kind) END AS auth_kind, issuer, subject,
                     display_name, product, action, target, decision_id, reason, outcome, refusal_code, detail, duration_ms
                FROM console_actions WHERE tenant_id = $1
                 AND ($2::text IS NULL OR subject = $2)

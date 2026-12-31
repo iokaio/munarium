@@ -11,6 +11,10 @@ use utoipa::ToSchema;
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VocabularySearchRequest {
+    /// Optional source_path_prefixes and media_types, with OR inside lists and AND across fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
     pub query: String,
     pub collection: String,
     pub index_version: Option<String>,
@@ -21,6 +25,19 @@ pub struct VocabularySearchRequest {
 }
 #[derive(Serialize, ToSchema)]
 pub struct VocabularySearchResponse {
+    /// Retrieval and expansion stages that used a shorter query.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortened_stages: Vec<String>,
+    /// The applied restriction. Absent on legacy requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
+    /// Missing values cannot match. This describes the rule without a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_without_metadata_left_out: Option<bool>,
+    /// Present only if more matching terms existed than could be added.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub vocabulary_truncated: bool,
     #[serde(flatten)]
     pub result: munarium_api_types::SearchResponse,
     pub vocabulary_revision: i64,
@@ -37,11 +54,11 @@ pub async fn search(
     let access =
         crate::rest::data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY)
             .await?;
-    if body.query.trim().is_empty() || body.query.len() > 8000 {
-        return Err(KernelError::InvalidInput(
-            "query must be nonempty and at most 8000 bytes".into(),
-        )
-        .into());
+    munarium_limits::Limit::QuestionBytes
+        .check(body.query.len() as u64)
+        .map_err(KernelError::InvalidInput)?;
+    if body.query.trim().is_empty() {
+        return Err(KernelError::InvalidInput("query must be nonempty".into()).into());
     }
     let retrieval = state.retrieval_for(&access.tenant_id)?.with_caller(&uid);
     let mut scopes = Vec::new();
@@ -65,36 +82,41 @@ pub async fn search(
         }
         scopes.push(info);
     }
-    let vocabulary = crate::vocabulary_api::load(&state, &access.tenant_id, &scopes[1].id).await?;
-    let rules = if vocabulary.enabled {
-        vocabulary
-            .groups
-            .into_iter()
-            .map(|g| munarium_core::retrieval::QueryExpansionRule {
-                when_any: g.clone(),
-                add_terms: g,
-            })
-            .collect()
-    } else {
-        vec![]
-    };
+    let filter = crate::metadata_filter::parse(
+        body.filter.as_ref(),
+        crate::metadata_filter::Scope::Documents,
+    )?;
+    let mut expansion = crate::vocabulary_api::Expansion::new(&body.query);
+    let (vocabulary_revision, rules) = expansion
+        .rules(&state, &access.tenant_id, &scopes[1].id)
+        .await?;
     let params = SearchParams {
         top_k: body.top_k.unwrap_or(10) as usize,
         query_expansions: rules,
         ..Default::default()
     };
     let expanded_query = munarium_retrieval::expand_query(&body.query, &params.query_expansions);
-    let result = retrieval
-        .search_collection(
+    let prepared = retrieval.prepare_query(&body.query, &params);
+    let (result, execution) = retrieval
+        .search_documents(
             &scopes[0].id,
-            &body.query,
-            params,
+            &prepared,
             body.index_version.as_deref(),
+            None,
+            filter.documents.as_ref(),
         )
         .await?;
     Ok(Json(VocabularySearchResponse {
+        shortened_stages: crate::model_context::shortened_stages(
+            execution.engine == "postgresql"
+                && crate::model_context::lexical_shortened(&expanded_query),
+            &execution.stages,
+        ),
+        vocabulary_truncated: expansion.truncated,
+        documents_without_metadata_left_out: body.filter.as_ref().map(|_| true),
+        filter: body.filter,
         result: result.convert(),
-        vocabulary_revision: vocabulary.revision,
+        vocabulary_revision,
         expanded_query,
     }))
 }

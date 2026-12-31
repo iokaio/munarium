@@ -26,6 +26,10 @@ use utoipa::ToSchema;
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CollectionQuery {
+    /// Optional publication_ids, source_path_prefixes and media_types. Match any value in each list and all supplied keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
     pub question: String,
     pub collections: Vec<String>,
     /// Governing business date; defaults to today. It is not a caller version pin.
@@ -33,6 +37,19 @@ pub struct CollectionQuery {
 }
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CollectionQueryResponse {
+    /// Retrieval and expansion stages that used a shorter query.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortened_stages: Vec<String>,
+    /// The applied restriction. Absent on legacy requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
+    /// Missing values cannot match. This describes the rule without a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_without_metadata_left_out: Option<bool>,
+    /// Present only if more matching terms existed than could be added.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub vocabulary_truncated: bool,
     #[serde(flatten)]
     pub answer: AnswerResponse,
     pub governance_revisions: BTreeMap<String, i64>,
@@ -111,9 +128,8 @@ pub async fn authorize_publication(
     }
     // Re-read both authorization and policy after resolving the original.
     let snapshot = Snapshot {
-        vocabulary_revision: crate::vocabulary_api::load(&state, &access.tenant_id, &info.id)
-            .await?
-            .revision,
+        vocabulary_revision: crate::vocabulary_api::revision(&state, &access.tenant_id, &info.id)
+            .await?,
         info: info.clone(),
         policy: Some(policy),
     };
@@ -144,6 +160,7 @@ struct Target {
 }
 fn no_answer(status: &str) -> AnswerResponse {
     AnswerResponse {
+        model_context: None,
         api_version: "1.2".into(),
         content: AnswerContent {
             status: status.into(),
@@ -183,9 +200,7 @@ async fn recheck(
                 .await?
                 .map_or(0, |p| p.revision)
                 != snapshot.policy.as_ref().map_or(0, |p| p.revision)
-            || crate::vocabulary_api::load(state, &access.tenant_id, &info.id)
-                .await?
-                .revision
+            || crate::vocabulary_api::revision(state, &access.tenant_id, &info.id).await?
                 != snapshot.vocabulary_revision
         {
             return Err(unavailable());
@@ -219,6 +234,10 @@ pub async fn query_collections(
     let access =
         crate::rest::data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY)
             .await?;
+    let filter = crate::metadata_filter::parse(
+        req.filter.as_ref(),
+        crate::metadata_filter::Scope::Governed,
+    )?;
     let today = Utc::now().date_naive();
     let at = req
         .effective_on
@@ -227,12 +246,13 @@ pub async fn query_collections(
         .transpose()
         .map_err(|_| KernelError::InvalidInput("invalid effective date".into()))?
         .unwrap_or(today);
-    if req.question.trim().is_empty()
-        || req.question.len() > 8000
-        || req.collections.is_empty()
-        || req.collections.len() > 32
-        || at > today
-    {
+    munarium_limits::Limit::QuestionBytes
+        .check(req.question.len() as u64)
+        .map_err(KernelError::InvalidInput)?;
+    munarium_limits::Limit::QueryCollections
+        .check(req.collections.len() as u64)
+        .map_err(KernelError::InvalidInput)?;
+    if req.question.trim().is_empty() || at > today {
         return Err(KernelError::InvalidInput(
             "invalid question, collection scope or future date".into(),
         )
@@ -245,6 +265,7 @@ pub async fn query_collections(
     let mut decisions_require_review = false;
     let mut query_policy: Option<QueryPolicy> = None;
     let mut seen = HashSet::new();
+    let mut expansion = crate::vocabulary_api::Expansion::new(&req.question);
     for name in &req.collections {
         let info = governance_api::collection(&state, &access.tenant_id, name).await?;
         if info.status != "active" || !access.permits(info.access_level, &info.compartments) {
@@ -296,19 +317,9 @@ pub async fn query_collections(
         } else {
             query_policy = Some(q.clone());
         }
-        let vocabulary = crate::vocabulary_api::load(&state, &access.tenant_id, &info.id).await?;
-        let rules = if vocabulary.enabled {
-            vocabulary
-                .groups
-                .iter()
-                .map(|g| munarium_core::retrieval::QueryExpansionRule {
-                    when_any: g.clone(),
-                    add_terms: g.clone(),
-                })
-                .collect()
-        } else {
-            vec![]
-        };
+        expansion.separate_pool();
+        let (vocabulary_revision, rules) =
+            expansion.rules(&state, &access.tenant_id, &info.id).await?;
         let params = SearchParams {
             top_k: q.candidates_per_index,
             query_expansions: rules,
@@ -321,6 +332,11 @@ pub async fn query_collections(
                 None => decisions_require_review = true,
                 Some(publications) => {
                     for publication in publications {
+                        if !filter.publications.is_empty()
+                            && !filter.publications.contains(&publication.id)
+                        {
+                            continue;
+                        }
                         let member = governance_api::collection(
                             &state,
                             &access.tenant_id,
@@ -342,7 +358,7 @@ pub async fn query_collections(
                     }
                 }
             }
-        } else {
+        } else if filter.publications.is_empty() {
             members.push(Target {
                 info: info.clone(),
                 parent: info.id.clone(),
@@ -354,7 +370,7 @@ pub async fn query_collections(
         snapshots.push(Snapshot {
             info,
             policy,
-            vocabulary_revision: vocabulary.revision,
+            vocabulary_revision,
         });
         pools.push((members, prepared, q.retrieval_concurrency));
     }
@@ -367,10 +383,19 @@ pub async fn query_collections(
         )
         .into());
     };
+    crate::answers_api::preflight(
+        &state,
+        &access.tenant_id,
+        &req.question,
+        Some(&query_policy),
+        decisions_require_review,
+    )
+    .await?;
     // Every pool prepares the request's question; the reranker scores
     // candidates against that original question.
     let rerank_query = pools.first().map(|(_, prepared, _)| prepared.clone());
     let mut results = Vec::new();
+    let mut lexical_shortened = false;
     // One multi-collection read (IR-3): enrolled members' plans, one query
     // embedding per compatible group, and their stage receipts. Inert when
     // no member is enrolled.
@@ -397,14 +422,30 @@ pub async fn query_collections(
                     let retrieval = retrieval.clone();
                     let prepared = prepared.clone();
                     let read = read.clone();
+                    let mut documents = filter.documents.clone();
+                    if let (Some(restriction), Some(publication)) =
+                        (&mut documents, &target.publication)
+                    {
+                        restriction.publication = Some((
+                            publication.source_id.clone(),
+                            publication.source_content_hash.clone(),
+                        ));
+                    }
                     tasks.spawn(async move {
                         let pin = target
                             .publication
                             .as_ref()
                             .map(|p| p.index_version.as_str());
-                        let (mut result, domain) = retrieval
-                            .search_fan_out(&read, &target.info.id, &prepared, pin)
+                        let (mut result, execution) = retrieval
+                            .search_documents(
+                                &target.info.id,
+                                &prepared,
+                                pin,
+                                Some(&read),
+                                documents.as_ref(),
+                            )
                             .await?;
+                        let domain = execution.lexical_domain;
                         // BM25 depends on the corpus statistics of its index;
                         // separate indexes and different expanded queries are
                         // separate lexical comparability domains.
@@ -427,13 +468,19 @@ pub async fn query_collections(
                                     && h.source_content_hash == p.source_content_hash
                             });
                         }
-                        Ok::<_, KernelError>((target, result))
+                        Ok::<_, KernelError>((target, result, execution.engine))
                     });
                 }
                 while let Some(result) = tasks.join_next().await {
-                    results.push(result.map_err(|_| {
+                    let (target, result, engine) = result.map_err(|_| {
                         KernelError::Storage("collection query worker failed".into())
-                    })??);
+                    })??;
+                    if engine == "postgresql" && !lexical_shortened {
+                        lexical_shortened = prepared.lexical.as_ref().is_some_and(|plan| {
+                            crate::model_context::lexical_shortened(&plan.expanded)
+                        });
+                    }
+                    results.push((target, result));
                 }
             }
         }
@@ -495,7 +542,9 @@ pub async fn query_collections(
             return Err(group.error.into());
         }
     }
-    let stages: Vec<_> = read.receipts().iter().map(crate::rest::stage_dto).collect();
+    let receipts = read.receipts();
+    let shortened_stages = crate::model_context::shortened_stages(lexical_shortened, &receipts);
+    let stages: Vec<_> = receipts.iter().map(crate::rest::stage_dto).collect();
     let mut sources = Vec::new();
     let mut references = HashMap::new();
     let mut used = HashSet::new();
@@ -555,6 +604,10 @@ pub async fn query_collections(
                 source_content_hash: hit.source_content_hash,
                 chunk_id: hit.chunk_id,
                 metadata: hit.metadata,
+                page: None,
+                region: None,
+                parent_collection_id: target.publication.as_ref().map(|_| target.parent.clone()),
+                publication_id: target.publication.as_ref().map(|p| p.id.clone()),
             },
         );
     }
@@ -591,6 +644,10 @@ pub async fn query_collections(
     };
     recheck(&state, &headers, &uid, &snapshots, &targets).await?;
     Ok(Json(CollectionQueryResponse {
+        shortened_stages,
+        vocabulary_truncated: expansion.truncated,
+        documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
+        filter: req.filter,
         answer,
         governance_revisions: snapshots
             .iter()

@@ -145,7 +145,10 @@ impl InferenceStatusCache {
                 ) && reason != Some("plaintext_refused"))
                 .then(|| status_label(state))
             }),
-            readiness_unavailable: matches!(status.readiness.state, StatusState::Error),
+            readiness_unavailable: matches!(
+                status.readiness.state,
+                StatusState::Error | StatusState::Unverified
+            ),
             tls_issue: [status.readiness.reason, status.models.reason]
                 .into_iter()
                 .flatten()
@@ -894,6 +897,7 @@ fn status_label(state: &StatusState) -> &'static str {
     match state {
         StatusState::Ready => "ready",
         StatusState::NotReady => "not ready",
+        StatusState::Unverified => "unverified",
         StatusState::NotOffered => "not offered",
         StatusState::Refused => "refused",
         StatusState::Unreachable => "unreachable",
@@ -925,7 +929,15 @@ fn render_status_check<T>(
         StatusState::Ready => {
             Panel::Ok(check.data.as_ref().map(render_data).unwrap_or_default()).render()
         }
-        StatusState::NotReady => error_panel("The endpoint is not ready (backend_not_ready)."),
+        StatusState::NotReady if check.reason == Some("backend_not_ready") => {
+            error_panel("The endpoint is not ready (backend_not_ready).")
+        }
+        StatusState::NotReady => {
+            error_panel("The endpoint did not report ready with at least one stage.")
+        }
+        StatusState::Unverified => error_panel(
+            "The endpoint answered, but readiness is unverified (readiness_not_reported).",
+        ),
         StatusState::NotOffered => format!(
             r#"<div class="card" data-state="not-supported"><span class="badge">not offered</span> Endpoint version {} does not offer <code>/readyz</code>.</div>"#,
             esc(version)
@@ -1006,7 +1018,7 @@ fn render_readiness(
                     "Limits",
                 ],
                 &rows,
-                "Ready. The endpoint did not publish stage details.",
+                "No stage details.",
             )
         },
     )
@@ -1242,7 +1254,9 @@ fn check_outcome(status: &InferenceStatusResponse) -> Completion {
             StatusState::Refused => {
                 return Completion::Refused(reason.unwrap_or("service_auth_required"))
             }
-            StatusState::NotReady | StatusState::Error => return Completion::Failed,
+            StatusState::NotReady | StatusState::Unverified | StatusState::Error => {
+                return Completion::Failed
+            }
             StatusState::Ready | StatusState::NotOffered => {}
         }
     }
@@ -1711,7 +1725,7 @@ mod tests {
         ] {
             let stub = stubs::inference(&pki, transport, Condition::Healthy).await;
             let reply = match http_status {
-                200 => json!({"version":"stub-version","stages":[]}),
+                200 => stubs::ready_report("stub-version"),
                 503 => json!({"code":"backend_not_ready"}),
                 _ => json!({}),
             };
@@ -1730,6 +1744,28 @@ mod tests {
                 assert!(stub.connections() > 0);
                 assert!(stub.seen().is_empty());
             }
+        }
+
+        let stub = stubs::inference(&pki, Transport::Tls, Condition::Healthy).await;
+        apply(&state, &tenant, "fixture", &stub, None).await;
+        for (reply, message) in [
+            (
+                Reply::Json(200, json!({"status":"ready","stages":[]})),
+                "did not report ready",
+            ),
+            (
+                Reply::Empty,
+                "readiness is unverified (readiness_not_reported)",
+            ),
+        ] {
+            stub.set("GET", "/readyz", reply);
+            let detail = request(&state, DETAIL, TOKEN, false, None).await;
+            validate(
+                &Case::page(DETAIL).expect(&["empty", "ok", "error"]),
+                &detail,
+            );
+            assert!(detail.1.contains(message));
+            assert!(!detail.1.contains("backend_not_ready"));
         }
 
         let plaintext = stubs::inference(&pki, Transport::Plaintext, Condition::Healthy).await;

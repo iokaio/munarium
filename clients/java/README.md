@@ -152,6 +152,9 @@ no RPC on that transport throw the typed `UnsupportedTransportException`
 ([clients/README.md](../README.md)) for the transport-gap ledger and the
 invariants all four clients encode.
 
+`MunariumException.retryAfter()` returns the optional Server delay from
+REST `Retry-After` or gRPC `RetryInfo`. A delay never makes a call replayable.
+
 Command retry is deliberately narrow: on REST a command re-sends its SAME
 idempotency key only after a connect-phase failure (`ConnectException`,
 `HttpConnectTimeoutException`, `SSLHandshakeException`,

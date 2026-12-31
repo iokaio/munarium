@@ -11,6 +11,40 @@ fn round_trip<T: DeserializeOwned + Serialize>(value: Value) -> Value {
 }
 
 #[test]
+fn evidence_rows_schema_requires_a_nonnegative_integer_total() {
+    use utoipa::PartialSchema;
+
+    let schema = serde_json::to_value(dto::EvidenceRowsResponse::schema()).unwrap();
+    assert!(schema["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("total")));
+    let total = &schema["properties"]["total"];
+    assert_eq!(total["type"], "integer");
+    assert_eq!(total["minimum"], 0);
+    let description = total["description"].as_str().unwrap();
+    assert!(description.contains("required"));
+    assert!(!description.contains("None"));
+    assert!(!description.contains("omit"));
+}
+
+#[test]
+fn evidence_rows_rust_reader_preserves_optional_total() {
+    let omitted = json!({"evidence_id": "ev-1", "from": 0, "rows": [{}], "has_more": true});
+    let mut page = omitted.clone();
+    page["total"] = Value::Null;
+    for input in [omitted.clone(), page.clone()] {
+        let decoded: dto::EvidenceRowsResponse = serde_json::from_value(input).unwrap();
+        assert_eq!(decoded.total, None);
+        assert_eq!(serde_json::to_value(decoded).unwrap(), omitted);
+    }
+    page["total"] = json!(3);
+    let decoded: dto::EvidenceRowsResponse = serde_json::from_value(page.clone()).unwrap();
+    assert_eq!(decoded.total, Some(3_usize));
+    assert_eq!(serde_json::to_value(decoded).unwrap(), page);
+}
+
+#[test]
 fn wire_integer_json_fields_remain_exact_numeric_tokens() {
     for value in [
         0,
@@ -67,7 +101,16 @@ fn wire_integer_json_fields_remain_exact_numeric_tokens() {
         ] {
             assert_eq!(row[field].as_i64(), Some(value));
         }
+        for field in ["held_tokens_exact", "settled_tokens_exact"] {
+            assert!(
+                row.get(field).is_none(),
+                "{field} is only for larger totals"
+            );
+        }
     }
+    // A total above the signed range is text, beside the integer at its limit.
+    let large = json!({"config":"fixture", "tier":"fast", "day":"2026-01-01", "held_tokens":1, "settled_tokens":i64::MAX, "settled_tokens_exact":"9223372036854775808", "reservations":2, "remaining":0});
+    assert_eq!(round_trip::<dto::BudgetRow>(large.clone()), large);
 }
 
 #[test]
@@ -241,4 +284,14 @@ fn wire_typed_protobuf_integer_and_unknown_enum_policy() {
         .into();
         assert_eq!(request.expected_head, Some(value));
     }
+}
+
+#[test]
+fn statement_support_is_optional_and_preserved() {
+    let mut legacy = json!({"provider":"p","model":"m","was_override":false,"text":"Yes.","input_tokens":3,"output_tokens":2});
+    assert_eq!(round_trip::<dto::TurnCompletionDto>(legacy.clone()), legacy);
+    legacy["statement_support"] = json!({"mode":"disclose","refused":false,
+        "supported":0,"weak":0,"unsupported":1,"not_checked":0,"not_statement":0,
+        "results":[{"start":0,"end":4,"result":"unsupported","reason":"uncited","passages":0}]});
+    assert_eq!(round_trip::<dto::TurnCompletionDto>(legacy.clone()), legacy);
 }

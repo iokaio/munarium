@@ -169,3 +169,27 @@ def test_evidence_rows_preserve_null_and_empty_string_in_both_directions():
     assert parsed_one_col.rows[0]["text"] is None
     assert parsed_one_col.rows[1]["text"] == ""
     assert json.loads(parsed_one_col.model_dump_json(by_alias=True)) == one_col
+
+
+def test_exact_token_totals() -> None:
+    cost = models.CostRow(
+        provider="p",
+        model="m",
+        turns=2,
+        overridden_turns=0,
+        input_tokens=2**63 - 1,
+        input_tokens_exact=str(2**63),
+        output_tokens=1,
+    )
+    assert cost.input_tokens_exact == "9223372036854775808"
+    assert cost.output_tokens_exact is None
+    usage = models.UsageRow(
+        key="k",
+        interactions=1,
+        turns=3,
+        completion_input_tokens=1,
+        completion_output_tokens=2**63 - 1,
+        completion_output_tokens_exact=str(2**64),
+    )
+    assert usage.completion_output_tokens_exact == "18446744073709551616"
+    assert usage.completion_input_tokens_exact is None

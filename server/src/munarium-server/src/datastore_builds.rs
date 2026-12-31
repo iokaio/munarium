@@ -155,54 +155,56 @@ impl ArtifactStoreFactory for ObjectStoreFactory {
     }
 }
 
-impl AppState {
-    /// Where L2 artifacts live for this deployment.
-    ///
-    /// Built per call rather than cached on the state: it is used by builds and
-    /// by operator actions, not on the request path, and constructing it lazily
-    /// keeps a deployment that never mirrors from needing an artifact container
-    /// to exist.
-    pub fn artifact_store_factory(&self) -> Result<Arc<dyn ArtifactStoreFactory>> {
-        let kind = std::env::var("MUNARIUM_DATASTORE_ARTIFACT_STORE")
-            .unwrap_or_else(|_| "file".to_string());
-        match kind.as_str() {
-            "file" => {
-                // A directory of its own, NOT the L1 cache root. L1 holds
-                // hydrated copies that eviction may delete at any moment; L2 is
-                // durable truth. One directory serving both would let the
-                // evictor delete the only copy.
-                let root = std::env::var("MUNARIUM_DATASTORE_ARTIFACT_ROOT")
-                    .or_else(|_| {
-                        std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
-                            .map(|r| format!("{}/l2", r.trim_end_matches(['/', '\\'])))
-                    })
-                    .map_err(|_| {
-                        KernelError::InvalidInput(
-                            "MUNARIUM_DATASTORE_ARTIFACT_STORE=file needs \
+/// Where L2 artifacts live for this deployment.
+///
+/// Built per call rather than cached on the state: it is used by builds and
+/// by operator actions, not on the request path, and constructing it lazily
+/// keeps a deployment that never mirrors from needing an artifact container
+/// to exist.
+pub(crate) fn artifact_store_factory(
+    source: &crate::config::SourceStoreConfig,
+) -> Result<Arc<dyn ArtifactStoreFactory>> {
+    let kind =
+        std::env::var("MUNARIUM_DATASTORE_ARTIFACT_STORE").unwrap_or_else(|_| "file".to_string());
+    match kind.as_str() {
+        "file" => {
+            // A directory of its own, NOT the L1 cache root. L1 holds
+            // hydrated copies that eviction may delete at any moment; L2 is
+            // durable truth. One directory serving both would let the
+            // evictor delete the only copy.
+            let root = std::env::var("MUNARIUM_DATASTORE_ARTIFACT_ROOT")
+                .or_else(|_| {
+                    std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
+                        .map(|r| format!("{}/l2", r.trim_end_matches(['/', '\\'])))
+                })
+                .map_err(|_| {
+                    KernelError::InvalidInput(
+                        "MUNARIUM_DATASTORE_ARTIFACT_STORE=file needs \
                              MUNARIUM_DATASTORE_ARTIFACT_ROOT (or MUNARIUM_DATASTORE_LOCAL_ROOT, \
                              under which an l2/ directory is used)"
-                                .into(),
-                        )
-                    })?;
-                Ok(Arc::new(LocalStoreFactory::new(root)))
-            }
-            "az" | "s3" | "gcs" => {
-                // The artifact container is a DIFFERENT container from sources,
-                // sharing the account and the credential path. Reusing the
-                // client would point artifacts at the sources container;
-                // rebuilding the topology with a new container name reuses the
-                // credential chain, which is the part worth sharing.
-                let container = std::env::var("MUNARIUM_DATASTORE_ARTIFACT_CONTAINER")
-                    .unwrap_or_else(|_| "indexes".to_string());
-                let store = artifact_object_store(&self.config.source_store, &container)?;
-                Ok(Arc::new(ObjectStoreFactory { store }))
-            }
-            other => Err(KernelError::InvalidInput(format!(
-                "MUNARIUM_DATASTORE_ARTIFACT_STORE must be file|az|s3|gcs, got {other:?}"
-            ))),
+                            .into(),
+                    )
+                })?;
+            Ok(Arc::new(LocalStoreFactory::new(root)))
         }
+        "az" | "s3" | "gcs" => {
+            // The artifact container is a DIFFERENT container from sources,
+            // sharing the account and the credential path. Reusing the
+            // client would point artifacts at the sources container;
+            // rebuilding the topology with a new container name reuses the
+            // credential chain, which is the part worth sharing.
+            let container = std::env::var("MUNARIUM_DATASTORE_ARTIFACT_CONTAINER")
+                .unwrap_or_else(|_| "indexes".to_string());
+            let store = artifact_object_store(source, &container)?;
+            Ok(Arc::new(ObjectStoreFactory { store }))
+        }
+        other => Err(KernelError::InvalidInput(format!(
+            "MUNARIUM_DATASTORE_ARTIFACT_STORE must be file|az|s3|gcs, got {other:?}"
+        ))),
     }
+}
 
+impl AppState {
     /// A tenant-scoped mirror-build context.
     pub fn mirror_context(&self, tenant_id: &str) -> Result<MirrorContext> {
         let pool = self.pg_pool().ok_or_else(|| {
@@ -212,40 +214,56 @@ impl AppState {
                     .into(),
             )
         })?;
-        let staging_root = staging_root()?;
-
-        // ClearView ART1/ART2: publication refuses a fleet-blocked pin in
-        // `enforce` and reports it in `observe`. Read at the server edge
-        // like every other datastore knob. An unknown mode refuses the build
-        // rather than publishing as if `off`, as it refuses to arm serving.
-        let damage_mode = munarium_retrieval::damage::DamageMode::parse(
-            &std::env::var("MUNARIUM_ARTIFACT_DAMAGE_MODE").unwrap_or_default(),
-        )?;
-
-        Ok(MirrorContext {
-            publication_damage: munarium_retrieval::damage::PublicationGate::for_mode(
-                damage_mode,
-                pool.clone(),
-                tenant_id,
-            ),
-            catalog: ArtifactCatalog::new(pool.clone(), tenant_id),
-            attempts: BuildAttempts::new(pool.clone(), tenant_id),
-            stores: self.artifact_store_factory()?,
-            node_id: self.config.instance_id.clone(),
-            staging_root,
-            artifact_prefix: std::env::var("MUNARIUM_DATASTORE_ARTIFACT_PREFIX")
-                .unwrap_or_else(|_| "v1".to_string()),
-            tenant_path_hash: tenant_path_hash(tenant_id),
-            faults: None,
-            observer: Some(Arc::new(MetricsObserver::new(self.metrics.clone()))),
-            // The exact/approximate decision for direct builds, read at the
-            // server edge like every other datastore env knob.
-            vector_policy: munarium_retrieval::mirror::VectorPolicy::from_env(),
-            // Synchronous by default; the builder loop sets the claim's fence.
-            job_fence: None,
-            job_signal: None,
-        })
+        mirror_context(
+            pool,
+            &self.config.source_store,
+            &self.config.instance_id,
+            &self.metrics,
+            tenant_id,
+        )
     }
+}
+
+fn mirror_context(
+    pool: &sqlx::PgPool,
+    source: &crate::config::SourceStoreConfig,
+    node_id: &str,
+    metrics: &Arc<crate::metrics::Metrics>,
+    tenant_id: &str,
+) -> Result<MirrorContext> {
+    let staging_root = staging_root()?;
+
+    // ClearView ART1/ART2: publication refuses a fleet-blocked pin in
+    // `enforce` and reports it in `observe`. Read at the server edge
+    // like every other datastore knob. An unknown mode refuses the build
+    // rather than publishing as if `off`, as it refuses to arm serving.
+    let damage_mode = munarium_retrieval::damage::DamageMode::parse(
+        &std::env::var("MUNARIUM_ARTIFACT_DAMAGE_MODE").unwrap_or_default(),
+    )?;
+
+    Ok(MirrorContext {
+        publication_damage: munarium_retrieval::damage::PublicationGate::for_mode(
+            damage_mode,
+            pool.clone(),
+            tenant_id,
+        ),
+        catalog: ArtifactCatalog::new(pool.clone(), tenant_id),
+        attempts: BuildAttempts::new(pool.clone(), tenant_id),
+        stores: artifact_store_factory(source)?,
+        node_id: node_id.to_owned(),
+        staging_root,
+        artifact_prefix: std::env::var("MUNARIUM_DATASTORE_ARTIFACT_PREFIX")
+            .unwrap_or_else(|_| "v1".to_string()),
+        tenant_path_hash: tenant_path_hash(tenant_id),
+        faults: None,
+        observer: Some(Arc::new(MetricsObserver::new(metrics.clone()))),
+        // The exact/approximate decision for direct builds, read at the
+        // server edge like every other datastore env knob.
+        vector_policy: munarium_retrieval::mirror::VectorPolicy::from_env(),
+        // Synchronous by default; the builder loop sets the claim's fence.
+        job_fence: None,
+        job_signal: None,
+    })
 }
 
 /// The per-tenant path element in an object key.
@@ -1158,24 +1176,22 @@ async fn sweep_bounded_stages(
 ///
 /// Only in modes that build. In `postgres` mode nothing writes an attempt row,
 /// so a reconciler would be a timer that queries an empty table forever.
-pub fn spawn_reconciler(state: &Arc<AppState>) {
-    if state.retrieval_mode_str() == "postgres" {
-        return;
-    }
-    let Some(pool) = state.pg_pool().cloned() else {
-        return;
-    };
+pub(crate) fn spawn_reconciler(
+    workers: &crate::lifecycle::Workers,
+    pool: sqlx::PgPool,
+    config: &crate::config::Config,
+    metrics: Arc<crate::metrics::Metrics>,
+) {
     let secs = std::env::var("MUNARIUM_DATASTORE_RECONCILE_INTERVAL_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(60)
         .max(MIN_RECONCILE_INTERVAL_SECS);
 
-    let weak = Arc::downgrade(state);
-    let node_id = state.config.instance_id.clone();
-    tokio::spawn(async move {
+    let node_id = config.instance_id.clone();
+    let source = config.source_store.clone();
+    workers.start(async move {
         loop {
-            let Some(st) = weak.upgrade() else { break };
             // A pre-seal crash has no tenant in the sealed-attempt list.
             // Sweep this deployment's root independently, even with no sealed work.
             if let Ok(root) = staging_root() {
@@ -1188,7 +1204,7 @@ pub fn spawn_reconciler(state: &Arc<AppState>) {
             match munarium_store_pg::attempts::tenants_with_sealed_attempts(&pool, &node_id).await {
                 Ok(tenants) => {
                     for tenant in tenants {
-                        match st.mirror_context(&tenant) {
+                        match mirror_context(&pool, &source, &node_id, &metrics, &tenant) {
                             Ok(ctx) => {
                                 match munarium_retrieval::mirror::reconcile_attempts(&ctx).await {
                                     Ok(r) if r == Default::default() => {}
@@ -1215,7 +1231,6 @@ pub fn spawn_reconciler(state: &Arc<AppState>) {
                 }
                 Err(e) => tracing::warn!(error = %e, "could not list interrupted builds"),
             }
-            drop(st);
             tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
         }
     });

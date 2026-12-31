@@ -454,6 +454,64 @@ public interface IEvidencePlane
     Task<EvidenceRows> RowsAsync(
         string evidenceId, int? from = null, int? limit = null,
         CancellationToken ct = default);
+
+    /// <summary>Every row of the sealed table, in sealed order. Reads page by
+    /// page and checks that the pages follow each other, that the total does
+    /// not change and that the last page is marked final. Anything else throws
+    /// <see cref="UnexpectedServerException"/>, and a refusal on any page
+    /// throws as <see cref="RowsAsync"/> does; no rows are returned either way.
+    /// A verified empty table returns an empty list.
+    ///
+    /// Complete means the whole SEALED table. Check the manifest's
+    /// <c>completeness</c> for a result truncated before it was sealed.
+    /// <paramref name="pageSize"/> defaults to 1,000 rows.
+    /// </summary>
+    /// <remarks>
+    /// Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+    /// error. During a rolling upgrade, one read can mix pages from old and new
+    /// replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+    /// every replica.
+    /// </remarks>
+    async Task<IReadOnlyList<JsonElement>> AllRowsAsync(
+        string evidenceId, int? pageSize = null, CancellationToken ct = default)
+    {
+        var table = new EvidenceTableRead(evidenceId, pageSize);
+        var rows = new List<JsonElement>();
+        bool complete;
+        do
+        {
+            ct.ThrowIfCancellationRequested();
+            var page = await RowsAsync(evidenceId, table.NextFrom, table.PageSize, ct)
+                .ConfigureAwait(false);
+            complete = table.Accept(page);
+            rows.AddRange(page.Rows);
+        }
+        while (!complete);
+        return rows;
+    }
+
+    /// <summary>The number of rows in the sealed table, counted by reading
+    /// every page under the same checks as <see cref="AllRowsAsync"/> without
+    /// keeping the rows. A verified empty table counts as 0.
+    /// </summary>
+    /// <remarks>
+    /// Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+    /// error. During a rolling upgrade, one read can mix pages from old and new
+    /// replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+    /// every replica.
+    /// </remarks>
+    async Task<int> CountRowsAsync(
+        string evidenceId, int? pageSize = null, CancellationToken ct = default)
+    {
+        var table = new EvidenceTableRead(evidenceId, pageSize);
+        do
+        {
+            ct.ThrowIfCancellationRequested();
+        }
+        while (!table.Accept(await RowsAsync(evidenceId, table.NextFrom, table.PageSize, ct)
+            .ConfigureAwait(false)));
+        return table.NextFrom;
+    }
 }
 
 /// <summary>Guided runbook authoring: pattern catalog, interview-driven

@@ -5,7 +5,137 @@ for registry availability, digests and public signing instructions. The detailed
 [Server 1.3.0 release notes](docs/guides/release-notes-1.3.0.md) cover every PR since
 1.2.1 and the subsequent image publication.
 
+## 1.7.3 (unreleased)
+
+- PostgreSQL deployments can [export audit metadata](docs/ops/audit-export.md)
+  to HTTPS and OTLP receivers. Migration 0119 copies no history. Capture
+  starts at registration. The index expires after 30 days. A receiver
+  refusal retries with a bounded pause. OTLP partial replies delay the
+  next batch and report known event losses. A gap records the interval
+  when capture stopped after prolonged inactivity.
+
+## 1.7.2 (unreleased)
+
+- **Upgrade impact.** Migration 0116 builds four indexes and blocks writes to
+  the affected tables while it builds them, taking about one second per
+  million rows per index on the test machine.
+
+- Runbooks can [attribute statements to collections](docs/guides/multi-collection.md)
+  and report proposed conflicts with two verified quotations. A capability
+  holder who loses access to a named collection cannot read or close a
+  session containing that report until access returns.
+- [Collection vocabularies](docs/guides/collection-vocabularies.md) support
+  5,000 groups of up to 50 phrases after the fleet upgrade, with up to
+  16 MiB of UTF-8 phrase text per collection. PATCH can insert or remove
+  groups at a position. While a replica restarts, users can still disable a
+  vocabulary or remove whole groups. Questions can read the previous revision
+  while a save is in progress. The server indexes phrases with each
+  document revision and adds at most 2,400 phrases per question. Vocabulary
+  search and governed query replies report when more terms matched.
+- PUT and PATCH reject a revision different from the document loaded for the
+  edit, including when another writer reaches the requested revision during
+  the update.
+
+- Review disputed claims, individual gate findings, vocabulary proposals
+  and flagged answers in the [queue](docs/guides/review-queue.md) or over
+  REST and gRPC. Assignments and decisions keep a history. Management can
+  issue the new `review` scope for flags and proposals. Read the
+  [migration and restore notes](docs/ops/backup-restore.md#upgrading-and-restoring-gate-findings)
+  before upgrading a large findings table.
+
+## 1.7.1 (unreleased)
+
+- [Register applications](docs/guides/application-credentials.md), rotate expiring
+  keys, exchange them for scoped Ed25519 capabilities and revoke credentials on
+  every replica. Migration 0109 adds registration, audit and reconciliation rows.
+- **Upgrade impact.** Revocation now defaults to on, adding an indexed PostgreSQL
+  read per capability use. Only HS256 accepts `MUNARIUM_TOKEN_REVOCATION_CHECK=false`.
+  Keep existing HS256 and static credentials through the 1.7.x rollout. Upgrade
+  every serving replica before enabling Ed25519 signing.
+- Query, answers, vocabulary search and MCP accept questions up to 32,000
+  UTF-8 bytes. Query and MCP collection requests accept up to 64 collections.
+  [Higher passage and checked-answer limits](docs/api/rest.md#questions-passages-and-citations)
+  are opt-in. Spending defaults stay the same. An optional model window
+  lets Server omit whole passages and report how many it sent. Session
+  clients also expose the affected retrieval stages.
+- Session verification now accepts valid sealed-row citations and typed
+  assertions, including on models with no declared context window.
+
+- Server validates tokens with `jsonwebtoken` 10.4.0, which refuses a
+  wrongly typed `exp` or `nbf`
+  ([GHSA-h395-gr6q-cpjc](https://github.com/advisories/GHSA-h395-gr6q-cpjc)).
+  It was 9.3.1. Signatures are still made and verified with `ring`. The
+  accepted algorithms, issuer, audience, key selection and clock tolerance
+  are unchanged.
+- **Behavior change:** the console refuses a forwarded ID token whose `nbf`
+  is `null`. `exp` remains required. `nbf` remains optional, because
+  several identity providers omit it, and must be a number when present.
+  [Time claims](docs/guides/console-proxy-sign-on.md#enable-sessions-and-map-operators)
+- The error for a refused capability token names the kind of problem, such as
+  `bad signature` or `malformed`. It no longer repeats the JSON parser's
+  message, which could quote a claim value.
+
+- Runbook versions can [check statement support](docs/guides/statement-support.md)
+  after completion. Opt in to return per-sentence matches or withhold a weak,
+  unsupported or unchecked answer. Accuracy has not been measured.
+
+- New inference attempts and the public `inference-stage-unavailable` detail
+  keep two Lens reasons. `service_auth_required` replaces `unauthorized` for
+  that code and `inference_unavailable` replaces `status_503`. Neither is
+  retried. Historical records keep their original reasons.
+- Server honors `Retry-After` on `overloaded` within the attempt limit and
+  deadline. Reranking keeps input order when scores differ only by the sign
+  of zero.
+- Live readiness now requires a ready status and at least one stage. An
+  empty 200 yields the new `unverified` state with reason
+  `readiness_not_reported`. See [live status and reporting](docs/guides/inference-endpoints.md#live-status-and-reporting).
+
+- Read the capability report with `GET /v1/capabilities` or the gRPC method
+  `mmp.v1.ServerApiService/GetCapabilities`. Both require the new
+  `capabilities_read` permission, which no existing token has. Migration
+  `0106` records installation identity and recovery epoch. Use
+  `recovery-epoch` and `MUNARIUM_RECOVERY_WITNESS` to track restores.
+
+- `GET /v1/limits` and `ServerApiService.GetLimits` report request limits,
+  `munarium_limit_refusals_total` counts refusals by limit, and refusal
+  messages include the size and limit when known.
+
+- Download a retained original by citation pin over REST or streaming gRPC.
+  Each request checks access and the full digest, including range reads.
+  Migration 0108 records original reads. Checked references include known
+  page numbers and identify governed publications.
+
+- Record [answer feedback and vocabulary proposals](docs/api/rest.md#answer-feedback-and-vocabulary-proposals)
+  through REST or gRPC, then page through authorized history. With `query`
+  alone you see only your own flags. Reading others' flags also requires
+  `vocabulary` and clearance for every searched collection. Migration 0107
+  adds storage for these records. Include it in tenant retention procedures.
+
+- The `munarium-core` crate has removed the Rust trait `RetrievalBackend`,
+  retrieval through REST, gRPC and the SDKs is unchanged, and
+  `boundaries.crates` now checks every row of the crate table.
+
+- [Document filters](docs/api/rest.md#document-filters) restrict search and
+  session turns by source path prefix or media type. Governed questions also
+  accept publication IDs. Responses and turn records include the applied
+  filter. Document dates remain unavailable.
+- Check credentials, route permissions and declared lengths before collecting
+  uploads. A refused credential or oversized declaration can now take precedence
+  over a busy replica. Public login forms accept up to 64 KiB. Large concurrent
+  transfers share a [process memory budget](docs/ops/admission.md#memory-for-large-requests-and-replies)
+  and return `overloaded` before work starts when a request cannot fit.
+  Finished replies count toward the budget and are delivered even above it.
+
 ## 1.7.0 (unreleased)
+
+- Typed gRPC services and the Server API bridge now send `RetryInfo` whenever
+  REST sends `Retry-After`. Existing status codes and reasons are unchanged.
+
+- Collection inference, usage and cost reports now return [large token
+  totals](docs/api/rest.md#large-token-totals) as decimal text alongside
+  the required integer. The console shows the full total. A database
+  failure during MCP admission logs a diagnostic and keeps the same
+  general error for the caller.
 
 - Evidence row pages preserve sealed NULL as JSON `null`, empty text as `""`,
   and line breaks inside strings. This applies to the existing REST route,
@@ -14,6 +144,39 @@ for registry availability, digests and public signing instructions. The detailed
   tables across page requests. Explicit pages can request up to 10,000 rows,
   with a default of 100. Malformed files return a named error.
   [Evidence row pages](docs/api/rest.md#evidence-row-pages)
+
+- A new tenant-scoped console page, `/admin/mcp/whole-table-reads`, reports
+  how often one token was sent every row of a sealed table through MCP
+  `get_evidence`, grouped into seven table-size classes. `/admin/mcp` links
+  to it and does not wait for its query, which reads the tenant's whole
+  retained access history. Each Server process runs one such query at a time
+  and stops it after `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS` (15 seconds
+  by default), so it cannot use up the shared database connections. The page
+  then says that exact totals are unavailable, and
+  `munarium_mcp_whole_table_totals_total` counts each outcome.
+  A separate count covers allowed row accesses with
+  no recorded MCP call, even when the request later failed.
+  Additive migration `0105_evidence_read_measurement.sql` adds nullable
+  `evidence_access.mcp_invocation_id` and `mcp_invocations.evidence_table_rows`
+  columns with no changes to public APIs or SDKs.
+  [Whole-table evidence reads](docs/ops/mcp.md#whole-table-evidence-reads)
+
+- Recorded token spend above 9223372036854775807 now counts as an exhausted
+  allowance. MCP calls get `mcp-allowance-exhausted` (429) instead of
+  `mcp-accounting-unavailable`, and provider budgets get `daily-cap-reached`
+  (429) instead of `storage-error`. The budget report and MCP receipts stay
+  readable: when a total does not fit its integer field, that field is
+  9223372036854775807 and means "at least", and the exact total is text in
+  `settled_tokens_exact`, `held_tokens_exact` or
+  `outstanding_reserved_tokens_exact`.
+  [Large totals](docs/tokenbudgets.md#large-totals)
+
+- **Check your allowances before upgrading.** Server does not start when an
+  MCP generation policy has `request_tokens` or `daily_tokens` above
+  9223372036854775807, and it refuses a provider configuration with a larger
+  `dailyTokens` tier. The error names the setting. A provider configuration that
+  is already stored keeps working with 9223372036854775807 as its ceiling.
+  Omit a tier for no ceiling.
 
 ## 1.6.0
 

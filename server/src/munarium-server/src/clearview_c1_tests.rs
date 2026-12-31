@@ -19,6 +19,7 @@ struct Fixture {
     router: axum::Router,
     tenant: String,
     prompts: Arc<Mutex<Vec<String>>>,
+    reply: Arc<Mutex<Option<String>>>,
     _provider: AbortOnDrop,
 }
 
@@ -70,6 +71,13 @@ async fn damage(state: &AppState, tenant: &str, collection_id: &str) {
 }
 
 async fn fixture(url: String) -> Fixture {
+    fixture_with_window(url, None).await
+}
+
+async fn fixture_with_window(url: String, window: Option<u32>) -> Fixture {
+    let window = window
+        .map(|tokens| format!("  contextWindows: {{fixture: {tokens}}}\n"))
+        .unwrap_or_default();
     let tenant = format!("c1-{}", uuid::Uuid::new_v4().simple());
     let state = crate::providers_api::usage_tests::test_state_with_auth(
         Some(url),
@@ -82,14 +90,21 @@ async fn fixture(url: String) -> Fixture {
     .await;
     let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
     let sink = prompts.clone();
+    let reply = Arc::new(Mutex::new(None::<String>));
+    let fixed = reply.clone();
     let app = axum::Router::new().route(
         "/api/chat",
         axum::routing::post(move |Json(body): Json<Value>| {
             let sink = sink.clone();
+            let content = fixed
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "The orchid nebula is described [alpha].".into());
             async move {
                 sink.lock().unwrap().push(body.to_string());
                 Json(json!({"done":true,"done_reason":"stop",
-                    "message":{"role":"assistant","content":"The orchid nebula is described [alpha]."},
+                    "message":{"role":"assistant","content":content},
                     "prompt_eval_count":3,"eval_count":2}))
             }
         }),
@@ -102,7 +117,7 @@ async fn fixture(url: String) -> Fixture {
     state
         .providers
         .apply(&state, &tenant, &format!(
-            "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: fixture }}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{ fast: fixture, capable: fixture }}\n"
+            "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: fixture }}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{ fast: fixture, capable: fixture }}\n{window}"
         ))
         .await
         .unwrap();
@@ -164,6 +179,7 @@ async fn fixture(url: String) -> Fixture {
         router,
         tenant,
         prompts,
+        reply,
         _provider: provider,
     }
 }
@@ -615,6 +631,7 @@ async fn partial_reads_report_gaps_withhold_claims_and_refuse_missing_evidence()
 #[test]
 fn an_unselected_policy_serializes_the_v14_turn_byte_for_byte() {
     let turn = dto::TurnResponse {
+        shortened_stages: vec![],
         session_id: "ses-fixture".into(),
         ordinal: 3,
         collections_searched: vec!["alpha".into()],
@@ -625,6 +642,8 @@ fn an_unselected_policy_serializes_the_v14_turn_byte_for_byte() {
         hierarchy: None,
     };
     let covered = dto::CoveredTurnResponse {
+        filter: None,
+        documents_without_metadata_left_out: None,
         turn: turn.clone(),
         coverage: None,
         execution: None,
@@ -714,3 +733,131 @@ fn withholding_follows_the_missing_member_and_only_it() {
         (None, None)
     );
 }
+
+#[tokio::test]
+async fn metadata_filter_applies_to_turns_and_streams_after_clearance() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let f = fixture(url).await;
+    let id = f.session("hidden").await;
+    let filter = json!({"source_path_prefixes":["hidden"]});
+    let body = json!({"query":"orchid","complete":false,"filter":filter});
+    let (status, out) = f.unary(&id, body.clone()).await;
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(out["hits"], json!([]));
+    assert_eq!(out["filter"], filter);
+    assert_eq!(out["envelopes"][0]["filter"], filter);
+    let events = f.stream(&id, body).await;
+    assert_eq!(done(&events)["hits"], json!([]));
+    assert_eq!(done(&events)["filter"], filter);
+    let svc = crate::grpc_platform::SessionSvc {
+        state: f.state.clone(),
+    };
+    for selected in [true, false] {
+        let mut request = tonic::Request::new(pb::TurnRequest {
+            session_id: id.clone(),
+            query: "orchid".into(),
+            complete: false,
+            filter_json: if selected {
+                filter.to_string()
+            } else {
+                String::new()
+            },
+            ..Default::default()
+        });
+        request
+            .metadata_mut()
+            .insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+        request
+            .metadata_mut()
+            .insert("munarium-uid", UID.parse().unwrap());
+        let response = svc.turn(request).await.unwrap();
+        let meta = response
+            .extensions()
+            .get::<crate::interactions::InteractionMeta>()
+            .unwrap();
+        assert_eq!(meta.filter.as_ref(), selected.then_some(&filter));
+        let turn = response.into_inner();
+        assert_eq!(turn.hits.is_empty(), selected);
+        assert_eq!(turn.documents_without_metadata_left_out, selected);
+        assert_eq!(
+            turn.filter_json,
+            if selected {
+                filter.to_string()
+            } else {
+                String::new()
+            }
+        );
+        let audit:Value=sqlx::query_scalar("SELECT envelope FROM session_turns WHERE tenant_id=$1 AND session_id=$2 AND ordinal=$3")
+            .bind(&f.tenant).bind(&id).bind(turn.ordinal as i32).fetch_one(f.state.pg_pool().unwrap()).await.unwrap();
+        assert_eq!(audit[0].get("filter"), selected.then_some(&filter));
+    }
+    let include = json!({"source_path_prefixes":["alpha"]});
+    let (status, answer) = f
+        .unary(
+            &id,
+            json!({
+                "query":"orchid", "complete":true, "filter":include
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    let recorded: Value = sqlx::query_scalar(
+        "SELECT completion->'filter' FROM session_turns WHERE tenant_id=$1 AND session_id=$2 AND ordinal=$3"
+    )
+    .bind(&f.tenant)
+    .bind(&id)
+    .bind(answer["ordinal"].as_i64().unwrap() as i32)
+    .fetch_one(f.state.pg_pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(recorded, include);
+    for invalid in [
+        json!({"publication_ids":["edition-one"]}),
+        json!({"unknown":["x"]}),
+        json!({"media_types":[]}),
+        json!({"source_path_prefixes":["../"]}),
+    ] {
+        assert_eq!(
+            f.unary(&id, json!({"query":"orchid","filter":invalid}))
+                .await
+                .0,
+            400
+        );
+    }
+}
+
+#[tokio::test]
+async fn metadata_filter_preserves_retention_refusal_before_recording_a_turn() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let f = fixture(url).await;
+    let id = f.session("hidden").await;
+    let pool = f.state.pg_pool().unwrap();
+    munarium_store_pg::source_retention::change(pool, &f.tenant, "alpha.txt", "deny")
+        .await
+        .unwrap();
+    let filter = json!({"source_path_prefixes":["alpha"]});
+    let (status, out) = f
+        .unary(
+            &id,
+            json!({"query":"orchid","complete":false,"filter":filter}),
+        )
+        .await;
+    assert_eq!(status, 410, "{out}");
+    assert!(!out.to_string().contains("alpha archive"));
+    let turns: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM session_turns WHERE tenant_id=$1 AND session_id=$2",
+    )
+    .bind(&f.tenant)
+    .bind(&id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(turns, 0);
+}
+
+#[path = "multi_collection_turn_tests.rs"]
+mod multi_collection_turn_tests;

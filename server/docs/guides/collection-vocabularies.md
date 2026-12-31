@@ -103,10 +103,58 @@ Send this to PUT. PATCH requires `revision` and the fields being changed. Use PU
 restore inheritance; PATCH's omitted/null fields remain unchanged. A stale revision
 returns `400 invalid-input`; reload and reconcile instead of overwriting.
 
-Groups contain 2–12 distinct phrases, at most 120 Unicode characters each; there may
-be at most 200 groups. Each generated group must include wording found in its samples.
+A collection holds up to 5,000 groups of 2–50 phrases. Each phrase can have up
+to 120 Unicode characters. Phrases must be distinct across the entire vocabulary
+after lowercasing. The combined phrase text must fit in 16 MiB (16,777,216
+UTF-8 bytes). The server counts the stored spelling of each phrase, excluding
+JSON quotes, separators and escapes. It checks the entire result of a partial
+edit and refuses it with `vocabulary.bytes` if it would exceed that limit.
+The same checks apply to proposed and generated groups.
+Generation still has a separate spending limit and each generated group must
+include wording found in its samples.
 This validation does not prove that every proposed synonym is semantically equivalent:
 review and edit the terms for the collection. Unrelated concepts should remain separate.
+
+### Edit groups in parts
+
+A request still has the ordinary 2 MiB body limit. To change a larger document,
+send a sequence of PATCH requests. Use the revision from each successful reply
+for the next request. For example, to replace the second group with two groups
+after reading revision 4, send
+
+```json
+{
+  "revision": 4,
+  "group_offset": 1,
+  "group_remove_count": 1,
+  "groups": [["invoice", "bill"], ["shipping", "delivery"]]
+}
+```
+
+Positions start at zero. The server removes the requested number of groups
+(default zero), then inserts the supplied groups at that position. Append by
+setting `group_offset` to the current group count. To delete only, supply a
+positive removal count and omit `groups` or send an empty array. A splice must
+change the list. Positions and removals must fit the stored list. The server
+validates the complete result and returns the full document, which can be
+larger than the request. Without an offset, `groups` still replaces all groups
+and a removal count is invalid. The named gRPC operation uses the same JSON.
+
+Older servers refuse these new fields. Finish the fleet upgrade before using
+partial edits or larger values. The server keeps the previous 200-group and
+12-phrase write limits until the expected number of replicas, including this
+one, report support for indexed vocabularies in the same deployment environment
+and agree on the configured count. The server checks before writing and
+again before committing a larger vocabulary. While a replica restarts, you
+can still switch off a saved vocabulary or remove entire groups. Keep the
+remaining groups in order and leave their contents unchanged. Generation
+and edits that add, replace or reorder groups still need fleet support to
+exceed the earlier limits. Check [Server limits](../api/rest.md#server-limits)
+for current values. Heartbeats expire and cannot identify an unreported process.
+Keep the replica count accurate and drain old processes before admitting writes.
+Reduce oversized vocabularies before rolling back if they must remain editable.
+
+### Refresh from samples
 
 Refresh accepts `{"revision":4,"source_ids":[]}`. An empty list uses sampling defaults;
 an explicit list must contain unique source IDs bound to that collection and allowed by
@@ -129,6 +177,27 @@ is disabled). Refresh is a direct server operation, not an application-side draf
 case-insensitive whole phrase matches the question. Expansion does not choose a
 new collection, index or governing version.
 
+A question adds up to 2,400 phrases, in collection, group and phrase order.
+Matching uses contiguous alphanumeric words after Unicode lowercasing.
+Punctuation separates words. Additions keep their spelling and skip duplicates
+and words already in the question. A session pools the permitted collections
+before expansion. A governed query expands separately for each selected
+collection and shares the allowance across those expansions.
+
+When another phrase would exceed the allowance, this search and the governed
+query return `vocabulary_truncated: true`. The field is absent otherwise.
+Collection search under `/v1/search` and session turns apply the same limit
+without a response field. The process counter
+`munarium_vocabulary_truncations_total` counts each cut once, without tenant or
+collection labels. A cut does not count as a refusal.
+
+The stored document remains authoritative. Saving it updates its phrase index
+in the same transaction. A question reads the last committed revision and its
+phrases together. While a save is in progress, questions can still read the
+previous complete index. The first question after an upgrade or an older
+writer's edit can take longer while the server rebuilds the index from the
+document. A failed rebuild fails the request and the next read can retry.
+
 Applications with one physical index per immutable file can supply a separate
 `vocabulary_collection` shared by those indexes. The caller must independently have
 clearance for both collections. Bind eligible sampling files to that shared collection;
@@ -142,6 +211,9 @@ The original question remains the answer prompt; expanded terms are retrieval hi
 
 ## Narrative answers and citations
 
+The stateless endpoints below check quotations. For a per-sentence match
+against cited document passages, use a [runbook session](statement-support.md).
+
 `POST /v1.2/answers` accepts `question` and `sources`, where each item has a caller
 citation `id`, `collection`, `index_version`, `source_id`, `source_path`,
 `source_content_hash` and exact `text`. The server checks each supplied passage against
@@ -152,8 +224,9 @@ The current lookup searches the selected index with the passage and considers up
 100 hits; an unresolvable passage is rejected rather than trusted.
 
 The response has `api_version:"1.2"`, `content:{status,answer,citations}`, `references`,
-provider/model and token usage. A supported answer has a narrative and 1–4 exact
-quotations with citation IDs. The model cannot supply source identities: the server
+provider/model and token usage. A supported answer has a narrative and at least one exact
+quotation with a citation ID. The [operator limit](../api/rest.md#questions-passages-and-citations)
+defaults to four citations and can rise to 50. The model cannot supply source identities: the server
 constructs references from verified hits and includes only cited IDs. It checks current
 capability and collection clearance again after completion. Exact-quote validation
 checks provenance; it does not prove every narrative claim is semantically correct.
@@ -178,10 +251,20 @@ their passages, and returns the same checked narrative/reference envelope, plus
 `effective_on`, `governance_revisions` and `vocabulary_revisions`. Revision maps
 are keyed by parent collection ID.
 
-The question must be nonempty and at most 8,000 UTF-8 bytes; supply 1–32 collection
+The question must be nonempty and at most 32,000 UTF-8 bytes. Supply 1–64 collection
 identifiers. Duplicate IDs/names resolving to the same collection are deduplicated.
 The date defaults to today in UTC; future dates are rejected. Earlier dates require
 the configured historical clearance as well as collection access.
+
+To narrow a question to particular publications, add a
+[document filter](../api/rest.md#document-filters) such as
+`"filter": {"publication_ids": ["manual-2026"], "source_path_prefixes": ["notes/"], "media_types": ["text/markdown"]}`.
+Server selects the governing records on `effective_on` first. It then matches
+the publication ID and restricts retrieval to the pinned source and content
+hash in that record. An unknown or out-of-scope ID adds no passages. A
+collection with no governance snapshot supplies no matches for publication
+IDs. A publication's effective interval says when it governs a question.
+It does not establish the date of the source document.
 
 Without a stored governance snapshot, a query searches the collection's own active
 index using the default query policy. Once a snapshot is saved, its publications
@@ -234,8 +317,8 @@ apply together. `candidates_per_index` remains local to each collection.
 
 Despite its name, `max_context_characters` currently counts UTF-8 bytes in each
 JSON-serialized passage string, including quotes and escapes; it is not a token
-limit or the size of the entire model request. Its allowed range is 2,000–100,000.
-Other ranges are 1–32 passages, 1–64 concurrent retrievals, 1–100 candidates per
+limit or the size of the entire model request. Its allowed range is 2,000–200,000.
+Other ranges are 1–50 passages, 1–64 concurrent retrievals, 1–100 candidates per
 index and 1–100,000 output tokens when specified.
 
 `query.model_routes` optionally overrides provider, tier, context budget, output
@@ -296,13 +379,14 @@ before switching an existing application to these operations.
 
 ## Mapping references to original files
 
-Collection-query references identify the internal source collection and index;
-they do not contain the parent collection or publication ID. Keep the publisher's
-mapping from that source identity to the parent collection and publication ID so
-the application can call `AuthorizePublication` when opening a saved reference.
-That call returns only a publication selected by current governance for the
-requested date; ambiguous governance, withdrawal or supersession can make it
-unavailable. Historical requests require additional clearance.
+Use [Download an original](../api/rest.md#download-an-original) to retrieve the
+bytes Server still holds for a pinned reference. New governed query references
+include `parent_collection_id` and `publication_id` alongside the member's
+`collection_id` and `index_version`. Older references can use the member id and
+exact source and index pin when that identifies a single publication. An
+ambiguous pin requires the publisher's parent and publication mapping.
+For a separate application archive, recheck `AuthorizePublication` before
+opening the file. Historical requests require additional clearance.
 
 Keep the ingest response's `source_id`, `filename` and `sha256` against the application's
 immutable file record. Source identity is `src-` followed by the first 16 hex characters

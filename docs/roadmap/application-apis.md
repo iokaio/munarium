@@ -55,7 +55,7 @@ Server.
 **What.** One question answered across several collections, with each
 statement's citations showing which collection it came from.
 
-**1.6 today.** Runbook sessions search permitted collections and skip
+**1.6 today.** Runbook sessions search permitted collections and omit
 unreadable ones, while `POST /v1.2/query` queries up to 32 collections that
 share a provider and tier and refuses the call if any named collection is
 unreadable. Neither attributes statements by collection or reports conflicts
@@ -63,11 +63,13 @@ between collections.
 
 **Design.**
 - **Permissions.** Each collection is searched under the caller's own
-  access. A collection the caller cannot read is reported as skipped.
+  access. A hidden collection contributes no name, count or outcome. Only
+  visible collections that went unsearched are reported.
 - **Answer.** The answer keeps the evidence of each collection separate.
   Conflicts between collections are reported, never merged silently.
-- **Evaluation.** Answers across collections need their own frozen
-  evaluation cases before this is enabled.
+- **Evaluation.** [Frozen fictional cases](../benchmark/README.md#multi-collection-answers)
+  check the [opt-in report](../../server/docs/guides/multi-collection.md).
+  Accuracy with a real model remains unmeasured.
 
 **Size.** M.
 

@@ -5,7 +5,7 @@
 //! cardinality rules forbid those labels), and the health endpoints return
 //! a bare status. See docs/security-posture.md.
 //!
-//! /readyz probes the backing store through the SAME `AppState::store_ready`
+//! /readyz probes the backing store through the same `Readiness` handle
 //! the REST plane's /readyz uses, so the two planes cannot disagree about
 //! readiness. Until 2026-08-17 this plane returned a static "ok" — a lie to
 //! any orchestrator probe pointed at it (dev-guide §13 discussed it; the
@@ -23,8 +23,8 @@ async fn healthz() -> &'static str {
     "ok"
 }
 
-async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    if state.draining.load(std::sync::atomic::Ordering::Relaxed) {
+async fn readyz(State(state): State<crate::state::Readiness>) -> impl IntoResponse {
+    if state.draining() {
         return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "draining");
     }
     // The same three terms as the REST plane's /readyz — store readiness AND
@@ -32,7 +32,7 @@ async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     // orchestrator probing this port would otherwise admit a datastore-mode
     // replica whose selected scopes are not yet hydrated, which is exactly
     // the wedge the readiness warmer exists to prevent.
-    if state.store_ready().await && state.datastore_readiness().admits() {
+    if state.ready().await {
         (axum::http::StatusCode::OK, "ok")
     } else {
         (axum::http::StatusCode::SERVICE_UNAVAILABLE, "not ready")
@@ -80,6 +80,7 @@ mod tests {
             platform: None,
             auth: AuthMode::Disabled,
             shutdown_grace_secs: 1,
+            token_keys: Default::default(),
             token_secret: None,
             token_ttl_secs: 3600,
             require_uid: false,

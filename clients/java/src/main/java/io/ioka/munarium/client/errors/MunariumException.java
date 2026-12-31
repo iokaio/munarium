@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package io.ioka.munarium.client.errors;
 
+import java.time.Duration;
+import java.util.Optional;
+
 /**
  * Root of every error this client raises — one typed surface keyed on the
  * problem-slug registry ({@code server/docs/api/errors.md}). REST decodes
@@ -16,6 +19,12 @@ public class MunariumException extends RuntimeException {
     // keeps its published signature.
     private Boolean retryable;
     private String retryAction;
+    private Duration retryAfter;
+
+    /** Server delay on either transport. This alone never permits a retry. */
+    public Optional<Duration> retryAfter() {
+        return Optional.ofNullable(retryAfter);
+    }
 
     protected MunariumException(String slug, boolean transientFailure, String message) {
         super(message);
@@ -67,7 +76,8 @@ public class MunariumException extends RuntimeException {
     }
 
     /** Attach the decoded R11 members; called only by {@link Problems}. */
-    final MunariumException withRetryGuidance(Boolean retryable, String retryAction) {
+    final MunariumException withRetryGuidance(Boolean retryable, String retryAction, Duration delay) {
+        this.retryAfter = delay;
         this.retryable = retryable;
         this.retryAction = retryAction;
         return this;

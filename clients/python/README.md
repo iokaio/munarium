@@ -60,9 +60,15 @@ from munarium_client import (
 )
 
 # sync + REST
-client = MunariumClient.rest(ClientOptions("https://127.0.0.1:8080", token="devtoken", uid="user-1", ca_bundle_file="ca.crt"))
+client = MunariumClient.rest(
+    ClientOptions("https://127.0.0.1:8080", token="devtoken", uid="user-1", ca_bundle_file="ca.crt")
+)
 # …or sync + gRPC / async + REST / async + gRPC
-client = MunariumClient.grpc(ClientOptions("https://127.0.0.1:50051", token="devtoken", uid="user-1", ca_bundle_file="ca.crt"))
+client = MunariumClient.grpc(
+    ClientOptions(
+        "https://127.0.0.1:50051", token="devtoken", uid="user-1", ca_bundle_file="ca.crt"
+    )
+)
 aclient = AsyncMunariumClient.rest(
     ClientOptions("https://127.0.0.1:8080", token="devtoken", uid="user-1", ca_bundle_file="ca.crt")
 )
@@ -128,6 +134,11 @@ it is sent, an out-of-range value is the server's `InvalidInputError`, the
 replace needs the static **rw** role (`ForbiddenError` otherwise), and both
 are REST-only (`UnsupportedError` on gRPC).
 
+With a Server supporting [document filters](https://github.com/iokaio/munarium/blob/main/server/docs/api/rest.md#document-filters),
+pass `filter={"source_path_prefixes": ["notes/"]}` to `sessions.turn` or
+`sessions.turn_stream` for each document-only turn. Check the returned
+`filter` before using the result. Earlier servers may ignore this option.
+
 `sessions.turn`/`turn_stream` take an optional `research_profile=`: the
 turn runs through a named evidence hierarchy and `TurnResult.hierarchy`
 carries the decision — which layers ran, which refused, whether a
@@ -145,8 +156,8 @@ reachability, keeping `configured=False` (never wired) distinct from
 Exceptions mirror the problem-slug registry (`HeadConflictError`,
 `PolicyRejectionError` with findings + truncation markers, `RunLockedError`
 — typed but NOT transient, pace it like a rate limit —
-`RateLimitedError.retry_after` — populated only if the server sends a
-`Retry-After` header, which it does not today). `UnsupportedError` marks the documented
+`RateLimitedError.retry_after` in seconds). All Server errors expose
+`retry_after` from REST `Retry-After` or gRPC `RetryInfo` when available. `UnsupportedError` marks the documented
 gRPC gaps.
 
 Command retry is deliberately narrow: on REST a command re-sends its SAME
@@ -225,8 +236,12 @@ recorded as `unknown` when installed package metadata is unavailable.
 available source, index and ledger pins. The separate text file pairs each
 excerpt with its chunk location. A missing location stays unknown. A chunk
 location describes extracted text and may not pinpoint an individual quote.
-Source references identify indexed content. Access to originals requires
-separate authorization from the system that serves them.
+Source references identify indexed content. The package omits original files.
+To [download a retained original](https://github.com/iokaio/munarium/blob/main/server/docs/api/rest.md#download-an-original),
+pass the citation pin in an `ApiRequest` to `ServerApiClient.download_original`
+or `AsyncServerApiClient.download_original`. Server checks current access on
+every request. Keep the output private until iteration ends successfully.
+The client verifies the byte count and SHA-256 at the end of the stream.
 
 Matrix entries record the sealed identity and completeness. A CSV is included
 only if the public row projection can reproduce the original sealed length and
@@ -253,12 +268,18 @@ permission to share them. [Office dependency notices](THIRD_PARTY_NOTICES.md)
 
 ## Regenerating the gRPC stubs
 
-The generated stubs under `src/munarium_client/_proto/` are committed and
-CI-drift-checked. After a proto change:
+The committed stubs under `src/munarium_client/_proto/` must match the
+Server protos. CI checks for drift. From the repository root, run the
+[API regeneration command](https://github.com/iokaio/munarium/blob/main/server/docs/guides/validation.md#regenerate-the-server-api-files)
+with the Python development dependencies installed.
 
-```bash
-python scripts/gen_protos.py
+```console
+python server/tools/gate_catalog.py regenerate
 ```
+
+Use `--only python` to rebuild just the stubs from the protos on disk.
+The exact `grpcio-tools` version matters because it stamps its version
+into generated code.
 
 ## Tests
 
@@ -269,3 +290,9 @@ MUNARIUM_TOKEN=devtoken MUNARIUM_MGMT_TOKEN=devmgmt \
 pytest conformance     # scenarios x {rest,grpc} x {sync,async} + smokes
                        # + the platform tests (skipped without the mgmt token)
 ```
+
+## Sentence matches
+
+On a completing runbook turn, read `turn.completion.statement_support` if
+`turn.completion` is present. Older Servers and runbooks with checking off
+return `None` for this field. [Offsets and refusal rules](https://github.com/iokaio/munarium/blob/main/server/docs/guides/statement-support.md).

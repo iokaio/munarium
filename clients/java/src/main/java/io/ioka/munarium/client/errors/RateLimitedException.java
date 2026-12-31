@@ -6,8 +6,7 @@ import java.util.Optional;
 
 /**
  * Per-tenant limits or provider budget exhausted. Deliberately NOT
- * auto-retried — honor {@link #retryAfter()} in your own pacing (the server
- * does not emit Retry-After today; the hint is read opportunistically).
+ * auto-retried — honor {@link #retryAfter()} in your own pacing.
  */
 public final class RateLimitedException extends MunariumException {
     private final Duration retryAfter;
@@ -17,6 +16,7 @@ public final class RateLimitedException extends MunariumException {
         this.retryAfter = retryAfter;
     }
 
+    @Override
     public Optional<Duration> retryAfter() {
         return Optional.ofNullable(retryAfter);
     }

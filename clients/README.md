@@ -125,6 +125,13 @@ limitations; the complete API client closes those gaps on Server 1.2. Matrix
 client compatibility is recorded in
 [matrix/clients](../matrix/clients/README.md#compatibility).
 
+In the source clients, read `model_context` on the session completion and
+`shortened_stages` on the turn. Java exposes `modelContext` and
+`shortenedStages`, and .NET exposes `ModelContext` and `ShortenedStages`.
+Older servers may omit these fields. The complete API clients carry the
+[answer and search fields](../server/docs/api/rest.md#questions-passages-and-citations)
+in the JSON response.
+
 For Server's [platform authority profile](../server/docs/reference/platform-stage1.md), the
 complete API clients accept application-configured mTLS transports. Use Python's
 `http_client=` or `channel=`, Rust's `rest_with_client` or `grpc_with_channel`, .NET's
@@ -189,8 +196,18 @@ Guide: [docs/guides/providers.md](docs/guides/providers.md); server reference:
 **The evidence read plane.** Every client carries an
 **evidence read plane** — `evidence.get(id)` for the manifest and
 `evidence.rows(id, from, limit)` for a bounded, audited window over the sealed
-rows. REST-only in v1; the gRPC transports raise the typed `Unsupported`
-error rather than pretending.
+rows. A page with a missing field fails the read. Two helpers read or count a
+whole table and check the page sequence. The helpers are `all_evidence_rows` /
+`count_evidence_rows` in Rust, `all_rows` / `count_rows` in Python,
+`AllRowsAsync` / `CountRowsAsync` in .NET and `allEvidenceRows` /
+`countEvidenceRows` in Java. REST-only in v1; the gRPC transports raise the
+typed `Unsupported` error rather than pretending. Guide:
+[docs/guides/evidence.md](docs/guides/evidence.md#read-or-count-a-whole-table).
+
+Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+error. During a rolling upgrade, one read can mix pages from old and new
+replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+every replica.
 
 **Sealing requires actual provenance.** The existing typed evidence facade is
 read-only. The complete `ServerApiClient` exposes the Server's authenticated
@@ -292,6 +309,20 @@ channel. For local plaintext testing, start Server with
 `MUNARIUM_TLS=disabled` and use explicit `http://` URLs like the examples
 below. [Server deployment guide](../server/README.md)
 
+When a client refuses the certificate, it raises its transport error and sends
+no request. All four SDKs use these messages for certificate failures:
+
+| Message | What to check |
+|---|---|
+| `server certificate verification failed: the authority is untrusted` | Pass the PEM bundle of the CA that issued the Server's current certificate. |
+| `server certificate verification failed: the host name does not match` | Use a host name or address that the Server certificate lists. |
+| `server certificate verification failed` | The library reported another cause, such as an expired certificate, or no cause. Check the certificate's dates and its issuer. |
+
+.NET can report both causes in one message. If the TLS library identifies
+a certificate failure without a recognized reason, the message omits the
+cause. A transport that reports only a connection failure cannot identify
+a certificate problem. Handle the transport error by type in code.
+
 **Rust**
 
 ```rust
@@ -368,6 +399,51 @@ Per-plane usage guides with snippets in all four languages live under
 - [authoring.md](docs/guides/authoring.md) — guided runbook authoring, from
   pattern to hosted
 
+## Review queue
+
+Use `ServerApiClient` with REST or gRPC and a named reviewer. Check
+`server.review.1` in the capability report before enabling a review UI.
+The [review API](../server/docs/api/rest.md#review-queue) defines credentials,
+filters, decision codes and the subjects available with each credential.
+
+| Operation | Rust and Python | .NET | Java |
+|---|---|---|---|
+| List | `list_reviews` | `ListReviewsAsync` | `listReviews` |
+| Read an item and history | `get_review` | `GetReviewAsync` | `getReview` |
+| Append an action | `change_review` | `ChangeReviewAsync` | `changeReview` |
+
+Pass filters as query parameters and copy `next_cursor` to `cursor` with
+the same identity and filters until it is null. Supply the returned item
+`id` as a path parameter. For example, send
+`{"action":"assign","expected_head":0}` with a new idempotency key to
+take an untouched item. Use the returned `head` for the next action.
+Keep the same key and body for a transport retry. On `head-conflict` read
+the item again and ask the reviewer to reconsider. If an item becomes
+unavailable, discard any cached subject and history. Show the recorded
+`author_kind` and `actor_kind` alongside the names. A missing kind is
+unknown. Only two distinct capability identities can yield
+`separation_checked: true`.
+
+## Answer feedback and vocabulary proposals
+
+Use the complete `ServerApiClient` on REST or gRPC with a named uid. The
+[Server contract](../server/docs/api/rest.md#answer-feedback-and-vocabulary-proposals)
+defines request bodies, collection access, limits, corrections and withdrawals.
+
+| Operation | Rust and Python | .NET | Java |
+|---|---|---|---|
+| Flag a turn | `create_answer_feedback` | `CreateAnswerFeedbackAsync` | `createAnswerFeedback` |
+| Read flags | `list_answer_feedback` | `ListAnswerFeedbackAsync` | `listAnswerFeedback` |
+| Suggest vocabulary | `create_vocabulary_proposal` | `CreateVocabularyProposalAsync` | `createVocabularyProposal` |
+| Read proposals | `list_vocabulary_proposals` | `ListVocabularyProposalsAsync` | `listVocabularyProposals` |
+
+Supply a stable idempotency key on the request when retrying a create.
+Reuse it only with the same body, uid and protocol. For lists, pass the
+returned `next_after` as `after` until it is null. A bare HTTP 404 or gRPC
+`UNIMPLEMENTED` from an older Server produces an unexpected-server error
+with the detail “Server does not provide this route”. A Server problem
+with type `not-found` still identifies a missing or unavailable target.
+
 ## Existing typed-facade transport limitations
 
 The documented Server operations are available through `ServerApiClient`
@@ -415,8 +491,23 @@ problem+json body never has this ambiguity.
 
 Server REST responses include `Retry-After`: 429 rate limits use 60 seconds,
 except daily caps, which use the time to the next UTC midnight. Load shedding
-returns 503 `overloaded` with a one-second hint. Clients parse supported hints
-when present; do not assume REST headers are also available on gRPC errors.
+returns 503 `overloaded` with a one-second hint. Both gRPC surfaces carry
+the same delay in `google.rpc.RetryInfo` alongside `ErrorInfo`. Inspect the
+typed error's delay using Rust `retry_after()`, Python `retry_after` (seconds),
+.NET `RetryAfter` or Java `retryAfter()`. Rust uses the overload delay for
+retries but returns `Overloaded` directly, without exposing that delay on
+the error. A held run lock has no delay.
+
+For a retry permitted by rule 7, the SDK waits for the longer of the Server
+delay and its usual jittered backoff. The four clients set timeouts per
+attempt. If the wait exceeds that timeout, the SDK returns the error
+immediately. Deadline-exempt uploads have no attempt limit on
+the wait. Java gRPC also checks the remaining context deadline. Caller
+cancellation still applies. Missing, malformed, negative and greater-than-one-day
+delays leave the usual backoff in place. A day covers the longest Server
+window. Older Servers may omit `RetryInfo`. Older clients ignore the extra
+detail. Rate limits, daily caps and held locks always return to the caller.
+Turns, provider calls and the complete `ServerApiClient` remain single-send.
 
 Upload ceiling: `PUT /v1/sources` accepts up to **256 MiB** (the handler
 buffers, so the cap is the memory guard) and the gRPC `PutSource` decoder is
@@ -427,12 +518,23 @@ ships a body the server would refuse.
 
 ## Development
 
+After changing a Server endpoint or proto, run
+`python server/tools/gate_catalog.py regenerate` from the repository root.
+The [generation order and check](../server/docs/guides/validation.md#regenerate-the-server-api-files)
+cover the four Server API clients, their shared catalog and the committed
+Python stubs. Review typed models and transport behavior separately.
+
 CI: [clients-ci.yml](../.github/workflows/clients-ci.yml) — lint/type/unit gates per
 language, then the full `{rust, python, dotnet, java} × {rest, grpc}` conformance matrix
 against a Server built from the same commit. The full suites use Server's
 explicit plaintext opt-out. The operator-route scenarios also run against a
 TLS Server with a private CA generated by `tls-init`. They exercise the right
 host and bundle, an untrusted certificate, and a wrong host at the same listener.
+
+On both listeners, each operator suite also checks [1,001 sealed evidence
+rows](docs/concepts/conformance-as-spec.md#sealed-evidence-across-pages).
+It reads and counts the table with the typed REST helpers and compares the
+same rows over gRPC through `ServerApiClient`.
 
 Two stdlib checks run first in CI and take a second locally, all from this directory:
 `python3 check_compatibility.py` (`compatibility.json` matches every client manifest) and
@@ -485,3 +587,20 @@ that fixture; bind it to loopback or an isolated test network.
 Questions go to GitHub Discussions, defects to Issues, and suspected
 vulnerabilities to the private channel [SECURITY.md](../SECURITY.md) names; the support
 boundary is [SUPPORT.md](../SUPPORT.md).
+
+## Multi-collection answers
+
+When a [runbook opts in](../server/docs/guides/multi-collection.md), read
+`completion.multi_collection` in Python or Rust, `Completion.MultiCollection`
+in .NET or `completion().multiCollection()` in Java. REST and gRPC return
+statement citations and verified pairs of quotations. Older Servers omit
+the report. An empty conflict list cannot establish agreement.
+
+## Statement support
+
+Runbook authors can [enable statement support](../server/docs/guides/statement-support.md).
+A completing turn may carry `completion.statement_support` in Python and Rust,
+`Completion.StatementSupport` in .NET or `completion().statementSupport()` in
+Java. Handle absence on older Servers or when checking is off. Offsets count
+UTF-8 bytes. Older clients can still make the same calls but may ignore the
+receipt. A strict refusal is a failed turn response on every client.

@@ -25,7 +25,11 @@ definition in this repository.
 
 Authentication is `Authorization: Bearer <64 lowercase hex characters>`,
 checked only when `LENS_SERVICE_BEARER_FILE` is set. A missing or wrong bearer
-returns 401 `service_auth_required` with `WWW-Authenticate: Bearer`.
+returns 401 `{"code":"service_auth_required"}` with `WWW-Authenticate: Bearer`
+and `Cache-Control: no-store`. Unknown routes return 404 even without a bearer.
+
+Server sends its remaining time in the optional `x-munarium-deadline-ms`
+header. Lens ignores it and applies its configured queue timeout.
 
 ## Discovery
 
@@ -37,7 +41,8 @@ Example `GET /v1/models` response for the 1.6.0 CPU image.
   {"id":"gte-reranker-modernbert-base-int8","object":"model","owned_by":"munarium-lens","stage":"reranking","backend":"gte","retrieval_model":true}]}
 ```
 
-`GET /readyz` adds `manifest_sha256` and the request `limits` for each stage,
+A successful `GET /readyz` reports `"status":"ready"` and a nonempty `stages`
+array. It adds `manifest_sha256` and the request `limits` for each stage,
 and, from Lens 1.6.0, a top-level `version` with the running Lens release.
 Read model names and limits from these routes instead of hard-coding them.
 
@@ -91,9 +96,9 @@ Document text is not returned; map results back by `index`.
 
 ## Refusals
 
-Every refusal body is `{"code":"...","stage":"embedding"|"reranking"}` and
-contains no request text; readiness omits `stage`. Checks run in this order and
-the first failure wins.
+Refusal bodies contain a fixed `code` and no request text. Stage refusals
+include `stage` (`embedding` or `reranking`). Both a 401 and a readiness
+refusal omit `stage`. The first failed check determines the response.
 
 | Status | `code` | Cause | Caller action |
 |---|---|---|---|
@@ -107,6 +112,7 @@ the first failure wins.
 | 413 | `input_too_long` | One input or query-document pair above `max_input_tokens` | Shorten that input; Lens never truncates |
 | 413 | `batch_too_large` | Total tokens above `max_batch_tokens` | Split the batch |
 | 503 | `overloaded`, with `Retry-After: 1` | No slot and the queue is full or timed out | Retry later |
+| 503 | `inference_unavailable` | Backend unavailable during execution, after admission | Wait for readiness to change |
 | 500 | `inference_failed` | Backend fault; no partial result | Treat the stage as failed |
 
 Default limits are in [Configuration](configuration.md).

@@ -30,6 +30,10 @@ impl ServerApiClient {
     pub async fn replace_collection_governance(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ReplaceCollectionGovernance", "PUT", "/v1.2/collections/{id}/governance", "application/json", request).await
     }
+    /// GET /v1.2/collections/{id}/originals/{source_id}/{sha256}
+    pub async fn download_original(&self, request: ApiRequest) -> Result<ApiStream> {
+        self.stream("DownloadOriginal", "GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}", "application/json", request).await
+    }
     /// GET /v1.2/collections/{id}/publications/{publication_id}
     pub async fn authorize_publication(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("AuthorizePublication", "GET", "/v1.2/collections/{id}/publications/{publication_id}", "application/json", request).await
@@ -81,6 +85,26 @@ impl ServerApiClient {
     /// POST /v1/access-tokens/{jti}/revoke
     pub async fn revoke_token(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("RevokeToken", "POST", "/v1/access-tokens/{jti}/revoke", "application/json", request).await
+    }
+    /// GET /v1/answer-feedback
+    pub async fn list_answer_feedback(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ListAnswerFeedback", "GET", "/v1/answer-feedback", "application/json", request).await
+    }
+    /// POST /v1/answer-feedback
+    pub async fn create_answer_feedback(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("CreateAnswerFeedback", "POST", "/v1/answer-feedback", "application/json", request).await
+    }
+    /// POST /v1/application-tokens
+    pub async fn exchange_application_key(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ExchangeApplicationKey", "POST", "/v1/application-tokens", "application/json", request).await
+    }
+    /// POST /v1/applications
+    pub async fn manage_application(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ManageApplication", "POST", "/v1/applications", "application/json", request).await
+    }
+    /// GET /v1/audit/sessions/{session_id}/turns/{ordinal}
+    pub async fn trace_answer(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("TraceAnswer", "GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}", "application/json", request).await
     }
     /// GET /v1/authoring/drafts
     pub async fn list_drafts(&self, request: ApiRequest) -> Result<ApiResponse> {
@@ -137,6 +161,10 @@ impl ServerApiClient {
     /// GET /v1/budgets/{id}/evidence
     pub async fn budget_evidence(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("BudgetEvidence", "GET", "/v1/budgets/{id}/evidence", "application/json", request).await
+    }
+    /// GET /v1/capabilities
+    pub async fn get_capabilities(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetCapabilities", "GET", "/v1/capabilities", "application/json", request).await
     }
     /// POST /v1/chronology-rules
     pub async fn apply_rules(&self, request: ApiRequest) -> Result<ApiResponse> {
@@ -310,6 +338,10 @@ impl ServerApiClient {
     pub async fn bulk_complete(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("BulkComplete", "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json", request).await
     }
+    /// GET /v1/limits
+    pub async fn get_limits(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetLimits", "GET", "/v1/limits", "application/json", request).await
+    }
     /// GET /v1/max-tokens
     pub async fn get_max_tokens(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("GetMaxTokens", "GET", "/v1/max-tokens", "application/json", request).await
@@ -445,6 +477,18 @@ impl ServerApiClient {
     /// GET /v1/retrieval-rollout/{scope_kind}/{scope_id}
     pub async fn rollout_get(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("RolloutGet", "GET", "/v1/retrieval-rollout/{scope_kind}/{scope_id}", "application/json", request).await
+    }
+    /// GET /v1/reviews
+    pub async fn list_reviews(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ListReviews", "GET", "/v1/reviews", "application/json", request).await
+    }
+    /// GET /v1/reviews/{id}
+    pub async fn get_review(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetReview", "GET", "/v1/reviews/{id}", "application/json", request).await
+    }
+    /// POST /v1/reviews/{id}
+    pub async fn change_review(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ChangeReview", "POST", "/v1/reviews/{id}", "application/json", request).await
     }
     /// GET /v1/runbooks
     pub async fn list_runbooks(&self, request: ApiRequest) -> Result<ApiResponse> {
@@ -601,6 +645,14 @@ impl ServerApiClient {
     /// POST /v1/versions/{version_id}/promises/{key}/fulfill
     pub async fn fulfill_promise(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("FulfillPromise", "POST", "/v1/versions/{version_id}/promises/{key}/fulfill", "application/json", request).await
+    }
+    /// GET /v1/vocabulary-proposals
+    pub async fn list_vocabulary_proposals(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ListVocabularyProposals", "GET", "/v1/vocabulary-proposals", "application/json", request).await
+    }
+    /// POST /v1/vocabulary-proposals
+    pub async fn create_vocabulary_proposal(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("CreateVocabularyProposal", "POST", "/v1/vocabulary-proposals", "application/json", request).await
     }
     /// GET /version
     pub async fn version_info(&self, request: ApiRequest) -> Result<ApiResponse> {

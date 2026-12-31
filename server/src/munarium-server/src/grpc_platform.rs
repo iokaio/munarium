@@ -76,7 +76,7 @@ pub(crate) async fn data_plane_access(
     }
     if !access.jti.is_empty() {
         state
-            .check_revocation(&access.tenant_id, &access.jti)
+            .check_revocation(&access)
             .await
             .map_err(|e| crate::rest::promote_auth_error(e).into_status())?;
     }
@@ -182,6 +182,7 @@ impl pb::session_service_server::SessionService for SessionSvc {
             ),
         };
         let dto_req = munarium_api_types::TurnRequest {
+            filter: crate::metadata_filter::wire(&inner.filter_json).map_err(|e| to_status(&e))?,
             collection_availability,
             // gRPC carries the profile too; None on an older client,
             // which is exactly the legacy path.
@@ -208,6 +209,13 @@ impl pb::session_service_server::SessionService for SessionSvc {
         .map_err(|e| e.into_status())?;
         let resp = covered.turn;
         let mut response = Response::new(pb::TurnResponse {
+            shortened_stages: resp.shortened_stages,
+            filter_json: covered
+                .filter
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            documents_without_metadata_left_out: covered.filter.is_some(),
             // Fresh tag 9, absent unless the request selected a policy.
             coverage: covered.coverage.map(|c| pb::TurnCoverage {
                 policy: c.policy.as_str().to_string(),
@@ -271,6 +279,11 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 .envelopes
                 .into_iter()
                 .map(|e| pb::CollectionEnvelope {
+                    filter_json: e
+                        .filter
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
                     collection: e.collection,
                     envelope: Some(e.envelope.into()),
                 })
@@ -282,6 +295,82 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 text: c.text,
                 input_tokens: c.input_tokens,
                 output_tokens: c.output_tokens,
+                multi_collection: c.multi_collection.map(|report| {
+                    let side = |s: munarium_api_types::ConflictSideDto| {
+                        Some(pb::ConflictSide {
+                            collection: s.collection,
+                            chunk_id: s.chunk_id,
+                            index_version: s.index_version,
+                            quote: s.quote,
+                        })
+                    };
+                    pb::MultiCollection {
+                        compared: report.compared,
+                        not_searched: report.not_searched,
+                        partial: report.partial,
+                        exhaustive: report.exhaustive,
+                        unverified: report.unverified,
+                        statements: report
+                            .statements
+                            .into_iter()
+                            .map(|s| pb::AttributedStatement {
+                                start: s.start,
+                                end: s.end,
+                                uncited: s.uncited,
+                                citations: s
+                                    .citations
+                                    .into_iter()
+                                    .map(|c| pb::CollectionCitation {
+                                        collection: c.collection,
+                                        chunk_id: c.chunk_id,
+                                        index_version: c.index_version,
+                                    })
+                                    .collect(),
+                            })
+                            .collect(),
+                        conflicts: report
+                            .conflicts
+                            .into_iter()
+                            .map(|c| pb::CollectionConflict {
+                                left: side(c.left),
+                                right: side(c.right),
+                            })
+                            .collect(),
+                    }
+                }),
+                model_context: c.model_context.map(|r| pb::ModelContext {
+                    window: r.window,
+                    window_tokens: r.window_tokens,
+                    estimate: r.estimate,
+                    passages_sent: r.passages_sent,
+                    passages_omitted: r.passages_omitted,
+                    reserved_output_tokens: r.reserved_output_tokens,
+                }),
+                statement_support: c.statement_support.map(|s| pb::StatementSupport {
+                    mode: s.mode,
+                    refused: s.refused,
+                    supported: s.supported,
+                    weak: s.weak,
+                    unsupported: s.unsupported,
+                    not_checked: s.not_checked,
+                    not_statement: s.not_statement,
+                    results: s
+                        .results
+                        .into_iter()
+                        .map(|r| pb::StatementResult {
+                            start: r.start,
+                            end: r.end,
+                            result: r.result,
+                            passages: r.passages,
+                            reason: r.reason.unwrap_or_default(),
+                            model_revision: r.model_revision.unwrap_or_default(),
+                            limits: r.limits.map(|l| pb::StatementLimits {
+                                weak: l.weak,
+                                supported: l.supported,
+                            }),
+                        })
+                        .collect(),
+                }),
                 verification: c.verification.map(|v| pb::TurnVerification {
                     checks: v.checks,
                     retries: v.retries,
@@ -307,21 +396,22 @@ impl pb::session_service_server::SessionService for SessionSvc {
             .map_err(|e| crate::rest::promote_auth_error(e).into_status())?;
         let tenant = principal.tenant_id().to_string();
         let inner_id = req.get_ref().session_id.clone();
-        let resp = crate::sessions_api::op_get_session(&self.state, &tenant, &inner_id)
-            .await
-            .map_err(|e| to_status(&e))?;
-        // Capability tokens read only their own sessions, through the same
-        // guard chain as a turn (scope + revocation) — mirror of REST.
-        if let Principal::Access(_) = &principal {
-            let access =
+        let access = if let Principal::Access(_) = principal {
+            Some(
                 data_plane_access(&self.state, req.metadata(), munarium_access::SCOPE_QUERY)
-                    .await?;
-            if access.uid != resp.uid {
-                return Err(to_status(&munarium_core::KernelError::Forbidden(
-                    "session belongs to a different uid".into(),
-                )));
-            }
-        }
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let resp = crate::sessions_api::authorized_history(
+            &self.state,
+            &tenant,
+            &inner_id,
+            access.as_ref(),
+        )
+        .await
+        .map_err(|e| to_status(&e))?;
         munarium_store_pg::source_retention::assert_session(
             crate::runbooks_api::pool(&self.state).map_err(|e| to_status(&e))?,
             &tenant,
@@ -342,9 +432,6 @@ impl pb::session_service_server::SessionService for SessionSvc {
             .map_err(|e| crate::rest::promote_auth_error(e).into_status())?;
         let tenant = principal.tenant_id().to_string();
         let inner_id = req.get_ref().session_id.clone();
-        let current = crate::sessions_api::op_get_session(&self.state, &tenant, &inner_id)
-            .await
-            .map_err(|e| to_status(&e))?;
         match &principal {
             Principal::Static(ctx) if ctx.role == crate::config::ServerRole::Ro => {
                 return Err(to_status(&munarium_core::KernelError::Forbidden(
@@ -355,22 +442,35 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 let access =
                     data_plane_access(&self.state, req.metadata(), munarium_access::SCOPE_QUERY)
                         .await?;
-                if access.uid != current.uid {
-                    return Err(to_status(&munarium_core::KernelError::Forbidden(
-                        "session belongs to a different uid".into(),
-                    )));
-                }
+                crate::sessions_api::authorized_history(
+                    &self.state,
+                    &tenant,
+                    &inner_id,
+                    Some(&access),
+                )
+                .await
+                .map_err(|e| to_status(&e))?;
             }
             _ => {}
         }
         let resp = crate::sessions_api::op_close_session(&self.state, &tenant, &inner_id)
             .await
             .map_err(|e| to_status(&e))?;
+        if let Principal::Access(access) = &principal {
+            crate::statement_support::check_history(&self.state, access, &resp)
+                .await
+                .map_err(|e| to_status(&e))?;
+        }
         Ok(Response::new(session_to_pb(resp)))
     }
 }
 
 // -- AdminService ------------------------------------------------------------
+
+pub(crate) const TENANT_LIFECYCLE: &str =
+    "tenant lifecycle is provisioned out of band in the demo posture (see admin.proto)";
+pub(crate) const TENANT_USAGE: &str =
+    "per-tenant usage reporting is REST-first: GET /v1/reports/usage (docs/api/grpc.md)";
 
 pub struct AdminSvc {
     pub state: Arc<AppState>,
@@ -382,27 +482,21 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         &self,
         _req: Request<pb::CreateTenantRequest>,
     ) -> Result<Response<pb::CreateTenantResponse>, Status> {
-        Err(Status::unimplemented(
-            "tenant lifecycle is provisioned out of band in the demo posture (see admin.proto)",
-        ))
+        Err(Status::unimplemented(TENANT_LIFECYCLE))
     }
 
     async fn list_tenants(
         &self,
         _req: Request<pb::ListTenantsRequest>,
     ) -> Result<Response<pb::ListTenantsResponse>, Status> {
-        Err(Status::unimplemented(
-            "tenant lifecycle is provisioned out of band in the demo posture (see admin.proto)",
-        ))
+        Err(Status::unimplemented(TENANT_LIFECYCLE))
     }
 
     async fn usage(
         &self,
         _req: Request<pb::UsageRequest>,
     ) -> Result<Response<pb::UsageResponse>, Status> {
-        Err(Status::unimplemented(
-            "per-tenant usage reporting is REST-first: GET /v1/reports/usage (docs/api/grpc.md)",
-        ))
+        Err(Status::unimplemented(TENANT_USAGE))
     }
 
     async fn issue_access_token(

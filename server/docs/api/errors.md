@@ -19,6 +19,14 @@ English message text.
 
 ## Retry guidance
 
+When REST sends `Retry-After`, typed gRPC services and the
+`ServerApiService` bridge include a `google.rpc.RetryInfo` detail in the
+same status as `ErrorInfo`. Its `retry_delay` is the same number of seconds.
+Load shedding gives one second. HTTP 429 gives 60 seconds except for the
+daily cap, which resets at UTC midnight. A held run lock (HTTP 409) gives
+no delay. Read details by type, in any order. Older Servers may omit the
+delay. A delay alone never authorizes a retry.
+
 The operator console can return an HTML sign-in page with HTTP 401 for a
 missing or invalid proxy ID token, or HTTP 403 when a verified identity has
 no applicable grant or attempts a write as `view`. Console sign-in
@@ -89,7 +97,7 @@ same names (`"true"`/`"false"` and the action string):
 
 | Slug | `retryable` | `retry_action` | Meaning |
 |---|---|---|---|
-| `overloaded` | `true` | `repeat` | Shed at admission before any handler ran. The identical request may be repeated after `Retry-After`. |
+| `overloaded` | `true` | `repeat` | Shed at admission before any handler ran. The identical request may be repeated after `Retry-After`. A large request can also be shed when its buffer reservation would exceed the process memory budget. |
 | `rate-limited`, `daily-cap-reached`, `extraction-deferred`, `run-locked`, `datastore-unavailable`, `inference-stage-unavailable`, `mcp-audit-unavailable`, `mcp-allowance-exhausted`, `mcp-accounting-unavailable` | `false` | `retry_later` | Wait for the limiting condition to clear. Repeat only a safe read or a request under a documented idempotency key. Otherwise decide again later. |
 | `head-conflict`, `inference-not-qualified` | `false` | `reread` | Read the current head (or the collection's inference state) and make a fresh decision. Never replay the stale request. |
 | `command-unresolved` | `false` | `inspect_outcome` | The guarded command's outcome is unknown. Inspect it ([guarded command recovery](../ops/command-recovery.md)) before explicitly authorizing a new key. Never replay automatically. |
@@ -105,29 +113,54 @@ official clients regardless of these members.
 `Retry-After` delay. On a provider-budget 429, `retryable: false` rules out
 an immediate repeat and `retry_later` means wait for the budget window to reset.
 
+## Limit refusals
+
+A limit refusal keeps the existing problem type and status. Its detail names
+the limit, bound and size when known. For example, a 2097153-byte ordinary
+JSON request returns 413 `invalid-input` with `request.bytes` and the 2097152-byte
+limit. A stream can exceed its bound before its full size is known. Use
+[the report](rest.md#server-limits) for numeric values.
+
+An overlong question or collection list gives 400 `invalid-input` with
+`question.bytes`, `query.collections` or `mcp.collections` and the fixed
+bound. A supplied passage set over `answer.sources` or `answer.source_bytes`
+also gives 400. The deployment operator sets those bounds. If even the
+question with its required framing and output reservation exceeds a known
+`contextWindows` value, Server returns 400 before model dispatch. Reduce the
+question or ask the provider administrator to verify that model's window.
+A model reply exceeding `answer.citations` or `answer.bytes` fails provider
+validation. A false quotation still fails the entire checked answer.
+
 ## Problem types
 
 Each slug's row carries a stable anchor, `#problem-<slug>`. The operator console
 links every problem slug it shows to that anchor, and `docs_coverage` checks that
 every slug the server emits has one.
 
+The first gRPC code is the typed service mapping. Where it differs, the
+bridge code applies when `ServerApiService` translates the handler's HTTP
+response. Admission on the outer gRPC connection can still reject a call
+before dispatch with the typed code. Use the problem slug to distinguish
+overload from other failures.
+
 | Slug | HTTP | gRPC code | Meaning / extensions |
 |---|---|---|---|
 | `head-conflict`<a id="problem-head-conflict"></a> | 409 | `ABORTED` | optimistic `expected_head` mismatch. Extensions: `expected`, `actual`. Re-read and make a fresh decision; do not replay the stale request automatically. |
-| `policy-rejection`<a id="problem-policy-rejection"></a> | 422 | `FAILED_PRECONDITION` | block-severity gate findings. The claim IS recorded (`disputed`) and the rejection is itself a ledger event. Extensions: `gate_findings` (rule_id, severity, message, detail), `policy_citation`. |
-| `shape-violation`<a id="problem-shape-violation"></a> | 422 | `FAILED_PRECONDITION` | event body failed its shape's JSON Schema at the command gate. Extensions: `shape_ref`, `policy_citation`. Recorded as an event. |
+| `policy-rejection`<a id="problem-policy-rejection"></a> | 422 | `FAILED_PRECONDITION` (bridge `INVALID_ARGUMENT`) | block-severity gate findings. The claim IS recorded (`disputed`) and the rejection is itself a ledger event. Extensions: `gate_findings` (rule_id, severity, message, detail), `policy_citation`. |
+| `shape-violation`<a id="problem-shape-violation"></a> | 422 | `FAILED_PRECONDITION` (bridge `INVALID_ARGUMENT`) | event body failed its shape's JSON Schema at the command gate. Extensions: `shape_ref`, `policy_citation`. Recorded as an event. |
 | `idempotency-mismatch`<a id="problem-idempotency-mismatch"></a> | 422 | `INVALID_ARGUMENT` | same `Idempotency-Key`, different request hash. |
 | `command-unresolved`<a id="problem-command-unresolved"></a> | 409 | `FAILED_PRECONDITION` | guarded command is executing or its outcome is unknown. Inspect the outcome before authorizing a new key; never automatically re-execute. See [guarded command recovery](../ops/command-recovery.md). |
 | `source-denied`<a id="problem-source-denied"></a> | 410 | `FAILED_PRECONDITION` | The tenant's retention policy denies the source, the requested index version or the public session copy. Explicit bindings to denied sources also refuse a rebuild. Activation and rollback refuse affected versions. See [source retention](../ops/source-retention.md). |
-| `overloaded`<a id="problem-overloaded"></a> | 503 | `RESOURCE_EXHAUSTED` | load shed: the instance is at `MUNARIUM_MAX_CONCURRENCY` in-flight /v1 (REST) or /mmp.v1 (gRPC) requests. REST responses carry `Retry-After: 1`. Health/meta routes never shed. Emitted since 2026-08-17. With the opt-in [admission classes](../ops/admission.md) it is also returned when a heavy request meets a full `MUNARIUM_HEAVY_CONCURRENCY`, or when a control request finds no ordinary slot and cannot use the reserve (the reserve is full or the caller lacks the route's role). |
-| `session-not-open`<a id="problem-session-not-open"></a> | 409 | `FAILED_PRECONDITION` | a turn (or lifecycle action) against a session that is closed or expired; the detail names the actual state. Added 2026-08-17 with `POST /v1/sessions/{id}/close`. |
-| `required-evidence-unavailable`<a id="problem-required-evidence-unavailable"></a> | 424 | `FAILED_PRECONDITION` | a REQUIRED layer of the turn's research profile produced no evidence, so the turn refuses rather than answering from an incomplete hierarchy. The detail names the **layer** and its refusal code, never the layer's sources — a caller who cannot see a source must not learn it exists from the shape of a refusal. With an explicit `collection_availability` policy it is also returned when the answer requires a member collection that could not be searched: any unavailable member under `require`, no completed member under `report`, or a required layer missing a member (refusal code `collection_unavailable`). A collection named in that detail is one the session can see; hidden collections are never searched or named. |
+| `overloaded`<a id="problem-overloaded"></a> | 503 | `RESOURCE_EXHAUSTED` (bridge `UNAVAILABLE`) | load shed: the instance is at `MUNARIUM_MAX_CONCURRENCY` in-flight /v1 (REST) or /mmp.v1 (gRPC) requests. REST responses carry `Retry-After: 1`. A large request also gets this refusal if its buffer would exceed the process memory budget before the operation runs. Health/meta routes never shed. Emitted since 2026-08-17. With the opt-in [admission classes](../ops/admission.md) it is also returned when a heavy request meets a full `MUNARIUM_HEAVY_CONCURRENCY`, or when a control request finds no ordinary slot and cannot use the reserve (the reserve is full or the caller lacks the route's role). |
+| `session-not-open`<a id="problem-session-not-open"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | a turn (or lifecycle action) against a session that is closed or expired; the detail names the actual state. Added 2026-08-17 with `POST /v1/sessions/{id}/close`. |
+| `statement-support-refused`<a id="problem-statement-support-refused"></a> | 424 | `FAILED_PRECONDITION` | The pinned runbook requires support for every statement. The answer contained weak, unsupported or unchecked statements. Inspect the [receipt](../guides/statement-support.md#read-the-receipt) before submitting another turn. |
+| `required-evidence-unavailable`<a id="problem-required-evidence-unavailable"></a> | 424 | `FAILED_PRECONDITION` (bridge `INTERNAL`) | a REQUIRED layer of the turn's research profile produced no evidence, so the turn refuses rather than answering from an incomplete hierarchy. The detail names the **layer** and its refusal code, never the layer's sources — a caller who cannot see a source must not learn it exists from the shape of a refusal. With an explicit `collection_availability` policy it is also returned when the answer requires a member collection that could not be searched: any unavailable member under `require`, no completed member under `report`, or a required layer missing a member (refusal code `collection_unavailable`). A collection named in that detail is one the session can see; hidden collections are never searched or named. |
 | `unknown-research-profile`<a id="problem-unknown-research-profile"></a> | 400 | `INVALID_ARGUMENT` | the turn named a `research_profile` the session's pinned runbook does not declare. Fails closed rather than falling back to the document path: silently answering a different question than the one asked is the worse failure. |
 | `run-locked`<a id="problem-run-locked"></a> | 409 | `ABORTED` | this runbook run is already executing on another instance (the cross-instance advisory lock, 2026-08-17). Poll `GET /v1/runs/{run_id}` and retry when it settles. |
 | `not-found`<a id="problem-not-found"></a> | 404 | `NOT_FOUND` | extensions: `kind`, `id`. |
-| `invalid-input`<a id="problem-invalid-input"></a> | 400 | `INVALID_ARGUMENT` | malformed request outside schema concerns. |
+| `invalid-input`<a id="problem-invalid-input"></a> | 400 | `INVALID_ARGUMENT` | malformed request outside schema concerns. [Document filters](rest.md#document-filters) also return this code for unknown keys, unsupported scope, empty or oversized lists, invalid paths, unavailable date ranges or missing index metadata. |
 | `unauthenticated`<a id="problem-unauthenticated"></a> | 401 | `UNAUTHENTICATED` | missing/invalid bearer token. |
-| `forbidden`<a id="problem-forbidden"></a> | 403 | `PERMISSION_DENIED` | valid token, wrong tenant/role. |
+| `forbidden`<a id="problem-forbidden"></a> | 403 | `PERMISSION_DENIED` | Valid token with the wrong tenant or role, a request or issued grant outside the current registration, or an application token that cannot cover the open session. |
 | `rate-limited`<a id="problem-rate-limited"></a> | 429 | `RESOURCE_EXHAUSTED` | per-tenant limits or provider budget (rpm/tpm) exhausted — including an upstream provider 429 that survived the retry policy (2026-09-01; previously flattened into `provider-error`). REST responses carry `Retry-After: 60` (the rpm window's upper bound). |
 | `daily-cap-reached`<a id="problem-daily-cap-reached"></a> | 429 | `RESOURCE_EXHAUSTED` | the (provider config × tier) daily token cap is exhausted (spending caps, 2026-09-01: `spec.budgets.dailyTokens`, UTC-day window, migration 0029). The detail names the config, tier, remaining/limit and the reset; REST responses carry `Retry-After` = seconds to midnight UTC. Recovery differs from `rate-limited`: wait for the window, or re-send on a cheaper tier. |
 | `extraction-deferred`<a id="problem-extraction-deferred"></a> | 429 | `RESOURCE_EXHAUSTED` | An isolated PDF did not acquire an extraction slot before the queue deadline and the build policy is `MUNARIUM_PDF_EXTRACTION_DEFERRED=fail`. Retry after extraction capacity returns. A queued build records `extraction_deferred`. |
@@ -136,21 +169,22 @@ every slug the server emits has one.
 | `datastore-unavailable`<a id="problem-datastore-unavailable"></a> | 503 | `UNAVAILABLE` | a scope selected to serve from the datastore could not be served from its artifacts. There is deliberately **no fallback past selection**: a replica that agreed to serve a scope from the datastore leaves the traffic pool rather than silently answering from PostgreSQL, so the two engines can never be confused for each other. Recovery is an operator action, never a request-path one — `PUT /v1/retrieval-rollout` with `serving: postgres` (the rollback, never gated) or `mmctl datastore rollout set <collection|shape> <id> postgres` per scope for a whole corpus. |
 | `artifact-blocked`<a id="problem-artifact-blocked"></a> | 409 | `FAILED_PRECONDITION` | **ClearView ART1/ART2.** A build refused in `MUNARIUM_ARTIFACT_DAMAGE_MODE=enforce` because its result (a reused, converged, uploaded or reconciled artifact) carries an active fleet block. Returned by the synchronous `POST /v1/index-artifacts/{index_version_id}/rebuild` and its gRPC route; a queued job records `artifact_blocked`. The detail names only the index version, artifact and incident ids. Nothing was published or bound. Not transient and carries no retry hint: the block clears only after a verified repair ([artifact damage](../ops/artifact-damage.md#builds-of-a-blocked-artifact)). An unavailable integrity check in `enforce` is `datastore-unavailable` instead. |
 | `inference-stage-unavailable`<a id="problem-inference-stage-unavailable"></a> | 503 | `UNAVAILABLE` | **ClearView I1.** A read of an inference-enrolled collection whose configured stage could not run under the `require` policy (the default). The detail is content-free: `stage=<embedding\|reranking> state=<disabled\|unconfigured\|probe_failed\|unavailable\|budget_exhausted> reason=<code> policy=require policy_revision=<n>`. No partial or fallback result is returned. Recovery is an operator action: restore the endpoint or budget, re-probe after a configuration change, explicitly select `prefer`, or roll the collection back. See [inference endpoints](../guides/inference-endpoints.md#outage-policy). |
-| `inference-not-qualified`<a id="problem-inference-not-qualified"></a> | 409 | `FAILED_PRECONDITION` | **ClearView IR-1 to IR-4.** An inference management operation whose precondition is not met: inference disabled on the deployment, no `dailyTotalTokens` or `shadowDailyTokens` for what was asked, no current passing probe, an incomplete or mismatched semantic index, a change that requires rollback first, a state that does not permit the transition, or (SC2) a placement the configuration does not satisfy, with a `placement_*` reason. Also the refusal of the generic provider routes (`/v1/providers/{name}/embed`, `/complete`, `/health` and their `ProviderService` RPCs) for an `openai-compatible` configuration, which is reachable only through the governed inference routes; nothing is sent. The detail names the unmet condition. |
+| `inference-not-qualified`<a id="problem-inference-not-qualified"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | **ClearView IR-1 to IR-4.** An inference management operation whose precondition is not met: inference disabled on the deployment, no `dailyTotalTokens` or `shadowDailyTokens` for what was asked, no current passing probe, an incomplete or mismatched semantic index, a change that requires rollback first, a state that does not permit the transition, or (SC2) a placement the configuration does not satisfy, with a `placement_*` reason. Also the refusal of the generic provider routes (`/v1/providers/{name}/embed`, `/complete`, `/health` and their `ProviderService` RPCs) for an `openai-compatible` configuration, which is reachable only through the governed inference routes; nothing is sent. The detail names the unmet condition. |
 
 ### platform identity/token slugs (emitted by the server layer, not the kernel)
 
 | Slug | HTTP | gRPC code | Meaning |
 |---|---|---|---|
-| `uid-required`<a id="problem-uid-required"></a> | 400 | `INVALID_ARGUMENT` | `X-Munarium-Uid` header (REST) / `munarium-uid` metadata (gRPC) missing on a `/v1` / `mmp.v1` call while `MUNARIUM_REQUIRE_UID=true` (the default) **and** the bearer is not a capability JWT — when it is, the token's `sub` supplies the uid and the call proceeds. |
+| `uid-required`<a id="problem-uid-required"></a> | 400 | `INVALID_ARGUMENT` | `X-Munarium-Uid` header (REST) / `munarium-uid` metadata (gRPC) missing on a `/v1` / `mmp.v1` call while `MUNARIUM_REQUIRE_UID=true` (the default) **and** the bearer is not a capability JWT — when it is, the token's `sub` supplies the uid and the call proceeds. Feedback and proposals always require a named uid. |
 | `uid-mismatch`<a id="problem-uid-mismatch"></a> | 403 | `PERMISSION_DENIED` | the asserted uid differs from the capability token's `sub` claim. |
-| `token-expired`<a id="problem-token-expired"></a> | 401 | `UNAUTHENTICATED` | the capability JWT's `exp` has passed (30 s leeway); request a new token from the management plane. |
-| `token-revoked`<a id="problem-token-revoked"></a> | 401 | `UNAUTHENTICATED` | the capability JWT's `jti` is revoked (only when `MUNARIUM_TOKEN_REVOCATION_CHECK=true`). |
-| `scope-missing`<a id="problem-scope-missing"></a> | 403 | `PERMISSION_DENIED` | the capability token lacks the scope the endpoint requires (`query` for sessions/turns, `ingest` for file ingestion, `findings` for filing findings, `evidence` for the evidence plane). |
+| `token-expired`<a id="problem-token-expired"></a> | 401 | `UNAUTHENTICATED` | The verified token, key or registration has expired. HS256 retains 30 seconds of leeway. |
+| `token-revoked`<a id="problem-token-revoked"></a> | 401 | `UNAUTHENTICATED` | The token, key or application is revoked. Only HS256 can opt out of revocation checks. |
+| `application-suspended`<a id="problem-application-suspended"></a> | 401 | `UNAUTHENTICATED` | The verified credential belongs to a suspended application. An unknown or incorrect credential receives only `unauthenticated`. |
+| `scope-missing`<a id="problem-scope-missing"></a> | 403 | `PERMISSION_DENIED` | the capability token lacks the scope the endpoint requires (`review` for the review queue, `query` for sessions, turns and answer feedback, `vocabulary` for proposals, `ingest` for file ingestion, `findings` for filing findings, `evidence` for the evidence plane). |
 | `override-not-allowed`<a id="problem-override-not-allowed"></a> | 403 | `PERMISSION_DENIED` | an API model override named a provider the runbook's `models.allowOverrides` policy does not permit. |
-| `removal-not-confirmed`<a id="problem-removal-not-confirmed"></a> | 409 | `FAILED_PRECONDITION` | runbook removal is double-pass: no pending request, wrong `removal_id`, or the 15-minute confirmation window expired. |
-| `authoring-draft-invalid`<a id="problem-authoring-draft-invalid"></a> | 409 | `FAILED_PRECONDITION` | an authoring draft cannot export/apply while error-severity findings exist (or it has no documents yet) — export and apply re-validate inline; the detail lists the finding codes. |
-| `runbook-removed`<a id="problem-runbook-removed"></a> | 410 | `NOT_FOUND` | the exact name@version was soft-removed; its data is retained but the runbook is inaccessible. |
+| `removal-not-confirmed`<a id="problem-removal-not-confirmed"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | runbook removal is double-pass: no pending request, wrong `removal_id`, or the 15-minute confirmation window expired. |
+| `authoring-draft-invalid`<a id="problem-authoring-draft-invalid"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | an authoring draft cannot export/apply while error-severity findings exist (or it has no documents yet) — export and apply re-validate inline; the detail lists the finding codes. |
+| `runbook-removed`<a id="problem-runbook-removed"></a> | 410 | `NOT_FOUND` (bridge `FAILED_PRECONDITION`) | the exact name@version was soft-removed; its data is retained but the runbook is inaccessible. |
 
 ### Sealed evidence slugs
 
@@ -163,12 +197,13 @@ cannot probe for valid grant ids.
 | Slug | HTTP | gRPC code | Meaning |
 |---|---|---|---|
 | `evidence-forbidden`<a id="problem-evidence-forbidden"></a> | 403 | `PERMISSION_DENIED` | the session does not **dominate** the artifact's authorization class (level, or a missing compartment). Also returned when a caller tries to SEAL above its own clearance — a principal may not mint evidence it could not itself read. |
-| `evidence-expired`<a id="problem-evidence-expired"></a> | 410 | `NOT_FOUND` | retention purged the bytes. The metadata row survives precisely so this is distinguishable from a 404: the citation was real, and the retention policy is the honest reason it no longer resolves. |
-| `evidence-not-committed`<a id="problem-evidence-not-committed"></a> | 409 | `FAILED_PRECONDITION` | the manifest is registered but the bytes were never committed. A pending artifact is not evidence yet. |
-| `evidence-hash-mismatch`<a id="problem-evidence-hash-mismatch"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | the bytes do not match the manifest's `artifact_hash` or `bytes_len`. A failed page read returns no rows. |
+| `evidence-expired`<a id="problem-evidence-expired"></a> | 410 | `NOT_FOUND` (bridge `FAILED_PRECONDITION`) | The named RPC uses `FAILED_PRECONDITION`. A retained original has been withdrawn, denied, replaced or removed, or evidence retention purged the bytes. The metadata row survives precisely so this is distinguishable from a 404: the citation was real, and the retention policy is the honest reason it no longer resolves. |
+| `evidence-not-committed`<a id="problem-evidence-not-committed"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | the manifest is registered but the bytes were never committed. A pending artifact is not evidence yet. |
+| `original-range`<a id="problem-original-range"></a> | 416 | `OUT_OF_RANGE` | The original download accepts one satisfiable bytes range, in the Range header or the range query field. |
+| `evidence-hash-mismatch`<a id="problem-evidence-hash-mismatch"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | the bytes do not match the manifest's `artifact_hash` or `bytes_len`. A failed page read returns no rows. A damaged original returns no file bytes. |
 | `evidence-malformed`<a id="problem-evidence-malformed"></a> | 422 | `INVALID_ARGUMENT` | a sealed CSV artifact cannot be decoded into rows under its manifest schema: invalid UTF-8, malformed CSV syntax, missing header, header or row width mismatch, or duplicate column names in the manifest. |
 | `evidence-grant-invalid`<a id="problem-evidence-grant-invalid"></a> | 403 | `PERMISSION_DENIED` | the upload grant is unknown, expired, already spent, or bound to a different artifact. One slug for all four, on purpose. |
-| `evidence-on-hold`<a id="problem-evidence-on-hold"></a> | 409 | `FAILED_PRECONDITION` | the artifact is under legal hold and cannot be purged. Distinct from `evidence-expired`: that one says the bytes are already gone, this one says they are deliberately being kept. A hold blocks deletion and never reading. |
+| `evidence-on-hold`<a id="problem-evidence-on-hold"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | the artifact is under legal hold and cannot be purged. Distinct from `evidence-expired`: that one says the bytes are already gone, this one says they are deliberately being kept. A hold blocks deletion and never reading. |
 | `result-too-large`<a id="problem-result-too-large"></a> | 413 | `RESOURCE_EXHAUSTED` | the artifact is over the 1 MiB inline cap; the detail names the grant flow to use instead. On the MCP endpoint, also a tool result over `MUNARIUM_MCP_RESULT_MAX_BYTES`; the detail names a smaller limit or cursor, or the recovery read for an operation that ran. |
 
 ### MCP endpoint slugs
@@ -182,7 +217,8 @@ tool result with `isError: true` whose structured content is the problem and
 whose `_meta["io.munarium/problem"]` is the slug. The two generation slugs and
 `mcp-accounting-unavailable` are raised only under an MCP tool call; native
 routes never return any of these. Entry refusals (`unauthenticated`,
-`token-expired`, `token-revoked`, `scope-missing`, `uid-mismatch`, `forbidden`,
+`token-expired`, `token-revoked`, `application-suspended`, `scope-missing`,
+`uid-mismatch`, `forbidden`,
 `mcp-set-not-granted`, `mcp-set-unavailable`) keep their registered meanings
 and HTTP statuses, with a `Bearer` challenge on 401.
 
@@ -190,19 +226,29 @@ and HTTP statuses, with a `Bearer` challenge on 401.
 |---|---|---|---|
 | `mcp-set-not-granted`<a id="problem-mcp-set-not-granted"></a> | 403 | `PERMISSION_DENIED` | the token's `mcp_sets` claim does not list the requested tool set (whether or not the set exists), or the path segment is not a granted set name. Returned as an HTTP problem at entry with no retry guidance. |
 | `mcp-set-unavailable`<a id="problem-mcp-set-unavailable"></a> | 404 | `NOT_FOUND` | the token's `mcp_sets` claim lists the requested tool set, but the set is not currently served (unknown, disabled, retired, empty, over the seven-tool limit, or `/mcp/research`). Returned as an HTTP problem at entry with no retry guidance; server logs and metrics record the specific cause. |
-| `mcp-audit-unavailable`<a id="problem-mcp-audit-unavailable"></a> | 503 | `UNAVAILABLE` | the durable admission record for the tool call was not confirmed (no durable store, store error, deadline, or a lost commit acknowledgment), so the tool **did not run**: no read, mutation, reservation or provider call. The problem carries `executed: false`. Content-free. A keyed call can be recovered with the same operation key. |
+| `mcp-audit-unavailable`<a id="problem-mcp-audit-unavailable"></a> | 503 | `UNAVAILABLE` | the durable admission record for the tool call or native answer trace was not confirmed (no durable store, store error, deadline, or a lost commit acknowledgment), so the read or tool call **did not run**. The MCP tool problem carries `executed: false`. Content-free. A keyed call can be recovered with the same operation key. |
 | `mcp-tool-unavailable`<a id="problem-mcp-tool-unavailable"></a> | 403 | `PERMISSION_DENIED` | the tool or argument form is not offered on this deployment: the execution form of a generating tool with `MUNARIUM_MCP_PAID_TOOLS=disabled`, or any keyed execution with `MUNARIUM_MCP_EXECUTION=recovery-only`. The recovery form (the operation key alone) stays available. |
 | `mcp-operation-conflict`<a id="problem-mcp-operation-conflict"></a> | 409 | `FAILED_PRECONDITION` | the operation key already identifies a call with different arguments. Nothing ran. Recover with the key alone, or choose a new key for new work. |
 | `mcp-operation-key-invalid`<a id="problem-mcp-operation-key-invalid"></a> | 400 | `INVALID_ARGUMENT` | the operation key cannot admit work: expired, beyond `MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS`, expiring before the work deadline, or expired before dispatch. Nothing ran. A client never extends a key or mints a replacement automatically. |
 | `mcp-generation-not-authorized`<a id="problem-mcp-generation-not-authorized"></a> | 403 | `PERMISSION_DENIED` | an MCP call reached a model stage that is not authorized because generation is disabled, a contributor lacks an owner or allowances, the contributors lack a common payer, or the generation policy is unconfirmed across live replicas. Refused before the provider is contacted for that attempt. |
-| `mcp-allowance-exhausted`<a id="problem-mcp-allowance-exhausted"></a> | 429 | `RESOURCE_EXHAUSTED` | the next physical model attempt does not fit the call's request allowance or a contributor's UTC-day allowance. Refused before dispatch with nothing reserved. Earlier stages of the same call may have run and been charged. |
-| `mcp-accounting-unavailable`<a id="problem-mcp-accounting-unavailable"></a> | 503 | `UNAVAILABLE` | the generation accounting store could not reserve the attempt, so no model call was made. |
+| `mcp-allowance-exhausted`<a id="problem-mcp-allowance-exhausted"></a> | 429 | `RESOURCE_EXHAUSTED` | the next physical model attempt does not fit the call's request allowance or a contributor's UTC-day allowance, also when the recorded spend is above 9223372036854775807. Refused before dispatch with nothing reserved. Earlier stages of the same call may have run and been charged. |
+| `mcp-accounting-unavailable`<a id="problem-mcp-accounting-unavailable"></a> | 503 | `UNAVAILABLE` | the generation accounting store could not read the spend or reserve the attempt, so no model call was made. Spend that is known to be too high is `mcp-allowance-exhausted`. |
+
+## Review queue
+
+A [review change](rest.md#review-queue) requires an `Idempotency-Key`.
+Reusing the same tenant review key across REST and gRPC with the same
+item, actor and action returns the recorded result after access checks.
+A different request gets `idempotency-mismatch` (422). An outdated head
+gets `head-conflict` (409) with `expected` and `actual`. Missing or hidden
+items return 404. A self-decision returns 403. Invalid filters, links,
+keys, sizes or state transitions return 400.
 
 ## Idempotency scope
 
 The `Idempotency-Key` header (REST) / `idempotency-key` metadata (gRPC) is
-required on the command operations only — and the two planes differ by exactly
-one operation. **gRPC: all eight `CommandService` RPCs** — CreateVersion,
+required for both [record creates](rest.md#answer-feedback-and-vocabulary-proposals)
+and the command operations. The two command planes differ by one operation. **gRPC: all eight `CommandService` RPCs** — CreateVersion,
 ProposeClaim, AppendEvents, OpenPromise, FulfillPromise, LockAnchor,
 RecordCounts, UpsertDigest. **REST: the seven twins under `/v1/versions...`**
 — `PUT /v1/versions/{id}/digests` (an upsert by definition) takes no key,
@@ -210,7 +256,7 @@ while its gRPC twin `UpsertDigest`, like every other command RPC, requires
 one. Replaying the same key with the same body returns the recorded response;
 the same key with a different body is `idempotency-mismatch` (422).
 
-Records are **plane-namespaced**: the stored request hash carries a `rest:` /
+Command records are **plane-namespaced**: the stored request hash carries a `rest:` /
 `grpc:` prefix, so reusing one Idempotency-Key for a REST command and its gRPC
 twin is a 422 `idempotency-mismatch` — never a cross-format replay of a
 response encoded for the other plane.
@@ -219,6 +265,25 @@ Idempotency is **not** enforced on the un-keyed writes
 (shapes, sources, ingests, index build, providers, runbooks, approve) — source
 repeating a source upload at the same path with the same bytes preserves the
 same current source instead.
+
+### Feedback and proposal errors
+
+For the record creates, use a 1–256 byte nonblank key. A replay checks the
+tenant, uid, protocol, operation and decoded request, then reads the original
+record under current authority. An identical retry uses no further allowance.
+A conflicting request returns `idempotency-mismatch` (422). Receipt retention
+uses the normal key policy. The record and receipt are written together.
+
+Missing keys, invalid categories or links, malformed bodies, stale vocabulary
+revisions, oversized records and bad page limits return `invalid-input` (400).
+A missing identity returns `uid-required` (400). Missing the route's required
+scope returns `scope-missing` (403). A caller with `query` alone can list
+their own answer feedback. The Server omits other authors' flags without
+an error or a continuation for those flags.
+A missing or unreadable target, another person's turn,
+or a link outside the author's target returns `not-found` (404). The combined
+per-author record ceiling returns `rate-limited` (429). Retrying cannot free
+a slot. The tenant owner must review retention or the configured limit.
 
 ## Content-hash inputs
 

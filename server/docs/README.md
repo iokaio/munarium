@@ -1,5 +1,7 @@
 # munarium-server documentation
 
+See the [telemetry profile](../../docs/reference/telemetry-profile.md) for current log, metric and request ID coverage.
+
 Choose a starting point for your role:
 
 - **Evaluating the product:** [repository overview](../../README.md),
@@ -10,7 +12,7 @@ Choose a starting point for your role:
 - **Operating a service:** [container setup](../CONTAINER.md),
   [deployment](ops/deployment-runbook.md) and [backup/restore](ops/backup-restore.md).
 
-Current installation guides use the published Server 1.3.0 image. The
+For the published Server image, follow the [installation guide](guides/getting-started.md). The
 [1.3 release guide](guides/server-1.3.md) records release qualification and upgrade steps. The isolated Ollama evaluation
 retains its pinned 1.1.1 stack. Dated examples and measurements in the
 developer guide retain their original context; consult the current configuration
@@ -51,13 +53,14 @@ and API references when applying them to a new deployment.
 
 | Document | What it is |
 |---|---|
+| [Capability report](api/capabilities.md) | Tenant-scoped observations, capability catalogue and continuity |
 | [api/rest.md](api/rest.md) | The human REST guide: auth, uid, idempotency, route map |
 | [api/grpc.md](api/grpc.md) | gRPC connections, metadata, plane parity, and honest transport gaps |
 | [Console actions report](api/rest.md#console-actions-report) | Tenant-scoped operator action history, filters and pagination |
 | [api/errors.md](api/errors.md) | The problem-slug registry: slug ↔ HTTP status ↔ gRPC code |
-| [api/openapi.json](api/openapi.json) | **Generated** (`cargo run -p munarium-server -- openapi`), CI drift-checked — never hand-edit |
+| [api/openapi.json](api/openapi.json) | [Generated from Server routes](guides/validation.md#regenerate-the-server-api-files), CI drift-checked — never hand-edit |
 | [route-index.py](route-index.py) | **Generator** (2026-09-02) for the developers guide's Appendix F route index from `api/openapi.json`; the server crate's `docs_coverage` tests fail `cargo test` when that appendix, `api/rest.md` or `api/errors.md` fall behind the served routes and slugs |
-| [api/grpc-reference.md](api/grpc-reference.md) | **Generated** (`gen-grpc-docs`), CI drift-checked — never hand-edit |
+| [api/grpc-reference.md](api/grpc-reference.md) | [Generated from proto descriptors](guides/validation.md#regenerate-the-server-api-files), CI drift-checked — never hand-edit |
 
 ## Guides
 
@@ -69,12 +72,15 @@ and API references when applying them to a new deployment.
 | [guides/server-1.4.md](guides/server-1.4.md) | Published 1.4.0 (2026-10-09): Haiku 5.5, Governance Platform changes, upgrade, testing, CI and release/deployment checklist |
 | [guides/collection-vocabularies.md](guides/collection-vocabularies.md) | Versioned vocabulary generation, scoped search, collection queries, publication governance, checked answers, original-file authorization and upgrade/rollback |
 | [guides/getting-started.md](guides/getting-started.md) | From the published Docker image to a persistent corpus application: authenticated writes, shapes, runbooks, ingestion, index approval and evidence retrieval, with optional model completion |
+| [guides/review-queue.md](guides/review-queue.md) | Take, release, decide and reopen items in the shared review queue |
 | [guides/console.md](guides/console.md) | Diagnose problems in Overview and Needs attention, operate Server, Matrix, and inference endpoints, review collection changes and capability grants, and author Matrix assets |
+| [guides/console-oidc.md](guides/console-oidc.md) | Configure direct browser sign-in, switch to or from the proxy, and recover emergency access |
 | [guides/console-proxy-sign-on.md](guides/console-proxy-sign-on.md) | Deploy browser proxy sign-on, configure session recovery after revocation, map operators, and configure upstream TLS or break-glass access |
 | [guides/transport-security.md](guides/transport-security.md) | Configure verified TLS on listeners, upstream hops, and clients, and understand the explicit plaintext exception |
 | [guides/managing-key-and-secrets.md](guides/managing-key-and-secrets.md) | Supported AI providers, environment and Docker file secrets, provider verification, rotation and revocation, PostgreSQL passwords, API tokens and capability signing keys |
 | [guides/datastore.md](guides/datastore.md) | Complete Datastore configuration, Docker storage setup, artifact builds and verification, promotion, serving rollout, fleet gates, testing, rollback and links to the existing references |
 | [guides/measuring-performance.md](guides/measuring-performance.md) | Metrics and persisted performance records, repeatable benchmarks, large ingest/index workloads, retrieval and AI query scaling, bottleneck diagnosis and engineering opportunities |
+| [guides/evaluation-cli.md](guides/evaluation-cli.md) | Evaluate a collection with mmctl, resume an interrupted run and collect expert grades |
 | [guides/frozen-evaluation.md](guides/frozen-evaluation.md) | Frozen manifests, immutable outcomes and grading receipts, scripted offline pilot, non-blocking latency reports and the I3 retrieval-quality runner |
 | [guides/validation.md](guides/validation.md) | Selected validation profiles, truthful exits and source receipts, owned test resources, and JSON persistence feature qualification |
 | [guides/server-1.3.md](guides/server-1.3.md) | Server 1.3 changes since the 1.2.1 image, compatibility, migrations, activation/rollback and build/release checklist |
@@ -88,6 +94,8 @@ and API references when applying them to a new deployment.
 | [guides/ollama.md](guides/ollama.md) | Local Ollama chat and embeddings, Docker Desktop setup, model routing, credential-free endpoints and integration checks |
 | [guides/lens.md](guides/lens.md) | Semantic search with Lens: deployment, indexing, shadow comparison, enrollment, security and rollback |
 | [Matrix, Server and Lens pilot](../../docs/lab/integration/README.md) | Disposable local materialization and retrieval comparison, with a recorded run and limitations |
+| [guides/multi-collection.md](guides/multi-collection.md) | Attribute statements and compare verified quotations across collections |
+| [guides/statement-support.md](guides/statement-support.md) | Configure and read a runbook turn’s sentence-level support check |
 | [guides/inference-endpoints.md](guides/inference-endpoints.md) | Semantic indexing and reranking through an endpoint such as Munarium Lens, including [endpoint status and bindings in the operator console](guides/inference-endpoints.md#inference-in-the-operator-console), probes, enrollment, and rollback |
 | [tokenbudgets.md](tokenbudgets.md) | **Token budgets (2026-09-02)**: the eight per-call `max_tokens` ceilings, their built-ins, the `MUNARIUM_MAX_TOKENS_*` environment, runbook precedence, and `GET`/`POST /v1/max-tokens` (whole-object replace, no partial update) with the client calls |
 | [guides/document-intelligence.md](guides/document-intelligence.md) | The paid OCR escalation: why it is off by default, and how to turn it on deliberately; also the opt-in isolated PDF extraction profile |
@@ -113,6 +121,7 @@ and API references when applying them to a new deployment.
 | [ops/artifact-damage.md](ops/artifact-damage.md) | Opt-in durable artifact damage: enabling it, reading a fleet block, preauthorizing a repair workflow and rolling back safely |
 | [ops/admission.md](ops/admission.md) | Admission by work class: the per-plane ceiling, the opt-in control reserve and heavy bound, the route allowlist and the admission metrics |
 | [ops/troubleshooting.md](ops/troubleshooting.md) | Startup and request failures, operator diagnostics, and [effective configuration in the Settings page](ops/troubleshooting.md#check-effective-configuration) |
+| [ops/audit-export.md](ops/audit-export.md) | Send audit metadata over HTTPS or OTLP and check received batches |
 | [ops/backup-restore.md](ops/backup-restore.md) | What a database restore covers and does not, and the point-in-time restore procedure for a managed PostgreSQL or a CNPG cell — drill it in your own environment before you need it |
 
 Deployment documentation lives with the deployment code:

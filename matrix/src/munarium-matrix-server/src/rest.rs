@@ -2515,13 +2515,17 @@ pub fn router(state: Arc<AppState>) -> Router {
 mod refusal_journal;
 
 #[cfg(test)]
+#[path = "telemetry_profile.rs"]
+mod telemetry_profile;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{AuthMode, Config, Role};
     use munarium_matrix_store::MatrixStore;
     use tower::ServiceExt;
 
-    fn state_with_role(role: Role) -> Arc<AppState> {
+    pub(super) fn state_with_role(role: Role) -> Arc<AppState> {
         let config = Config {
             role,
             http_addr: "127.0.0.1:0".into(),

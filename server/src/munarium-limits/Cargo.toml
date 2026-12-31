@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "munarium-limits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Shared Server limit definitions, range checks and refusal counts."

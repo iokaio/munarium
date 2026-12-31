@@ -108,6 +108,19 @@ bounded and avoids publishing tenant data through infrastructure telemetry.
 The monitoring system assigns the instance identity; tenant-aware analysis
 comes from authenticated reports over the shared database.
 
+The counter `munarium_limit_refusals_total{limit="request.bytes"}` records
+refusals on one replica since startup. Its only label is a compiled limit
+name. A clamp, skipped cache write or truncated OCR result does not count
+as a refusal. Operators can also see these totals on
+`/admin/settings?product=limits`. The [caller report](api/rest.md#server-limits)
+omits process totals.
+
+The [large buffer pool](ops/admission.md#memory-for-large-requests-and-replies)
+reports current bytes in `munarium_request_memory_bytes`, the highest concurrent
+reservation since startup in `munarium_request_memory_peak_bytes` and refusals
+in `munarium_request_memory_refusals_total`. These series have no labels.
+Compare each replica with its own `request.memory_bytes` value.
+
 ### 2.2 Correlated requests and structured logs
 
 The server instruments REST and gRPC requests with tracing spans and can emit

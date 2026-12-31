@@ -11,4 +11,6 @@ description = "Deliberately-light capability tokens for munarium-server: HS256 J
 serde = { workspace = true }
 serde_json = { workspace = true }
 jsonwebtoken = { workspace = true }
+ring = { workspace = true }
+base64 = { workspace = true }
 thiserror = { workspace = true }

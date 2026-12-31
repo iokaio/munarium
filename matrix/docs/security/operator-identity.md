@@ -38,7 +38,7 @@ never a Matrix credential on its own.
 |---|---|---|
 | 1 | The service token authenticates, as in 1.5 | `401 unauthenticated` |
 | 2 | The operator token is at most 64 KiB and is a JWT signed with an asymmetric algorithm (`RS*`, `PS*`, `ES256`, `ES384`, `EdDSA`) by a key in the issuer's published key set, found by its `kid`. The key must be published for signatures (not `use: enc`), must be of the algorithm's type (RSA for `RS*`/`PS*`, P-256 for `ES256`, P-384 for `ES384`, Ed25519 for `EdDSA`), and, if it declares an `alg`, that `alg` | `401 operator_token_invalid` |
-| 3 | `iss` equals `MUNARIUM_MATRIX_OPERATOR_ISSUER` exactly; `aud` contains `MUNARIUM_MATRIX_OPERATOR_AUDIENCE` exactly; `azp`, if present, equals that audience; `exp` and `nbf` hold with 60 s of skew; `sub` is present | `401 operator_token_invalid` |
+| 3 | `iss` equals `MUNARIUM_MATRIX_OPERATOR_ISSUER` exactly; `aud` contains `MUNARIUM_MATRIX_OPERATOR_AUDIENCE` exactly; `azp`, if present, equals that audience; `exp` is present; `exp` and `nbf` are non-negative numbers and hold with 60 s of skew (`nbf` may be absent, because several identity providers omit it, but not `null` or a string); `sub` is present | `401 operator_token_invalid` |
 | 4 | The mapping file grants the identity Matrix roles in exactly one tenant | `403 operator_not_mapped`, `operator_groups_overage` or `operator_mapping_ambiguous` |
 | 5 | That tenant is the service token's tenant | `403 operator_tenant_mismatch` |
 | 6 | The route's own role check, against the mapped roles | `403 forbidden` |

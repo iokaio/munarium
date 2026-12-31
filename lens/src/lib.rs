@@ -28,6 +28,8 @@ mod manifest;
 mod reference;
 mod service_auth;
 mod tls;
+#[cfg(test)]
+mod wire_fixtures;
 
 use admission::Admission;
 use backend::{BackendError, EmbeddingBackend, RerankHit, RerankingBackend, ServedIdentity};

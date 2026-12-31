@@ -504,6 +504,12 @@ candidate sets. The semantic index and the prior index are kept by index retirem
 binding names them; enroll again (after a new probe if the configuration
 changed) to return to the semantic index.
 
+## Statement support on a completing turn
+
+[Statement support](statement-support.md) uses the enrolled serving reranker
+after generation. Its calls count against the same budget. Configure the two
+limits for the exact reranking identity before enabling strict refusal.
+
 ## Budgets, attribution and shadow allocation
 
 - **Payer.** The bound configuration's `dailyTotalTokens`, in the
@@ -541,7 +547,7 @@ Server matches the Munarium Lens LENS-1 profile.
 |---|---|---|
 | `GET {base}/v1/models` | nothing | `data[].id`; when present, `stage`, `retrieval_model` and `dimensions` must agree with the configuration |
 | `POST {base}/v1/embeddings` | `{"model", "input": [strings]}` only | `data[]` with every input `index` exactly once and a finite `embedding` at the declared dimension; `model`, when present, equals the request |
-| `POST {base}/v1/rerank` | `{"model", "query", "documents": [strings]}` only | `results[]` with every document `index` exactly once and a finite `relevance_score`; Server sorts by score itself, ties in original order, and ignores any returned text |
+| `POST {base}/v1/rerank` | `{"model", "query", "documents": [strings]}` only | `results[]` with every document `index` exactly once and a finite `relevance_score`; Server sorts by descending score, keeps input order on ties (including `-0.0` and `0.0`) and ignores any returned text |
 
 - **Base URL.** A configured path ending in `/v1` is used as is; otherwise
   `/v1` is appended once. A private prefix (`https://gateway/lens`) is kept.
@@ -552,20 +558,41 @@ Server matches the Munarium Lens LENS-1 profile.
 - **Usage.** `usage.prompt_tokens`, else `usage.total_tokens`.
 - **Authentication.** Optional `Authorization: Bearer`; redirects are not
   followed.
-- **Deadline header.** Each request carries `x-munarium-deadline-ms`, the
-  milliseconds left in the read's deadline. Server stops waiting at the
-  deadline whether or not the endpoint reads it.
-- **Refusals.** The JSON `code` is read from a fixed set
-  (`inference_unavailable`, `overloaded`, `model_not_found`, `too_many_items`,
-  `input_too_long`, `batch_too_large`, `body_too_large`, `invalid_request`,
-  `unsupported_media_type`, `inference_failed`, …) and otherwise the status
-  decides. Bodies are never logged, relayed or stored. A retry is a new
-  reserved attempt, only for transport failures, 429, 502, 503 and
-  `overloaded`, within `maxAttempts` and the deadline.
+- **Deadline header.** Server sends the remaining milliseconds in
+  `x-munarium-deadline-ms`. The header is optional for callers. Lens ignores
+  it. Server enforces the same deadline across queueing, requests and retries.
+- **Refusals.** Server reads a fixed set of JSON codes regardless of the
+  response content type. It never logs, relays or stores the body. A Lens
+  `service_auth_required` refusal keeps that reason. Other 401 and 403
+  inference replies use `unauthorized`. Neither is retried. Server knows the
+  requested stage and ignores the response's `stage` member.
+- **Other endpoints.** Server also recognizes five codes Lens does not send.
+  `unknown_model` and `unknown_profile` map to `unknown_model`,
+  `unauthorized` and `forbidden` to `unauthorized`, and `deadline_exceeded`
+  to `endpoint_deadline`. For unknown codes the HTTP status decides.
+- **Retries.** Server stops on `inference_unavailable`, including when the
+  endpoint runs several workers. Wait for readiness to change. Transport
+  failures, `backend_not_ready`, `overloaded` and otherwise unclassified
+  429, 502 and 503 replies can be retried. Each retry needs a new reservation,
+  time left before the original deadline and an attempt left in `maxAttempts`.
+- **Overload.** Lens sends `Retry-After: 1`. Server accepts a delay in whole
+  seconds or an HTTP date. A missing header, zero or a past date allows an
+  immediate retry. A repeated or unreadable header, or a wait that would
+  reach or exceed the deadline, ends the call with `overloaded`.
 - **Empty query.** Reranking is skipped (`not_applicable`, `empty_query`)
   because the endpoint refuses an empty query.
 
+Server's tests replay a copy of the
+[candidate Lens wire fixtures](../../../lens/fixtures/wire-v1/README.md) for the
+routes Server calls: replies, refusals, and replies that Server must reject. A
+list in Server's tests names every case the copy must hold.
+
 ## Limitations
+
+[Document filters](../api/rest.md#document-filters) apply to both candidate
+queries on an enrolled index. Only matching passages reach the reranker.
+A filtered read skips the shadow comparison because the shadow index can
+hold a different set of source versions.
 
 - Semantic dimensions range from 64 through 4,096. The vector leg performs an
   exact scan of one index version; cost grows with dimension and chunk count.
@@ -598,6 +625,14 @@ shows the configured scheme, whether inference is enabled on this replica,
 readiness and model discovery, and differences for each configured model.
 The check runs even on a replica with inference disabled. It makes no
 embedding or reranking calls and records no attempt or budget usage.
+
+A 200 readiness report needs `"status":"ready"` and a nonempty `stages`
+array. The version is optional. Other well-formed reports give `not_ready`
+with reason `not_ready`. A 503 with `backend_not_ready` gives `not_ready` with
+that specific reason. An empty 200 means the endpoint answered but readiness
+is `unverified` (`readiness_not_reported`). A malformed report, including
+plain text `ok`, gives `error` (`invalid_reply`). A 404 means readiness is
+`not_offered`. None of these states prevents a separate discovery result.
 
 `GET /v1/reports/inference` groups recorded attempts and fallbacks by
 endpoint configuration for the calling tenant. Use RFC 3339 `from`

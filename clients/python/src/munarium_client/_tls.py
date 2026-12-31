@@ -79,3 +79,52 @@ def grpc_roots(options: ClientOptions) -> bytes | None:
         ssl.DER_cert_to_PEM_cert(cert).encode("ascii")
         for cert in context.get_ca_certs(binary_form=True)
     )
+
+
+_FAILED = "server certificate verification failed"
+_HOST = _FAILED + ": the host name does not match"
+_AUTHORITY = _FAILED + ": the authority is untrusted"
+
+
+def wire_detail(error: BaseException) -> str:
+    """Follow the local HTTP client's causes, leaving other errors unchanged."""
+    cause: BaseException | None = error
+    seen = set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            # OpenSSL X509 verification codes for DNS/IP mismatch and missing trust.
+            code = getattr(cause, "verify_code", None)
+            if code in (62, 64):
+                return _HOST
+            if code in (2, 18, 19, 20, 21, 27):
+                return _AUTHORITY
+            return _FAILED
+        cause = cause.__cause__ or cause.__context__
+    return str(error)
+
+
+def grpc_detail(detail: str) -> str:
+    """gRPC Core exposes the handshake diagnostic only in its transport status."""
+    text = detail.lower()
+    if "hostname verification check failed" in text or (
+        "peer name " in text and " is not in peer certificate" in text
+    ):
+        return _HOST
+    if "certificate_verify_failed" in text or "certificate verify failed" in text:
+        if any(
+            reason in text
+            for reason in (
+                "self signed certificate",
+                "self-signed certificate",
+                "unable to get local issuer",
+                "unable to get issuer certificate",
+                "unable to verify the first certificate",
+                "certificate not trusted",
+            )
+        ):
+            return _AUTHORITY
+        if "hostname mismatch" in text or "ip address mismatch" in text:
+            return _HOST
+        return _FAILED
+    return detail

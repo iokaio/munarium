@@ -234,6 +234,168 @@
         }
       }
     },
+    "/v1.2/collections/{id}/originals/{source_id}/{sha256}": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "answers"
+        ],
+        "summary": "Download a cited original. The SHA-256 response header covers only the\nreturned bytes. The path digest always pins the complete document.",
+        "operationId": "download_original",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sha256",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "index_version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "publication_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "effective_on",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "range",
+            "in": "query",
+            "description": "Single bytes range, equivalent to the Range header. Supply only one.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Original attachment with stored media type",
+            "headers": {
+              "X-Content-Sha256": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Single verified byte range",
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Sha256": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Original unavailable"
+          },
+          "409": {
+            "description": "Stored digest mismatch"
+          },
+          "410": {
+            "description": "Original expired"
+          },
+          "416": {
+            "description": "Unsatisfiable range"
+          }
+        }
+      }
+    },
     "/v1.2/collections/{id}/publications/{publication_id}": {
       "parameters": [
         {
@@ -736,7 +898,7 @@
             }
           },
           "400": {
-            "description": "invalid request or token secret not configured"
+            "description": "invalid request or no signing key configured"
           },
           "403": {
             "description": "caller is not the management plane (mgmt role required)"
@@ -760,7 +922,7 @@
         "tags": [
           "access-tokens"
         ],
-        "summary": "POST /v1/access-tokens/{jti}/revoke — deny-list entry; enforced at verify\ntime only when MUNARIUM_TOKEN_REVOCATION_CHECK=true (the response says which).",
+        "summary": "POST /v1/access-tokens/{jti}/revoke records revocation. The response\nreports enforcement for this token. Only HS256 checks can be disabled.",
         "operationId": "revoke_token",
         "parameters": [
           {
@@ -785,6 +947,257 @@
           },
           "404": {
             "description": "unknown jti"
+          }
+        }
+      }
+    },
+    "/v1/answer-feedback": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "curation"
+        ],
+        "summary": "List answer feedback in increasing record id order.",
+        "description": "With `query` alone, only your own flags count toward the page and cursor.\nReading another author's flags also requires `vocabulary` and current\nclearance for every searched collection. Only the author can read flags\nwith no searched collections. Runbook and retention checks always apply.",
+        "operationId": "list_answer_feedback",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurationPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "curation"
+        ],
+        "summary": "Flag a turn in your own session.",
+        "description": "Requires `query` and access to every searched collection. The Server\ntakes the runbook, indexes and citation identities from the stored turn.",
+        "operationId": "create_answer_feedback",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerFeedback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurationRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/application-tokens": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "access-tokens"
+        ],
+        "operationId": "exchange_application_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplicationExchange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Token receipt. The first response includes the bearer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired or revoked credential"
+          },
+          "403": {
+            "description": "Requested rights exceed the registration"
+          },
+          "422": {
+            "description": "Operation ID reused with other inputs"
+          }
+        }
+      }
+    },
+    "/v1/applications": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "access-tokens"
+        ],
+        "operationId": "manage_application",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplicationCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Public receipt. A newly issued key appears once.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Static management credential required"
+          },
+          "422": {
+            "description": "Operation ID reused with other inputs"
+          }
+        }
+      }
+    },
+    "/v1/audit/sessions/{session_id}/turns/{ordinal}": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "operationId": "trace_answer",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "description": "Stored session id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ordinal",
+            "in": "path",
+            "description": "One-based turn ordinal",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored answer trace. Absent fields carry state not_recorded and protected fields carry state withheld.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires audit_read or management"
+          },
+          "404": {
+            "description": "Unknown turn"
+          },
+          "503": {
+            "description": "Audit admission unavailable"
           }
         }
       }
@@ -1360,6 +1773,44 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/capabilities": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "capabilities"
+        ],
+        "summary": "Return this replica's observations for the caller's tenant.\nRequires the explicit capabilities_read scope. No external checks run.",
+        "operationId": "get_capabilities",
+        "responses": {
+          "200": {
+            "description": "Versioned, tenant-scoped observations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapabilityReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer"
+          },
+          "403": {
+            "description": "Missing capabilities_read scope or refused principal"
           }
         }
       }
@@ -3542,6 +3993,43 @@
         }
       }
     },
+    "/v1/limits": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "get_limits",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Static role required"
+          }
+        }
+      }
+    },
     "/v1/max-tokens": {
       "parameters": [
         {
@@ -5112,6 +5600,184 @@
         }
       }
     },
+    "/v1/reviews": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "list_reviews",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "collection",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "assignee",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/reviews/{id}": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "get_review",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewDetail"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "change_review",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Change"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewAction"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/runbooks": {
       "parameters": [
         {
@@ -5798,6 +6464,9 @@
           },
           "410": {
             "description": "runbook removed"
+          },
+          "424": {
+            "description": "required evidence unavailable or statement support refused"
           }
         }
       }
@@ -7102,6 +7771,95 @@
         }
       }
     },
+    "/v1/vocabulary-proposals": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "curation"
+        ],
+        "operationId": "list_vocabulary_proposals",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurationPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "curation"
+        ],
+        "operationId": "create_vocabulary_proposal",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VocabularyProposal"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurationRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/version": {
       "get": {
         "tags": [
@@ -7286,6 +8044,43 @@
         },
         "additionalProperties": false
       },
+      "AnswerFeedback": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "ordinal",
+          "category"
+        ],
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/FeedbackCategory"
+          },
+          "link": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RecordLink"
+              }
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ordinal": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "AnswerRequest": {
         "type": "object",
         "required": [
@@ -7344,6 +8139,17 @@
           "model": {
             "type": "string"
           },
+          "model_context": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelContextDto",
+                "description": "Absent when no model was called."
+              }
+            ]
+          },
           "output_tokens": {
             "type": "integer",
             "format": "int64",
@@ -7357,7 +8163,7 @@
             "items": {
               "$ref": "#/components/schemas/SourceReference"
             },
-            "description": "Server-resolved references, keyed by the citation id. These are opaque\nprovenance tags, not download URLs. The ingesting application serves files."
+            "description": "Server-resolved references, keyed by the citation id. These are opaque\nprovenance tags. Use the exact pin to request a retained original."
           }
         }
       },
@@ -7453,6 +8259,243 @@
             "minimum": 0
           }
         }
+      },
+      "ApplicationCommand": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "registration",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "register"
+                ]
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "registration": {
+                "$ref": "#/components/schemas/Registration"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "application_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "describe"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "application_id",
+              "revision",
+              "registration",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "replace"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "registration": {
+                "$ref": "#/components/schemas/Registration"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "application_id",
+              "revision",
+              "state",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "set_state"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "state": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "application_id",
+              "key_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "revoke_key"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "key_id": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "application_id",
+              "jti",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "revoke_token"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "jti": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "application_id",
+              "expires_at",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "issue_key"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "expires_at": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "operation_id": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "ApplicationExchange": {
+        "type": "object",
+        "required": [
+          "operation_id",
+          "tenant",
+          "application_id",
+          "scopes",
+          "access_level",
+          "compartments",
+          "runbooks",
+          "ttl_secs"
+        ],
+        "properties": {
+          "access_level": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "application_id": {
+            "type": "string"
+          },
+          "compartments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "runbooks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tenant": {
+            "type": "string"
+          },
+          "ttl_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "AppliedDocDto": {
         "type": "object",
@@ -7625,6 +8668,37 @@
           },
           "validation": {
             "$ref": "#/components/schemas/DraftValidationResponse"
+          }
+        }
+      },
+      "AttributedStatementDto": {
+        "type": "object",
+        "description": "Half-open UTF-8 byte range in completion.text. Only verified labels appear.",
+        "required": [
+          "start",
+          "end",
+          "uncited",
+          "citations"
+        ],
+        "properties": {
+          "citations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionCitationDto"
+            }
+          },
+          "end": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "start": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "uncited": {
+            "type": "boolean"
           }
         }
       },
@@ -7867,7 +8941,14 @@
           "held_tokens": {
             "type": "integer",
             "format": "int64",
-            "description": "Tokens reserved by in-flight calls (estimates, not yet settled)."
+            "description": "Tokens reserved by in-flight calls (estimates, not yet settled). When\n`held_tokens_exact` is present, this is 9223372036854775807 and means \"at\nleast this many\"."
+          },
+          "held_tokens_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The exact total as decimal text, only when `held_tokens` cannot hold it."
           },
           "limit": {
             "type": [
@@ -7875,7 +8956,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "The configured daily ceiling; absent = this scope is unlimited (rows\nexist for unlimited scopes only when they saw capped traffic earlier\nin the day, before a config change)."
+            "description": "The enforced daily ceiling; absent = this scope is unlimited (rows\nexist for unlimited scopes only when they saw capped traffic earlier\nin the day, before a config change)."
           },
           "remaining": {
             "type": [
@@ -7892,7 +8973,14 @@
           "settled_tokens": {
             "type": "integer",
             "format": "int64",
-            "description": "Tokens settled (provider actuals where reported, else estimates)."
+            "description": "Tokens settled (provider actuals where reported, else estimates). When\n`settled_tokens_exact` is present, this is 9223372036854775807 and means \"at\nleast this many\"."
+          },
+          "settled_tokens_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The exact total as decimal text, only when `settled_tokens` cannot hold it."
           },
           "tier": {
             "type": "string",
@@ -8373,6 +9461,197 @@
           }
         }
       },
+      "CapabilityObservation": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "status",
+          "reason",
+          "observed_at",
+          "stale"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/CapabilityReason"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CapabilityStatus"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "CapabilityReason": {
+        "type": "string",
+        "enum": [
+          "serving",
+          "configured_on",
+          "configured_off",
+          "postgres_required",
+          "not_checked",
+          "version_mismatch",
+          "observation_expired",
+          "partial_coverage"
+        ]
+      },
+      "CapabilityReport": {
+        "type": "object",
+        "required": [
+          "report_version",
+          "catalogue_version",
+          "tenant_id",
+          "observed_at",
+          "coverage",
+          "component_versions",
+          "configuration_revision",
+          "installation_id",
+          "recovery_epoch",
+          "continuity",
+          "capabilities"
+        ],
+        "properties": {
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CapabilityObservation"
+            }
+          },
+          "catalogue_version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "component_versions": {
+            "$ref": "#/components/schemas/ComponentVersions"
+          },
+          "configuration_revision": {
+            "type": "string"
+          },
+          "continuity": {
+            "$ref": "#/components/schemas/Continuity"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/Coverage"
+          },
+          "installation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "recovery_epoch": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Current only when independently confirmed. Null otherwise."
+          },
+          "report_version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "tenant_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CapabilityStatus": {
+        "type": "string",
+        "enum": [
+          "enabled",
+          "disabled",
+          "incompatible",
+          "unverified",
+          "unavailable"
+        ]
+      },
+      "Change": {
+        "type": "object",
+        "required": [
+          "expected_head",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "decision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected_head": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "superseding_claim": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vocabulary_revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CitationIdentity": {
+        "type": "object",
+        "required": [
+          "collection",
+          "chunk_id",
+          "source_id",
+          "source_path",
+          "source_content_hash"
+        ],
+        "properties": {
+          "chunk_id": {
+            "type": "string"
+          },
+          "collection": {
+            "type": "string"
+          },
+          "source_content_hash": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "source_path": {
+            "type": "string"
+          }
+        }
+      },
       "ClaimDto": {
         "type": "object",
         "required": [
@@ -8531,6 +9810,42 @@
           "require"
         ]
       },
+      "CollectionCitationDto": {
+        "type": "object",
+        "description": "A document hit in the context, identified by its turn and index pin.",
+        "required": [
+          "collection",
+          "chunk_id",
+          "index_version"
+        ],
+        "properties": {
+          "chunk_id": {
+            "type": "string"
+          },
+          "collection": {
+            "type": "string"
+          },
+          "index_version": {
+            "type": "string"
+          }
+        }
+      },
+      "CollectionConflictDto": {
+        "type": "object",
+        "description": "A model-proposed difference. Only the quotations and their origin are verified.",
+        "required": [
+          "left",
+          "right"
+        ],
+        "properties": {
+          "left": {
+            "$ref": "#/components/schemas/ConflictSideDto"
+          },
+          "right": {
+            "$ref": "#/components/schemas/ConflictSideDto"
+          }
+        }
+      },
       "CollectionDto": {
         "type": "object",
         "required": [
@@ -8600,8 +9915,22 @@
           "collection": {
             "type": "string"
           },
+          "documents_without_metadata_left_out": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Missing values cannot match. This describes the rule without a count."
+          },
           "envelope": {
             "$ref": "#/components/schemas/ProvenanceEnvelopeDto"
+          },
+          "filter": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The applied restriction. Absent on legacy requests."
           }
         }
       },
@@ -8885,6 +10214,13 @@
             ],
             "description": "Governing business date; defaults to today. It is not a caller version pin."
           },
+          "filter": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Optional publication_ids, source_path_prefixes and media_types. Match any value in each list and all supplied keys."
+          },
           "question": {
             "type": "string"
           }
@@ -8904,6 +10240,13 @@
               "effective_on"
             ],
             "properties": {
+              "documents_without_metadata_left_out": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Missing values cannot match. This describes the rule without a count."
+              },
               "effective_on": {
                 "type": "string"
               },
@@ -8918,6 +10261,13 @@
                   }
                 ]
               },
+              "filter": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The applied restriction. Absent on legacy requests."
+              },
               "governance_revisions": {
                 "type": "object",
                 "additionalProperties": {
@@ -8928,6 +10278,13 @@
                   "type": "string"
                 }
               },
+              "shortened_stages": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Retrieval and expansion stages that used a shorter query."
+              },
               "vocabulary_revisions": {
                 "type": "object",
                 "additionalProperties": {
@@ -8937,6 +10294,10 @@
                 "propertyNames": {
                   "type": "string"
                 }
+              },
+              "vocabulary_truncated": {
+                "type": "boolean",
+                "description": "Present only if more matching terms existed than could be added."
               }
             }
           }
@@ -9126,6 +10487,22 @@
           }
         }
       },
+      "ComponentVersions": {
+        "type": "object",
+        "required": [
+          "server",
+          "matrix_contract"
+        ],
+        "properties": {
+          "matrix_contract": {
+            "type": "string",
+            "description": "The wire version compiled into Server, not an observation of a Matrix service."
+          },
+          "server": {
+            "type": "string"
+          }
+        }
+      },
       "ComposedContextDto": {
         "type": "object",
         "required": [
@@ -9157,6 +10534,30 @@
             }
           },
           "text": {
+            "type": "string"
+          }
+        }
+      },
+      "ConflictSideDto": {
+        "type": "object",
+        "description": "An exact substring of this hit in the served version.",
+        "required": [
+          "collection",
+          "chunk_id",
+          "index_version",
+          "quote"
+        ],
+        "properties": {
+          "chunk_id": {
+            "type": "string"
+          },
+          "collection": {
+            "type": "string"
+          },
+          "index_version": {
+            "type": "string"
+          },
+          "quote": {
             "type": "string"
           }
         }
@@ -9263,6 +10664,14 @@
           }
         }
       },
+      "Continuity": {
+        "type": "string",
+        "enum": [
+          "current",
+          "unknown",
+          "ephemeral"
+        ]
+      },
       "CostResponse": {
         "type": "object",
         "required": [
@@ -9305,12 +10714,26 @@
             "type": "integer",
             "format": "int64"
           },
+          "input_tokens_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact decimal total when `input_tokens` is capped at the signed wire limit\nand means \"at least 9223372036854775807\". Absent at the limit itself."
+          },
           "model": {
             "type": "string"
           },
           "output_tokens": {
             "type": "integer",
             "format": "int64"
+          },
+          "output_tokens_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact decimal total when `output_tokens` is capped at the signed wire limit\nand means \"at least 9223372036854775807\". Absent at the limit itself."
           },
           "overridden_turns": {
             "type": "integer",
@@ -9364,6 +10787,12 @@
           }
         }
       },
+      "Coverage": {
+        "type": "string",
+        "enum": [
+          "answering_replica"
+        ]
+      },
       "CoveredTurnResponse": {
         "allOf": [
           {
@@ -9382,6 +10811,13 @@
                   }
                 ]
               },
+              "documents_without_metadata_left_out": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Missing values cannot match. This describes the rule without a count."
+              },
               "execution": {
                 "oneOf": [
                   {
@@ -9392,6 +10828,13 @@
                     "description": "ClearView IR-3: the enrolled members' inference stage receipts.\nPresent only when a searched member is enrolled."
                   }
                 ]
+              },
+              "filter": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The applied restriction. Absent on legacy requests."
               }
             }
           }
@@ -9503,6 +10946,54 @@
           }
         }
       },
+      "CurationPage": {
+        "type": "object",
+        "required": [
+          "records"
+        ],
+        "properties": {
+          "next_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CurationRecord"
+            }
+          }
+        }
+      },
+      "CurationRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "author",
+          "created_at",
+          "content"
+        ],
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "author_kind": {
+            "$ref": "#/components/schemas/IdentityKind"
+          },
+          "content": {
+            "$ref": "#/components/schemas/RecordContent"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "DbPoolUsage": {
         "type": "object",
         "description": "The SQL connection pool of this process (PostgreSQL store only).",
@@ -9596,6 +11087,13 @@
           {
             "type": "object",
             "properties": {
+              "documents_without_metadata_left_out": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Missing values cannot match. This describes the rule without a count."
+              },
               "execution": {
                 "oneOf": [
                   {
@@ -9605,6 +11103,13 @@
                     "$ref": "#/components/schemas/SearchExecutionDto"
                   }
                 ]
+              },
+              "filter": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The applied restriction. Absent on legacy requests."
               }
             }
           }
@@ -10281,6 +11786,7 @@
           "evidence_id",
           "from",
           "rows",
+          "total",
           "has_more"
         ],
         "properties": {
@@ -10302,11 +11808,8 @@
             "description": "Rows in this page."
           },
           "total": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "description": "Total rows in the artifact, when the serialization allows counting them\nwithout decoding everything. `None` for a format this server does not\ndecode.",
+            "type": "integer",
+            "description": "Total rows in the sealed table, a required non-negative integer on every page.",
             "minimum": 0
           }
         }
@@ -10394,6 +11897,57 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "FeedbackCategory": {
+        "type": "string",
+        "enum": [
+          "wrong",
+          "outdated",
+          "unsupported"
+        ]
+      },
+      "FeedbackSnapshot": {
+        "type": "object",
+        "required": [
+          "feedback",
+          "runbook_ref",
+          "collections_searched",
+          "source_ids",
+          "indexes",
+          "citations"
+        ],
+        "properties": {
+          "citations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CitationIdentity"
+            }
+          },
+          "collections_searched": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "feedback": {
+            "$ref": "#/components/schemas/AnswerFeedback"
+          },
+          "indexes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TurnIndex"
+            }
+          },
+          "runbook_ref": {
+            "type": "string"
+          },
+          "source_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -10547,6 +12101,16 @@
             "description": "True when every configured provider's probes succeeded and at least\none provider credential is configured."
           }
         }
+      },
+      "IdentityKind": {
+        "type": "string",
+        "description": "A name may be known even when an older record omitted how it was obtained.",
+        "enum": [
+          "unknown",
+          "asserted",
+          "capability",
+          "console"
+        ]
       },
       "IndexArtifactBackfillRequest": {
         "type": "object",
@@ -11652,6 +13216,13 @@
             "format": "int64",
             "minimum": 0
           },
+          "accounted_units_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact decimal total when `accounted_units` is capped at the signed wire limit\nand means \"at least 9223372036854775807\". Absent at the limit itself."
+          },
           "attempts": {
             "type": "integer",
             "format": "int64",
@@ -11991,6 +13562,91 @@
           }
         }
       },
+      "LimitReport": {
+        "type": "object",
+        "required": [
+          "limits"
+        ],
+        "properties": {
+          "limits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LimitRow"
+            }
+          }
+        }
+      },
+      "LimitRow": {
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "unit",
+          "minimum",
+          "fixed",
+          "class",
+          "source",
+          "owner",
+          "scope"
+        ],
+        "properties": {
+          "class": {
+            "type": "string"
+          },
+          "default": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "description": {
+            "type": "string"
+          },
+          "fixed": {
+            "type": "boolean"
+          },
+          "maximum": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Null when no additional ceiling exists beyond the parser or platform.",
+            "minimum": 0
+          },
+          "minimum": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Null when the feature is inactive or requires explicit policy.",
+            "minimum": 0
+          }
+        }
+      },
       "LineageResponse": {
         "type": "object",
         "required": [
@@ -12035,6 +13691,13 @@
               "null"
             ],
             "description": "SHA-256 of the trusted MCP generation policy bytes loaded at startup."
+          },
+          "mcp_set_policy_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the MCP collection policy bytes loaded at startup."
           },
           "mcp_tool_sets_file_sha256": {
             "type": [
@@ -12259,6 +13922,52 @@
           },
           "stage": {
             "type": "string"
+          }
+        }
+      },
+      "ModelContextDto": {
+        "type": "object",
+        "description": "Evidence actually offered to the answering model. No measured usage here.",
+        "required": [
+          "window",
+          "passages_sent",
+          "passages_omitted",
+          "reserved_output_tokens"
+        ],
+        "properties": {
+          "estimate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The fit rule, absent when the window was unknown."
+          },
+          "passages_omitted": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "passages_sent": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "reserved_output_tokens": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "window": {
+            "type": "string",
+            "description": "\"unknown\" when no window was declared for this model, otherwise \"known\"."
+          },
+          "window_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -12674,6 +14383,56 @@
         },
         "additionalProperties": false
       },
+      "MultiCollectionDto": {
+        "type": "object",
+        "description": "Evidence from one completion. The conflict list is never exhaustive.",
+        "required": [
+          "compared",
+          "not_searched",
+          "partial",
+          "exhaustive",
+          "unverified",
+          "statements",
+          "conflicts"
+        ],
+        "properties": {
+          "compared": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionConflictDto"
+            }
+          },
+          "exhaustive": {
+            "type": "boolean"
+          },
+          "not_searched": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "statements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AttributedStatementDto"
+            }
+          },
+          "unverified": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "NamedYamlDto": {
         "type": "object",
         "required": [
@@ -12729,6 +14488,33 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "PageRegion": {
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "height": {
+            "type": "number",
+            "format": "double"
+          },
+          "width": {
+            "type": "number",
+            "format": "double"
+          },
+          "x": {
+            "type": "number",
+            "format": "double"
+          },
+          "y": {
+            "type": "number",
+            "format": "double"
           }
         }
       },
@@ -13573,6 +15359,32 @@
           }
         }
       },
+      "RecordContent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "answer"
+            ],
+            "properties": {
+              "answer": {
+                "$ref": "#/components/schemas/FeedbackSnapshot"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "vocabulary"
+            ],
+            "properties": {
+              "vocabulary": {
+                "$ref": "#/components/schemas/VocabularyProposal"
+              }
+            }
+          }
+        ]
+      },
       "RecordCountsRequest": {
         "type": "object",
         "required": [
@@ -13675,6 +15487,88 @@
           }
         }
       },
+      "RecordLink": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "corrects"
+            ],
+            "properties": {
+              "corrects": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "withdraws"
+            ],
+            "properties": {
+              "withdraws": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          }
+        ]
+      },
+      "Registration": {
+        "type": "object",
+        "required": [
+          "name",
+          "owner",
+          "scopes",
+          "access_level",
+          "compartments",
+          "runbooks",
+          "max_ttl_secs",
+          "expires_at"
+        ],
+        "properties": {
+          "access_level": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "compartments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds. Set this to the review deadline when review is required."
+          },
+          "max_ttl_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "runbooks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "RemovalConfirmRequest": {
         "type": "object",
         "required": [
@@ -13748,6 +15642,13 @@
               "null"
             ],
             "description": "True when the answering replica and a live heartbeat disagree on the\nMCP generation policy. Null when membership is unavailable."
+          },
+          "mcp_set_policy_mismatch": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when a live replica differs from the local MCP collection policy.\nOmitted when no file is in use or membership is unavailable."
           },
           "mcp_tool_sets_file_mismatch": {
             "type": [
@@ -13875,6 +15776,174 @@
           }
         }
       },
+      "ReviewAction": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Change"
+          },
+          {
+            "type": "object",
+            "required": [
+              "head",
+              "actor",
+              "asserted",
+              "at",
+              "author_unknown",
+              "separation_checked"
+            ],
+            "properties": {
+              "actor": {
+                "type": "string"
+              },
+              "actor_kind": {
+                "$ref": "#/components/schemas/IdentityKind"
+              },
+              "asserted": {
+                "type": "boolean"
+              },
+              "at": {
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/components/schemas/IdentityKind"
+              },
+              "author_unknown": {
+                "type": "boolean"
+              },
+              "head": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "issuer": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "separation_checked": {
+                "type": "boolean"
+              }
+            }
+          }
+        ]
+      },
+      "ReviewDetail": {
+        "type": "object",
+        "required": [
+          "item",
+          "subject",
+          "history"
+        ],
+        "properties": {
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewAction"
+            }
+          },
+          "item": {
+            "$ref": "#/components/schemas/ReviewItem"
+          },
+          "next_before": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "subject": {
+            "type": "object",
+            "description": "Current subject read in the same snapshot. Never persisted with the review."
+          }
+        }
+      },
+      "ReviewItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "collections",
+          "author_kind",
+          "author_unknown",
+          "separation_checked",
+          "state",
+          "head"
+        ],
+        "properties": {
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "author_kind": {
+            "$ref": "#/components/schemas/IdentityKind"
+          },
+          "author_unknown": {
+            "type": "boolean"
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ended_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "head": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "separation_checked": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "version_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ReviewPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewItem"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "RevokeTokenResponse": {
         "type": "object",
         "required": [
@@ -13888,7 +15957,7 @@
           },
           "revocation_check_enabled": {
             "type": "boolean",
-            "description": "The deny-list is only consulted when MUNARIUM_TOKEN_REVOCATION_CHECK=true."
+            "description": "Whether this replica checks revocation for this token. Only HS256 can opt out."
           },
           "revoked": {
             "type": "boolean"
@@ -14514,7 +16583,7 @@
               "object",
               "null"
             ],
-            "description": "`{\"collections\": [\"<name-or-id>\"]}` routes the search to that\ncollection's partitioned index (exactly one). Any other filter shape\nis rejected as invalid-input."
+            "description": "`{\"collections\": [\"<name-or-id>\"]}` routes the search to that\ncollection's partitioned index (exactly one). Optional source_path_prefixes\nand media_types restrict both search legs before ranking."
           },
           "index_version": {
             "type": [
@@ -14950,6 +17019,38 @@
           "metadata": {
             "description": "Location within extracted text. Not necessarily a page in the original\nfile: DOCX blocks are paragraphs and caller-extracted text has no pages."
           },
+          "page": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "One-based physical page, when the cited chunk lies on one known page.",
+            "minimum": 0
+          },
+          "parent_collection_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publication_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "region": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PageRegion",
+                "description": "Bounds in points from the top-left of the page, if measured."
+              }
+            ]
+          },
           "source_content_hash": {
             "type": "string"
           },
@@ -15035,6 +17136,131 @@
         },
         "additionalProperties": false
       },
+      "StatementLimitsDto": {
+        "type": "object",
+        "description": "Thresholds are inclusive lower bounds for one enrolled reranker identity.",
+        "required": [
+          "weak",
+          "supported"
+        ],
+        "properties": {
+          "supported": {
+            "type": "number",
+            "format": "double"
+          },
+          "weak": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "StatementResultDto": {
+        "type": "object",
+        "description": "Half-open UTF-8 byte range in the original answer. No evidence or answer text.",
+        "required": [
+          "start",
+          "end",
+          "result",
+          "passages"
+        ],
+        "properties": {
+          "end": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "limits": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StatementLimitsDto"
+              }
+            ]
+          },
+          "model_revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "passages": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result": {
+            "type": "string",
+            "description": "supported, weak, unsupported, not_checked or not_statement."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "StatementSupportDto": {
+        "type": "object",
+        "description": "Counts and results for one completing turn, including unscored spans.",
+        "required": [
+          "mode",
+          "refused",
+          "supported",
+          "weak",
+          "unsupported",
+          "not_checked",
+          "not_statement",
+          "results"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "not_checked": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "not_statement": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "refused": {
+            "type": "boolean"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatementResultDto"
+            }
+          },
+          "supported": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "unsupported": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "weak": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "StatusCheck_Readiness": {
         "type": "object",
         "required": [
@@ -15117,6 +17343,7 @@
         "enum": [
           "ready",
           "not_ready",
+          "unverified",
           "not_offered",
           "refused",
           "unreachable",
@@ -15344,6 +17571,27 @@
           "model": {
             "type": "string"
           },
+          "model_context": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelContextDto"
+              }
+            ]
+          },
+          "multi_collection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MultiCollectionDto",
+                "description": "Only on completing turns whose pinned runbook opts in."
+              }
+            ]
+          },
           "output_tokens": {
             "type": "integer",
             "format": "int64",
@@ -15351,6 +17599,17 @@
           },
           "provider": {
             "type": "string"
+          },
+          "statement_support": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StatementSupportDto",
+                "description": "Post-verification support receipt. Absent when off."
+              }
+            ]
           },
           "text": {
             "type": "string"
@@ -15440,6 +17699,21 @@
             "description": "The logical path — which document answered this turn."
           },
           "text": {
+            "type": "string"
+          }
+        }
+      },
+      "TurnIndex": {
+        "type": "object",
+        "required": [
+          "collection",
+          "index_version"
+        ],
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "index_version": {
             "type": "string"
           }
         }
@@ -15965,6 +18239,13 @@
             ],
             "description": "Run the runbook's completion step (when the spec declares one)."
           },
+          "filter": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Optional source_path_prefixes and media_types, with OR inside lists and AND across fields."
+          },
           "model_override": {
             "oneOf": [
               {
@@ -16053,6 +18334,13 @@
           },
           "session_id": {
             "type": "string"
+          },
+          "shortened_stages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Retrieval and expansion stages that used a shorter query."
           },
           "skipped": {
             "type": "array",
@@ -16170,9 +18458,23 @@
             "format": "int64",
             "description": "Completion token spend (sums over turns that ran a completion)."
           },
+          "completion_input_tokens_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact decimal total when `completion_input_tokens` is capped at the signed wire limit\nand means \"at least 9223372036854775807\". Absent at the limit itself."
+          },
           "completion_output_tokens": {
             "type": "integer",
             "format": "int64"
+          },
+          "completion_output_tokens_exact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact decimal total when `completion_output_tokens` is capped at the signed wire limit\nand means \"at least 9223372036854775807\". Absent at the limit itself."
           },
           "interactions": {
             "type": "integer",
@@ -16359,6 +18661,22 @@
               "null"
             ]
           },
+          "group_offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Zero-based insertion position. Omit to replace the entire group list.",
+            "minimum": 0
+          },
+          "group_remove_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Remove this many groups before inserting. Requires group_offset.",
+            "minimum": 0
+          },
           "groups": {
             "type": [
               "array",
@@ -16370,6 +18688,47 @@
                 "type": "string"
               }
             }
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "VocabularyProposal": {
+        "type": "object",
+        "required": [
+          "collection_id",
+          "revision",
+          "groups",
+          "reason"
+        ],
+        "properties": {
+          "collection_id": {
+            "type": "string"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "link": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RecordLink"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string"
           },
           "revision": {
             "type": "integer",
@@ -16419,6 +18778,13 @@
           "collection": {
             "type": "string"
           },
+          "filter": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Optional source_path_prefixes and media_types, with OR inside lists and AND across fields."
+          },
           "index_version": {
             "type": [
               "string",
@@ -16458,12 +18824,37 @@
               "expanded_query"
             ],
             "properties": {
+              "documents_without_metadata_left_out": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Missing values cannot match. This describes the rule without a count."
+              },
               "expanded_query": {
                 "type": "string"
+              },
+              "filter": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The applied restriction. Absent on legacy requests."
+              },
+              "shortened_stages": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Retrieval and expansion stages that used a shorter query."
               },
               "vocabulary_revision": {
                 "type": "integer",
                 "format": "int64"
+              },
+              "vocabulary_truncated": {
+                "type": "boolean",
+                "description": "Present only if more matching terms existed than could be added."
               }
             }
           }
@@ -16603,6 +18994,10 @@
     {
       "name": "authoring",
       "description": "Guided runbook-set authoring: the §19 pattern catalog, §16-ordered interview drafts, deterministic + BYOK-assisted composition, set-level validation, and hash-manifested export bundles. Drafts require the postgres store"
+    },
+    {
+      "name": "capabilities",
+      "description": "Read-only observations for the caller's tenant"
     },
     {
       "name": "meta",

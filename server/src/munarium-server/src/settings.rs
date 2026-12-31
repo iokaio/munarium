@@ -3,6 +3,7 @@
 
 mod catalog;
 mod environment_names;
+pub(crate) mod limits;
 
 pub(crate) use environment_names::warn_unknown;
 
@@ -222,6 +223,13 @@ pub(crate) mod values {
     }
 
     numbers! {
+        ANSWER_MAX_SOURCES: u64,
+        ANSWER_MAX_SOURCE_BYTES: u64,
+        ANSWER_MAX_CITATIONS: u64,
+        ANSWER_MAX_BYTES: u64,
+        CURATION_MAX_RECORDS: usize,
+        CURATION_MAX_TEXT_BYTES: usize,
+        CURATION_MAX_RECORD_BYTES: usize,
         DB_MAX_CONNS: u32,
         DOCINTEL_MAX_BYTES: usize,
         DOCINTEL_TIMEOUT_SECS: u64,
@@ -229,6 +237,8 @@ pub(crate) mod values {
         IDEMPOTENCY_TTL_SECS: u64,
         INTERACTION_BODY_MAX: usize,
         MAX_CONCURRENCY: usize,
+        METADATA_FILTER_MAX_VALUES: usize,
+        METADATA_FILTER_MAX_VALUE_BYTES: usize,
         REGISTRY_TTL_SECS: u64,
         REPLICA_COUNT: u32,
         SESSION_IDLE_TTL_SECS: u64,

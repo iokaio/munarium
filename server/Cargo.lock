@@ -2008,15 +2008,17 @@ dependencies = [
 
 [[package]]
 name = "jsonwebtoken"
-version = "9.3.1"
+version = "10.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a87cc7a48537badeae96744432de36f4be2b4a34a05a5ef32e9dd8a1c169dde"
+checksum = "eba32bfb4ffdeaca3e34431072faf01745c9b26d25504aa7a6cf5684334fc4fc"
 dependencies = [
  "base64",
+ "getrandom 0.2.17",
  "js-sys",
- "ring",
  "serde",
  "serde_json",
+ "signature 2.2.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -2307,7 +2309,9 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 name = "munarium-access"
 version = "1.6.0"
 dependencies = [
+ "base64",
  "jsonwebtoken",
+ "ring",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -2366,8 +2370,10 @@ dependencies = [
  "base64",
  "hex",
  "rcgen",
+ "regex",
  "reqwest 0.12.28",
  "rustls",
+ "serde",
  "serde-saphyr",
  "serde_json",
  "sha2 0.10.9",
@@ -2385,6 +2391,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "jsonschema",
+ "munarium-limits",
  "regex",
  "serde",
  "serde_json",
@@ -2417,6 +2424,7 @@ dependencies = [
  "base64",
  "munarium-azure-auth",
  "munarium-core",
+ "munarium-limits",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -2435,6 +2443,7 @@ dependencies = [
  "image",
  "lopdf",
  "munarium-core",
+ "munarium-limits",
  "ocrs",
  "pdf-extract",
  "quick-xml 0.41.0",
@@ -2448,6 +2457,10 @@ dependencies = [
  "tracing",
  "zip",
 ]
+
+[[package]]
+name = "munarium-limits"
+version = "1.6.0"
 
 [[package]]
 name = "munarium-platform-identity"
@@ -2478,6 +2491,7 @@ dependencies = [
  "async-trait",
  "axum 0.8.9",
  "hex",
+ "httpdate",
  "munarium-core",
  "rcgen",
  "reqwest 0.12.28",
@@ -2518,6 +2532,7 @@ dependencies = [
  "hex",
  "munarium-core",
  "munarium-extract",
+ "munarium-limits",
  "munarium-shapes",
  "munarium-store-pg",
  "pgvector",
@@ -2535,6 +2550,7 @@ dependencies = [
 name = "munarium-runbooks"
 version = "1.6.0"
 dependencies = [
+ "munarium-limits",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -2553,6 +2569,7 @@ dependencies = [
  "hex",
  "hickory-resolver",
  "http-body",
+ "http-body-util",
  "jsonwebtoken",
  "munarium-access",
  "munarium-api-conv",
@@ -2562,6 +2579,7 @@ dependencies = [
  "munarium-datastore",
  "munarium-docintel-az",
  "munarium-extract",
+ "munarium-limits",
  "munarium-platform-identity",
  "munarium-proto",
  "munarium-providers",
@@ -2575,6 +2593,7 @@ dependencies = [
  "prost",
  "rcgen",
  "reqwest 0.12.28",
+ "ring",
  "rustls-pemfile",
  "serde",
  "serde-saphyr",
@@ -2604,7 +2623,6 @@ version = "1.6.0"
 dependencies = [
  "hex",
  "jsonschema",
- "munarium-core",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -2647,7 +2665,6 @@ dependencies = [
  "base64",
  "chrono",
  "ed25519-dalek",
- "munarium-api-types",
  "munarium-core",
  "munarium-store-mem",
  "serde",

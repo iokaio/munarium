@@ -113,6 +113,7 @@ pub const REST_CONTROL: &[(&str, &str, ControlAuth)] = &[
 /// ordinary capacity; never eligible for the reserve. Run-step approval is
 /// heavy, not control, because approval resumes the run inline.
 pub const REST_HEAVY: &[(&str, &str)] = &[
+    ("GET", crate::original_api::ROUTE),
     ("POST", "/v1/indexes/{shape_ref}/build"),
     ("POST", "/v1/runbooks/{name}/runs"),
     ("POST", "/v1/runs/{run_id}/steps/{ordinal}/approve"),
@@ -169,6 +170,7 @@ pub fn admit_console(
         .admission
         .rest
         .admit(&state.metrics, WorkClass::Heavy, |_| false)
+        .ok()
 }
 
 /// Typed gRPC control methods (full method path).
@@ -238,27 +240,28 @@ pub struct AdmissionConfig {
     pub heavy_limit: usize,
 }
 
+use munarium_limits::Limit;
+
 impl AdmissionConfig {
     /// The v1.4 shape: one pool of `ceiling` per plane.
     pub fn legacy(ceiling: usize) -> Self {
         Self {
             ceiling,
-            control_reserve: 0,
-            heavy_limit: 0,
+            control_reserve: Limit::ControlReserve.default_value() as usize,
+            heavy_limit: Limit::HeavyRequests.default_value() as usize,
         }
     }
 
     pub fn new(ceiling: usize, control_reserve: usize, heavy_limit: usize) -> Result<Self, String> {
-        if ceiling == 0 {
-            return Err(
-                "MUNARIUM_MAX_CONCURRENCY must be >= 1 (0 would refuse every request)".into(),
-            );
-        }
+        Limit::PlaneRequests.check(ceiling as u64).map_err(|e| {
+            format!("MUNARIUM_MAX_CONCURRENCY must be >= 1 (0 would refuse every request): {e}")
+        })?;
         if control_reserve >= ceiling {
             return Err(format!(
                 "MUNARIUM_CONTROL_RESERVE ({control_reserve}) must be smaller than \
                  MUNARIUM_MAX_CONCURRENCY ({ceiling}): the reserve is carved out of the \
-                 per-plane ceiling and must leave at least one ordinary slot"
+                 per-plane ceiling and must leave at least one ordinary slot: {}",
+                Limit::ControlReserve.refusal((ceiling - 1) as u64, Some(control_reserve as u64))
             ));
         }
         let ordinary = ceiling - control_reserve;
@@ -266,7 +269,8 @@ impl AdmissionConfig {
             return Err(format!(
                 "MUNARIUM_HEAVY_CONCURRENCY ({heavy_limit}) must not exceed the ordinary \
                  capacity MUNARIUM_MAX_CONCURRENCY - MUNARIUM_CONTROL_RESERVE ({ordinary}); \
-                 heavy work is bounded inside the ordinary slots (0 turns the bound off)"
+                 heavy work is bounded inside the ordinary slots (0 turns the bound off): {}",
+                Limit::HeavyRequests.refusal(ordinary as u64, Some(heavy_limit as u64))
             ));
         }
         Ok(Self {
@@ -283,17 +287,17 @@ impl AdmissionConfig {
         ceiling: usize,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, String> {
-        let read = |key: &str| -> Result<usize, String> {
+        let read = |key: &str, limit: Limit| -> Result<usize, String> {
             match lookup(key) {
-                None => Ok(0),
-                Some(v) if v.trim().is_empty() => Ok(0),
+                None => Ok(limit.default_value() as usize),
+                Some(v) if v.trim().is_empty() => Ok(limit.default_value() as usize),
                 Some(v) => v.trim().parse().map_err(|e| format!("{key}: {e}")),
             }
         };
         Self::new(
             ceiling,
-            read("MUNARIUM_CONTROL_RESERVE")?,
-            read("MUNARIUM_HEAVY_CONCURRENCY")?,
+            read("MUNARIUM_CONTROL_RESERVE", Limit::ControlReserve)?,
+            read("MUNARIUM_HEAVY_CONCURRENCY", Limit::HeavyRequests)?,
         )
     }
 
@@ -322,7 +326,7 @@ pub struct PlaneAdmission {
     pub ordinary: Arc<Semaphore>,
     pub reserve: Arc<Semaphore>,
     pub heavy: Option<Arc<Semaphore>>,
-    config: AdmissionConfig,
+    pub(crate) config: AdmissionConfig,
 }
 
 /// Which slot a grant used, for the per-class metric.
@@ -358,17 +362,30 @@ impl PlaneAdmission {
     /// that found none, on a plane with a reserve, calls `authorize`; the
     /// reserve is taken only when it returns true. Heavy work also needs a
     /// heavy token when the heavy bound is on, and never touches the reserve.
+    #[cfg(test)]
     pub fn try_admit(
         &self,
         class: WorkClass,
         authorize: impl FnOnce(ControlAuth) -> bool,
     ) -> Option<(AdmissionPermit, Slot)> {
+        self.acquire(class, authorize).ok()
+    }
+
+    fn acquire(
+        &self,
+        class: WorkClass,
+        authorize: impl FnOnce(ControlAuth) -> bool,
+    ) -> Result<(AdmissionPermit, Slot), (munarium_limits::Limit, usize)> {
         let heavy = match (class, &self.heavy) {
-            (WorkClass::Heavy, Some(h)) => Some(h.clone().try_acquire_owned().ok()?),
+            (WorkClass::Heavy, Some(h)) => Some(
+                h.clone()
+                    .try_acquire_owned()
+                    .map_err(|_| (Limit::HeavyRequests, self.config.heavy_limit))?,
+            ),
             _ => None,
         };
         if let Ok(slot) = self.ordinary.clone().try_acquire_owned() {
-            return Some((
+            return Ok((
                 AdmissionPermit {
                     _slot: slot,
                     _heavy: heavy,
@@ -376,17 +393,19 @@ impl PlaneAdmission {
                 Slot::Ordinary,
             ));
         }
-        let WorkClass::Control(need) = class else {
-            return None;
-        };
+        let full = (Limit::PlaneRequests, self.config.ceiling);
         if self.config.control_reserve == 0 || self.reserve.available_permits() == 0 {
-            return None;
+            return Err(full);
         }
+        let ordinary = (Limit::OrdinaryRequests, self.config.ordinary());
+        let WorkClass::Control(need) = class else {
+            return Err(ordinary);
+        };
         if !authorize(need) {
-            return None;
+            return Err(ordinary);
         }
-        let slot = self.reserve.clone().try_acquire_owned().ok()?;
-        Some((
+        let slot = self.reserve.clone().try_acquire_owned().map_err(|_| full)?;
+        Ok((
             AdmissionPermit {
                 _slot: slot,
                 _heavy: None,
@@ -403,9 +422,9 @@ impl PlaneAdmission {
         metrics: &crate::metrics::Metrics,
         class: WorkClass,
         authorize: impl FnOnce(ControlAuth) -> bool,
-    ) -> Option<AdmissionPermit> {
-        match self.try_admit(class, authorize) {
-            Some((permit, slot)) => {
+    ) -> Result<AdmissionPermit, crate::error::CustomError> {
+        match self.acquire(class, authorize) {
+            Ok((permit, slot)) => {
                 metrics.inc(
                     "munarium_admission_total",
                     crate::metrics::labels(&[
@@ -414,15 +433,15 @@ impl PlaneAdmission {
                         ("slot", slot.label()),
                     ]),
                 );
-                Some(permit)
+                Ok(permit)
             }
-            None => {
+            Err((limit, bound)) => {
                 metrics.inc("munarium_load_shed_total", String::new());
                 metrics.inc(
                     "munarium_admission_shed_total",
                     crate::metrics::labels(&[("plane", self.plane), ("class", class.label())]),
                 );
-                None
+                Err(crate::error::CustomError::at_capacity(limit, bound))
             }
         }
     }

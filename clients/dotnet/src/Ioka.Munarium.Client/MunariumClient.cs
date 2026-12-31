@@ -190,11 +190,14 @@ internal static class Retry
         _ => false,
     };
 
-    internal static Task DelayAsync(int attempt, CancellationToken ct)
+    internal static Task DelayAsync(int attempt, CancellationToken ct) =>
+        Task.Delay(Backoff(attempt), ct);
+
+    private static TimeSpan Backoff(int attempt)
     {
         var baseMs = 100L * (1L << Math.Min(attempt - 1, 6));
         var ms = Math.Clamp(Random.Shared.NextInt64(baseMs / 2, baseMs * 3 / 2 + 1), 50, 2000);
-        return Task.Delay(TimeSpan.FromMilliseconds(ms), ct);
+        return TimeSpan.FromMilliseconds(ms);
     }
 
     /// <summary>The one retry engine both transports share (the client's core
@@ -207,7 +210,8 @@ internal static class Retry
     /// must throw <see cref="MunariumException"/> for server/transport failures.</summary>
     internal static async Task<T> RunAsync<T>(
         RetryClass retryClass, int retries, string? idempotencyKey,
-        Func<string?, Task<T>> attempt, CancellationToken ct)
+        Func<string?, Task<T>> attempt, CancellationToken ct,
+        TimeSpan? timeout = null, Func<TimeSpan, CancellationToken, Task>? sleep = null)
     {
         var idem = retryClass == RetryClass.Command
             ? idempotencyKey ?? Guid.NewGuid().ToString()
@@ -222,7 +226,10 @@ internal static class Retry
             }
             catch (MunariumException e) when (tries <= retries && Retryable(retryClass, e))
             {
-                await DelayAsync(tries, ct).ConfigureAwait(false);
+                var wait = Backoff(tries);
+                if (e.RetryAfter is { } delay && delay > wait) wait = delay;
+                if (timeout > TimeSpan.Zero && wait > timeout) throw;
+                await (sleep ?? Task.Delay)(wait, ct).ConfigureAwait(false);
             }
         }
     }

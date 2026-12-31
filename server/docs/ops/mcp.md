@@ -74,7 +74,7 @@ The endpoint is not part of the `/v1` OpenAPI contract, like `/admin`.
    expose just this path on a separate hostname.
 
 Startup refuses an enabled endpoint without authentication
-(`MUNARIUM_AUTH_MODE=disabled`), without `MUNARIUM_TOKEN_SECRET`, or under the
+(`MUNARIUM_AUTH_MODE=disabled`), without a capability verification key, or under the
 `platform-v1` authority profile, with an actionable `config error`. On the
 memory store the endpoint starts, discovery and listing work, and **every tool
 call is refused** with `mcp-audit-unavailable`, because there is no durable
@@ -89,12 +89,14 @@ audit store (A6).
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | `0` = half the REST ordinary pool, at least 1 | MCP requests in flight per replica. Each MCP request also takes one ordinary REST slot (R7) before its body is read, so MCP can never exceed the REST ceiling or touch the control reserve. **Provisional**: measure against your workload before relying on it. |
 | `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions. Generation still needs the policy below (A2). |
 | `MUNARIUM_MCP_EXECUTION` | `enabled` | `recovery-only` limits `search`, `ask` and `close_session` to receipt recovery. `list`, `get_session` and `get_evidence` remain callable. Use it to drain. |
+| `MUNARIUM_MCP_SET_POLICY` | unset | Trusted [collection policy](#collection-policy) for MCP tool sets. |
 | `MUNARIUM_MCP_GENERATION_POLICY` | unset | Path to the trusted generation policy file (A2/A8/A9). Unset: no collection may generate over MCP. |
 | `MUNARIUM_MCP_RESULT_MAX_BYTES` | `262144` | Bound on the whole serialized tool response. |
 | `MUNARIUM_MCP_INPUT_MAX_BYTES` | `1048576` | Bound on the request body. |
 | `MUNARIUM_MCP_AUDIT_DEADLINE_MS` | `2000` | How long a tool call waits for its durable admission commit to be acknowledged before refusing. |
 | `MUNARIUM_MCP_CALL_DEADLINE_SECS` | `300` | Bound on one admitted tool's execution. A keyed outcome still missing after it reads `unknown`. |
 | `MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS` | `86400` | Longest operation-key lifetime accepted, judged on the database clock. Must exceed the call deadline. |
+| `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS` | `15` | Time limit of the query behind the [exact whole-table totals](#whole-table-evidence-reads) page, 1 to 300. A stricter `statement_timeout` of the database or its role still applies. |
 | `MUNARIUM_TOKEN_TTL_SECS` (existing) | `3600` | Default lifetime of newly issued capability tokens (A7). Unchanged. |
 
 Every value is validated at startup whether or not the endpoint is enabled.
@@ -127,6 +129,146 @@ granted set that is unavailable returns 404 `mcp-set-unavailable`. If Server
 cannot read the configured state, it returns 500 `storage-error`. A call for
 a tool outside the set returns the same JSON-RPC `-32602` as an unknown tool.
 
+### Collection policy
+
+Set `MUNARIUM_MCP_SET_POLICY` to the path of a trusted JSON file on every
+replica. In Helm, supply the object as `mcp.setPolicy`. The chart mounts it
+read-only and rolls both serving and builder pods. The generation budget
+and the definitions of the sets remain separate.
+
+```json
+{
+  "version": 1,
+  "collections": [
+    {"tenant": "library", "collection": "manuals", "sets": ["research", "desk"]},
+    {"tenant": "library", "collection": "tickets", "sets": ["desk"]},
+    {"tenant": "library", "collection": "drafts", "sets": []}
+  ]
+}
+```
+
+Without a file, existing collection access stays unchanged. With this file,
+`desk` may read `manuals` and `tickets`. Only `research` may read an unlisted
+collection, including collections in other tenants. No set may read `drafts`.
+Every call still requires the tenant, set grant, tool scope, clearance,
+compartments and applicable runbook access. The policy grants no writes.
+Native REST and gRPC requests keep their existing rules.
+
+Version 1 requires exactly the members shown. Each tenant and collection
+must be nonempty with no surrounding whitespace. Server looks up the
+collection ID first, then the name. Use each tenant and collection pair
+once. List distinct, valid set names. Server checks the file at startup
+even when MCP is disabled. Unknown members, including lineage rules, stop
+startup. A set may be named before it is enabled.
+
+The credential preview on **Tool sets** shows the active collections allowed
+by policy and clearance for collection tools. A refused collection looks
+absent, including in counts, runbooks and search errors. A mixed runbook
+uses only the visible collections. Start a fresh listing after changing
+the policy. Server checks receipts and stored session sources against the
+current view and withholds a session containing a now-hidden source.
+
+Compare `mcp_set_policy_sha256` for each live replica in the scale report.
+The digest covers all file bytes, including whitespace. A missing file
+has no digest. **While replicas disagree**, `mcp_set_policy_mismatch`
+is true and named sets are unavailable. When membership cannot be read,
+named sets return HTTP 500 `storage-error`.
+
+Each replica always applies its own file to `research`, including when
+membership cannot be read. A replica without a file applies the usual
+access checks alone. During a rollout, two replicas may therefore show
+different collection lists. A collection hidden by both the old and new
+files stays hidden throughout. A collection hidden only by the new file
+is hidden everywhere once every replica has the new digest.
+
+Remove the setting everywhere and restart to restore the prior behavior.
+
+### Give an auditor access
+
+Only a management credential can issue `audit_read` to a named person.
+[Application registration and key exchange](../guides/application-credentials.md)
+both reject scopes reserved for named people, including `audit_read`.
+
+Enable MCP and named tool sets as above. Use PostgreSQL and enable
+`MUNARIUM_TOKEN_REVOCATION_CHECK=true` on every replica for immediate
+revocation. In the management console, open **Tokens**, issue to a named
+person, clear **query**, and select **mcp** and **audit_read**. Set the
+tool set to **audit**. Choose the shortest lifetime needed and the person's
+level, compartments and permitted runbooks. Review and confirm. Equivalently,
+send this body to `POST /v1/access-tokens` with a management credential.
+
+```json
+{"uid":"alex","access_level":0,"compartments":[],"scopes":["mcp","audit_read"],"mcp_sets":["audit"],"ttl_secs":900}
+```
+
+Use the issued credential at `POST /mcp/audit`. This built-in set starts
+enabled at version 1. Disable it per tenant on **Tool sets** or with a file
+entry containing the tenant, `"name":"audit"` and `"enabled":false`.
+The scope alone also opens the [native trace](../api/rest.md#answer-trace).
+It grants no other scope. Existing report and token management routes still
+require management.
+
+| Tool | Inputs and output |
+|---|---|
+| `audit_search` | Interaction metadata by optional `uid`, numeric `status`, `from` and `to`. Uses route templates and omits bodies. |
+| `usage_report` | Choose `report` of `usage`, `cost` or `budgets`. Usage groups by `group_by` of `uid` (default), `session`, `runbook` or `collection` and covers up to 500 groups. Cost reports token spend per provider and model. Both accept `from` and `to`. Budgets show today's provider limits and balances. |
+| `mcp_activity` | Admissions, client names when supplied, sets, outcomes and recovery links. Optional `uid`. |
+| `list_tokens` | Issuance IDs, subjects, scopes, sets and times. Optional `uid`. No token values or hashes. |
+| `trace_answer` | Required `session_id` and positive integer `ordinal`. See [answer trace](../api/rest.md#answer-trace). |
+| `get_evidence` | The research reader. Requires the separate `evidence_read` scope and checks the artifact's clearance and retention. |
+
+The first five require `audit_read`. The first four return `items` and
+`next_cursor`. Pass a non-null value as `cursor` with the same credential,
+tool and filters. Set `limit` from 1 to 100 (default 25). Times are RFC 3339,
+from inclusive to exclusive. Reports can change between pages. Each call is
+a read with a durable invocation receipt. No operation key is needed.
+A memory store cannot confirm admission. Such calls return
+`mcp-audit-unavailable`. The usual 256 KiB reply limit applies.
+
+When a collection policy is active, a trace with any disallowed collection
+returns the same result as an absent turn. The usage report applies the
+policy before it limits and pages results grouped by collection.
+
+### Give an operations assistant access
+
+Enable MCP, named tool sets and PostgreSQL. Use a management credential
+at **Access and audit → Tokens**. Clear **query**, select **mcp** and
+**ops_read**, enter the named holder’s uid and set a short lifetime. Enter
+**operator** as the tool set. The equivalent request to
+`POST /v1/access-tokens` is
+
+```json
+{"uid":"alex","access_level":0,"scopes":["mcp","ops_read"],"mcp_sets":["operator"],"ttl_secs":900}
+```
+
+Give the assistant the issued token and the URL `POST /mcp/operator`.
+Keep the management credential with the issuer. A token for a different
+set cannot use this URL. Other scopes grant no `ops_read` permission.
+The same issue, expiry and revocation rules apply through gRPC
+`AdminService`. Use the console or a file entry with `"name":"operator"`
+and `"enabled":false` to disable the built-in set for a tenant.
+
+| Tool | Inputs and results |
+|---|---|
+| `status` | No inputs. Server readiness, live and configured replica counts, inference readiness counts and the Matrix circuit state. A closed circuit does not prove that Matrix is ready. |
+| `attention` | No inputs. Nonzero and unreadable tenant checks from **Needs attention** for run approvals, blocking findings, provider credentials, failed builds, lapsed attempts and unresolved commands. |
+| `list_work` | Set `kind` to `runs`, `builds` or `unknown`. Rows group equal times and states. Runs use creation time and builds use update time. The last choice includes unknown MCP outcomes, overdue pending operations and unresolved commands, which may still be running. |
+| `report` | Choose `traffic`, `endpoints`, `inference` or `evidence` as `kind`. The optional `window` is `1h`, `24h` (default), `7d` or `30d`. The endpoint report covers the 100 busiest routes. Inference rows group by endpoint and evidence rows by profile and layer. Labels are withheld. |
+| `explain_problem` | Supply `slug`, for example `storage-error`. Returns the public [error registry](../api/errors.md) entry. An unrecognized slug returns `unknown`. |
+
+Operator totals cover the whole tenant, including collections that the
+policy file hides from this set, and name no collection.
+
+For `list_work` and `report`, pass `limit` (1 to 100, default 25) and
+return `next_cursor` as `cursor` with the same filters and credential.
+Report pages reflect the current window. Traffic can change between
+pages. Unreadable sources report `unknown`. If Server cannot check the
+token, load the set or record admission, the call fails before dispatch.
+Each read has an invocation record and a 256 KiB reply limit. No
+operation key is needed. No tool can approve, revoke, enroll or roll back.
+The assistant sees no questions, answers, passages, user names, endpoint
+names, credentials or source error messages.
+
 ### Manage sets in the console
 
 Open **Access and audit → Tool sets** to inspect your tenant's sets and
@@ -157,8 +299,8 @@ scale report for mismatched files before routing agents to named sets.
 ```
 
 Unknown fields and repeated names within a tenant are refused. A built-in
-entry carries only `tenant`, `name` and `enabled`. A missing `research` entry
-keeps it enabled. An operator set carries a positive integer `version` and one
+entry carries only `tenant`, `name` and `enabled`. A missing entry for
+`research`, `audit` or `operator` keeps that built-in enabled. A custom set carries a positive integer `version` and one
 to seven distinct catalog tools. Increase the version whenever you change the
 list. Listings use catalog order. The names `research`, `memory`, `analyst`,
 `curation`, `audit`, `operator` and `evidence`, and the `munarium-` prefix,
@@ -256,11 +398,17 @@ renewal never replays an interrupted tool call.
 
 **Revocation.** Revoke a token in the console (`/admin/tokens` or
 `/admin/mcp`, review then typed confirmation) or through
-`POST /v1/access-tokens/{jti}/revoke`. It stops the next MCP request **only**
-with `MUNARIUM_TOKEN_REVOCATION_CHECK=true`; otherwise the token works until
-it expires. The MCP console page states which applies.
+`POST /v1/access-tokens/{jti}/revoke`. Revocation stops the next MCP request
+by default. Only HS256 tokens can remain valid until expiry when
+`MUNARIUM_TOKEN_REVOCATION_CHECK=false`.
 
 ## Tools
+
+`search` and both forms of `ask` take an optional
+[document filter](../api/rest.md#document-filters). For example,
+`"filter": {"source_path_prefixes": ["notes/"]}` restricts retrieval
+to that directory. Only collection `ask` accepts `publication_ids`.
+Use a new operation key when changing the filter.
 
 | Tool | Scope | Arguments and result |
 |---|---|---|
@@ -270,6 +418,21 @@ it expires. The MCP console page states which applies.
 | `get_session` | `query` | Read one turn by `ordinal`, or up to 10 turns after `after_ordinal`, with native field values. |
 | `close_session` | `query` | Keyed. Closing a closed session reports its state. |
 | `get_evidence` | `evidence_read` | Pass `evidence_id` for the manifest. Include `rows: {}` for the first [CSV row page](../api/rest.md#evidence-row-pages), or set `rows.limit` (1–10,000, default 100). Pass the numeric `next_cursor` as `rows.cursor` for the next page. A null cursor marks the end. |
+
+`ask` accepts up to 32,000 UTF-8 bytes of question text and, for collection
+queries, up to 64 collections. The broker still limits the names in each
+grant. See [Server limits](../api/rest.md#questions-passages-and-citations).
+
+A completing `ask` with `runbook` can return
+[`completion.statement_support`](../guides/statement-support.md). The pinned
+version chooses the mode. `get_session` includes the saved receipt. A strict
+refusal returns the native problem and withholds the answer. Collection-only
+`ask` and operation-key recovery keep their existing formats.
+
+A runbook `ask` with completion can return
+[`completion.multi_collection`](../guides/multi-collection.md). Read the
+same report by ordinal with `get_session`. Access to every named collection
+is checked again before returning the stored report.
 
 Before an MCP turn, transcript read or close, the endpoint checks that the
 session belongs to the caller's uid, that the token's runbook allowlist still
@@ -339,6 +502,16 @@ The durable record is `mcp_invocations`. The native `rest` and `grpc` capture
 is unchanged, and the in-process dispatch behind a tool is neither admitted nor
 recorded a second time.
 
+Migration `0105_evidence_read_measurement.sql` adds two nullable columns for
+whole-table evidence read measurement: `evidence_access.mcp_invocation_id`
+links each evidence read performed through MCP `get_evidence` to its
+`mcp_invocations` row, and `mcp_invocations.evidence_table_rows` records the
+verified CSV row count for any kind of evidence when the final row-page reply
+fits within `MUNARIUM_MCP_RESULT_MAX_BYTES`. Only artifacts of kind `table`
+contribute to whole-table coverage. Both columns are `NULL` on rows written before
+migration `0105` or by older replicas, and `mcp_invocation_id` is `NULL` on
+direct native REST and gRPC reads.
+
 ## Generation: opt-in and allowances (A2, A8, A9)
 
 No MCP tool call reaches a model unless **all** of these hold:
@@ -383,6 +556,9 @@ replica's heartbeat to expire.
 `collection` matches a collection id or name. An index override must give both
 allowances, or startup fails (the A8 inheritance recommendation, implemented
 here). Without an override the pinned index inherits the collection's pair.
+Each allowance is a whole number from 0 to 9223372036854775807, the largest that
+PostgreSQL can store. Startup fails on any other number, and the error names the
+tenant, the collection, the index if it has one, and the setting.
 
 **Contributors.** Server identifies a call's contributors before dispatch (an
 open choice in hub record 0026, chosen here). A stateless `ask` uses the
@@ -408,20 +584,43 @@ of framing and the permitted output. A refusal
 reserves nothing anywhere and is a tool error: `mcp-generation-not-authorized`
 (no opt-in, owner, allowance or common payer), `mcp-allowance-exhausted`, or
 `mcp-accounting-unavailable`. Each attempt is settled once from the provider's
-reported input and output counts; missing or unreliable usage keeps the full
-reservation against its original day. An attempt the provider answered with
-an error, whose transport failed, or that a retry replaced may still have
-run: it is settled `uncertain` at its full bound when the model call ends, so
-no attempt is left `reserved` and nothing is charged twice. Reliable usage
-above the estimate is charged in full and recorded atomically in
-`mcp_bound_violations`. The excess increments
-`munarium_mcp_generation_excess_tokens_total`. Later attempts use the reduced
-request and daily balances. An attempt can overshoot a request allowance by
-its own estimate error. If usage is unavailable, the reservation remains the
-recorded charge.
+reported input and output counts against its original day. The accounting guide
+defines which replies have
+[reliable counts](../guides/monetary-accounting.md#unknown-prices-and-token-budgets).
+
+| Reported usage | MCP settlement | State |
+|---|---|---|
+| Both counts reported, reliable, `u64` sum fits | Reported sum (stored up to PostgreSQL `BIGINT` max, `i64::MAX`) | `settled` |
+| Both counts reported, unreliable, `u64` sum above the reservation | Reported sum (stored up to `i64::MAX`) | `settled` |
+| Both counts reported, unreliable, `u64` sum at or below the reservation | Exact reservation | `uncertain` |
+| Missing usage, one count missing, or sum above `u64` | Exact reservation | `uncertain` |
+
+An attempt the provider answered with an error, whose transport failed, or that
+a retry replaced may still have run: it is settled `uncertain` at its full bound
+when the model call ends, so no attempt is left `reserved` and nothing is
+charged twice. When a settled charge is above the reservation — including when
+the counts are unreliable — the charge is recorded atomically in
+`mcp_bound_violations`, and the excess above the reservation increments
+`munarium_mcp_generation_excess_tokens_total`. Because an unreliable sum above
+the reservation is stored as `settled`, `mcp_token_attempts` and invocation
+spend totals do not distinguish it from reliable settled usage. An attempt can
+overshoot a request allowance by its own estimate error.
+
+A row in `mcp_bound_violations` does not stop later calls, also while its
+`cleared_at` is empty. Later attempts are admitted or refused only against the
+reduced request and daily balances. The row stays in the table for you to review,
+and no route clears it. The comment in migration `0070_mcp_endpoint` says that
+such a row blocks its provider configuration and model until an operator clears it.
+That comment is superseded, and applied migrations are not edited.
+
+Spend can add up to more than 9223372036854775807 tokens when a provider reports
+very large counts. Such a sum is above every allowance, so the next call is refused
+with `mcp-allowance-exhausted`. A request allowance stays exhausted for that call,
+and a daily allowance until midnight UTC. `mcp-accounting-unavailable` means that
+the spend could not be read or the reservation could not be stored.
 
 The native token budgets (`dailyTokens`, `dailyTotalTokens`) still apply to
-the same calls, unchanged.
+the same calls. They [treat large sums the same way](../tokenbudgets.md#large-totals).
 
 ## Interrupted calls and operation keys (§5.3)
 
@@ -471,7 +670,9 @@ A receipt holds identifiers, status and spend only: `status` is `pending`,
 `completed`, `refused`, `not_executed` or `unknown` (pending past the work
 deadline); `outcome` carries the HTTP status, problem type, session id, turn
 ordinal and result size, with `content: "not_retained"`. `ask` adds `spend` (`attempts`, `settled_tokens`,
-`outstanding_reserved_tokens`).
+`outstanding_reserved_tokens`). When a total is above 9223372036854775807, its
+integer is that number and means "at least", and the exact total is text in
+`settled_tokens_exact` or `outstanding_reserved_tokens_exact`.
 Read a recovered turn with `get_session` and its ordinal. A client must never
 extend a key or mint a new one automatically after an interruption.
 
@@ -495,13 +696,78 @@ reranking spend as `enrolled_inference: "not_correlated"`.
 `/admin/mcp` (access and audit group) shows, for the signed-in tenant: whether
 this replica serves MCP and with which forms; tool calls by tool over 24 hours
 with completed, refused and unknown counts; keyed operations whose outcome is
-unknown; the newest invocations with their linkage; and the unrevoked tokens
-carrying `mcp`, each with the standard revocation review. It adds no action of
-its own, and every count on it is the tenant's own. This replica's
+unknown; the newest invocations with their linkage; a link to the exact
+[whole-table evidence reads](#whole-table-evidence-reads); and the unrevoked
+tokens carrying `mcp`, each with the standard revocation review. It adds no
+action of its own, and every count on it is the tenant's own. This replica's
 audit-admission refusals, MCP load shedding and native interaction-record
 drops are process counters across every tenant, so they are on the
 replica-scoped `/admin/health` page, labelled as such. The traffic and usage
 pages accept the `mcp` plane.
+
+### Whole-table evidence reads
+
+The page at `/admin/mcp/whole-table-reads` counts how often one capability
+token was sent every row of one sealed table artifact through MCP
+`get_evidence`. Open it from the **Whole-table evidence reads** card on
+`/admin/mcp`; **Back to MCP** returns there. Each `(token, table)` pair for
+the signed-in tenant counts at most once, regardless of how many pages,
+overlaps or repeated reads it made.
+Pages read with different tokens, from different tables or in different tenants
+never combine; pages read by the same token through different MCP tool sets do.
+An empty table (`0` rows) counts when `get_evidence` sent a page starting at
+row `0`.
+
+Server counts a page as sent when the complete JSON-RPC reply, including
+the request ID and protocol metadata, fits within `MUNARIUM_MCP_RESULT_MAX_BYTES`.
+This does not confirm client receipt. A page replaced by a size error leaves
+`evidence_table_rows` unset and contributes no coverage.
+The page breaks the total into seven table-size classes (`0`,
+`1-100`, `101-1,000`, `1,001-10,000`, `10,001-100,000`, `100,001-1,000,000`
+and `over 1,000,000`) using the verified row count of the sealed CSV file, not
+the count declared in the manifest.
+
+**Row accesses with no recorded MCP call** counts `rows` entries in
+`evidence_access` with outcome `ok` and no matching `mcp_invocations` row.
+Server records access before checking the media type and content. This count
+includes all evidence kinds, even requests that later failed to return rows.
+It groups native REST and gRPC requests, records from before migration `0105`
+or from older replicas, and requests whose MCP call record was deleted.
+None contributes to whole-table coverage.
+
+Each visit to the page joins and orders all retained, allowed row accesses
+for the signed-in tenant. There is no time window or row limit, so the page
+takes longer to load as the tenant's access history grows. `/admin/mcp` does
+not run this query: its activity and token tables load without waiting for
+it, and its card shows no count because nothing has been read. If the totals
+cannot be read, the page gives the reason and shows no count. A `0` on the
+page is a measured zero.
+
+The query uses one connection of the pool that all requests of the replica
+share (`MUNARIUM_DB_MAX_CONNS`), so Server bounds it:
+
+- Each Server process runs one totals query at a time, for all tenants
+  together.
+- PostgreSQL stops the query after
+  `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS`, 15 seconds by default. The
+  limit applies to that query only.
+- Closing or reloading the page stops its query.
+
+When another totals query is running, no shared connection becomes free within
+two seconds, or the query reaches its time limit, the page answers with 503
+and `Retry-After: 1`. It says that exact totals are unavailable, gives the
+reason and a link to try again, and shows no count. On the test workstation
+the query took about four seconds for one million row accesses of one tenant.
+Raise the limit if a tenant with a longer history repeatedly reaches it.
+
+The totals can undercount. Pages sent before migration `0105` or by an older
+replica count only if an upgraded replica sends those rows again.
+Recording outcomes on `mcp_invocations` is best effort. Deleting
+`mcp_invocations` rows removes those reads from the whole-table total. The
+page reports aggregate counts only — never token IDs, `uid`s, evidence IDs or
+row content — and the measurement adds no public API field or SDK change. The
+totals are not in the Prometheus metrics;
+`munarium_mcp_whole_table_totals_total` counts only how requests for them ended.
 
 ## Metrics
 
@@ -513,6 +779,7 @@ pages accept the `mcp` plane.
 | `munarium_mcp_admissions_total` | `tool`, `form` |
 | `munarium_mcp_audit_refusals_total` | `reason`: `no-durable-store`, `store-error`, `deadline`, `lost-ack` |
 | `munarium_mcp_dispatches_total` | `tool` |
+| `munarium_mcp_whole_table_totals_total` | `outcome` of a request for the [exact whole-table totals](#whole-table-evidence-reads): `completed`, `busy`, `no-connection`, `timeout`, `abandoned` (the client left) or `failed`. Every outcome except `completed` is also logged as a warning |
 
 MCP requests are also counted in `munarium_admission_total{plane="rest"}` and
 shed with 503 `overloaded` like REST.

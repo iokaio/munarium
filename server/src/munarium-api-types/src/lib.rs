@@ -981,8 +981,8 @@ pub struct SearchRequest {
     #[serde(default)]
     pub index_version: Option<String>,
     /// `{"collections": ["<name-or-id>"]}` routes the search to that
-    /// collection's partitioned index (exactly one). Any other filter shape
-    /// is rejected as invalid-input.
+    /// collection's partitioned index (exactly one). Optional source_path_prefixes
+    /// and media_types restrict both search legs before ranking.
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     #[serde(deserialize_with = "json::optional")]
@@ -1147,6 +1147,13 @@ pub struct SearchLegDto {
 /// exact JSON readers.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct DisclosedSearchResponse {
+    /// The applied restriction. Absent on legacy requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
+    /// Missing values cannot match. This describes the rule without a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_without_metadata_left_out: Option<bool>,
     #[serde(flatten)]
     pub result: SearchResponse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1474,7 +1481,15 @@ pub struct UsageRow {
     pub turns: i64,
     /// Completion token spend (sums over turns that ran a completion).
     pub completion_input_tokens: i64,
+    /// Exact decimal total when `completion_input_tokens` is capped at the signed wire limit
+    /// and means "at least 9223372036854775807". Absent at the limit itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_input_tokens_exact: Option<String>,
     pub completion_output_tokens: i64,
+    /// Exact decimal total when `completion_output_tokens` is capped at the signed wire limit
+    /// and means "at least 9223372036854775807". Absent at the limit itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_output_tokens_exact: Option<String>,
     pub avg_latency_ms: Option<f64>,
 }
 
@@ -1538,7 +1553,15 @@ pub struct CostRow {
     pub turns: i64,
     pub overridden_turns: i64,
     pub input_tokens: i64,
+    /// Exact decimal total when `input_tokens` is capped at the signed wire limit
+    /// and means "at least 9223372036854775807". Absent at the limit itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens_exact: Option<String>,
     pub output_tokens: i64,
+    /// Exact decimal total when `output_tokens` is capped at the signed wire limit
+    /// and means "at least 9223372036854775807". Absent at the limit itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens_exact: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1563,12 +1586,22 @@ pub struct BudgetRow {
     pub tier: String,
     /// The UTC day the row counts, `YYYY-MM-DD`.
     pub day: String,
-    /// Tokens reserved by in-flight calls (estimates, not yet settled).
+    /// Tokens reserved by in-flight calls (estimates, not yet settled). When
+    /// `held_tokens_exact` is present, this is 9223372036854775807 and means "at
+    /// least this many".
     pub held_tokens: i64,
-    /// Tokens settled (provider actuals where reported, else estimates).
+    /// The exact total as decimal text, only when `held_tokens` cannot hold it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_tokens_exact: Option<String>,
+    /// Tokens settled (provider actuals where reported, else estimates). When
+    /// `settled_tokens_exact` is present, this is 9223372036854775807 and means "at
+    /// least this many".
     pub settled_tokens: i64,
+    /// The exact total as decimal text, only when `settled_tokens` cannot hold it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_tokens_exact: Option<String>,
     pub reservations: i64,
-    /// The configured daily ceiling; absent = this scope is unlimited (rows
+    /// The enforced daily ceiling; absent = this scope is unlimited (rows
     /// exist for unlimited scopes only when they saw capped traffic earlier
     /// in the day, before a config change).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1762,7 +1795,7 @@ pub struct TokensResponse {
 pub struct RevokeTokenResponse {
     pub jti: String,
     pub revoked: bool,
-    /// The deny-list is only consulted when MUNARIUM_TOKEN_REVOCATION_CHECK=true.
+    /// Whether this replica checks revocation for this token. Only HS256 can opt out.
     pub revocation_check_enabled: bool,
 }
 
@@ -1984,6 +2017,10 @@ pub struct CreateSessionResponse {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct TurnRequest {
+    /// Optional source_path_prefixes and media_types, with OR inside lists and AND across fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
     pub query: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
@@ -2140,6 +2177,13 @@ pub struct TurnHitDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CollectionEnvelopeDto {
+    /// The applied restriction. Absent on legacy requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
+    /// Missing values cannot match. This describes the rule without a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_without_metadata_left_out: Option<bool>,
     pub collection: String,
     pub envelope: ProvenanceEnvelopeDto,
 }
@@ -2161,6 +2205,111 @@ pub struct TurnCompletionDto {
     /// budget — the caller decides what that means for display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<TurnVerificationDto>,
+    /// Post-verification support receipt. Absent when off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statement_support: Option<StatementSupportDto>,
+    /// Only on completing turns whose pinned runbook opts in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_collection: Option<MultiCollectionDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_context: Option<ModelContextDto>,
+}
+
+/// A document hit in the context, identified by its turn and index pin.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CollectionCitationDto {
+    pub collection: String,
+    pub chunk_id: String,
+    pub index_version: String,
+}
+
+/// Half-open UTF-8 byte range in completion.text. Only verified labels appear.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AttributedStatementDto {
+    pub start: u32,
+    pub end: u32,
+    pub uncited: bool,
+    pub citations: Vec<CollectionCitationDto>,
+}
+
+/// An exact substring of this hit in the served version.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ConflictSideDto {
+    pub collection: String,
+    pub chunk_id: String,
+    pub index_version: String,
+    pub quote: String,
+}
+
+/// A model-proposed difference. Only the quotations and their origin are verified.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CollectionConflictDto {
+    pub left: ConflictSideDto,
+    pub right: ConflictSideDto,
+}
+
+/// Evidence from one completion. The conflict list is never exhaustive.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MultiCollectionDto {
+    pub compared: Vec<String>,
+    pub not_searched: Vec<String>,
+    pub partial: bool,
+    pub exhaustive: bool,
+    pub unverified: u32,
+    pub statements: Vec<AttributedStatementDto>,
+    pub conflicts: Vec<CollectionConflictDto>,
+}
+
+/// Evidence actually offered to the answering model. No measured usage here.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ModelContextDto {
+    /// "unknown" when no window was declared for this model, otherwise "known".
+    pub window: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_tokens: Option<u32>,
+    /// The fit rule, absent when the window was unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<String>,
+    pub passages_sent: u32,
+    pub passages_omitted: u32,
+    pub reserved_output_tokens: u32,
+}
+
+/// Thresholds are inclusive lower bounds for one enrolled reranker identity.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StatementLimitsDto {
+    pub weak: f64,
+    pub supported: f64,
+}
+
+/// Half-open UTF-8 byte range in the original answer. No evidence or answer text.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StatementResultDto {
+    pub start: u32,
+    pub end: u32,
+    /// supported, weak, unsupported, not_checked or not_statement.
+    pub result: String,
+    pub passages: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<StatementLimitsDto>,
+}
+
+/// Counts and results for one completing turn, including unscored spans.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StatementSupportDto {
+    pub mode: String,
+    pub refused: bool,
+    pub supported: u32,
+    pub weak: u32,
+    pub unsupported: u32,
+    pub not_checked: u32,
+    pub not_statement: u32,
+    pub results: Vec<StatementResultDto>,
 }
 
 /// Deterministic turn-verification outcome (the measured grounding checks,
@@ -2180,6 +2329,9 @@ pub struct TurnVerificationDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct TurnResponse {
+    /// Retrieval and expansion stages that used a shorter query.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortened_stages: Vec<String>,
     pub session_id: String,
     pub ordinal: u32,
     /// Collections actually searched (post access filtering; collections
@@ -2203,6 +2355,13 @@ pub struct TurnResponse {
 /// one the bytes are exactly the v1.4 response's.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct CoveredTurnResponse {
+    /// The applied restriction. Absent on legacy requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type=Option<Object>)]
+    pub filter: Option<serde_json::Value>,
+    /// Missing values cannot match. This describes the rule without a count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_without_metadata_left_out: Option<bool>,
     #[serde(flatten)]
     pub turn: TurnResponse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2238,9 +2397,18 @@ impl<'de> Deserialize<'de> for DisclosedSearchResponse {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
         let mut members = response_members(deserializer)?;
+        let filter = response_extension(&mut members, "filter").map_err(D::Error::custom)?;
+        let documents_without_metadata_left_out =
+            response_extension(&mut members, "documents_without_metadata_left_out")
+                .map_err(D::Error::custom)?;
         let execution = response_extension(&mut members, "execution").map_err(D::Error::custom)?;
         let result = serde_json::from_value(members.into()).map_err(D::Error::custom)?;
-        Ok(Self { result, execution })
+        Ok(Self {
+            result,
+            execution,
+            filter,
+            documents_without_metadata_left_out,
+        })
     }
 }
 
@@ -2248,6 +2416,10 @@ impl<'de> Deserialize<'de> for CoveredTurnResponse {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
         let mut members = response_members(deserializer)?;
+        let filter = response_extension(&mut members, "filter").map_err(D::Error::custom)?;
+        let documents_without_metadata_left_out =
+            response_extension(&mut members, "documents_without_metadata_left_out")
+                .map_err(D::Error::custom)?;
         let execution = response_extension(&mut members, "execution").map_err(D::Error::custom)?;
         let coverage = response_extension(&mut members, "coverage").map_err(D::Error::custom)?;
         let turn = serde_json::from_value(members.into()).map_err(D::Error::custom)?;
@@ -2255,6 +2427,8 @@ impl<'de> Deserialize<'de> for CoveredTurnResponse {
             turn,
             coverage,
             execution,
+            filter,
+            documents_without_metadata_left_out,
         })
     }
 }
@@ -2949,10 +3123,9 @@ pub struct EvidenceRowsResponse {
     pub from: usize,
     /// Rows in this page.
     pub rows: Vec<serde_json::Value>,
-    /// Total rows in the artifact, when the serialization allows counting them
-    /// without decoding everything. `None` for a format this server does not
-    /// decode.
+    /// Total rows in the sealed table, a required non-negative integer on every page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(required = true, nullable = false)]
     pub total: Option<usize>,
     /// True when more rows follow this page.
     pub has_more: bool,

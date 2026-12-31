@@ -37,7 +37,13 @@ public final class SessionsApi {
             String text,
             double score) {}
 
-    public record CollectionEnvelope(String collection, Retrieval.ProvenanceEnvelope envelope) {}
+    public record CollectionEnvelope(String collection, Retrieval.ProvenanceEnvelope envelope,
+            JsonNode filter, Boolean documentsWithoutMetadataLeftOut) {
+        public CollectionEnvelope(
+                String collection, Retrieval.ProvenanceEnvelope envelope) {
+            this(collection, envelope, null, null);
+        }
+    }
 
     /** Deterministic turn-verification outcome (empty violations = verified). */
     public record TurnVerification(
@@ -46,6 +52,51 @@ public final class SessionsApi {
             List<String> firstPassViolations,
             List<String> violations) {}
 
+    public record StatementLimits(double weak, double supported) {}
+
+    /** Half-open UTF-8 byte range of the original answer. */
+    public record StatementResult(
+            int start, int end, String result, int passages,
+            String reason, String modelRevision, StatementLimits limits) {}
+
+    public record StatementSupport(
+            String mode, boolean refused, int supported, int weak, int unsupported,
+            int notChecked, int notStatement, List<StatementResult> results) {}
+
+    public record CollectionCitation(
+            String collection,
+            String chunkId,
+            String indexVersion) {}
+
+    public record AttributedStatement(
+            int start,
+            int end,
+            boolean uncited,
+            List<CollectionCitation> citations) {}
+
+    public record ConflictSide(
+            String collection,
+            String chunkId,
+            String indexVersion,
+            String quote) {}
+
+    public record CollectionConflict(
+            ConflictSide left,
+            ConflictSide right) {}
+
+    public record MultiCollection(
+            List<String> compared,
+            List<String> notSearched,
+            boolean partial,
+            boolean exhaustive,
+            int unverified,
+            List<AttributedStatement> statements,
+            List<CollectionConflict> conflicts) {}
+
+    public record ModelContext(
+            String window, Long windowTokens, String estimate, long passagesSent,
+            long passagesOmitted, long reservedOutputTokens) {}
+
     public record TurnCompletion(
             String provider,
             String model,
@@ -53,7 +104,27 @@ public final class SessionsApi {
             String text,
             long inputTokens,
             long outputTokens,
-            TurnVerification verification) {}
+            TurnVerification verification,
+            StatementSupport statementSupport,
+            MultiCollection multiCollection,
+            ModelContext modelContext) {
+        public TurnCompletion(String provider, String model, boolean wasOverride, String text,
+                long inputTokens, long outputTokens, TurnVerification verification,
+                StatementSupport support, MultiCollection multiCollection) {
+            this(provider, model, wasOverride, text, inputTokens, outputTokens, verification,
+                    support, multiCollection, null);
+        }
+
+        public TurnCompletion(String provider, String model, boolean wasOverride, String text,
+                long inputTokens, long outputTokens, TurnVerification verification, StatementSupport support) {
+            this(provider, model, wasOverride, text, inputTokens, outputTokens, verification, support, null);
+        }
+
+        public TurnCompletion(String provider, String model, boolean wasOverride, String text,
+                long inputTokens, long outputTokens, TurnVerification verification) {
+            this(provider, model, wasOverride, text, inputTokens, outputTokens, verification, null);
+        }
+    }
 
     /**
      * What one evidence layer produced. {@code role} is
@@ -141,7 +212,32 @@ public final class SessionsApi {
             TurnCompletion completion,
             EvidenceHierarchyDecision hierarchy,
             TurnCoverage coverage,
-            Retrieval.ReadExecution execution) {
+            Retrieval.ReadExecution execution,
+            JsonNode filter, Boolean documentsWithoutMetadataLeftOut,
+            List<String> shortenedStages) {
+        public TurnResult(
+                String sessionId, int ordinal, List<String> collectionsSearched, List<String> skipped,
+                List<TurnHit> hits, List<CollectionEnvelope> envelopes, TurnCompletion completion,
+                EvidenceHierarchyDecision hierarchy, TurnCoverage coverage, Retrieval.ReadExecution execution,
+                JsonNode filter, Boolean documentsWithoutMetadataLeftOut) {
+            this(sessionId, ordinal, collectionsSearched, skipped, hits, envelopes, completion, hierarchy,
+                    coverage, execution, filter, documentsWithoutMetadataLeftOut, null);
+        }
+
+        public TurnResult(
+                String sessionId,
+                int ordinal,
+                List<String> collectionsSearched,
+                List<String> skipped,
+                List<TurnHit> hits,
+                List<CollectionEnvelope> envelopes,
+                TurnCompletion completion,
+                EvidenceHierarchyDecision hierarchy,
+                TurnCoverage coverage,
+                Retrieval.ReadExecution execution) {
+            this(sessionId, ordinal, collectionsSearched, skipped, hits, envelopes, completion, hierarchy, coverage, execution, null, null);
+        }
+
         /** The component list with coverage and no execution. */
         public TurnResult(
                 String sessionId,

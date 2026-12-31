@@ -176,6 +176,34 @@ def members(path):
         return {name: archive.read(name) for name in archive.namelist()}
 
 
+@pytest.mark.parametrize("position", ["nested", "direct", "null-region", "null-page"])
+def test_package_projects_known_pages_and_measured_bounds(server, tmp_path, position):
+    region = {"x": 12, "y": 15, "width": 40, "height": 3.5}
+    if position == "direct":
+        ref = SOURCE | {"page": 4, "region": region | {"unused": TOKEN}}
+    else:
+        location = {"page": {"number": 4, "unused": TOKEN}, "region": region | {"unused": TOKEN}}
+        ref = SOURCE | {"metadata": {"location": location}}
+        if position == "null-region":
+            ref.update(page=4, region=None)
+        elif position == "null-page":
+            ref.update(page=None, region=None)
+    server.checked["references"][0] = ref | {
+        "parent_collection_id": "parent",
+        "publication_id": "edition",
+    }
+    contents = members(export(tmp_path / "located.zip"))
+    citation = json.loads(contents["evidence.json"])["citations"][0]
+    assert citation["locator"]["page"] == 4
+    assert citation["locator"]["region"] == region
+    assert citation["provenance"]["publication_id"] == "edition"
+    assert citation["provenance"]["parent_collection_id"] == "parent"
+    text = contents["excerpts.txt"].decode()
+    assert "page 4" in text
+    assert "x=12, y=15, width=40, height=3.5 pt" in text
+    assert all(TOKEN.encode() not in data for data in contents.values())
+
+
 def test_package_matches_schema_and_rebuilds_byte_for_byte(server, tmp_path):
     first = export(tmp_path / "first.zip", evidence_ids=["ev-1", "ev-1"])
     second = export(tmp_path / "second.zip", evidence_ids=["ev-1"])
@@ -279,6 +307,43 @@ def test_reports_unavailable_matrix_rows(server, tmp_path, changes, status):
     table = json.loads(entries["evidence.json"])["matrix"][0]
     assert table["status"] == status and table["rows"] is None
     assert "matrix/01.csv" not in entries
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"has_more": True},
+        {"has_more": True, "rows": []},
+        {"total": 3},
+        {"total": 3, "has_more": True},
+    ],
+    ids=["more_after_the_total", "no_rows_and_more", "final_before_the_total", "short_page"],
+)
+def test_an_incomplete_row_page_is_not_reported_as_an_oversize_table(server, tmp_path, changes):
+    server.table["identity"].pop("rows")
+    server.rows.update(changes)
+    entries = members(export(tmp_path / "short.zip", evidence_ids=["ev-1"]))
+    table = json.loads(entries["evidence.json"])["matrix"][0]
+    assert table["status"] == "inconsistent_row_projection" and table["rows"] is None
+    assert "matrix/01.csv" not in entries
+
+
+def test_a_page_beyond_the_export_limit_is_reported_as_oversize(server, tmp_path):
+    server.table["identity"].pop("rows")
+    server.rows.update({"total": 1001, "has_more": True})
+    entries = members(export(tmp_path / "large.zip", evidence_ids=["ev-1"]))
+    table = json.loads(entries["evidence.json"])["matrix"][0]
+    assert table["status"] == "table_exceeds_export_limit" and table["rows"] is None
+
+
+@pytest.mark.parametrize("field", ["evidence_id", "from", "rows", "total", "has_more"])
+def test_a_row_page_without_one_of_its_fields_does_not_publish(server, tmp_path, field):
+    server.rows["from_"] = server.rows["from"]
+    del server.rows[field]
+    output = tmp_path / "missing.zip"
+    with pytest.raises(EvidencePackageError, match="invalid evidence package data"):
+        export(output, evidence_ids=["ev-1"])
+    assert not output.exists()
 
 
 def test_refused_evidence_does_not_publish_a_package(server, tmp_path):

@@ -82,12 +82,12 @@ release's published limitations.
 | **Providers** | Anthropic, OpenAI, OpenRouter and Ollama; environment/file credential references, rate and token budgets, embedding cache, invocation provenance; `GET /v1/providers` model disclosure without provider calls | Cloud providers use your credentials; local Ollama can omit them. Index construction uses the local embedder, independently of provider embedding APIs |
 | **Runbooks + mmctl** | checkpointed executor (transitions = ledger events), side-by-side build -> verify -> approval-gated cutover -> retireOld, `mmctl apply/run/approve` | Complete — full lifecycle covered |
 | **Deploy** | Helm chart, Envoy gateway plane (compose --profile gateway), an illustrative Terraform module for AKS + CNPG ([deploy/terraform/example-aks](deploy/terraform/example-aks/)), distroless image | Partial — the chart installs and probes on kind; the Terraform module validates but has never been applied end to end, and backup drills remain |
-| **Identity, interactions and capability tokens** | uid contract on every /v1 call (`X-Munarium-Uid` / `munarium-uid`), per-uid interaction capture, `mgmt`-role static tokens, `POST /v1/access-tokens` minting short-lived HS256 capability JWTs (level + compartments + query/ingest scopes), `munarium-access` crate — see [docs/security-posture.md](docs/security-posture.md) | Complete |
+| **Identity, interactions and capability tokens** | uid contract on /v1 calls except application key exchange (`X-Munarium-Uid` / `munarium-uid`), per-uid interaction capture, `mgmt`-role static tokens, `POST /v1/access-tokens` minting short-lived HS256 or Ed25519 capability JWTs (level + compartments + query/ingest scopes), `munarium-access` crate — see [docs/security-posture.md](docs/security-posture.md) | Complete |
 | **Compartmentalized collections** | first-class `collections` (access_level + compartments), `collection_chunks` LIST-partitioned per collection (own HNSW/GIN per partition, pruned queries), advisory-locked runtime partition DDL, multi-collection RRF search, `/v1/collections` (no delete API — [docs/ops/index-deletion-runbook.md](docs/ops/index-deletion-runbook.md)) | Complete — pg integration tests cover isolation, DDL race and one-active-index |
 | **Runbook v2: retrieval applications** | `spec.collections` (per-collection access levels + declarative source bindings), `retrieval:` knobs, `models:` per-task defaults + `allowOverrides` policy, optional `completion:`, per-collection executor steps with per-collection approval gates, `GET /v1/runbooks(+/{name})`, `POST /v1/runbooks/validate` (deterministic findings + AI suggestions via BYOK), v1 pipelines untouched | Complete — end-to-end on postgres |
 | **Sessions + turns** | multiturn data plane: session pins name@version + snapshots token level/compartments; turns = access-filtered multi-collection retrieval (per-collection ProvenanceEnvelopes) + optional RAG completion through the shared model resolver (`model_override` policy-gated); JWT `query` scope + uid; `POST /v1/sessions/{id}/turns/stream` for the same turn as SSE phase-progress events | Complete |
 | **Ingestion + lifecycle** | `POST /v1/ingest(+/batch)` (`ingest` scope; explicit or matcher auto-bind; clearance-checked writes), double-pass soft removal (`remove-request` → `remove-confirm`, 15-min TTL, 410 afterwards, data retained), DBA-only physical deletion runbook | Complete |
-| **Reporting + hardening** | `GET /v1/reports/usage\|audit\|cost` (mgmt), token issuance audit + revoke (deny-list enforced when `MUNARIUM_TOKEN_REVOCATION_CHECK=true`), idempotency table-backed in pg mode (restart/replica-safe) | Complete on REST and the native `ServerApiService` gRPC surface |
+| **Reporting + hardening** | `GET /v1/reports/usage\|audit\|cost` (mgmt), token issuance audit + revoke (enforced by default in PostgreSQL, with an HS256 opt-out), idempotency table-backed in pg mode (restart/replica-safe) | Complete on REST and the native `ServerApiService` gRPC surface |
 | **Storage + extraction** | multi-cloud source stores: `SourceStore` seam + `munarium-store-objects` over `object_store` 0.14 (Azure Blob / S3(-compatible) / GCS / local file), local DOCX/PDF extraction (`munarium-extract`, optional `ocr` feature), Azure Document Intelligence escalation (`munarium-docintel-az`, off by default), MinIO `--profile s3` smoke target | Complete |
 | **Embedded datastore library** | `munarium-datastore` as a supported Rust library: a declared public surface under semantic versioning, four qualified feature sets, minimum Rust 1.92, checked from an isolated consumer outside the workspace ([docs/embedded-support.md](docs/embedded-support.md)). Every other crate is internal: no Rust API promise | Supported as pinned source; not published to a registry |
 
@@ -226,11 +226,12 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_DB_MAX_CONNS` | `10` | sqlx pool size per instance (floor 2). Cluster math: N × this + in-flight runbook locks < postgres max_connections |
 | `MUNARIUM_AUTH_MODE` | `static` | `static` \| `disabled` for the API planes. Browser proxy sign-on is configured separately. See the [security posture](docs/security-posture.md). |
 | `MUNARIUM_STATIC_TOKENS` | — | `token:tenant:role,...` (or `MUNARIUM_STATIC_TOKEN_FILE`); role ∈ `rw` \| `ro` \| `mgmt` |
-| `MUNARIUM_TOKEN_SECRET` | — | HS256 secret (≥ 32 bytes) for capability JWTs (or `MUNARIUM_TOKEN_SECRET_FILE`); unset = token issuance/JWT auth unavailable |
+| `MUNARIUM_TOKEN_SECRET` | — | HS256 secret (≥ 32 bytes) for capability JWTs (or `MUNARIUM_TOKEN_SECRET_FILE`); retain for legacy tokens |
 | `MUNARIUM_TOKEN_TTL_SECS` | `3600` | default capability-token TTL (hard cap 24 h) |
 | `MUNARIUM_REQUIRE_UID` | `true` | require `X-Munarium-Uid` / `munarium-uid` on every /v1 call (`false` substitutes `anonymous` — dev only) |
 | `MUNARIUM_INTERACTION_BODY_MAX` | `32768` | interaction-capture body cap; larger bodies stored as sha256+length |
-| `MUNARIUM_TOKEN_REVOCATION_CHECK` | `false` | check the access_tokens deny-list on every JWT verify |
+| `MUNARIUM_TOKEN_ED25519` | — | JSON signing and verification keys, or `MUNARIUM_TOKEN_ED25519_FILE` for a mounted bundle. See [application credentials](docs/guides/application-credentials.md). |
+| `MUNARIUM_TOKEN_REVOCATION_CHECK` | `true` | Read the PostgreSQL revocation record at use. Only HS256 permits opting out. |
 | `MUNARIUM_SOURCE_STORE` | `az` (pg store) / `mem` | where raw document bytes live: `az` \| `pg` \| `mem` \| `s3` \| `gcs` \| `file`. `pg` is the offline fallback the dev profile uses; the cloud + `file` backends ride the `object_store` adapter (munarium-store-objects) |
 | `MUNARIUM_AZURE_STORAGE_ACCOUNT` | — | **required** when `MUNARIUM_SOURCE_STORE=az` (fails closed, like `MUNARIUM_DATABASE_URL` under `MUNARIUM_STORE=postgres`) |
 | `MUNARIUM_AZURE_BLOB_CONTAINER` | `sources` | blob container holding source documents |
@@ -258,32 +259,38 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET` | `false` | `isolated` only: `true` lets an over-budget document escalate to document intelligence. By default it does not, and the refusal is logged |
 | `MUNARIUM_PDF_EXTRACTION_DEFERRED` | `skip` | `isolated` only. `skip` builds without deferred documents and logs the count. `fail` stops the build with the `extraction-deferred` problem. A queued build records the C2 code `extraction_deferred`. [Error registry](docs/api/errors.md#problem-extraction-deferred) |
 | `MUNARIUM_CONSOLE_SESSIONS` | `legacy` | console login: `legacy` (v1.4: the `/admin` cookie holds the mgmt token) \| `enabled` (allows revocable sessions: the cookie holds an opaque handle; sign-out and revocation apply on every replica sharing the database). `enabled` takes effect only while the console fleet mode, switched once with `munarium-server console-fleet enable`, is `enabled`; until then the replica serves the v1.4 login. See [console sessions](docs/design/console-sessions.md#cutover) for the cutover and rollback |
-| `MUNARIUM_CONSOLE_AUTH` | `token` | Use `proxy` to verify an OIDC proxy's ID token on `/admin`. Requires enabled console sessions and an enabled fleet. See the [deployment guide](docs/guides/console-proxy-sign-on.md). |
-| `MUNARIUM_CONSOLE_OIDC_ISSUER` / `MUNARIUM_CONSOLE_OIDC_AUDIENCE` | — | Exact ID-token issuer and the proxy's client ID. Required in proxy mode. |
+| `MUNARIUM_CONSOLE_AUTH` | `token` | Choose [proxy sign-on](docs/guides/console-proxy-sign-on.md) with `proxy` or [direct sign-in](docs/guides/console-oidc.md) with `oidc`. Both require revocable sessions and an enabled fleet. Direct sign-in also requires PostgreSQL and a public console origin. |
+| `MUNARIUM_CONSOLE_OIDC_ISSUER` / `MUNARIUM_CONSOLE_OIDC_AUDIENCE` | — | Exact ID-token issuer and registered client ID for proxy or direct sign-in. |
+| `MUNARIUM_CONSOLE_OIDC_CLIENT_SECRET_REF` | unset | For direct sign-in with a confidential client, name an environment variable or use `file:<path>`. Leave unset for a public client. |
 | `MUNARIUM_CONSOLE_OIDC_JWKS_URL` | discovery | Optional override for the issuer's key endpoint. Uses the outbound TLS policy and CA bundle. |
 | `MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER` | `Authorization` | Header that carries the signed ID token. `Authorization` uses `Bearer`; a dedicated header carries the raw ID token. |
 | `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL` | unset | HTTPS identity-provider logout URL. Set it to end provider SSO after the proxy clears its cookie. The provider session survives console sign-out when this is unset. |
-| `MUNARIUM_CONSOLE_IDENTITY_MAP_FILE` | — | Path to the YAML operator mapping. Required in proxy mode. |
+| `MUNARIUM_CONSOLE_IDENTITY_MAP_FILE` | — | Path to the YAML operator mapping. Required for proxy and direct sign-in. |
 | `MUNARIUM_CONSOLE_BOOTSTRAP` | `disabled` | Opt in to a one-time, 24-hour token for console management of the default tenant. Requires PostgreSQL and static authentication. See [first-run token sign-in](docs/guides/console-proxy-sign-on.md#first-run-token-sign-in). |
-| `MUNARIUM_CONSOLE_TOKEN_SIGN_IN` | `enabled` | In proxy mode, set to `disabled` to turn off break-glass token sign-in and the console's static-bearer path. |
+| `MUNARIUM_CONSOLE_TOKEN_SIGN_IN` | `enabled` in proxy mode, `disabled` in oidc mode | Enables emergency token sign-in and static management bearer access. |
 | `MUNARIUM_CONSOLE_SESSION_IDLE_SECS` / `_MAX_SECS` | `1800` / `28800` | `enabled` only: idle expiry (60–86400) and absolute expiry from sign-in (300–604800, at least the idle value). Use the same values on every replica |
 | `MUNARIUM_CONSOLE_COOKIE_SECURE` | `false` | `true` sets `Secure`, `Path=/` and the `__Host-` cookie name (`__Host-munarium_console`, or `__Host-munarium_admin` for the default v1.4 login). Since 1.6.0 it applies to every console login, the default included, and decides only on a plaintext listener with no `https://` `MUNARIUM_CONSOLE_PUBLIC_URL`: with a TLS listener or an `https://` public URL every console cookie is always `Secure` with the `__Host-` name, and `false` is overridden with a startup warning. Operators sign in again after the upgrade, because the cookie's name changes |
-| `MUNARIUM_MCP` | `disabled` | the opt-in MCP endpoint (ClearView): `enabled` registers `POST /mcp` on the REST listener for agents holding a capability token with the `mcp` scope. Unset, there is no route, task or MCP table access. Requires authentication and `MUNARIUM_TOKEN_SECRET`, and is refused under `platform-v1`. See [operating the MCP endpoint](docs/ops/mcp.md) |
+| `MUNARIUM_MCP` | `disabled` | the opt-in MCP endpoint (ClearView): `enabled` registers `POST /mcp` on the REST listener for agents holding a capability token with the `mcp` scope. Unset, there is no route, task or MCP table access. Requires authentication and a capability verification key, and is refused under `platform-v1`. See [operating the MCP endpoint](docs/ops/mcp.md) |
 | `MUNARIUM_MCP_TOOL_SETS` | `disabled` | enables named MCP tool sets and tenant set configuration when MCP is enabled. See [MCP tool sets](docs/ops/mcp.md#tool-sets) |
 | `MUNARIUM_MCP_TOOL_SETS_FILE` | unset | path to the exclusive JSON configuration for tool sets. Server validates it at startup |
 | `MUNARIUM_MCP_ALLOWED_ORIGINS` | empty | exact origins accepted on MCP requests that carry an `Origin` header (others get 403); requests without one are unaffected |
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | `0` (= half the REST ordinary pool) | MCP requests in flight per replica, inside the REST ceiling (each also takes one ordinary R7 slot). **Provisional** |
 | `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions. Generation still needs the policy file (A2) |
+| `MUNARIUM_MCP_SET_POLICY` | unset | path to the trusted [MCP collection policy](docs/ops/mcp.md#collection-policy) restricting reads by tenant and tool set |
 | `MUNARIUM_MCP_GENERATION_POLICY` | unset | path to the trusted per-collection/index generation policy (budget owner, request and UTC-day token allowances); unset means no MCP generation |
 | `MUNARIUM_MCP_EXECUTION` | `enabled` | `recovery-only` limits `search`, `ask` and `close_session` to receipt recovery (drain before disabling) |
 | `MUNARIUM_MCP_RESULT_MAX_BYTES` / `_INPUT_MAX_BYTES` | `262144` / `1048576` | bounds on a whole MCP response and request body |
 | `MUNARIUM_MCP_AUDIT_DEADLINE_MS` / `_CALL_DEADLINE_SECS` / `_KEY_MAX_VALIDITY_SECS` | `2000` / `300` / `86400` | durable-admission acknowledgment deadline, admitted tool deadline, and the longest operation-key lifetime |
+| `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS` | `15` | time limit of the exact totals query on the console page `/admin/mcp/whole-table-reads` (1–300) |
 | `MUNARIUM_LOG` / `MUNARIUM_LOG_FORMAT` | `info` / `pretty` | tracing filter / `json` for structured JSON lines |
 | `MUNARIUM_MAX_CONCURRENCY` | `512` | in-flight request ceiling per plane per instance; at the limit new /v1 and /mmp.v1 requests get 503 `overloaded` + `Retry-After: 1` (health routes never shed) |
 | `MUNARIUM_CONTROL_RESERVE` | `0` (off) | slots per plane carved out of `MUNARIUM_MAX_CONCURRENCY`, never added to it, for allowlisted control operations (rollout, job cancel, artifact promote, token revoke and their status reads). A control request uses the reserve only when no ordinary slot is free and only after the route's own authentication and role check pass. Must leave at least one ordinary slot, or startup fails with a config error ([admission classes](docs/ops/admission.md)) |
 | `MUNARIUM_HEAVY_CONCURRENCY` | `0` (off) | heavy requests (synchronous builds, runs, turns, answers, provider calls, large uploads) in flight per plane, inside the ordinary slots; heavy work never uses the reserve. At most `MUNARIUM_MAX_CONCURRENCY - MUNARIUM_CONTROL_RESERVE` ([admission classes](docs/ops/admission.md)) |
 | `MUNARIUM_INFERENCE` | `disabled` | `enabled` lets this process call an `openai-compatible` inference endpoint for enrolled collections (probe, semantic builds, serving and shadow stages). `disabled` sends nothing; any other value stops startup. Installation alone never enables calls: a collection must also be bound and enrolled ([inference endpoints](docs/guides/inference-endpoints.md)) |
 | `MUNARIUM_INFERENCE_CONCURRENCY` | `8` | outbound inference calls in flight per process (1–1024); a call waits no longer than its request deadline |
+| `MUNARIUM_CURATION_MAX_RECORDS` | `1000` | [Feedback and vocabulary proposals](docs/api/rest.md#answer-feedback-and-vocabulary-proposals) retained per tenant and uid, combined |
+| `MUNARIUM_CURATION_MAX_TEXT_BYTES` | `2048` | UTF-8 bytes per feedback note or proposal reason |
+| `MUNARIUM_CURATION_MAX_RECORD_BYTES` | `32768` | Bytes per encoded submission and stored record. All three settings must be positive, with text ≤ record ≤ 2 MiB |
 | `MUNARIUM_IDEMPOTENCY_TTL_SECS` | `86400` | idempotency-key retention, pruned by the per-instance janitor; `0` keeps records forever |
 | `MUNARIUM_REPLICA_COUNT` | `1` | instances sharing this database. `>1` arms cluster-mode validation (refuses per-process stores) and divides provider rate budgets so the CLUSTER honors a configured rpm/tpm ([docs/ops/clustering.md](docs/ops/clustering.md)) |
 | `MUNARIUM_REGISTRY_TTL_SECS` | `15` | shape/provider registry staleness bound across instances; `0` = load-once (single-instance only) — also bounds how fast a `POST /v1/max-tokens` replacement reaches the other replicas |
@@ -343,8 +350,8 @@ one for databases and another for Confluence, is planned for 1.7.
 ## Workspace layout
 
 Crates live in [src/](src/): `munarium-proto` (generated MMP), `munarium-api-types` (REST DTOs — no server dependency, they ship in the public contract bundle), `munarium-api-conv` (the core↔DTO `Convert` conversions),
-`munarium-access` (HS256 capability JWTs + the level/compartment permit check — pure logic),
-`munarium-core` (the pure kernel — ledger, gates, composer; storage/retrieval/provider behind
+`munarium-access` (HS256 and Ed25519 capability JWTs + the level/compartment permit check — pure logic),
+`munarium-core` (the pure kernel — ledger, gates, composer; storage and providers behind
 traits), `munarium-store-mem` / `munarium-store-pg`, `munarium-azure-auth` (managed-identity token
 acquisition with expiry-skew caching), `munarium-store-objects` (S3 / Azure Blob / GCS /
 local-file `SourceStore` over the Apache Arrow `object_store` crate — one adapter, four
@@ -360,8 +367,10 @@ embedded library, see [docs/embedded-support.md](docs/embedded-support.md)),
 
 Boundary rules (CI-checked): `munarium-core` never depends on sqlx/axum/tonic/reqwest;
 `munarium-providers` never on storage crates; `munarium-datastore` never on `munarium-core`,
-a transport or a database crate, in the workspace and from its isolated consumer; rustls
-everywhere, openssl banned by `deny.toml`.
+a transport or a database crate, in the workspace and from its isolated consumer. The
+[crate table](docs/concepts/architecture.md#3-rust-workspace) has one row for each crate, and
+CI compares it with the resolved dependency graph. rustls everywhere, openssl banned by
+`deny.toml`.
 
 ## Demo vs production posture
 

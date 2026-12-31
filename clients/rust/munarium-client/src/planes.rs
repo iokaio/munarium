@@ -3,7 +3,7 @@
 //! models are the `munarium-api-types` DTOs (the server's own JSON-casing truth),
 //! so the client can never drift from the wire contract.
 
-use crate::error::Result;
+use crate::error::{MunariumError, Result};
 use async_trait::async_trait;
 use futures_core::stream::BoxStream;
 use munarium_api_types as dto;
@@ -307,12 +307,19 @@ pub trait RetrievalPlane: Send + Sync {
         &self,
         req: dto::SearchRequest,
     ) -> Result<dto::DisclosedSearchResponse> {
+        if needs_filter_echo(&req) {
+            return Err(crate::MunariumError::Unsupported {
+                detail: "this RetrievalPlane does not return the applied filter".into(),
+            });
+        }
         if req.disclose_execution == Some(true) {
             return Err(crate::MunariumError::Unsupported {
                 detail: "this RetrievalPlane does not return the execution disclosure".into(),
             });
         }
         Ok(dto::DisclosedSearchResponse {
+            filter: None,
+            documents_without_metadata_left_out: None,
             result: self.search(req).await?,
             execution: None,
         })
@@ -495,12 +502,24 @@ pub enum CoveredTurnStreamEvent {
 /// The stream `sessions.turn_stream_covered` yields.
 pub type CoveredTurnStream = BoxStream<'static, Result<CoveredTurnStreamEvent>>;
 
+fn needs_filter_echo(req: &dto::SearchRequest) -> bool {
+    req.filter
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|filter| filter.keys().any(|key| key != "collections"))
+}
+
 /// The refusal [`SessionsPlane::turn`] and [`SessionsPlane::turn_stream`]
 /// give a request that selects a ClearView C1 policy: their response type
 /// has no `coverage` member, and a partial read without its coverage report
 /// would read as a complete one.
 #[cfg(any(feature = "rest", feature = "grpc"))]
 pub(crate) fn reject_collection_availability(req: &dto::TurnRequest) -> Result<()> {
+    if req.filter.is_some() {
+        return Err(crate::MunariumError::InvalidInput {
+            detail: "to see the applied filter, use turn_covered or turn_stream_covered".into(),
+        });
+    }
     if req.collection_availability.is_some() {
         return Err(crate::MunariumError::InvalidInput {
             detail: "collection_availability needs the coverage report: use \
@@ -515,6 +534,11 @@ pub(crate) fn reject_collection_availability(req: &dto::TurnRequest) -> Result<(
 /// ClearView R1 disclosure its response type cannot carry.
 #[cfg(any(feature = "rest", feature = "grpc"))]
 pub(crate) fn reject_disclose_execution(req: &dto::SearchRequest) -> Result<()> {
+    if needs_filter_echo(req) {
+        return Err(crate::MunariumError::InvalidInput {
+            detail: "to see the applied filter, use search_disclosed".into(),
+        });
+    }
     if req.disclose_execution == Some(true) {
         return Err(crate::MunariumError::InvalidInput {
             detail: "disclose_execution needs the execution member: use search_disclosed".into(),
@@ -581,12 +605,19 @@ pub trait SessionsPlane: Send + Sync {
         session_id: &str,
         req: dto::TurnRequest,
     ) -> Result<dto::CoveredTurnResponse> {
+        if req.filter.is_some() {
+            return Err(crate::MunariumError::Unsupported {
+                detail: "this SessionsPlane does not return the applied filter".into(),
+            });
+        }
         if req.collection_availability.is_some() {
             return Err(crate::MunariumError::Unsupported {
                 detail: "this SessionsPlane does not return turn coverage".into(),
             });
         }
         Ok(dto::CoveredTurnResponse {
+            filter: None,
+            documents_without_metadata_left_out: None,
             turn: self.turn(session_id, req).await?,
             coverage: None,
             execution: None,
@@ -617,6 +648,11 @@ pub trait SessionsPlane: Send + Sync {
         req: dto::TurnRequest,
     ) -> Result<CoveredTurnStream> {
         use futures_util::StreamExt as _;
+        if req.filter.is_some() {
+            return Err(crate::MunariumError::Unsupported {
+                detail: "this SessionsPlane does not return the applied filter".into(),
+            });
+        }
         if req.collection_availability.is_some() {
             return Err(crate::MunariumError::Unsupported {
                 detail: "this SessionsPlane does not return turn coverage".into(),
@@ -629,6 +665,8 @@ pub trait SessionsPlane: Send + Sync {
                     TurnStreamEvent::Progress(p) => CoveredTurnStreamEvent::Progress(p),
                     TurnStreamEvent::Done(turn) => {
                         CoveredTurnStreamEvent::Done(Box::new(dto::CoveredTurnResponse {
+                            filter: None,
+                            documents_without_metadata_left_out: None,
                             turn: *turn,
                             coverage: None,
                             execution: None,
@@ -742,8 +780,116 @@ pub struct AuditQuery {
 pub struct EvidenceRowsQuery {
     /// Zero-based first row. Default 0.
     pub from: Option<usize>,
-    /// Rows per page. Default 100, capped server-side at 1000.
+    /// Rows per page. Default 100; Server 1.7.0 caps pages at 10,000
+    /// (Server 1.6 and 1.5 cap at 1,000).
     pub limit: Option<usize>,
+}
+
+/// Default rows requested per page by [`EvidencePlane::all_evidence_rows`] and
+/// [`EvidencePlane::count_evidence_rows`]. Every supported Server serves this
+/// many; one that serves fewer still pages correctly because the next offset
+/// follows the rows received.
+const DEFAULT_EVIDENCE_PAGE_SIZE: usize = 1_000;
+
+struct EvidenceTableRead<'a> {
+    evidence_id: &'a str,
+    page_size: usize,
+    next_from: usize,
+    total: Option<usize>,
+}
+
+impl<'a> EvidenceTableRead<'a> {
+    fn new(evidence_id: &'a str, page_size: Option<usize>) -> Result<Self> {
+        let page_size = page_size.unwrap_or(DEFAULT_EVIDENCE_PAGE_SIZE);
+        if page_size < 1 {
+            return Err(MunariumError::InvalidInput {
+                detail: "page_size must be at least 1".into(),
+            });
+        }
+        Ok(Self {
+            evidence_id,
+            page_size,
+            next_from: 0,
+            total: None,
+        })
+    }
+
+    fn query(&self) -> EvidenceRowsQuery {
+        EvidenceRowsQuery {
+            from: Some(self.next_from),
+            limit: Some(self.page_size),
+        }
+    }
+
+    fn accept(&mut self, page: &dto::EvidenceRowsResponse) -> Result<bool> {
+        if page.evidence_id != self.evidence_id {
+            return Err(malformed_evidence_sequence(
+                "a page names a different evidence_id",
+            ));
+        }
+        if page.from != self.next_from {
+            return Err(malformed_evidence_sequence(format!(
+                "expected a page from row {}, got row {}",
+                self.next_from, page.from
+            )));
+        }
+        let Some(total) = page.total else {
+            return Err(malformed_evidence_sequence("a page has no total"));
+        };
+        for (i, row) in page.rows.iter().enumerate() {
+            if !row.is_object() {
+                return Err(malformed_evidence_sequence(format!(
+                    "rows[{i}] must be a JSON object"
+                )));
+            }
+        }
+        match self.total {
+            None => self.total = Some(total),
+            Some(expected) if expected != total => {
+                return Err(malformed_evidence_sequence(format!(
+                    "the total changed from {expected} to {total}"
+                )));
+            }
+            Some(_) => {}
+        }
+        let count = page.rows.len();
+        if count > self.page_size {
+            return Err(malformed_evidence_sequence(format!(
+                "{count} rows exceed the page size of {}",
+                self.page_size
+            )));
+        }
+        let Some(end) = self.next_from.checked_add(count) else {
+            return Err(malformed_evidence_sequence("row offset overflow"));
+        };
+        if end > total {
+            return Err(malformed_evidence_sequence(format!(
+                "rows end at {end}, past the total of {total}"
+            )));
+        }
+        if page.has_more != (end < total) {
+            return Err(malformed_evidence_sequence(format!(
+                "has_more is {} after row {end} of a total of {total}",
+                page.has_more
+            )));
+        }
+        if page.has_more && count == 0 {
+            return Err(malformed_evidence_sequence(format!(
+                "an empty page at row {end} of a total of {total}"
+            )));
+        }
+        self.next_from = end;
+        Ok(!page.has_more)
+    }
+}
+
+fn malformed_evidence_sequence(detail: impl std::fmt::Display) -> MunariumError {
+    MunariumError::Unexpected {
+        status: None,
+        detail: format!("malformed evidence page sequence: {detail}"),
+        retryable: None,
+        retry_action: None,
+    }
 }
 
 /// The sealed evidence plane — **reads only**.
@@ -784,6 +930,61 @@ pub trait EvidencePlane: Send + Sync {
         evidence_id: &str,
         q: EvidenceRowsQuery,
     ) -> Result<dto::EvidenceRowsResponse>;
+
+    /// Every row of the sealed table, in sealed order.
+    ///
+    /// Reads page by page and checks that each page follows the last, that
+    /// `total` stays constant and that the last page is marked final. Any
+    /// malformed page or sequence returns [`MunariumError::Unexpected`], and a
+    /// server refusal on any page propagates unchanged; no partial rows are
+    /// returned. A verified empty table returns an empty `Vec`.
+    ///
+    /// Complete means the whole **sealed** table. Check the manifest's
+    /// `completeness` for a result truncated before it was sealed.
+    /// `page_size` defaults to 1,000 rows and must be at least 1 when set.
+    ///
+    /// Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+    /// error. During a rolling upgrade, one read can mix pages from old and new
+    /// replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+    /// every replica.
+    async fn all_evidence_rows(
+        &self,
+        evidence_id: &str,
+        page_size: Option<usize>,
+    ) -> Result<Vec<serde_json::Value>> {
+        let mut table = EvidenceTableRead::new(evidence_id, page_size)?;
+        let mut rows = Vec::new();
+        loop {
+            let page = self.evidence_rows(evidence_id, table.query()).await?;
+            let complete = table.accept(&page)?;
+            rows.extend(page.rows);
+            if complete {
+                return Ok(rows);
+            }
+        }
+    }
+
+    /// The number of rows in the sealed table, counted by reading every page
+    /// under the same checks as [`EvidencePlane::all_evidence_rows`] without
+    /// retaining the rows. A verified empty table counts as `0`.
+    ///
+    /// Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+    /// error. During a rolling upgrade, one read can mix pages from old and new
+    /// replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+    /// every replica.
+    async fn count_evidence_rows(
+        &self,
+        evidence_id: &str,
+        page_size: Option<usize>,
+    ) -> Result<usize> {
+        let mut table = EvidenceTableRead::new(evidence_id, page_size)?;
+        loop {
+            let page = self.evidence_rows(evidence_id, table.query()).await?;
+            if table.accept(&page)? {
+                return Ok(table.next_from);
+            }
+        }
+    }
 }
 
 /// `delete_draft` is the client surface's ONE delete — it removes a

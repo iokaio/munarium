@@ -50,8 +50,10 @@ The maintainer approved returning the sealed NULL value on the existing route on
    [Python evidence package](../../../clients/python/src/munarium_client/evidence_package/_reads.py)
 8. **Client checks.** The Rust, Python, .NET and Java wire fixtures verify that
    JSON `null` and `""` remain distinct both when read into the SDK models and
-   when serialized back. The four page models and existing contract fixtures
-   keep their current shapes.
+   when serialized back. The Rust, .NET and Java page models and the existing
+   contract fixtures keep their shapes. In the upcoming Python client 1.7.0,
+   the `EvidenceRows` constructor requires all five fields, including a non-null
+   integer `total`. See the [Python migration note](../../../clients/docs/concepts/compatibility-and-errors.md#python-client-170-migration).
    [Wire change criteria](airk-analysis.md#7-suggested-order)
 
 Every page resolves current tenant, clearance, compartments and artifact state

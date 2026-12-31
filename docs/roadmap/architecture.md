@@ -110,10 +110,15 @@ own idempotency handling. Each of the four SDKs has a generated layer plus
 hand-written typed models (Python `models.py` alone is 1,375 lines).
 `mmctl` builds 16 `/v1` paths by hand. The inference reporting commit
 `c3c945a5` touched 24 files: about 8 generated, the rest hand-edited. The
-regeneration steps run manually and in a fixed order.
+generated files depend on a fixed order.
 
-**Proposal.** One gate-catalog command that runs the whole regeneration
-chain (S). Generate the SDKs' typed models from the OpenAPI schemas (M).
+**Regeneration.** From `server/`, run `python tools/gate_catalog.py regenerate`
+to update the API documents, generated proto, Server bridge, client catalog,
+four SDK method layers and Python stubs. Add `--check` to list drift without
+writing. The [inventory and selection guide](../../server/docs/guides/validation.md#regenerate-the-server-api-files)
+explains which changes still require manual review.
+
+**Remaining proposals.** Generate the SDKs' typed models from the OpenAPI schemas (M).
 Declare `ServerApiService` the canonical gRPC surface and freeze the older
 typed gRPC methods (S, needs a compatibility decision). Point `mmctl` at the
 generated Rust client (S).
@@ -134,18 +139,24 @@ enum (S to M; do early).
 
 ### 6. Crate dependencies do not match the documented layering
 
-**Evidence.** Retrieval is tied to PostgreSQL:
-`munarium-retrieval` → `munarium-retrieval-pg` → `munarium-store-pg`, and
-the `RetrievalBackend` trait has one implementation. The server names
-concrete PostgreSQL store and retrieval types 77 times in 24 files.
-`munarium-store-pg` depends on the wire-type crate `munarium-api-types` for
-one JSON value type. There are no dependency cycles, and `munarium-core`
-and `munarium-datastore` are clean.
+**Implemented by the 1.7.1-B5 change, not yet released.**
+`munarium-store-pg` took one JSON value type from the wire-type crate
+`munarium-api-types`. It now uses `munarium_core::json`. The published wire
+crate keeps its own copy, because it may not depend on core, and a test
+requires the same source text in both.
 
-**Proposal.** Move the JSON value type into core or a small shared crate,
-and check every row of the architecture's crate table with `cargo tree` in CI.
-Either route the server through the retrieval trait or drop the claim
-that retrieval is pluggable (S).
+The [crate table](../../server/docs/concepts/architecture.md#3-rust-workspace)
+has one row for each crate, and `boundaries.crates` compares every row with
+the resolved graph. There are no dependency cycles.
+
+Retrieval is not pluggable, and the architecture page no longer says that it
+is. The `RetrievalBackend` trait had one implementation and covered only the
+older search by shape, so it is gone. `munarium-retrieval` coordinates the
+PostgreSQL and datastore engines by name. [Metadata
+filters](core.md#work-units) extend the collection search there and do not
+need a trait. The server still names `munarium-store-pg` in 24 files;
+[item 2](#2-sql-lives-in-the-http-crate-and-memory-and-postgresql-modes-fork-everywhere)
+covers that.
 
 ### 7. Repinning Matrix requires a governed CI baseline edit
 
@@ -556,7 +567,7 @@ These choices work and the proposals above build on them.
 
 - **Server:**
   - `munarium-core` and `munarium-datastore` stay independent, checked
-    with `cargo tree`.
+    against the resolved dependency graph.
   - Matrix is reached only through its pinned wire contract.
   - OpenAPI is generated from code with drift checks.
   - `ServerApiService` keeps REST and gRPC in step.

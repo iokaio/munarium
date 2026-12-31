@@ -7,6 +7,7 @@ members = [
     "src/munarium-api-conv",
     "src/munarium-access",
     "src/munarium-platform-identity",
+    "src/munarium-limits",
     "src/munarium-core",
     "src/munarium-store-mem",
     "src/munarium-store-pg",
@@ -63,8 +64,11 @@ serde_saphyr = { package = "serde-saphyr", version = "=2.0.0", default-features 
 jsonschema = { version = "0.26", default-features = false }
 pgvector = { version = "0.4", features = ["sqlx"] }
 utoipa = { version = "5", features = ["axum_extras", "uuid", "chrono"] }
-# capability tokens (M7; rustls-compatible — pulls ring, never openssl)
-jsonwebtoken = { version = "=9.3.1", default-features = false }
+# capability tokens (M7) and forwarded ID tokens. No backend feature:
+# munarium-access supplies the signature code from ring, because `aws_lc_rs`
+# needs a C build and `rust_crypto` brings `rsa` (RUSTSEC-2023-0071).
+jsonwebtoken = { version = "=10.4.0", default-features = false }
+ring = "=0.17.14"
 # ingest payload encoding (M11)
 base64 = "0.22"
 # errors, ids, hashing, time

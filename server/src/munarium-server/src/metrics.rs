@@ -40,6 +40,15 @@ pub const BUCKETS: [f64; 12] = [
 /// HELP/TYPE only for metrics with at least one series (plus build_info and
 /// the polled gauges, which always exist).
 const METRICS_META: &[(&str, &str, &str)] = &[
+    ("munarium_request_memory_bytes", "gauge", "Bytes currently reserved in the process large buffer pool."),
+    ("munarium_request_memory_peak_bytes", "gauge", "Highest simultaneous reservation in bytes since process start."),
+    ("munarium_request_memory_refusals_total", "counter", "Large buffer reservations refused since process start."),
+    ("munarium_audit_export_delay_seconds", "gauge", "Age of the oldest event in the current audit export batch."),
+    ("munarium_audit_export_last_success_seconds", "gauge", "Unix time of the last complete acknowledgment or zero."),
+    ("munarium_audit_export_stored_batches", "gauge", "Pending durable audit batches per configured slot."),
+    ("munarium_audit_export_failure", "gauge", "Current audit export failure by bounded class and slot."),
+    ("munarium_vocabulary_truncations_total", "counter", "Questions with matching vocabulary terms omitted at the addition limit."),
+    ("munarium_limit_refusals_total", "counter", "Refused operations by compiled limit name on this process."),
     (
         "munarium_console_signin_refused_total",
         "counter",
@@ -74,6 +83,11 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "munarium_mcp_generation_excess_tokens_total",
         "counter",
         "Provider-reported MCP tokens settled above their reservation estimates.",
+    ),
+    (
+        "munarium_mcp_whole_table_totals_total",
+        "counter",
+        "Requests for the exact whole-table read totals on the console, by outcome (completed, busy, no-connection, timeout, abandoned, failed).",
     ),
     (
         "munarium_build_info",
@@ -134,7 +148,7 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     (
         "munarium_interactions_dropped_total",
         "counter",
-        "Interaction records dropped because the writer channel was saturated.",
+        "Interaction records rejected by the writer queue or unconfirmed at shutdown.",
     ),
     (
         "munarium_interactions_insert_failures_total",
@@ -285,6 +299,7 @@ type Key = (&'static str, String);
 
 #[derive(Default)]
 pub struct Metrics {
+    pub(crate) export: crate::audit_export::Monitor,
     counters: RwLock<HashMap<Key, Arc<AtomicU64>>>,
     histograms: RwLock<HashMap<Key, Arc<Histogram>>>,
     index_build_enabled: bool,
@@ -617,6 +632,15 @@ pub fn render_with(
         env!("CARGO_PKG_VERSION")
     ));
 
+    help_type_once(&mut out, "munarium_limit_refusals_total", &mut emitted);
+    for limit in munarium_limits::Limit::ALL {
+        out.push_str(&format!(
+            "munarium_limit_refusals_total{{limit=\"{}\"}} {}\n",
+            limit.definition().name,
+            limit.refusals()
+        ));
+    }
+
     if let Some(pool) = state.pg_pool() {
         help_type_once(&mut out, "munarium_db_pool_connections", &mut emitted);
         out.push_str(&format!("munarium_db_pool_connections {}\n", pool.size()));
@@ -635,7 +659,7 @@ pub fn render_with(
         state.config.replica_count
     ));
 
-    for (metric, labels, value) in extra {
+    for (metric, labels, value) in extra.iter().chain(state.metrics.export.samples().iter()) {
         help_type_once(&mut out, metric, &mut emitted);
         if labels.is_empty() {
             out.push_str(&format!("{metric} {value}\n"));
@@ -672,6 +696,20 @@ pub fn render_with(
         ));
     }
 
+    for (name, counter) in [
+        ("munarium_request_memory_bytes", &state.memory.current),
+        ("munarium_request_memory_peak_bytes", &state.memory.peak),
+        (
+            "munarium_request_memory_refusals_total",
+            &state.memory.refusals,
+        ),
+    ] {
+        help_type_once(&mut out, name, &mut emitted);
+        out.push_str(&format!(
+            "{name} {}\n",
+            counter.load(std::sync::atomic::Ordering::Relaxed)
+        ));
+    }
     state.metrics.render_recorded(&mut out, &mut emitted);
     out
 }

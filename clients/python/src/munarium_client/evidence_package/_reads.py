@@ -3,18 +3,22 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import asdict, dataclass
 from itertools import combinations
 from typing import Any
 
 from .. import ApiRequest, ServerApiClient
-from ..models import EvidenceRows, SearchResult
+from .._evidence_table import validate_wire_page
+from ..models import SearchResult
 from ._format import MAX_BYTES, MAX_ROWS, EvidencePackageError, Parameters, sha256
 
 _CITATION_FIELDS = (
     "collection_id",
     "collection_name",
+    "parent_collection_id",
+    "publication_id",
     "index_version",
     "source_id",
     "source_path",
@@ -49,15 +53,23 @@ class Citation:
         parts = []
         if unit and numbers:
             parts.append(f"{unit} " + ", ".join(map(str, numbers)))
+        page = self.locator.get("page")
+        if page and (unit != "page" or numbers != [page]):
+            parts.append(f"page {page}")
+        if region := self.locator.get("region"):
+            parts.append(", ".join(f"{key}={region[key]}" for key in _BOUNDS) + " pt")
         if isinstance(start, int) and isinstance(length, int):
             parts.append(f"extracted characters [{start}, {start + length})")
         return " / ".join(parts) or "Chunk location unknown"
 
 
-def _locator(metadata: object) -> dict[str, Any] | None:
+_BOUNDS = ("x", "y", "width", "height")
+
+
+def _locator(metadata: object, reference: dict[str, Any] | None = None) -> dict[str, Any] | None:
     location = metadata.get("location") if isinstance(metadata, dict) else None
     if not isinstance(location, dict):
-        return None
+        location = {}
     fields = _pick(
         location,
         "unit",
@@ -67,6 +79,28 @@ def _locator(metadata: object) -> dict[str, Any] | None:
         "character_start",
         "character_length",
     )
+    # Exact locators carry a nested page. Answer references also expose a
+    # one-based page directly. Only keep measured numeric bounds on a known page.
+    reference = reference or {}
+    page = reference.get("page")
+    if page is None:
+        page = location.get("page")
+    if isinstance(page, dict):
+        page = page.get("number")
+    if type(page) is int and page > 0:
+        fields["page"] = page
+        region = reference.get("region")
+        if region is None:
+            region = location.get("region")
+        if (
+            isinstance(region, dict)
+            and all(
+                type(region.get(k)) in (int, float) and 0 <= region[k] < math.inf for k in _BOUNDS
+            )
+            and region["width"] > 0
+            and region["height"] > 0
+        ):
+            fields["region"] = _pick(region, *_BOUNDS)
     return fields or None
 
 
@@ -133,7 +167,7 @@ def read_evidence(api: ServerApiClient, query: str, params: Parameters) -> Evide
             cite["id"],
             cite["quote"],
             _pick(references[cite["id"]], *_CITATION_FIELDS),
-            _locator(references[cite["id"]].get("metadata")),
+            _locator(references[cite["id"]].get("metadata"), references[cite["id"]]),
         )
         for cite in content["citations"]
     ]
@@ -281,16 +315,18 @@ def read_table(api: ServerApiClient, evidence_id: str) -> tuple[Table, bytes | N
     if len(result.body) > MAX_BYTES:
         table.status = "table_exceeds_export_limit"
         return table, None
-    page = EvidenceRows.model_validate(result.json())
+    page = validate_wire_page(result.json())
     if page.evidence_id != evidence_id or page.from_ != 0:
         raise EvidencePackageError("Server returned a different Matrix row window")
-    if page.has_more or len(page.rows) > MAX_ROWS:
+    if page.total > MAX_ROWS and page.has_more and page.rows and len(page.rows) <= MAX_ROWS:
         table.status = "table_exceeds_export_limit"
         return table, None
     if (
-        len(set(table.columns)) != len(table.columns)
+        page.has_more
+        or len(page.rows) > MAX_ROWS
+        or len(set(table.columns)) != len(table.columns)
         or (row_count is not None and row_count != len(page.rows))
-        or (page.total is not None and page.total != len(page.rows))
+        or page.total != len(page.rows)
         or any(set(row) != set(table.columns) for row in page.rows)
         or any(
             value is not None and not isinstance(value, str)

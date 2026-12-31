@@ -25,7 +25,7 @@
 //!   a `ttl_secs` of `Some(0)`, and a `confidence`/`temperature` of
 //!   `Some(0.0)` are rejected as `InvalidInput` here instead of silently
 //!   meaning "absent" (REST carries them faithfully).
-use crate::error::{from_status, MunariumError, Result};
+use crate::error::{from_status, status_error, MunariumError, Result};
 use crate::new_idem_key;
 use crate::planes::*;
 use async_trait::async_trait;
@@ -66,12 +66,11 @@ impl GrpcTransport {
         let connection = connection.into().normalize()?;
         let endpoint = connection.grpc_endpoint()?;
         let options = connection.options;
-        let url = options.endpoint.clone();
         let channel = endpoint
             .connect()
             .await
             .map_err(|e| MunariumError::Transport {
-                detail: format!("connect {url}: {e}"),
+                detail: crate::error::wire_detail("connect", &e),
                 may_have_reached_server: false,
             })?;
         let auth = match &options.token {
@@ -165,12 +164,12 @@ impl GrpcTransport {
             match call().await {
                 Ok(v) => return Ok(v),
                 Err(status) => {
-                    let err = from_status(status);
-                    if retryable(&err) && attempt <= self.retries {
-                        crate::retry::jitter_sleep(attempt).await;
+                    let failure = status_error(status);
+                    if retryable(&failure.error) && attempt <= self.retries {
+                        failure.wait(attempt, Some(self.request_timeout)).await?;
                         continue;
                     }
-                    return Err(err);
+                    return Err(failure.error);
                 }
             }
         }
@@ -717,10 +716,10 @@ impl IngestPlane for GrpcTransport {
         loop {
             attempt += 1;
             match self.put_source_once(&meta, chunks()).await {
-                Err(e) if e.is_transient() && attempt <= self.retries => {
-                    crate::retry::jitter_sleep(attempt).await;
+                Err(e) if e.error.is_transient() && attempt <= self.retries => {
+                    e.wait(attempt, None).await?;
                 }
-                other => return other,
+                other => return other.map_err(|e| e.error),
             }
         }
     }
@@ -951,7 +950,7 @@ impl GrpcTransport {
         &self,
         meta: &SourceMeta,
         mut chunks: BoxStream<'static, Vec<u8>>,
-    ) -> Result<dto::PutSourceResponse> {
+    ) -> std::result::Result<dto::PutSourceResponse, crate::retry::AttemptError> {
         let meta = meta.clone();
         let header = pb::PutSourceRequest {
             msg: Some(pb::put_source_request::Msg::Header(pb::SourceHeader {
@@ -985,7 +984,7 @@ impl GrpcTransport {
             .ingest_svc()
             .put_source(req)
             .await
-            .map_err(from_status)?
+            .map_err(status_error)?
             .into_inner();
         Ok(dto::PutSourceResponse {
             source_id: resp.source_id,
@@ -1618,6 +1617,11 @@ impl SessionsPlane for GrpcTransport {
     ) -> Result<dto::CoveredTurnResponse> {
         reject_zero("top_k", req.top_k.map(u64::from))?;
         let msg = pb::TurnRequest {
+            filter_json: req
+                .filter
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
             session_id: session_id.to_string(),
             query: req.query,
             top_k: req.top_k.unwrap_or(0),
@@ -1705,6 +1709,9 @@ fn disclosed_search_dto(resp: pb::HybridSearchResponse) -> Result<dto::Disclosed
         detail: "HybridSearchResponse without ProvenanceEnvelope".into(),
     })?;
     Ok(dto::DisclosedSearchResponse {
+        filter: json_opt(&resp.filter_json),
+        documents_without_metadata_left_out: (resp.documents_without_metadata_left_out)
+            .then_some(true),
         result: dto::SearchResponse {
             hits: resp.hits.into_iter().map(Into::into).collect(),
             envelope: envelope.into(),
@@ -1767,13 +1774,74 @@ fn covered_turn_response_dto(mut resp: pb::TurnResponse) -> Result<dto::CoveredT
     // The typed gRPC TurnResponse carries no stage receipts (REST-first,
     // see wire-compatibility.md), so `execution` is always absent here.
     Ok(dto::CoveredTurnResponse {
+        filter: json_opt(&resp.filter_json),
+        documents_without_metadata_left_out: (resp.documents_without_metadata_left_out)
+            .then_some(true),
         turn: turn_response_dto(resp)?,
         coverage,
         execution: None,
     })
 }
 
+fn comparison(report: pb::MultiCollection) -> Result<dto::MultiCollectionDto> {
+    let side = |wire: Option<pb::ConflictSide>| {
+        let s = wire.ok_or_else(|| MunariumError::Unexpected {
+            retryable: None,
+            retry_action: None,
+            status: None,
+            detail: "Missing collection conflict side".into(),
+        })?;
+        Ok::<_, MunariumError>(dto::ConflictSideDto {
+            collection: s.collection,
+            chunk_id: s.chunk_id,
+            index_version: s.index_version,
+            quote: s.quote,
+        })
+    };
+    Ok(dto::MultiCollectionDto {
+        compared: report.compared,
+        not_searched: report.not_searched,
+        partial: report.partial,
+        exhaustive: report.exhaustive,
+        unverified: report.unverified,
+        statements: report
+            .statements
+            .into_iter()
+            .map(|s| dto::AttributedStatementDto {
+                start: s.start,
+                end: s.end,
+                uncited: s.uncited,
+                citations: s
+                    .citations
+                    .into_iter()
+                    .map(|c| dto::CollectionCitationDto {
+                        collection: c.collection,
+                        chunk_id: c.chunk_id,
+                        index_version: c.index_version,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        conflicts: report
+            .conflicts
+            .into_iter()
+            .map(|c| {
+                Ok(dto::CollectionConflictDto {
+                    left: side(c.left)?,
+                    right: side(c.right)?,
+                })
+            })
+            .collect::<Result<_>>()?,
+    })
+}
+
 fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
+    let mut completion = resp.completion;
+    let multi_collection = completion
+        .as_mut()
+        .and_then(|c| c.multi_collection.take())
+        .map(comparison)
+        .transpose()?;
     let envelopes = resp
         .envelopes
         .into_iter()
@@ -1788,12 +1856,15 @@ fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
                 ),
             })?;
             Ok(dto::CollectionEnvelopeDto {
+                filter: json_opt(&e.filter_json),
+                documents_without_metadata_left_out: (!e.filter_json.is_empty()).then_some(true),
                 collection: e.collection,
                 envelope: envelope.into(),
             })
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(dto::TurnResponse {
+        shortened_stages: resp.shortened_stages,
         session_id: resp.session_id,
         ordinal: resp.ordinal,
         collections_searched: resp.collections_searched,
@@ -1812,13 +1883,47 @@ fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
             })
             .collect(),
         envelopes,
-        completion: resp.completion.map(|c| dto::TurnCompletionDto {
+        completion: completion.map(|c| dto::TurnCompletionDto {
+            multi_collection,
             provider: c.provider,
             model: c.model,
             was_override: c.was_override,
             text: c.text,
             input_tokens: c.input_tokens,
             output_tokens: c.output_tokens,
+            model_context: c.model_context.map(|r| dto::ModelContextDto {
+                window: r.window,
+                window_tokens: r.window_tokens,
+                estimate: r.estimate,
+                passages_sent: r.passages_sent,
+                passages_omitted: r.passages_omitted,
+                reserved_output_tokens: r.reserved_output_tokens,
+            }),
+            statement_support: c.statement_support.map(|s| dto::StatementSupportDto {
+                mode: s.mode,
+                refused: s.refused,
+                supported: s.supported,
+                weak: s.weak,
+                unsupported: s.unsupported,
+                not_checked: s.not_checked,
+                not_statement: s.not_statement,
+                results: s
+                    .results
+                    .into_iter()
+                    .map(|r| dto::StatementResultDto {
+                        start: r.start,
+                        end: r.end,
+                        result: r.result,
+                        passages: r.passages,
+                        reason: opt(r.reason),
+                        model_revision: opt(r.model_revision),
+                        limits: r.limits.map(|l| dto::StatementLimitsDto {
+                            weak: l.weak,
+                            supported: l.supported,
+                        }),
+                    })
+                    .collect(),
+            }),
             verification: c.verification.map(|v| dto::TurnVerificationDto {
                 checks: v.checks,
                 retries: v.retries,
@@ -2274,6 +2379,51 @@ mod max_tokens_tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn delayed_overload_retries_only_when_it_fits() {
+        use tonic_types::{ErrorDetails, StatusExt};
+        let mut client = offline_transport();
+        client.retries = 1;
+        for command in [true, false] {
+            for secs in [None, Some(1), Some(2), Some(86_401)] {
+                let mut attempts = 0;
+                let mut call = || {
+                    attempts += 1;
+                    let mut details = ErrorDetails::with_error_info(
+                        "overloaded",
+                        "mmp.ioka.io",
+                        std::collections::HashMap::from([("retryable".into(), "true".into())]),
+                    );
+                    if let Some(d) = secs {
+                        details.set_retry_info(Some(Duration::from_secs(d)));
+                    }
+                    std::future::ready(Err::<(), _>(tonic::Status::with_error_details(
+                        tonic::Code::ResourceExhausted,
+                        "shed",
+                        details,
+                    )))
+                };
+                let start = tokio::time::Instant::now();
+                let result = if command {
+                    client.rpc_command(&mut call).await
+                } else {
+                    client.rpc_retry(&mut call).await
+                };
+                let err = result.unwrap_err();
+                assert_eq!(err.slug(), Some("overloaded"));
+                assert_eq!(err.retryable(), Some(true));
+                assert!(matches!(err, MunariumError::Overloaded { .. }), "{err:?}");
+                assert_eq!(attempts, if secs == Some(2) { 1 } else { 2 });
+                assert_eq!(err.retry_after(), None);
+                match secs {
+                    Some(2) => assert!(start.elapsed().is_zero()),
+                    Some(1) => assert_eq!(start.elapsed(), Duration::from_secs(1)),
+                    _ => assert!((50..=151).contains(&start.elapsed().as_millis())),
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn the_budget_routes_are_honestly_unsupported_not_silent() {
         let t = offline_transport();
@@ -2377,6 +2527,113 @@ mod clearview_mapping_tests {
     }
 
     #[test]
+    fn multi_collection_requires_both_conflict_sides() {
+        let mut wire = pb::TurnResponse {
+            completion: Some(pb::TurnCompletion::default()),
+            ..Default::default()
+        };
+        let legacy = super::turn_response_dto(wire.clone())
+            .unwrap()
+            .completion
+            .unwrap();
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("multi_collection")
+            .is_none());
+        let side = |name: &str| {
+            Some(pb::ConflictSide {
+                collection: name.into(),
+                chunk_id: "doc".into(),
+                index_version: "v".into(),
+                quote: name.into(),
+            })
+        };
+        let mut report = pb::MultiCollection {
+            partial: true,
+            compared: vec!["north".into(), "south".into()],
+            conflicts: vec![pb::CollectionConflict {
+                left: side("north"),
+                right: side("south"),
+            }],
+            ..Default::default()
+        };
+        wire.completion.as_mut().unwrap().multi_collection = Some(report.clone());
+        let decoded = super::turn_response_dto(wire)
+            .unwrap()
+            .completion
+            .unwrap()
+            .multi_collection
+            .unwrap();
+        assert!(decoded.partial && !decoded.exhaustive);
+        assert_eq!(decoded.conflicts[0].right.quote, "south");
+        report.conflicts[0].left = None;
+        assert!(super::comparison(report).is_err());
+    }
+
+    #[test]
+    fn model_context_survives_grpc_and_an_old_server_omits_it() {
+        let mut wire = pb::TurnResponse {
+            completion: Some(pb::TurnCompletion::default()),
+            ..Default::default()
+        };
+        assert!(super::turn_response_dto(wire.clone())
+            .unwrap()
+            .completion
+            .unwrap()
+            .model_context
+            .is_none());
+        wire.completion.as_mut().unwrap().model_context = Some(pb::ModelContext {
+            window: "known".into(),
+            window_tokens: Some(8192),
+            estimate: Some("utf8_bytes_plus_32".into()),
+            passages_sent: 2,
+            passages_omitted: 1,
+            reserved_output_tokens: 1024,
+        });
+        wire.shortened_stages.push("lexical".into());
+        let turn = super::turn_response_dto(wire).unwrap();
+        assert_eq!(turn.shortened_stages, ["lexical"]);
+        let receipt = turn.completion.unwrap().model_context.unwrap();
+        assert_eq!(receipt.window_tokens, Some(8192));
+        assert_eq!((receipt.passages_sent, receipt.passages_omitted), (2, 1));
+    }
+
+    #[test]
+    fn statement_support_survives_grpc_and_an_old_server_omits_it() {
+        let mut wire = pb::TurnResponse {
+            completion: Some(pb::TurnCompletion::default()),
+            ..Default::default()
+        };
+        assert!(super::turn_response_dto(wire.clone())
+            .unwrap()
+            .completion
+            .unwrap()
+            .statement_support
+            .is_none());
+        wire.completion.as_mut().unwrap().statement_support = Some(pb::StatementSupport {
+            mode: "disclose".into(),
+            not_checked: 1,
+            results: vec![pb::StatementResult {
+                end: 7,
+                result: "not_checked".into(),
+                reason: "timeout".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let receipt = super::turn_response_dto(wire)
+            .unwrap()
+            .completion
+            .unwrap()
+            .statement_support
+            .unwrap();
+        assert_eq!(receipt.not_checked, 1);
+        assert_eq!(receipt.results[0].reason.as_deref(), Some("timeout"));
+        assert_eq!(receipt.results[0].end, 7);
+        assert!(receipt.results[0].limits.is_none());
+    }
+
+    #[test]
     fn a_turn_without_coverage_maps_to_none() {
         let resp = pb::TurnResponse {
             session_id: "s-1".into(),
@@ -2396,6 +2653,8 @@ mod clearview_mapping_tests {
             ..Default::default()
         };
         let resp = pb::HybridSearchResponse {
+            filter_json: r#"{"media_types":["text/plain"]}"#.into(),
+            documents_without_metadata_left_out: true,
             hits: vec![],
             envelope: Some(envelope.clone()),
             execution: Some(pb::SearchExecution {
@@ -2416,10 +2675,10 @@ mod clearview_mapping_tests {
                 ],
             }),
         };
-        let e = disclosed_search_dto(resp)
-            .expect("maps")
-            .execution
-            .expect("execution");
+        let mapped = disclosed_search_dto(resp).expect("maps");
+        assert_eq!(mapped.filter.unwrap()["media_types"][0], "text/plain");
+        assert_eq!(mapped.documents_without_metadata_left_out, Some(true));
+        let e = mapped.execution.expect("execution");
         // A measured zero stays zero; an unset optional stays unknown.
         assert_eq!(
             (
@@ -2436,11 +2695,12 @@ mod clearview_mapping_tests {
             hits: vec![],
             envelope: Some(envelope),
             execution: None,
+            ..Default::default()
         };
-        assert!(disclosed_search_dto(plain)
-            .expect("maps")
-            .execution
-            .is_none());
+        let mapped = disclosed_search_dto(plain).expect("maps");
+        assert!(mapped.filter.is_none());
+        assert!(mapped.documents_without_metadata_left_out.is_none());
+        assert!(mapped.execution.is_none());
     }
 
     #[test]

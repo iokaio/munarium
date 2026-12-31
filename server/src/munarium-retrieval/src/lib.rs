@@ -7,12 +7,12 @@
 //!
 //! # Why a facade at all
 //!
-//! `RetrievalBackend` in `munarium-core` has two methods and covers only the
-//! legacy shape-scoped path. Every collection operation that matters —
-//! searching, building, verifying, activating, retiring — was an inherent method
-//! on the concrete `PgRetrieval`, and `AppState::retrieval_for` returned that
-//! concrete type. So there was no seam: adding a second implementation would
-//! have left PostgreSQL as the real interface (§3.3).
+//! Every collection operation that matters — searching, building, verifying,
+//! activating, retiring — was an inherent method on the concrete `PgRetrieval`,
+//! and `AppState::retrieval_for` returned that concrete type. So there was no
+//! seam: adding a second implementation would have left PostgreSQL as the real
+//! interface (§3.3). This crate is that seam. It is a concrete facade over the
+//! two engines it names, not a trait that other engines can implement.
 //!
 //! # What this is not, yet
 //!
@@ -66,8 +66,8 @@ pub mod shadow_candidate;
 pub mod shadow_exec;
 
 use munarium_core::retrieval::{
-    CollectionInfo, HybridQuery, IndexVersion, PreparedSearchQuery, RetrievalBackend, SearchParams,
-    SearchResult, SourceInfo,
+    CollectionInfo, HybridQuery, IndexVersion, PreparedSearchQuery, SearchParams, SearchResult,
+    SourceInfo,
 };
 use munarium_core::Result;
 use munarium_retrieval_pg::PgRetrieval;
@@ -86,7 +86,8 @@ pub use merge::{merge_hits, merge_hits_weighted};
 /// Pure functions with no SQL in them, re-exported here so Server names ONE
 /// retrieval crate rather than two.
 pub use munarium_retrieval_pg::{
-    expand_query, number_query_digits, pairs_tsquery, select_collection_indices, tsquery_lexemes,
+    expand_query, lexical_text, number_query_digits, pairs_tsquery, select_collection_indices,
+    tsquery_lexemes, word_tokens,
 };
 
 /// Which versions a scope must be able to serve, and why. Re-exported so
@@ -273,6 +274,7 @@ pub const DATASTORE_LEXICAL_DOMAIN: &str = "datastore/bm25/munarium-en@1";
 #[derive(Clone)]
 pub struct Retrieval {
     pg: PgRetrieval,
+    collection_filter: Option<std::sync::Arc<CollectionFilter>>,
     mode: RetrievalMode,
     /// Present only in `datastore` mode with the plane's prerequisites met.
     /// Absent, every search forwards to PostgreSQL — which is also what an
@@ -286,7 +288,36 @@ pub struct Retrieval {
     caller: Option<std::sync::Arc<str>>,
 }
 
+type CollectionFilter = dyn Fn(&CollectionInfo) -> bool + Send + Sync;
+
 impl Retrieval {
+    /// Narrow this handle, including its clones. Resolve both names and ids
+    /// against the same view, as if excluded collections did not exist.
+    pub fn with_collection_filter(
+        mut self,
+        allowed: impl Fn(&CollectionInfo) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let previous = self.collection_filter.take();
+        self.collection_filter = Some(std::sync::Arc::new(move |info| {
+            previous.as_ref().is_none_or(|prior| prior(info)) && allowed(info)
+        }));
+        self
+    }
+
+    fn visible(&self, info: CollectionInfo, reference: &str) -> Result<CollectionInfo> {
+        if self
+            .collection_filter
+            .as_ref()
+            .is_some_and(|allows| !allows(&info))
+        {
+            return Err(munarium_core::KernelError::NotFound {
+                kind: "collection",
+                id: reference.to_string(),
+            });
+        }
+        Ok(info)
+    }
+
     /// Build a coordinator over the PostgreSQL reference backend.
     pub fn new(pg: PgRetrieval, mode: RetrievalMode) -> Self {
         Self {
@@ -295,6 +326,7 @@ impl Retrieval {
             serving: None,
             governor: None,
             caller: None,
+            collection_filter: None,
         }
     }
 
@@ -589,7 +621,7 @@ impl Retrieval {
             .map(|(result, _)| result)
     }
 
-    /// The legacy shape-scoped hybrid search, via `RetrievalBackend`.
+    /// The legacy shape-scoped hybrid search.
     ///
     /// In `datastore` mode the same dispatch as the collection path applies:
     /// the selector routes on scope kind `shape`, a selected shape is served
@@ -680,15 +712,19 @@ impl Retrieval {
     }
 
     pub async fn collection_by_id(&self, id: &str) -> Result<CollectionInfo> {
-        self.pg.collection_by_id(id).await
+        self.visible(self.pg.collection_by_id(id).await?, id)
     }
 
     pub async fn collection_by_name(&self, name: &str) -> Result<CollectionInfo> {
-        self.pg.collection_by_name(name).await
+        self.visible(self.pg.collection_by_name(name).await?, name)
     }
 
     pub async fn list_collections(&self) -> Result<Vec<CollectionInfo>> {
-        self.pg.list_collections().await
+        let mut rows = self.pg.list_collections().await?;
+        if let Some(allows) = &self.collection_filter {
+            rows.retain(|info| allows(info));
+        }
+        Ok(rows)
     }
 
     pub async fn bind_source(

@@ -28,8 +28,7 @@
 //   and a confidence/temperature of 0.0 are rejected as
 //   InvalidInputException instead of silently meaning "absent" (REST
 //   carries them faithfully).
-// - RateLimitedException.RetryAfter is always null on gRPC: the server
-//   emits no google.rpc.RetryInfo today (REST reads the Retry-After header).
+// - RetryInfo supplies the same delay as the REST Retry-After header.
 // - An explicit EMPTY list for IngestFile.Collections or a minted token's
 //   runbook refs is rejected as InvalidInputException: proto3 reads an
 //   empty repeated field as absent (auto-bind / any runbook) where REST
@@ -50,6 +49,7 @@ namespace Ioka.Munarium.Client;
 internal sealed partial class GrpcTransport : ITransport
 {
     private readonly GrpcChannel _channel;
+    private readonly CertificateRefusals _refusals = new();
     private readonly string? _token;
     private readonly string? _uid;
     private readonly TimeSpan _requestTimeout;
@@ -70,7 +70,7 @@ internal sealed partial class GrpcTransport : ITransport
         _channel = GrpcChannel.ForAddress(options.Endpoint, new GrpcChannelOptions
         {
             DisposeHttpClient = true,
-            HttpHandler = ClientTls.CreateHandler(options, grpc: true),
+            HttpHandler = ClientTls.CreateHandler(options, grpc: true, _refusals),
         });
         _token = options.Token;
         _uid = options.Uid;
@@ -122,6 +122,7 @@ internal sealed partial class GrpcTransport : ITransport
         string? idempotencyKey, CancellationToken ct, bool deadline = true) =>
         Retry.RunAsync(retryClass, _retries, idempotencyKey, async idem =>
         {
+            var refusal = _refusals.Begin();
             try
             {
                 // AsyncUnaryCall owns a deadline timer and a registration on
@@ -136,9 +137,9 @@ internal sealed partial class GrpcTransport : ITransport
             }
             catch (RpcException e)
             {
-                throw Errors.FromRpc(e);
+                throw Errors.FromRpc(e, refusal);
             }
-        }, ct);
+        }, ct, deadline ? _requestTimeout : null);
 
     private static bool IsCallerCancellation(RpcException e, CancellationToken ct) =>
         e.StatusCode == StatusCode.Cancelled && ct.IsCancellationRequested;
@@ -687,6 +688,7 @@ internal sealed partial class GrpcTransport : ITransport
         IAsyncEnumerable<ReadOnlyMemory<byte>> chunks, string declaredSha256,
         string? mediaType, string? filename, string? shapeRef, CancellationToken ct)
     {
+        var refusal = _refusals.Begin();
         // Streaming uploads run without the per-request deadline.
         using var call = _ingest.PutSource(Call(null, ct, deadline: false));
         try
@@ -728,7 +730,7 @@ internal sealed partial class GrpcTransport : ITransport
         }
         catch (RpcException e)
         {
-            throw Errors.FromRpc(e);
+            throw Errors.FromRpc(e, refusal);
         }
     }
 
@@ -793,6 +795,8 @@ internal sealed partial class GrpcTransport : ITransport
             ?? throw new UnexpectedServerException("HybridSearchResponse without ProvenanceEnvelope");
         return new SearchResult
         {
+            Filter = JsonOpt(resp.FilterJson),
+            DocumentsWithoutMetadataLeftOut = resp.DocumentsWithoutMetadataLeftOut ? true : null,
             Hits = resp.Hits
                 .Select(h => new SearchHit
                 {

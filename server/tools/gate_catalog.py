@@ -2,6 +2,7 @@
 """Portable gate commands shared by local receipts and independent CI jobs."""
 
 import argparse
+import fnmatch
 import json
 import re
 import shutil
@@ -11,6 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = Path(__file__).with_name("gate-catalog.json")
+CRATE_TABLE = "server/docs/concepts/architecture.md"
+CRATE_TABLE_HEADER = "| Crate | Depends on | Must never depend on |"
 
 
 def load(path=CATALOG):
@@ -58,6 +61,107 @@ def dependency_names(output, crate):
     return names
 
 
+def crate_table(text):
+    """Read the crate table of the architecture page as {crate: rule}.
+
+    Only names in backticks count. A first cell names one crate. A second cell
+    that starts with "only" lists every direct dependency; any other second cell
+    lists every direct workspace dependency and may leave out external ones. A
+    third cell lists forbidden names, where a trailing `*` matches a prefix.
+    """
+    lines = text.splitlines()
+    if lines.count(CRATE_TABLE_HEADER) != 1:
+        raise ValueError("crate table missing or repeated")
+    rows = {}
+    start = lines.index(CRATE_TABLE_HEADER) + 1
+    if lines[start : start + 1] != ["|---|---|---|"]:
+        raise ValueError("crate table is malformed")
+    for line in lines[start + 1 :]:
+        if not line.startswith("|"):
+            break
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) != 3:
+            raise ValueError(f"crate table row is malformed: {line}")
+        crates, depends, banned = (re.findall(r"`([^`]+)`", cell) for cell in cells)
+        if len(crates) != 1 or crates[0] in rows:
+            raise ValueError(f"crate table row is malformed or repeated: {line}")
+        # An empty cell must say so; text without a name would check nothing.
+        if (not depends and cells[1] != "nothing") or not banned:
+            raise ValueError(f"crate table row names no crate to check: {line}")
+        if any(not re.fullmatch(r"[\w-]+\*?", name) for name in depends + banned):
+            raise ValueError(f"crate table row has an invalid name: {line}")
+        rows[crates[0]] = {
+            "depends": set(depends),
+            "only": cells[1].startswith("only ") or cells[1] == "nothing",
+            "banned": banned,
+        }
+    if not rows:
+        raise ValueError("crate table is empty")
+    return rows
+
+
+def normal_graph(metadata, server):
+    """Return ({crate: direct normal dependencies}, all edges) from cargo metadata.
+
+    The graph covers every target and every feature, unlike `cargo tree`, whose
+    default is the host and the default features.
+    """
+    packages = {package["id"]: package for package in metadata["packages"]}
+    edges = {}
+    for node in metadata["resolve"]["nodes"]:
+        edges[node["id"]] = {
+            dep["pkg"]
+            for dep in node["deps"]
+            # Cargo writes null for a normal dependency. Anything that is not
+            # a development or build dependency counts as normal.
+            if any(kind["kind"] not in ("dev", "build") for kind in dep["dep_kinds"])
+        }
+    source = (server / "src").resolve()
+    crates = {
+        packages[member]["name"]: member
+        for member in metadata["workspace_members"]
+        if source in Path(packages[member]["manifest_path"]).resolve().parents
+    }
+    if not crates:
+        raise ValueError("cargo metadata lists no crate under server/src")
+    names = {key: package["name"] for key, package in packages.items()}
+    return crates, names, edges
+
+
+def check_crate_table(text, metadata, server):
+    """Compare every crate and every row of the table with the resolved graph."""
+    rows = crate_table(text)
+    crates, names, edges = normal_graph(metadata, server)
+    problems = [f"{name}: no row" for name in sorted(crates.keys() - rows.keys())]
+    problems += [f"{name}: no such crate" for name in sorted(rows.keys() - crates)]
+    workspace = {names[member] for member in metadata["workspace_members"]}
+    for crate in sorted(rows.keys() & crates.keys()):
+        rule = rows[crate]
+        direct = {names[key] for key in edges[crates[crate]]}
+        reached, pending = set(), [crates[crate]]
+        while pending:
+            for key in edges[pending.pop()] - reached:
+                reached.add(key)
+                pending.append(key)
+        # A crate of this name from a registry counts as a workspace crate.
+        extra = {
+            name
+            for name in direct
+            if rule["only"] or name in workspace or name.startswith("munarium-")
+        }
+        for name in sorted(extra - rule["depends"]):
+            problems.append(f"{crate}: depends on {name}, which its row omits")
+        for name in sorted(rule["depends"] - direct):
+            problems.append(f"{crate}: its row names {name}, not a dependency")
+        for name in sorted({names[key] for key in reached}):
+            if any(fnmatch.fnmatchcase(name, pattern) for pattern in rule["banned"]):
+                problems.append(f"{crate}: reaches forbidden {name}")
+    if problems:
+        raise ValueError(
+            f"{CRATE_TABLE} differs from the crate graph:\n  " + "\n  ".join(problems)
+        )
+
+
 def boundaries(kind, root=ROOT, run=subprocess.run):
     server = root / "server"
     policy = load()["boundaries"]
@@ -90,6 +194,27 @@ def boundaries(kind, root=ROOT, run=subprocess.run):
                 )
             if bad:
                 raise ValueError(f"boundary violation: {crate}: {sorted(bad)}")
+    if kind == "crates":
+        result = run(
+            [
+                "cargo",
+                "metadata",
+                "--locked",
+                "--all-features",
+                "--format-version",
+                "1",
+            ],
+            cwd=server,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        check_crate_table(
+            (root / CRATE_TABLE).read_text(encoding="utf-8"),
+            json.loads(result.stdout),
+            server,
+        )
     elif kind == "retrieval":
         source = server / "src/munarium-server/src"
         files = [path for path in source.rglob("*") if path.is_file()]
@@ -140,7 +265,15 @@ def destructive_ddl(sql):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["regenerate"]:
+        # Keep the optional writer out of the required gate inventory.
+        sys.dont_write_bytecode = True
+        import regenerate
+
+        return regenerate.main(ROOT, sys.argv[2:])
+    parser = argparse.ArgumentParser(
+        description=__doc__, epilog="For API files, see gate_catalog.py regenerate -h."
+    )
     parser.add_argument("ids", nargs="*")
     parser.add_argument(
         "--boundary", choices=["crates", "datastore", "retrieval", "migrations"]

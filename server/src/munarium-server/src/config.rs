@@ -40,16 +40,20 @@ fn direct_spool_from_lookup(
     }
 
     let limits = DirectSpoolLimits::new(
-        number(&lookup, "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES", 2)?,
+        number(
+            &lookup,
+            "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES",
+            munarium_limits::Limit::BuildSources.default_value() as usize,
+        )?,
         number(
             &lookup,
             "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES",
-            256 * 1024 * 1024,
+            munarium_limits::Limit::BuildMemory.default_value() as usize,
         )?,
         number(
             &lookup,
             "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES",
-            8 * 1024 * 1024 * 1024,
+            munarium_limits::Limit::BuildDisk.default_value(),
         )?,
     )?;
     const SEAL_BYTES: &str = "MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES";
@@ -76,8 +80,8 @@ pub struct Config {
     /// tenant configurations with a daily total cap instead of env defaults.
     pub managed_provider_diagnostics: bool,
     pub shutdown_grace_secs: u64,
-    /// HS256 secret for capability JWTs. None = token issuance and
-    /// JWT auth are unavailable (endpoints answer invalid-input).
+    pub token_keys: munarium_access::CapabilityKeys,
+    /// Legacy HS256 secret. Retain during a mixed-version rollout.
     pub token_secret: Option<Vec<u8>>,
     /// Default TTL for issued tokens; issuance clamps to munarium_access::MAX_TTL_SECS.
     pub token_ttl_secs: u64,
@@ -88,7 +92,7 @@ pub struct Config {
     /// {sha256, bytes_len} summary instead of verbatim JSON.
     pub interaction_body_max: usize,
     /// Check the access_tokens deny-list on every JWT verify (one indexed
-    /// lookup). Off by default so verification stays pure CPU.
+    /// lookup). The opt-out applies only to HS256.
     pub token_revocation_check: bool,
     /// Base URL of the Munarium Matrix REST plane. None = the
     /// structured-evidence plane is not configured, and a runbook that
@@ -363,10 +367,61 @@ pub(crate) fn console_proxy_from_lookup(
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
     };
-    let proxy = match get("MUNARIUM_CONSOLE_AUTH").as_deref() {
-        None | Some("token") => false,
-        Some("proxy") => true,
-        _ => return Err("MUNARIUM_CONSOLE_AUTH must be token or proxy".into()),
+    let mode = get("MUNARIUM_CONSOLE_AUTH").unwrap_or_else(|| "token".into());
+    let direct = match mode.as_str() {
+        "token" | "proxy" => false,
+        "oidc" => true,
+        _ => return Err("MUNARIUM_CONSOLE_AUTH must be token, proxy or oidc".into()),
+    };
+    let proxy = mode != "token";
+    let required = |key: &str| get(key).ok_or_else(|| format!("{key} is required in {mode} mode"));
+    let secret_ref = get("MUNARIUM_CONSOLE_OIDC_CLIENT_SECRET_REF");
+    if !direct && secret_ref.is_some() {
+        return Err(
+            "MUNARIUM_CONSOLE_OIDC_CLIENT_SECRET_REF requires MUNARIUM_CONSOLE_AUTH=oidc".into(),
+        );
+    }
+    let client = if direct {
+        if !sessions.sessions() {
+            return Err("oidc sign-on requires MUNARIUM_CONSOLE_SESSIONS=enabled".into());
+        }
+        for key in [
+            "MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL",
+            "MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER",
+        ] {
+            if get(key).is_some() {
+                return Err(format!(
+                    "{key} is only for proxy sign-on, remove it in oidc mode"
+                ));
+            }
+        }
+        if get("MUNARIUM_CONSOLE_BOOTSTRAP").as_deref() == Some("enabled") {
+            return Err("MUNARIUM_CONSOLE_BOOTSTRAP=enabled requires token sign-in".into());
+        }
+        let public =
+            crate::listener_tls::PublicUrl::parse(&required("MUNARIUM_CONSOLE_PUBLIC_URL")?)?;
+        if !public.https
+            && !reqwest::Url::parse(&public.origin)
+                .is_ok_and(|url| crate::console_oidc::loopback(&url))
+        {
+            return Err(
+                "MUNARIUM_CONSOLE_PUBLIC_URL must use HTTPS except on loopback in oidc mode".into(),
+            );
+        }
+        let secret = secret_ref
+            .as_deref()
+            .map(|reference| {
+                resolve_secret(reference)
+                    .map(crate::dashboard::Secret::new)
+                    .map_err(|_| "MUNARIUM_CONSOLE_OIDC_CLIENT_SECRET_REF is missing or empty")
+            })
+            .transpose()?;
+        Some(crate::console_oidc::Direct {
+            redirect_uri: format!("{}{}", public.origin, crate::console_oidc::CALLBACK),
+            secret,
+        })
+    } else {
+        None
     };
     let sign_out_url = get("MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL")
         .map(|value| {
@@ -388,10 +443,11 @@ pub(crate) fn console_proxy_from_lookup(
         })
         .transpose()?;
     let token_sign_in = match (proxy, get("MUNARIUM_CONSOLE_TOKEN_SIGN_IN").as_deref()) {
-        (_, None) | (true, Some("enabled")) => true,
+        (_, None) => !direct,
+        (true, Some("enabled")) => true,
         (true, Some("disabled")) => false,
         _ => return Err(
-            "MUNARIUM_CONSOLE_TOKEN_SIGN_IN must be enabled or disabled and requires proxy mode"
+            "MUNARIUM_CONSOLE_TOKEN_SIGN_IN must be enabled or disabled and requires proxy mode or oidc mode"
                 .into(),
         ),
     };
@@ -401,7 +457,6 @@ pub(crate) fn console_proxy_from_lookup(
     if !sessions.sessions() {
         return Err("proxy sign-on requires MUNARIUM_CONSOLE_SESSIONS=enabled".into());
     }
-    let required = |key: &str| get(key).ok_or_else(|| format!("{key} is required in proxy mode"));
     let header =
         get("MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER").unwrap_or_else(|| "authorization".into());
     let header: axum::http::HeaderName = header
@@ -421,14 +476,18 @@ pub(crate) fn console_proxy_from_lookup(
     ) {
         return Err("MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER must name an ID-token header".into());
     }
-    let verifier = Verifier::new(
+    let mut verifier = Verifier::new(
         required("MUNARIUM_CONSOLE_OIDC_ISSUER")?,
         required("MUNARIUM_CONSOLE_OIDC_AUDIENCE")?,
         get("MUNARIUM_CONSOLE_OIDC_JWKS_URL"),
         outbound,
     )?;
+    if direct {
+        verifier.enable_direct()?;
+    }
     let mapping = IdentityMap::open(required("MUNARIUM_CONSOLE_IDENTITY_MAP_FILE")?.into())?;
     Ok(Some(ProxySignIn {
+        direct: client,
         verifier,
         mapping,
         header,
@@ -469,6 +528,7 @@ impl Config {
     }
 
     pub fn from_env() -> Result<Self, String> {
+        crate::metadata_filter::limits()?;
         let store = match settings::STORE.text().as_str() {
             "postgres" => StoreKind::Postgres,
             "memory" => StoreKind::Memory,
@@ -550,6 +610,22 @@ impl Config {
                 );
             }
         }
+        let token_keys = match std::env::var("MUNARIUM_TOKEN_ED25519") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => std::env::var_os("MUNARIUM_TOKEN_ED25519_FILE")
+                .map(|path| {
+                    std::fs::read_to_string(path)
+                        .map_err(|_| "cannot read MUNARIUM_TOKEN_ED25519_FILE")
+                })
+                .transpose()?,
+            Err(_) => return Err("invalid MUNARIUM_TOKEN_ED25519".into()),
+        }
+        .map(|value| {
+            munarium_access::CapabilityKeys::parse(&value)
+                .map_err(|_| "invalid MUNARIUM_TOKEN_ED25519 key bundle")
+        })
+        .transpose()?
+        .unwrap_or_default();
         let require_uid = values::REQUIRE_UID.read()?;
         let (outbound, matrix_base_url) = outbound_from_lookup(|k| std::env::var(k).ok())?;
         let matrix_management =
@@ -570,6 +646,7 @@ impl Config {
             platform: crate::platform_api::PlatformConfig::from_env()?,
             managed_provider_diagnostics: values::MANAGED_PROVIDER_DIAGNOSTICS.read()?,
             shutdown_grace_secs: values::SHUTDOWN_GRACE_SECS.read()?,
+            token_keys,
             token_secret,
             token_ttl_secs: values::TOKEN_TTL_SECS.read()?,
             require_uid,
@@ -985,13 +1062,8 @@ pub(crate) fn resolve_secret(reference: &str) -> Result<String, String> {
 /// against anything else (the store-pg lib.rs locked_head note).
 fn parse_db_max_conns() -> Result<u32, String> {
     let n: u32 = values::DB_MAX_CONNS.read()?;
-    if n < 2 {
-        return Err(
-            "MUNARIUM_DB_MAX_CONNS must be >= 2 (a pool of 1 deadlocks the append path's \
-             FOR UPDATE transaction against any concurrent work)"
-                .into(),
-        );
-    }
+    munarium_limits::Limit::DatabaseConnections.check(n.into()).map_err(|e|
+        format!("MUNARIUM_DB_MAX_CONNS must be >= 2 (a pool of 1 deadlocks the append path's FOR UPDATE transaction against any concurrent work): {e}"))?;
     Ok(n)
 }
 
@@ -1029,9 +1101,11 @@ fn resolve_instance_id() -> String {
 /// server that starts only to shed everything is a half-started process.
 fn parse_max_concurrency() -> Result<usize, String> {
     let n: usize = values::MAX_CONCURRENCY.read()?;
-    if n == 0 {
-        return Err("MUNARIUM_MAX_CONCURRENCY must be >= 1 (0 would refuse every request)".into());
-    }
+    munarium_limits::Limit::PlaneRequests
+        .check(n as u64)
+        .map_err(|e| {
+            format!("MUNARIUM_MAX_CONCURRENCY must be >= 1 (0 would refuse every request): {e}")
+        })?;
     Ok(n)
 }
 
@@ -1873,6 +1947,8 @@ mod role_and_core_parsing_pin_tests {
         "MUNARIUM_STATIC_TOKENS",
         "MUNARIUM_STATIC_TOKEN_FILE",
         "MUNARIUM_CONSOLE_BOOTSTRAP",
+        "MUNARIUM_TOKEN_ED25519",
+        "MUNARIUM_TOKEN_ED25519_FILE",
         "MUNARIUM_TOKEN_SECRET",
         "MUNARIUM_TOKEN_SECRET_FILE",
         "MUNARIUM_REQUIRE_UID",
@@ -1933,7 +2009,7 @@ mod role_and_core_parsing_pin_tests {
         assert_eq!(cfg.token_ttl_secs, 3600);
         assert!(cfg.require_uid);
         assert_eq!(cfg.interaction_body_max, 32768);
-        assert!(!cfg.token_revocation_check);
+        assert!(cfg.token_revocation_check);
         assert!(!cfg.managed_provider_diagnostics);
         assert_eq!(cfg.max_concurrency, 512);
         assert_eq!(cfg.db_max_conns, 10);

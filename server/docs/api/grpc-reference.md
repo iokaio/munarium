@@ -543,7 +543,7 @@ _(no fields)_
 | 1 | query | string |  |
 | 2 | shape_ref | string | which shape's index to search |
 | 3 | top_k | uint32 | default 10 |
-| 4 | filter_json | string | shape-defined metadata filters |
+| 4 | filter_json | string | one collection and optional document metadata |
 | 5 | index_version | string | empty = active index |
 | 6 | disclose_execution | bool | ClearView R1: true adds `execution` to the response. False (the proto3 default, and every older client) = the v1.4 response. |
 
@@ -591,6 +591,8 @@ How one search actually executed (ClearView R1).
 | 1 | hits | repeated SearchHit |  |
 | 2 | envelope | ProvenanceEnvelope |  |
 | 3 | execution | SearchExecution | Present only when the request set disclose_execution. |
+| 4 | filter_json | string |  |
+| 5 | documents_without_metadata_left_out | bool |  |
 
 ### message GetIndexVersionRequest
 
@@ -1099,6 +1101,7 @@ models.allowOverrides policy. Empty strings mean "not set".
 | 5 | model_override | SessionModelOverride |  |
 | 6 | research_profile | string | Run this turn through a named research profile (an evidence hierarchy). Empty = the legacy single-layer document path, byte-identical. |
 | 7 | collection_availability | string | ClearView C1: "report" \| "require". Empty = v1.4: a member with no active index is listed in `skipped` and any other member failure fails the turn. Any other value is INVALID_ARGUMENT. |
+| 8 | filter_json | string | Empty means no document restriction. |
 
 ### message TurnHit
 
@@ -1116,6 +1119,7 @@ models.allowOverrides policy. Empty strings mean "not set".
 
 | # | Field | Type | Notes |
 |---|---|---|---|
+| 3 | filter_json | string |  |
 | 1 | collection | string |  |
 | 2 | envelope | ProvenanceEnvelope |  |
 
@@ -1133,6 +1137,109 @@ completion.verification.
 | 3 | first_pass_violations | repeated string |  |
 | 4 | violations | repeated string | empty = verified |
 
+### message StatementLimits
+
+Inclusive minima for this reranker revision.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | weak | double |  |
+| 2 | supported | double |  |
+
+### message StatementResult
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | start | uint32 | UTF-8 bytes in unchanged answer, inclusive |
+| 2 | end | uint32 | exclusive |
+| 3 | result | string | supported, weak, unsupported, not_checked, not_statement |
+| 4 | passages | uint32 |  |
+| 5 | reason | string | empty when absent |
+| 6 | model_revision | string | empty when no model selected |
+| 7 | limits | StatementLimits |  |
+
+### message StatementSupport
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | mode | string |  |
+| 2 | refused | bool |  |
+| 3 | supported | uint32 |  |
+| 4 | weak | uint32 |  |
+| 5 | unsupported | uint32 |  |
+| 6 | not_checked | uint32 |  |
+| 7 | not_statement | uint32 |  |
+| 8 | results | repeated StatementResult |  |
+
+### message CollectionCitation
+
+A document hit in the context, identified by its turn and index pin.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | collection | string |  |
+| 2 | chunk_id | string |  |
+| 3 | index_version | string |  |
+
+### message AttributedStatement
+
+Half-open UTF-8 byte range in completion.text. Only verified labels appear.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | start | uint32 |  |
+| 2 | end | uint32 |  |
+| 3 | uncited | bool |  |
+| 4 | citations | repeated CollectionCitation |  |
+
+### message ConflictSide
+
+An exact substring of this hit in the served version.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | collection | string |  |
+| 2 | chunk_id | string |  |
+| 3 | index_version | string |  |
+| 4 | quote | string |  |
+
+### message CollectionConflict
+
+A model-proposed difference. Only the quotations and their origin are verified.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | left | ConflictSide |  |
+| 2 | right | ConflictSide |  |
+
+### message MultiCollection
+
+Evidence from one completion. The conflict list is never exhaustive.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | compared | repeated string |  |
+| 2 | not_searched | repeated string |  |
+| 3 | partial | bool |  |
+| 4 | exhaustive | bool |  |
+| 5 | unverified | uint32 |  |
+| 6 | statements | repeated AttributedStatement |  |
+| 7 | conflicts | repeated CollectionConflict |  |
+
+### message ModelContext
+
+Counts refer to whole evidence entries. The estimate names the fit rule,
+never provider-measured token usage.
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | window | string |  |
+| 2 | window_tokens | optional uint32 |  |
+| 3 | estimate | optional string |  |
+| 4 | passages_sent | uint32 |  |
+| 5 | passages_omitted | uint32 |  |
+| 6 | reserved_output_tokens | uint32 |  |
+
 ### message TurnCompletion
 
 | # | Field | Type | Notes |
@@ -1143,6 +1250,9 @@ completion.verification.
 | 4 | text | string |  |
 | 5 | input_tokens | uint64 | totals across ALL completions paid |
 | 6 | output_tokens | uint64 | for this turn, retries included |
+| 8 | statement_support | StatementSupport | absent when off |
+| 9 | multi_collection | MultiCollection | absent when off |
+| 10 | model_context | ModelContext |  |
 | 7 | verification | TurnVerification | absent when verification not declared |
 
 ### message TurnResponse
@@ -1158,6 +1268,9 @@ completion.verification.
 | 7 | completion | TurnCompletion | absent when no completion ran |
 | 8 | hierarchy | EvidenceHierarchyDecision | Present only when a research profile ran. |
 | 9 | coverage | TurnCoverage | Present only when the request selected collection_availability. |
+| 10 | filter_json | string |  |
+| 11 | documents_without_metadata_left_out | bool |  |
+| 12 | shortened_stages | repeated string |  |
 
 ### message CollectionOutcome
 
@@ -1265,6 +1378,7 @@ no evidence rows appear here.
 | ComposeAnswer | ServerApiRequest | ServerApiResponse | POST /v1.2/answers |
 | GetCollectionGovernance | ServerApiRequest | ServerApiResponse | GET /v1.2/collections/{id}/governance |
 | ReplaceCollectionGovernance | ServerApiRequest | ServerApiResponse | PUT /v1.2/collections/{id}/governance |
+| DownloadOriginal | ServerApiRequest | stream ServerApiResponse | GET /v1.2/collections/{id}/originals/{source_id}/{sha256} |
 | AuthorizePublication | ServerApiRequest | ServerApiResponse | GET /v1.2/collections/{id}/publications/{publication_id} |
 | GetCollectionVocabulary | ServerApiRequest | ServerApiResponse | GET /v1.2/collections/{id}/vocabulary |
 | UpdateCollectionVocabulary | ServerApiRequest | ServerApiResponse | PATCH /v1.2/collections/{id}/vocabulary |
@@ -1278,6 +1392,11 @@ no evidence rows appear here.
 | ListTokens | ServerApiRequest | ServerApiResponse | GET /v1/access-tokens |
 | IssueAccessToken | ServerApiRequest | ServerApiResponse | POST /v1/access-tokens |
 | RevokeToken | ServerApiRequest | ServerApiResponse | POST /v1/access-tokens/{jti}/revoke |
+| ListAnswerFeedback | ServerApiRequest | ServerApiResponse | GET /v1/answer-feedback |
+| CreateAnswerFeedback | ServerApiRequest | ServerApiResponse | POST /v1/answer-feedback |
+| ExchangeApplicationKey | ServerApiRequest | ServerApiResponse | POST /v1/application-tokens |
+| ManageApplication | ServerApiRequest | ServerApiResponse | POST /v1/applications |
+| TraceAnswer | ServerApiRequest | ServerApiResponse | GET /v1/audit/sessions/{session_id}/turns/{ordinal} |
 | ListDrafts | ServerApiRequest | ServerApiResponse | GET /v1/authoring/drafts |
 | CreateDraft | ServerApiRequest | ServerApiResponse | POST /v1/authoring/drafts |
 | DeleteDraft | ServerApiRequest | ServerApiResponse | DELETE /v1/authoring/drafts/{draft_id} |
@@ -1292,6 +1411,7 @@ no evidence rows appear here.
 | BudgetAdjustments | ServerApiRequest | ServerApiResponse | GET /v1/budgets/{id}/adjustments |
 | ReconcileBudget | ServerApiRequest | ServerApiResponse | POST /v1/budgets/{id}/adjustments |
 | BudgetEvidence | ServerApiRequest | ServerApiResponse | GET /v1/budgets/{id}/evidence |
+| GetCapabilities | ServerApiRequest | ServerApiResponse | GET /v1/capabilities |
 | ApplyRules | ServerApiRequest | ServerApiResponse | POST /v1/chronology-rules |
 | GetRules | ServerApiRequest | ServerApiResponse | GET /v1/chronology-rules/{name} |
 | GetClaim | ServerApiRequest | ServerApiResponse | GET /v1/claims/{claim_id} |
@@ -1335,6 +1455,7 @@ no evidence rows appear here.
 | BulkStatus | ServerApiRequest | ServerApiResponse | GET /v1/ingest/bulk/{bulk_id} |
 | BulkChunk | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/chunk |
 | BulkComplete | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/complete |
+| GetLimits | ServerApiRequest | ServerApiResponse | GET /v1/limits |
 | GetMaxTokens | ServerApiRequest | ServerApiResponse | GET /v1/max-tokens |
 | ReplaceMaxTokens | ServerApiRequest | ServerApiResponse | POST /v1/max-tokens |
 | AddMonetaryObservation | ServerApiRequest | ServerApiResponse | POST /v1/monetary/observations |
@@ -1369,6 +1490,9 @@ no evidence rows appear here.
 | Usage | ServerApiRequest | ServerApiResponse | GET /v1/reports/usage |
 | RolloutSet | ServerApiRequest | ServerApiResponse | PUT /v1/retrieval-rollout |
 | RolloutGet | ServerApiRequest | ServerApiResponse | GET /v1/retrieval-rollout/{scope_kind}/{scope_id} |
+| ListReviews | ServerApiRequest | ServerApiResponse | GET /v1/reviews |
+| GetReview | ServerApiRequest | ServerApiResponse | GET /v1/reviews/{id} |
+| ChangeReview | ServerApiRequest | ServerApiResponse | POST /v1/reviews/{id} |
 | ListRunbooks | ServerApiRequest | ServerApiResponse | GET /v1/runbooks |
 | ApplyRunbook | ServerApiRequest | ServerApiResponse | POST /v1/runbooks |
 | ValidateRunbook | ServerApiRequest | ServerApiResponse | POST /v1/runbooks/validate |
@@ -1408,6 +1532,8 @@ no evidence rows appear here.
 | GetPromises | ServerApiRequest | ServerApiResponse | GET /v1/versions/{version_id}/promises |
 | OpenPromise | ServerApiRequest | ServerApiResponse | POST /v1/versions/{version_id}/promises |
 | FulfillPromise | ServerApiRequest | ServerApiResponse | POST /v1/versions/{version_id}/promises/{key}/fulfill |
+| ListVocabularyProposals | ServerApiRequest | ServerApiResponse | GET /v1/vocabulary-proposals |
+| CreateVocabularyProposal | ServerApiRequest | ServerApiResponse | POST /v1/vocabulary-proposals |
 | VersionInfo | ServerApiRequest | ServerApiResponse | GET /version |
 
 ### message ServerApiRequest

@@ -8,7 +8,7 @@
 //! one authorization primitive (level + compartments — Bell-LaPadula
 //! "simple security" with categories). See docs/security-posture.md.
 //!
-//! HS256 with one server-held secret; verification is local (no JWKS, no
+//! HS256 and rotating Ed25519 keys; verification is local (no JWKS, no
 //! OIDC, no introspection). Like munarium-core, this crate must never depend
 //! on sqlx/axum/tonic/reqwest — CI greps the dependency tree.
 
@@ -27,8 +27,14 @@
     )
 )]
 
-use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use jsonwebtoken::errors::{Error as TokenError, ErrorKind};
+use jsonwebtoken::{encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
+
+mod capability_keys;
+pub use capability_keys::CapabilityKeys;
+pub mod signed_token;
+pub mod token_crypto;
 
 /// Scope required for the session/turn data plane.
 pub const SCOPE_QUERY: &str = "query";
@@ -72,6 +78,26 @@ pub const SCOPE_EVIDENCE_READ: &str = "evidence_read";
 /// on MCP or native routes, and neither static credentials nor any other scope
 /// implies it.
 pub const SCOPE_EVIDENCE_CODE: &str = "evidence_code";
+/// Read this replica's capability report. Never implied by a static role.
+pub const SCOPE_CAPABILITIES_READ: &str = "capabilities_read";
+/// Read tenant activity and clearance-filtered answer traces.
+pub const SCOPE_AUDIT_READ: &str = "audit_read";
+/// Read one tenant's operational state without access to content.
+pub const SCOPE_OPS_READ: &str = "ops_read";
+/// Review collection feedback and vocabulary proposals with current clearance.
+pub const SCOPE_REVIEW: &str = "review";
+
+/// Management may issue these scopes only to named people. Add future
+/// person-only scopes here as well as in KNOWN_SCOPES.
+pub const NAMED_PERSON_SCOPES: &[&str] = &[SCOPE_AUDIT_READ, SCOPE_OPS_READ, SCOPE_REVIEW];
+
+/// Does any requested scope require management issuance to a named person?
+pub fn requires_named_person(scopes: &[String]) -> bool {
+    scopes
+        .iter()
+        .any(|scope| NAMED_PERSON_SCOPES.contains(&scope.as_str()))
+}
+
 /// Every scope `issue` accepts, in the order error messages list them.
 pub const KNOWN_SCOPES: &[&str] = &[
     SCOPE_QUERY,
@@ -82,6 +108,10 @@ pub const KNOWN_SCOPES: &[&str] = &[
     SCOPE_MCP,
     SCOPE_EVIDENCE_READ,
     SCOPE_EVIDENCE_CODE,
+    SCOPE_CAPABILITIES_READ,
+    SCOPE_AUDIT_READ,
+    SCOPE_OPS_READ,
+    SCOPE_REVIEW,
 ];
 /// The built-in MCP tool set served at `POST /mcp` and granted when `mcp_sets`
 /// is absent, null, or empty.
@@ -307,25 +337,46 @@ impl AccessCtx {
 /// Sign a claim set. The caller owns jti/iat/exp; `issue` is the convenience
 /// that stamps them.
 pub fn mint(secret: &[u8], claims: &AccessClaims) -> Result<String, AccessError> {
+    if !token_crypto::ready() {
+        return Err(no_provider());
+    }
     encode(
         &Header::new(Algorithm::HS256),
         claims,
         &EncodingKey::from_secret(secret),
     )
-    .map_err(|e| AccessError::Invalid(e.to_string()))
+    .map_err(|e| refusal(&e))
 }
 
 /// Verify signature + expiry (30 s leeway) and return the claims.
 pub fn verify(secret: &[u8], token: &str) -> Result<AccessClaims, AccessError> {
+    if !token_crypto::ready() {
+        return Err(no_provider());
+    }
     let mut validation = Validation::new(Algorithm::HS256);
     validation.leeway = LEEWAY_SECS;
     validation.set_required_spec_claims(&["exp"]);
-    decode::<AccessClaims>(token, &DecodingKey::from_secret(secret), &validation)
-        .map(|data| data.claims)
-        .map_err(|e| match e.kind() {
-            jsonwebtoken::errors::ErrorKind::ExpiredSignature => AccessError::Expired,
-            _ => AccessError::Invalid(e.to_string()),
-        })
+    signed_token::SignedToken::parse(token)
+        .ok_or_else(|| AccessError::Invalid("malformed".into()))?
+        .claims(&DecodingKey::from_secret(secret), validation)
+        .map_err(|e| refusal(&e))
+}
+
+fn no_provider() -> AccessError {
+    AccessError::Invalid("token signatures are unavailable in this process".into())
+}
+
+/// The library's error text can quote the token, so only its kind is used.
+fn refusal(error: &TokenError) -> AccessError {
+    let reason = match error.kind() {
+        ErrorKind::ExpiredSignature => return AccessError::Expired,
+        ErrorKind::InvalidSignature => "bad signature",
+        ErrorKind::InvalidAlgorithm => "unsupported algorithm",
+        ErrorKind::MissingRequiredClaim(_) => "missing claim",
+        ErrorKind::InvalidAudience => "wrong audience",
+        _ => "malformed",
+    };
+    AccessError::Invalid(reason.into())
 }
 
 /// Mint a token now: clamps ttl to [1, MAX_TTL_SECS], stamps iat/exp, and
@@ -371,8 +422,45 @@ pub fn issue_with_mcp_sets(
     ttl_secs: u64,
     jti: String,
 ) -> Result<(String, AccessClaims), AccessError> {
+    let claims = prepare_claims(
+        uid,
+        tenant_id,
+        level,
+        compartments,
+        scopes,
+        runbooks,
+        mcp_sets,
+        ttl_secs,
+        jti,
+    )?;
+    let token = mint(secret, &claims)?;
+    Ok((token, claims))
+}
+
+/// Validate and stamp claims before choosing the configured signing algorithm.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_claims(
+    uid: &str,
+    tenant_id: &str,
+    level: i32,
+    compartments: Vec<String>,
+    scopes: Vec<String>,
+    runbooks: Option<Vec<String>>,
+    mcp_sets: Option<Vec<String>>,
+    ttl_secs: u64,
+    jti: String,
+) -> Result<AccessClaims, AccessError> {
     if uid.trim().is_empty() {
         return Err(AccessError::Invalid("uid is required".into()));
+    }
+    if requires_named_person(&scopes)
+        && (uid.trim().eq_ignore_ascii_case("anonymous")
+            || tenant_id.trim().is_empty()
+            || jti.trim().is_empty())
+    {
+        return Err(AccessError::Invalid(
+            "requested scope requires a named user, tenant and token id".into(),
+        ));
     }
     if scopes.is_empty() {
         return Err(AccessError::Invalid(format!(
@@ -387,6 +475,12 @@ pub fn issue_with_mcp_sets(
                 KNOWN_SCOPES.join("|")
             )));
         }
+    }
+    // Review assignment keys must also fit the queue's canonical UID bounds.
+    if scopes.iter().any(|s| s == SCOPE_REVIEW) && (uid.trim() != uid || uid.len() > 256) {
+        return Err(AccessError::Invalid(
+            "review requires a named holder".into(),
+        ));
     }
     let mcp_sets = validate_mcp_sets_claim(mcp_sets)?;
     let ttl = ttl_secs.clamp(1, MAX_TTL_SECS);
@@ -406,8 +500,37 @@ pub fn issue_with_mcp_sets(
         iat: now,
         exp: now + ttl as i64,
     };
-    let token = mint(secret, &claims)?;
-    Ok((token, claims))
+    Ok(claims)
+}
+
+#[cfg(test)]
+mod token_table_tests;
+#[cfg(test)]
+// This is the capability signer registered with B7, not an independent issuer.
+#[test]
+fn operator_ed25519_signs_through_the_token_library() {
+    use ring::{
+        rand::SystemRandom,
+        signature::{Ed25519KeyPair, KeyPair},
+    };
+    assert!(token_crypto::ready());
+    let der = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    let pair = Ed25519KeyPair::from_pkcs8(der.as_ref()).unwrap();
+    let mut header = Header::new(Algorithm::EdDSA);
+    header.kid = Some("primary".into());
+    let token = encode(
+        &header,
+        &serde_json::json!({"exp":4102444800_i64}),
+        &EncodingKey::from_ed_der(der.as_ref()),
+    )
+    .expect("Ed25519 signer");
+    let parsed = signed_token::SignedToken::parse(&token).unwrap();
+    assert_eq!(parsed.key_id(), Some("primary"));
+    let key = DecodingKey::from_ed_der(pair.public_key().as_ref());
+    assert!(parsed
+        .claims::<serde_json::Value>(&key, Validation::new(Algorithm::EdDSA))
+        .is_ok());
+    assert!(verify(&[42; 32], &token).is_err());
 }
 
 #[cfg(test)]
@@ -637,8 +760,125 @@ mod tests {
     }
 
     #[test]
+    fn audit_read_is_a_named_expiring_independent_scope() {
+        let mint_for = |uid: &str, tenant: &str| {
+            issue(
+                b"audit-fixture-key-0123456789abcdef",
+                uid,
+                tenant,
+                0,
+                vec![],
+                vec!["audit_read".into()],
+                None,
+                90,
+                "fixture".into(),
+            )
+        };
+        let (_, claims) = mint_for("alice", "tenant").unwrap();
+        assert_eq!(claims.exp - claims.iat, 90);
+        let ctx = AccessCtx::from(claims);
+        assert!(ctx.has_scope("audit_read"));
+        assert!(!AccessCtx::unrestricted("alice", "tenant").has_scope("audit_read"));
+        for scope in KNOWN_SCOPES {
+            if *scope != "audit_read" {
+                assert!(!ctx.has_scope(scope));
+            }
+        }
+        for uid in [" ", "anonymous"] {
+            assert!(mint_for(uid, "tenant").is_err());
+        }
+        assert!(mint_for("alice", " ").is_err());
+    }
+
+    #[test]
+    fn ops_read_is_independent_and_requires_a_named_holder_and_expiry() {
+        let mint = |uid: &str, tenant: &str, ttl| {
+            issue(
+                SECRET,
+                uid,
+                tenant,
+                0,
+                vec![],
+                vec!["ops_read".into()],
+                None,
+                ttl,
+                "ops-test".into(),
+            )
+        };
+        let (_, claims) = mint("alex", "north", 120).unwrap();
+        assert_eq!(claims.exp - claims.iat, 120);
+        let ctx = AccessCtx::from(claims);
+        assert!(ctx.has_scope("ops_read"));
+        assert!(!AccessCtx::unrestricted("alex", "north").has_scope("ops_read"));
+        for scope in KNOWN_SCOPES {
+            if *scope != "ops_read" {
+                assert!(!ctx.has_scope(scope));
+                let (_, other) = issue(
+                    SECRET,
+                    "alex",
+                    "north",
+                    0,
+                    vec![],
+                    vec![(*scope).into()],
+                    None,
+                    60,
+                    "other".into(),
+                )
+                .unwrap();
+                assert!(!AccessCtx::from(other).has_scope("ops_read"), "{scope}");
+            }
+        }
+        for uid in ["", " ", "anonymous"] {
+            assert!(mint(uid, "north", 120).is_err());
+        }
+        assert!(mint("alex", "", 120).is_err());
+        assert!(issue(
+            SECRET,
+            "alex",
+            "north",
+            0,
+            vec![],
+            vec!["ops_read".into()],
+            None,
+            60,
+            String::new()
+        )
+        .is_err());
+        // The issuer clamps every lifetime to at least one second.
+        let (_, shortest) = mint("alex", "north", 0).unwrap();
+        assert_eq!(shortest.exp - shortest.iat, 1);
+    }
+
+    #[test]
+    fn review_is_explicit_and_names_a_person() {
+        let token = |uid| {
+            issue(
+                SECRET,
+                uid,
+                "north-library",
+                0,
+                vec![],
+                vec!["review".into()],
+                None,
+                60,
+                "check".into(),
+            )
+        };
+        let (_, claims) = token("reviewer").unwrap();
+        assert_eq!(claims.scopes, ["review"]);
+        assert!(claims.exp > claims.iat);
+        assert!(token("anonymous").is_err());
+        assert!(token(" reviewer").is_err());
+        let long = "a".repeat(257);
+        assert!(token(&long).is_err());
+        assert!(requires_named_person(&claims.scopes));
+        assert!(token("Anonymous").is_err());
+        assert!(!AccessCtx::unrestricted("reader", "north-library").has_scope("review"));
+    }
+
+    #[test]
     fn later_tool_set_scopes_remain_refused_at_issue() {
-        for deferred in ["memory_read", "memory_write", "audit_read", "ops_read"] {
+        for deferred in ["memory_read", "memory_write"] {
             assert!(
                 issue(
                     SECRET,
@@ -658,6 +898,7 @@ mod tests {
     }
 
     fn sign_raw_claims(value: &serde_json::Value) -> String {
+        assert!(token_crypto::ready());
         encode(
             &Header::new(Algorithm::HS256),
             value,
@@ -786,7 +1027,7 @@ mod tests {
         let mut legacy_validation = Validation::new(Algorithm::HS256);
         legacy_validation.leeway = LEEWAY_SECS;
         legacy_validation.set_required_spec_claims(&["exp"]);
-        let legacy_decoded = decode::<LegacyClaims16>(
+        let legacy_decoded = jsonwebtoken::decode::<LegacyClaims16>(
             &listed_tok,
             &DecodingKey::from_secret(SECRET),
             &legacy_validation,

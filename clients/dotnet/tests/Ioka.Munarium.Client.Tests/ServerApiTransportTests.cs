@@ -7,6 +7,51 @@ namespace Ioka.Munarium.Client.Tests;
 
 public class ServerApiTransportTests
 {
+    private sealed class DownloadHandler(string text, string digest, int status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = new HttpResponseMessage((System.Net.HttpStatusCode)status) { Content = new StringContent(text) };
+            response.Headers.Add("X-Content-Sha256", digest);
+            return Task.FromResult(response);
+        }
+    }
+
+    [Theory]
+    [InlineData("abc", 200, true)]
+    [InlineData("ab", 200, false)]
+    [InlineData("abd", 200, false)]
+    [InlineData("ab", 206, true)]
+    [InlineData("ac", 206, false)]
+    [InlineData("", 404, false)]
+    public async Task OriginalRequiresThePinnedDigestAtEnd(string text, int status, bool valid)
+    {
+        const string hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        const string rangeHash = "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603";
+        var partial = status == 206;
+        using var http = new HttpClient(new DownloadHandler(text, partial ? rangeHash : hash, status));
+        await using var api = ServerApiClient.Rest(new() { Endpoint = "https://fixture.test" }, http);
+        var request = new ApiRequest
+        {
+            Path = new Dictionary<string, string> { ["id"] = "manual", ["source_id"] = "src-1", ["sha256"] = hash },
+            Query = partial
+                ? [new("index_version", "iv-1"), new("range", "bytes=0-1")]
+                : [new("index_version", "iv-1")],
+        };
+        async Task Read()
+        {
+            using var body = new MemoryStream();
+            await foreach (var part in api.DownloadOriginalAsync(request)) body.Write(part.Body);
+            Assert.Equal(text, System.Text.Encoding.UTF8.GetString(body.ToArray()));
+        }
+        if (valid) await Read();
+        else
+        {
+            var error = await Assert.ThrowsAsync<MunariumTransportException>(Read);
+            if (status == 404) Assert.Contains("older Server", error.Message);
+        }
+    }
+
     [Fact]
     public void SdkOwnedRestHandlerDisablesRedirects()
     {
@@ -71,6 +116,24 @@ public class ServerApiTransportTests
 
         var serverFailure = new RpcException(new Status(StatusCode.Internal, "storage failed"));
         Assert.IsType<MunariumStorageException>(Errors.FromRpc(serverFailure));
+    }
+
+    private sealed class MissingRoute : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+    }
+
+    [Fact]
+    public async Task OlderServerReportsMissingFeedbackRoute()
+    {
+        using var http = new HttpClient(new MissingRoute());
+        await using var client = ServerApiClient.Rest(new MunariumClientOptions { Endpoint = "https://fixture.invalid" }, http);
+        var error = await Assert.ThrowsAsync<UnexpectedServerException>(() => client.ListAnswerFeedbackAsync());
+        var queue = await Assert.ThrowsAsync<UnexpectedServerException>(() => client.ListReviewsAsync());
+        Assert.Contains("Server does not provide this route", queue.Message);
+        Assert.Equal(404, error.Status);
+        Assert.Contains("Server does not provide this route", error.Message);
     }
 
     private sealed class Handler : HttpMessageHandler

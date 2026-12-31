@@ -156,6 +156,13 @@ impl SourceStore for GuardedSources {
         self.check(key).await?;
         Ok(bytes)
     }
+    async fn read_window(&self, key: &SourceKey, offset: u64) -> Result<(u64, Vec<u8>)> {
+        self.check(key).await?;
+        let result = self.inner.read_window(key, offset).await?;
+        self.check(key).await?;
+        Ok(result)
+    }
+
     async fn exists(&self, key: &SourceKey) -> Result<bool> {
         self.check(key).await?;
         self.inner.exists(key).await

@@ -131,19 +131,36 @@ impl DirectSpoolLimits {
         preparation_bytes: usize,
         spool_bytes: u64,
     ) -> Result<Self> {
-        if !(1..=32).contains(&parallel_sources)
-            || !(4096 * parallel_sources..=1024 * 1024 * 1024).contains(&preparation_bytes)
-            || spool_bytes == 0
-        {
+        use munarium_limits::Limit;
+        Limit::BuildSources
+            .check(parallel_sources as u64)
+            .map_err(KernelError::InvalidInput)?;
+        let minimum = Limit::BuildMemory.definition().minimum * parallel_sources as u64;
+        if (preparation_bytes as u64) < minimum {
             return Err(KernelError::InvalidInput(
-                "direct spool requires 1–32 sources, 4096 bytes per slot to 1 GiB of preparation space, and a positive spool quota".into(),
+                Limit::BuildMemory.refusal(minimum, Some(preparation_bytes as u64)),
             ));
         }
+        Limit::BuildMemory
+            .check(preparation_bytes as u64)
+            .map_err(KernelError::InvalidInput)?;
+        Limit::BuildDisk
+            .check(spool_bytes)
+            .map_err(KernelError::InvalidInput)?;
         Ok(Self {
             parallel_sources,
             preparation_bytes,
             spool_bytes,
         })
+    }
+
+    /// Parallel sources, total preparation bytes and temporary disk quota.
+    pub fn bounds(self) -> (usize, usize, u64) {
+        (
+            self.parallel_sources,
+            self.preparation_bytes,
+            self.spool_bytes,
+        )
     }
 
     fn slot_bytes(self) -> usize {
@@ -372,7 +389,16 @@ impl DirectSpool {
                 .bytes
                 .checked_add(4 + digest.len() as u64 + u64::from(length))
                 .filter(|&n| n <= self.limits.spool_bytes)
-                .ok_or_else(|| KernelError::Storage("direct spool quota exhausted".into()))?;
+                .ok_or_else(|| {
+                    KernelError::Storage(format!(
+                        "direct spool quota exhausted: {}",
+                        munarium_limits::Limit::BuildDisk.refusal(
+                            self.limits.spool_bytes,
+                            self.bytes
+                                .checked_add(4 + digest.len() as u64 + u64::from(length))
+                        )
+                    ))
+                })?;
             writer.write_all(&length.to_le_bytes()).map_err(spool_io)?;
             writer.write_all(&digest).map_err(spool_io)?;
             writer.write_all(&record.bytes).map_err(spool_io)?;
@@ -647,9 +673,11 @@ impl SpoolSourceBudget {
             .saturating_add(extracted.note.as_ref().map_or(0, String::capacity))
             .saturating_add(located.coordinate_bytes());
         if charge > self.slot_bytes / 2 {
-            return Err(KernelError::Storage(
-                "extraction exceeds direct-build output limit".into(),
-            ));
+            return Err(KernelError::Storage(format!(
+                "extraction exceeds direct-build output limit per slot: {}",
+                munarium_limits::Limit::BuildMemory
+                    .refusal((self.slot_bytes / 2) as u64, Some(charge as u64))
+            )));
         }
         Ok(())
     }
@@ -1025,7 +1053,13 @@ impl PgRetrieval {
             // original remains available for document-intelligence fallback.
             .filter(|&n| n <= slot_bytes / 4)
             .ok_or_else(|| {
-                KernelError::Storage("source exceeds direct-build input limit".into())
+                KernelError::Storage(format!(
+                    "source exceeds direct-build input limit per slot: {}",
+                    munarium_limits::Limit::BuildMemory.refusal(
+                        (slot_bytes / 4) as u64,
+                        u64::try_from(source.bytes_len).ok()
+                    )
+                ))
             })?;
         check_preparation_stop(stop, fence)?;
         let result = self
@@ -1245,6 +1279,18 @@ impl PgRetrieval {
         // commit does — where a separate SELECT-then-INSERT turned the race
         // into a primary-key violation for a build that had in fact converged.
         let mut manifest = manifest.clone();
+        let snapshot: Vec<_> = build
+            .sources
+            .iter()
+            .map(|s| {
+                [
+                    s.source_id.as_str(),
+                    s.filename.as_str(),
+                    s.media_type.as_str(),
+                    s.content_hash.as_str(),
+                ]
+            })
+            .collect();
         if !build.exclusions.is_empty() {
             manifest["retention_exclusions"] = serde_json::json!(build.exclusions);
         }
@@ -1269,10 +1315,21 @@ impl PgRetrieval {
         .await
         .map_err(storage_err)?
         .rows_affected();
+        // The direct spec already includes both path and media type. A
+        // different snapshot under this same spec ID cannot be a replay.
+        if !self
+            .record_filter_sources(&mut tx, collection_id, index_id, &snapshot)
+            .await?
+        {
+            return Err(KernelError::InvalidInput(
+                "direct source metadata differs from the recorded spec".into(),
+            ));
+        }
         if inserted == 0 {
             self.assert_build_retention(&mut tx, collection_id, &build.exclusions)
                 .await?;
-            // Dropping `tx` rolls the (empty) transaction back.
+            // A replay can have attached metadata to a pre-upgrade version.
+            tx.commit().await.map_err(storage_err)?;
             timer.converged();
             return Ok(false);
         }

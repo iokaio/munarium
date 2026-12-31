@@ -12,7 +12,12 @@ public class MunariumException : Exception
     public MunariumException(string message) : base(message) { }
 
     /// <summary>Registry slug, when this error maps to one.</summary>
-    public virtual string? Slug => null;
+    public virtual string? Slug => ProblemSlug;
+    internal string? ProblemSlug { get; set; }
+
+    /// <summary>Server delay from Retry-After or RetryInfo, independent of replay eligibility.</summary>
+    public virtual TimeSpan? RetryAfter => Delay;
+    internal TimeSpan? Delay { get; set; }
 
     /// <summary>Retrying the SAME request (same idempotency key) is safe and
     /// may succeed. Head conflicts are retryable too but need a REBUILT
@@ -100,7 +105,7 @@ public sealed class ForbiddenException(string detail) : MunariumException(detail
 public sealed class RateLimitedException(string detail, TimeSpan? retryAfter = null)
     : MunariumException(detail)
 {
-    public TimeSpan? RetryAfter { get; } = retryAfter;
+    public override TimeSpan? RetryAfter { get; } = retryAfter;
     public override string? Slug => "rate-limited";
 }
 

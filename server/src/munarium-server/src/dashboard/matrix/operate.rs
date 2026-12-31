@@ -257,7 +257,7 @@ fn proxy(admin: &AdminCtx) -> bool {
     admin
         .operator
         .as_ref()
-        .is_some_and(|o| o.sign_in == SignInKind::Proxy)
+        .is_some_and(|o| matches!(o.sign_in, SignInKind::Proxy | SignInKind::Oidc))
 }
 
 fn token_field(action: Action, admin: &AdminCtx) -> String {

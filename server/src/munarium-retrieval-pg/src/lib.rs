@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! In-Postgres hybrid retrieval, behind `munarium_core::retrieval::RetrievalBackend`.
+//! In-Postgres hybrid retrieval. `munarium-retrieval` coordinates it with the
+//! datastore engine.
 //!
 //! - A source is identified by its LOGICAL PATH (the caller's filename), and
 //!   its bytes live at that path in a `SourceStore` (Azure Blob in
@@ -33,7 +34,6 @@
     )
 )]
 
-use async_trait::async_trait;
 use munarium_core::docintel::DocumentIntelligence;
 use munarium_core::retrieval::*;
 use munarium_core::sources::{SourceKey, SourceStore};
@@ -50,13 +50,15 @@ mod collections;
 pub mod direct;
 pub mod export;
 mod extraction_cache;
+mod filter_sources;
+pub use filter_sources::SourceFilter;
 pub mod index_build_metrics;
 pub mod provenance;
 pub mod required;
 pub mod semantic;
 pub use collections::{
-    expand_query, merge_hits, merge_hits_weighted, number_query_digits, pairs_tsquery,
-    select_collection_indices, tsquery_lexemes,
+    expand_query, lexical_text, merge_hits, merge_hits_weighted, number_query_digits,
+    pairs_tsquery, select_collection_indices, tsquery_lexemes, word_tokens,
 };
 // Re-exported so this crate's public surface is unchanged by the move into
 // munarium-core. Call sites are migrated to the core path deliberately, not by
@@ -1389,9 +1391,9 @@ impl PgRetrieval {
     }
 }
 
-#[async_trait]
-impl RetrievalBackend for PgRetrieval {
-    async fn hybrid_search(&self, q: HybridQuery) -> Result<SearchResult> {
+impl PgRetrieval {
+    /// The older search by shape, over the active index of the shape.
+    pub async fn hybrid_search(&self, q: HybridQuery) -> Result<SearchResult> {
         self.assert_scope_readable("shape", &q.shape_ref).await?;
         let (index_id, watermark) = self
             .resolve_index(&q.shape_ref, q.index_version.as_deref())
@@ -1445,7 +1447,8 @@ impl RetrievalBackend for PgRetrieval {
         Ok(SearchResult { hits, envelope })
     }
 
-    async fn index_version(&self, shape_ref: &str) -> Result<IndexVersion> {
+    /// The active index version of a shape.
+    pub async fn index_version(&self, shape_ref: &str) -> Result<IndexVersion> {
         let row = sqlx::query(
             "SELECT id, shape_ref, manifest, watermark_seq, active
                FROM index_versions

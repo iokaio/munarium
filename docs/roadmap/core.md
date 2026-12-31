@@ -15,9 +15,11 @@ were checked against the linked files. Everything under "Proposal" is new.
 
 ## Summary
 
-- **Today an agent can search, ask and read evidence, and nothing else.**
-  Server's MCP endpoint has six tools. Governed memory, curation, audit and
-  operations are reachable only through the native API or the console.
+- **Server has separate research, audit and operator sets.** The default
+  endpoint keeps its six tools. Named auditors can inspect activity and
+  answer traces. Operations assistants can read status and tenant counts.
+  Governed memory, curation and operator actions remain native API or
+  console tasks.
 - **Matrix has its own MCP endpoint** with one tool per reviewed query. It
   uses an older protocol revision than Server and its listing has no size
   bound.
@@ -144,13 +146,13 @@ Lens has no MCP endpoint and needs none. Only Server calls it.
 
 | Use case | Users | What they need | Today | Gaps |
 |---|---|---|---|---|
-| Policy and compliance questions | Employees, compliance staff | Answers with exact citations, the version in force on a date, and no access beyond clearance. | `ask` with checked quotations and `effective_on`. Access levels and compartments. | No check that each statement is supported. No feedback route. No metadata filters. |
-| Customer support knowledge | Support agents, assistants | Fast answers across products, current content, a way to report a wrong answer. | Runbook sessions over several collections. Document sync through Matrix. | No feedback or review queue. An agent cannot propose a document or a term. |
-| Engineering and IT operations knowledge | Engineers, coding agents | Search from the editor, runbook answers, shared facts about systems. | The six MCP tools work from coding agents. Line-range locators for code. | No governed memory over MCP. No metadata filters. |
-| Contract and procurement review | Legal, procurement | Clause citations, obligations as tracked facts, a statement of what was not searched. | Evidence hierarchy, promises in the ledger, paragraph and page locators. | Ledger reads and writes need static native credentials. No review queue for disputed claims. |
-| Regulated research and audit evidence | Researchers, auditors | Reproducible answers, sealed evidence, and proof of who asked what. | Point-in-time reads, sealed evidence, the audit report, evidence packages. | Audit reads need a management credential or the console. No single trace from an answer to its evidence. |
+| Policy and compliance questions | Employees, compliance staff | Answers with exact citations, the version in force on a date, and no access beyond clearance. | `ask` with checked quotations, `effective_on` and governed publication IDs. Access levels and compartments. | Stateless collection questions lack sentence checks and answer feedback. No document date filter. |
+| Customer support knowledge | Support agents, assistants | Fast answers across products, current content, a way to report a wrong answer. | Runbook sessions over several collections. Document sync through Matrix. Agents can flag answers and propose vocabulary for review. | An agent cannot propose a document. |
+| Engineering and IT operations knowledge | Engineers, coding agents | Search from the editor, runbook answers, shared facts about systems. | The six MCP tools work from coding agents. Line-range locators for code. Search and ask accept path prefixes and media types. | No governed memory over MCP or document date filter. |
+| Contract and procurement review | Legal, procurement | Clause citations, obligations as tracked facts, a statement of what was not searched. | Evidence hierarchy, promises in the ledger, paragraph and page locators. | Ledger reads and writes need static native credentials. Capability tokens cannot review disputed claims. |
+| Regulated research and audit evidence | Researchers, auditors | Reproducible answers, sealed evidence, and proof of who asked what. | Point-in-time reads, sealed evidence, the audit report, evidence packages. | The audit set and answer trace require a named grant. Client qualification remains in C15. |
 | Analysis over governed structured data | Analysts, analyst agents | Numbers from reviewed queries, cited to sealed rows, joined with document context. | Matrix per-query tools. Data views inside research profiles. | Two endpoints with different protocol revisions. Unbounded Matrix listing. Data view parameters are fixed when the runbook is written. |
-| Knowledge curation and governance | Knowledge owners, stewards | Find stale or disputed content, approve changes, and keep vocabulary current. | Gate findings page, vocabulary API, source denial, cutover approval. | No proposal step for agents. No queue or ownership. Findings are read-only in the console. |
+| Knowledge curation and governance | Knowledge owners, stewards | Find stale or disputed content, approve changes, and keep vocabulary current. | Review queue, vocabulary proposals, source denial, cutover approval. | Review events and automatic assignment remain open. |
 | Agent memory for multi-agent systems | Agent platforms | Shared, attributable memory with conflict handling and time travel. | The ledger does this natively. | No MCP access. No capability token scoped to a set of lineages. |
 
 ## MCP tool sets
@@ -267,7 +269,8 @@ applied without change:
 |---|---|---|
 | Deployment | The console's Tool sets page enables or disables each set. A disabled set has no route. A deployment setting can lock the page and load sets from a file instead, for configuration as code. | `research` only, when MCP is enabled |
 | Credential | The broker requests sets when it calls `POST /v1/access-tokens`. The console token form and `/admin/mcp` show them. | No claim, so `research` only |
-| Collection or lineage | A trusted policy, deployed like the generation policy file, lists which sets may read or write each collection. Memory tokens list the lineages they may reach. | Read by `research` as today. No writes. |
+| Collection | The [trusted policy](../../server/docs/ops/mcp.md#collection-policy) lists the sets that may read each tenant collection. | Existing access without a file. With a file, only `research` can read unlisted collections. |
+| Lineage | Lineage limits arrive with `memory`. The collection policy rejects lineage rules. | No lineage grants. |
 
 The set claim and the new scopes are shared wire semantics. They need a
 shared decision record and a contract export before implementation, as
@@ -278,12 +281,12 @@ shared decision record and a contract export before implementation, as
 
 **Purpose.** Search and cited answers for a user's assistant.
 
-**Tools.** The six in the table above, with the same names, schemas and
-receipts. One slot stays free.
+**Tools.** The six in the table above keep their names and receipts.
+`search` and `ask` accept optional source path prefixes and media types.
+Governed collection questions also accept publication IDs. One slot stays free.
 
-**Proposal (S).** No change to the catalog. Additive changes arrive through
-other items on this page: optional metadata filters on `search` and `ask`,
-and statement support results in `ask` responses.
+**Proposal (S).** Keep the catalog and add statement support results in
+`ask` responses.
 
 ### `memory` (new)
 
@@ -391,13 +394,13 @@ record and no proposal record.
 
 **Size.** M. Priority 2.
 
-### `audit` (new)
+### `audit`
 
 **Purpose.** Let an auditor or a compliance agent answer "who asked what,
 what was it shown, and what did it cost" without the management credential.
 
-**Today.** Reports need a static `mgmt` token, which MCP refuses, or the
-console.
+Use the [audit set](../../server/docs/ops/mcp.md#give-an-auditor-access)
+with a named, expiring credential. Management report routes remain separate.
 
 | Tool | Contract | Kind | Scope | Maps to |
 |---|---|---|---|---|
@@ -405,12 +408,12 @@ console.
 | `usage_report` | Usage, cost or budget report by user, session, runbook or collection. | Read | `audit_read` | `GET /v1/reports/usage`, `/cost`, `/budgets` |
 | `mcp_activity` | List MCP invocations with tool, set, outcome and linkage. | Read | `audit_read` | The data behind `/admin/mcp` |
 | `list_tokens` | List issued tokens with scopes, sets and expiry. No token values. | Read | `audit_read` | `GET /v1/access-tokens` |
-| `trace_answer` | For one turn: citations, index versions, evidence IDs, model, tokens and the admitting invocation. | Read | `audit_read` | New projection over stored turn and invocation records |
+| `trace_answer` | For one turn: citations, index versions, evidence IDs, model, tokens and the admitting invocation. | Read | `audit_read` | [Stored answer trace](../../server/docs/api/rest.md#answer-trace) |
 | `get_evidence` | As in `research`. | Read | `evidence_read` | `GET /v1/evidence/{id}` |
 
 **Governance.**
 
-- `audit_read` is a new read-only capability scope. It is tenant-bound and
+- `audit_read` is a read-only capability scope. It is tenant-bound and
   shows other users' activity within that tenant, so it is issued to named
   auditors only.
 - Each audit read is itself admitted and recorded.
@@ -419,12 +422,17 @@ console.
 
 **Size.** M. Priority 2.
 
-### `operator` (new, read-only)
+### `operator` (read-only)
 
 **Purpose.** Let an operations assistant report status and explain
 failures.
 
-**Today.** Status is in the console and in management reports.
+Use the [operator set](../../server/docs/ops/mcp.md#give-an-operations-assistant-access)
+at `POST /mcp/operator`. Issue a short-lived credential to a named holder
+with `mcp`, `ops_read` and an explicit `operator` set grant. Only a management
+credential can issue it. The tools return operational states, counts, times
+and public problem descriptions. They omit user and source text. An
+unreadable source reports `unknown`.
 
 | Tool | Contract | Kind | Scope | Maps to |
 |---|---|---|---|---|
@@ -474,17 +482,12 @@ exists.
 
 ### Statement-level answer support
 
-**Today.** Server checks that each quotation is exact and comes from the
-pinned index. The
-[collection vocabularies guide](../../server/docs/guides/collection-vocabularies.md)
-states that this "does not prove every narrative claim is semantically correct".
-
-**Proposal (M, priority 1).** After generation, score each answer sentence
-against its cited passages with the enrolled reranker, or with an
-entailment model served by Lens. Return a per-sentence result of
-`supported`, `weak` or `unsupported`, and let a runbook choose to disclose
-or refuse. It is off by default, budgeted like other inference and
-reported in the stage receipt.
+A runbook version can now [check each statement](../../server/docs/guides/statement-support.md)
+against its cited document passages with the enrolled reranker. Checking is
+off by default. A runbook can return the results or refuse the answer if any
+statement is `weak`, `unsupported` or `not_checked`. A `supported` result means
+a relevance match. Accuracy remains unmeasured. The separate Lens stage is
+conditional on a miss against the [frozen criteria](../benchmark/README.md#statement-support).
 
 **Value.** Compliance and legal users need to know which sentences rest on
 evidence.
@@ -503,39 +506,40 @@ against the sealed rows they cite, as quotations are checked today.
 
 ### Review queue for disputes, findings and proposals
 
-**Today.** Disputed claims and gate findings are recorded and shown
-read-only. Nothing assigns them or tracks a resolution.
+**Today.** The [review queue](../../server/docs/guides/review-queue.md)
+covers disputed claims, individual gate findings, vocabulary proposals and
+flagged answers. Reviewers can take, release, decide and reopen items in
+the console and through REST, gRPC and the four clients. History records
+the actor and reason. A decision may link to an existing change. It does
+not apply one. Capability reviewers can work on flags and proposals only.
 
-**Proposal (M, priority 2).** One service queue per collection and lineage
-for disputed claims, findings, vocabulary proposals and flagged answers.
-Each item has an owner, a state and a recorded decision. A decision that
-changes canon is a new superseding claim, never an edit. New items raise
-[events](administration.md#events-and-webhooks).
-
-Expose the same review records to the operator console and authorized
-clients. Enforce ownership, decision history and approval checks in Server.
+**Remaining.** Lineage access for capability tokens, two-person approval,
+[events and webhooks](administration.md#events-and-webhooks), automatic
+assignment, due dates and MCP review tools remain separate work.
 
 ### Answer feedback and quality tracking
 
 **Today.** Evaluation is a scripted, offline process
 ([frozen evaluation](../../server/docs/guides/frozen-evaluation.md)).
-There is no feedback record.
+The [feedback API](../../server/docs/api/rest.md#answer-feedback-and-vocabulary-proposals)
+records flags on a turn and the review queue tracks their disposition.
 
-**Proposal (S, priority 2).** Store feedback on a turn, through REST and
-`flag_answer`. Expose per-collection flagged rates, unsupported-sentence
+**Remaining.** Expose per-collection flagged rates, unsupported-sentence
 rates and refusals by evidence layer under the caller's scope.
 
 ### Retrieval filters and scale
 
-**Today.** The `filter` member of `POST /v1/search` is not implemented
-beyond collection selection. The semantic leg is an exact scan, and
+**Today.** [Document filters](../../server/docs/api/rest.md#document-filters)
+restrict search and ask by source path prefix and media type. Governed
+questions can select publication IDs. Document dates are still unavailable.
+The semantic leg is an exact scan, and
 semantic indexes are not served in datastore mode
 ([limitations](../../server/docs/guides/inference-endpoints.md#limitations)).
 
 **Proposal.**
 
-- Metadata filters on search and ask: source path prefix, media type,
-  document date and publication (M, priority 1).
+- Complete metadata filters on search and ask by storing and filtering
+  document dates (M, priority 1).
 - An approximate semantic index once the pending measurements allow it
   (L, priority 2).
 - Semantic indexes in datastore mode (L, priority 3).
@@ -561,12 +565,12 @@ semantic indexes are not served in datastore mode
 |---|---|---|---|---|
 | C1 | Tool catalog and configurable sets: set store with versions, routes, set claim, seven-tool checks at save and listing, allowlist test, set name and version in audit rows | Server, clients | M | [Shared decision record](../../server/docs/design/mcp-tool-sets-decision.md) |
 | C1a | Console Tool sets page: catalog view, set editor, preview per credential, reviewed and audited saves, file-based mode | Server | M | C1 |
-| C2 | Collection and lineage set policy | Server | S | C1 |
-| C3 | `memory` set and capability tokens on ledger handlers | Server, clients | L | C1, C2 |
+| C2 | Collection read policy for tool sets | Server | S | C1 |
+| C3 | `memory` set, lineage limits and capability tokens on ledger handlers | Server, clients | L | C1, C2 |
 | C4 | `analyst` set, class-filtered paged listing, protocol revisions | Matrix | M | None |
 | C5 | Feedback and proposal records, REST routes | Server, clients | S | None |
 | C6 | `curation` set | Server | M | C1, C2, C5 |
-| C7 | Review records, decisions and operator queue | Server | M | C5 |
+| C7 | Review history, decisions and operator queue available. See [remaining work](#review-queue-for-disputes-findings-and-proposals). | Server, clients | M | C5 |
 | C8 | `audit_read` scope and `audit` set, answer trace | Server | M | C1 |
 | C9 | `ops_read` scope and `operator` set | Server | S | C1 |
 | C10 | Fixed prompts and resources | Server, Matrix | S | C1 |

@@ -18,8 +18,8 @@ use crate::{
     storage_err, Cancellation, PgRetrieval,
 };
 
-const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_COORDINATE_BYTES: usize = 1024 * 1024;
+const MAX_TEXT_BYTES: usize = munarium_limits::Limit::CacheText.max() as usize;
+const MAX_COORDINATE_BYTES: usize = munarium_limits::Limit::CacheCoordinates.max() as usize;
 
 struct CacheKey<'a> {
     collection: &'a str,

@@ -65,6 +65,11 @@ impl DirectSpoolLimits {
         })
     }
 
+    /// Parallel sources, total preparation bytes and temporary disk quota.
+    pub fn bounds(self) -> (usize, usize, u64) {
+        self.pg.bounds()
+    }
+
     /// Opt into streaming Datastore seal with a positive staging byte cap.
     pub fn with_seal_bytes(mut self, bytes: u64) -> Result<Self> {
         if bytes == 0 {

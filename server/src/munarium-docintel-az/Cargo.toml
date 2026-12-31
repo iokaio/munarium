@@ -7,6 +7,7 @@ license.workspace = true
 description = "Azure AI Document Intelligence behind munarium-core's DocumentIntelligence trait: the OCR escalation for scans that local extraction cannot read. Hand-rolled over the Analyze Document REST surface on the workspace's rustls reqwest — no Azure SDK."
 
 [dependencies]
+munarium-limits = { path = "../munarium-limits" }
 munarium-core = { path = "../munarium-core" }
 munarium-azure-auth = { path = "../munarium-azure-auth" }
 async-trait = { workspace = true }

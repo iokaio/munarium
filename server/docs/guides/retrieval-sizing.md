@@ -10,6 +10,39 @@ per-knob reference lives in the dev-guide (the retrieval-knobs section that
 follows §13.5); this guide is the prescription — what to set, computed from
 your corpus, and why.
 
+## Long questions
+
+For [checked answers](../api/rest.md#questions-passages-and-citations), size
+the collection policy separately from the runbook. Each supplied source
+needs a pinned lookup. Additional candidates, passages and quotes can add
+latency and model cost. Inspect `model_context.passages_sent` before raising
+the passage budget. A known [model window](../tokenbudgets.md#model-context-windows)
+can leave fewer passages than requested.
+
+The original question stays intact in the stored turn and the answer
+prompt. When a retrieval stage needs a shorter form, `shortened_stages`
+names the affected stages. The field is absent when none used one.
+
+- `lexical_word_bytes_2046` keeps the first 2,046 UTF-8 bytes of each
+  whitespace-delimited word, stopping at a character boundary. PostgreSQL
+  can ignore longer words. Later words remain in the search.
+- `lexical_pairs` limits the optional two-term candidate predicate to
+  the longest prefix whose lexeme bytes (including escapes and one terminator
+  per term) times the number of other terms stay below 1 MiB. The scoring query still uses the full lexical input.
+- `embedding` and `reranking` preserve instructions and whole documents.
+  If the serialized endpoint request is too large, Server takes the longest
+  common byte allowance that fits for the query variants, ending each at
+  a UTF-8 boundary. If no nonempty prefix fits, the endpoint's existing
+  failure policy applies. An endpoint may also impose its own token limit.
+- `query_expansion` uses a UTF-8 prefix that fits the expansion model's
+  known window after its instruction, framing and output allowance. An
+  unknown window leaves the question whole.
+
+A 32,000-byte question of ordinary words can pass unchanged. Other input
+of the same size may expand when encoded as JSON. Use a representative
+corpus and measure both latency and answer quality before increasing
+settings. The fixed-response checks measure mechanics only.
+
 ## The defaults are the narrow case
 
 `RetrievalSpec::default()` is `topK: 10`, `candidateN: 50`,

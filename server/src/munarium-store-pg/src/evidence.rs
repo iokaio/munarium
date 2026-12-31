@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! PostgreSQL evidence plane (migration `0023_evidence`).
+//! PostgreSQL evidence plane (migrations `0023_evidence` and
+//! `0105_evidence_read_measurement`).
 //!
 //! Semantics contract: identical to `munarium-store-mem`'s — the conformance
 //! suite runs the same scenarios against both, which is the drift net that
@@ -253,6 +254,27 @@ impl EvidenceStore for PgEvidenceStore {
         Ok(false)
     }
 
+    async fn grant_available(
+        &self,
+        tenant: &str,
+        evidence_id: &str,
+        grant_id: &str,
+        now: &str,
+    ) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM evidence_grants
+                WHERE tenant_id = $1 AND grant_id = $2 AND evidence_id = $3
+                  AND used_at IS NULL AND expires_at > $4::timestamptz)",
+        )
+        .bind(tenant)
+        .bind(grant_id)
+        .bind(evidence_id)
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(storage_err)
+    }
+
     async fn consume_grant(
         &self,
         tenant: &str,
@@ -292,8 +314,9 @@ impl EvidenceStore for PgEvidenceStore {
     async fn record_access(&self, access: &EvidenceAccess) -> Result<()> {
         sqlx::query(
             "INSERT INTO evidence_access
-                (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome, at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)",
+                (tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome, at,
+                 mcp_invocation_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9)",
         )
         .bind(&access.tenant)
         .bind(&access.evidence_id)
@@ -303,6 +326,7 @@ impl EvidenceStore for PgEvidenceStore {
         .bind(access.row_limit)
         .bind(&access.outcome)
         .bind(&access.at)
+        .bind(&access.mcp_invocation_id)
         .execute(&self.pool)
         .await
         .map_err(storage_err)?;
@@ -316,7 +340,8 @@ impl EvidenceStore for PgEvidenceStore {
         limit: usize,
     ) -> Result<Vec<EvidenceAccess>> {
         let rows = sqlx::query(
-            "SELECT tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome, at
+            "SELECT tenant_id, evidence_id, uid, kind, row_from, row_limit, outcome, at,
+                    mcp_invocation_id
                FROM evidence_access
               WHERE tenant_id = $1 AND evidence_id = $2
               ORDER BY at DESC
@@ -341,6 +366,7 @@ impl EvidenceStore for PgEvidenceStore {
                     row_limit: row.get("row_limit"),
                     outcome: row.get("outcome"),
                     at: at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    mcp_invocation_id: row.get("mcp_invocation_id"),
                 }
             })
             .collect())

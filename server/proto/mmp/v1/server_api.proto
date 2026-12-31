@@ -38,6 +38,8 @@ service ServerApiService {
   rpc GetCollectionGovernance(ServerApiRequest) returns (ServerApiResponse);
   // PUT /v1.2/collections/{id}/governance
   rpc ReplaceCollectionGovernance(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1.2/collections/{id}/originals/{source_id}/{sha256}
+  rpc DownloadOriginal(ServerApiRequest) returns (stream ServerApiResponse);
   // GET /v1.2/collections/{id}/publications/{publication_id}
   rpc AuthorizePublication(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1.2/collections/{id}/vocabulary
@@ -64,6 +66,16 @@ service ServerApiService {
   rpc IssueAccessToken(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/access-tokens/{jti}/revoke
   rpc RevokeToken(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/answer-feedback
+  rpc ListAnswerFeedback(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/answer-feedback
+  rpc CreateAnswerFeedback(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/application-tokens
+  rpc ExchangeApplicationKey(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/applications
+  rpc ManageApplication(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/audit/sessions/{session_id}/turns/{ordinal}
+  rpc TraceAnswer(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/authoring/drafts
   rpc ListDrafts(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/authoring/drafts
@@ -92,6 +104,8 @@ service ServerApiService {
   rpc ReconcileBudget(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/budgets/{id}/evidence
   rpc BudgetEvidence(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/capabilities
+  rpc GetCapabilities(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/chronology-rules
   rpc ApplyRules(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/chronology-rules/{name}
@@ -178,6 +192,8 @@ service ServerApiService {
   rpc BulkChunk(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/ingest/bulk/{bulk_id}/complete
   rpc BulkComplete(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/limits
+  rpc GetLimits(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/max-tokens
   rpc GetMaxTokens(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/max-tokens
@@ -246,6 +262,12 @@ service ServerApiService {
   rpc RolloutSet(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/retrieval-rollout/{scope_kind}/{scope_id}
   rpc RolloutGet(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/reviews
+  rpc ListReviews(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/reviews/{id}
+  rpc GetReview(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/reviews/{id}
+  rpc ChangeReview(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/runbooks
   rpc ListRunbooks(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/runbooks
@@ -324,6 +346,10 @@ service ServerApiService {
   rpc OpenPromise(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/versions/{version_id}/promises/{key}/fulfill
   rpc FulfillPromise(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/vocabulary-proposals
+  rpc ListVocabularyProposals(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/vocabulary-proposals
+  rpc CreateVocabularyProposal(ServerApiRequest) returns (ServerApiResponse);
   // GET /version
   rpc VersionInfo(ServerApiRequest) returns (ServerApiResponse);
 }

@@ -246,11 +246,11 @@ fn default_phrase_boost() -> f64 {
 }
 
 fn default_probe_candidate_n() -> i64 {
-    50
+    munarium_limits::Limit::ProbeCandidates.default_value() as i64
 }
 
 fn default_candidate_pool_per_collection() -> usize {
-    100
+    munarium_limits::Limit::CandidatePool.default_value() as usize
 }
 
 /// Route a query to an application-owned subset of the runbook's
@@ -444,16 +444,16 @@ impl Default for FusionSpec {
 }
 
 fn default_top_k() -> usize {
-    10
+    munarium_limits::Limit::TopK.default_value() as usize
 }
 fn default_rrf_k() -> f64 {
     60.0
 }
 fn default_candidate_n() -> i64 {
-    50
+    munarium_limits::Limit::CandidateN.default_value() as i64
 }
 fn default_search_concurrency() -> usize {
-    4
+    munarium_limits::Limit::SearchConcurrency.default_value() as usize
 }
 fn default_minimum_should_match() -> usize {
     1
@@ -597,6 +597,12 @@ pub struct CompletionSpec {
     /// attached (the `conformance_retry` shape).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<VerificationSpec>,
+    /// Omit to keep the original completion and perform no support calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statement_support: Option<StatementSupport>,
+    /// Attribute statements and verify proposed cross-collection quotations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi_collection: bool,
     /// Characters of served context the turn assembles for the model
     /// (2026-08-25). Hits past the budget are still retrieved and reported,
     /// but never reach the prompt — with the engine default (16,000) a
@@ -616,6 +622,16 @@ pub struct CompletionSpec {
     /// default even after the 4x retry. Validated to 256..=16,384.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
+}
+
+/// How a completing turn uses sentence-to-passage matches.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatementSupport {
+    #[default]
+    Off,
+    Disclose,
+    Refuse,
 }
 
 /// The turn-loop verification block. Both checks are deterministic string
@@ -1014,6 +1030,32 @@ spec:
     }
 
     #[test]
+    fn multi_collection_is_opt_in_per_version() {
+        let yaml = |value: &str| {
+            RB_V2.replace(
+                "promptTemplate:",
+                &format!("multiCollection: {value}\n    promptTemplate:"),
+            )
+        };
+        let completion = |text: &str| {
+            serde_json::to_value(parse_runbook(text).unwrap().spec.completion.unwrap()).unwrap()
+        };
+        assert_eq!(completion(&yaml("true"))["multiCollection"], true);
+        assert_eq!(completion(&yaml("false")), completion(RB_V2));
+        assert!(completion(RB_V2).get("multiCollection").is_none());
+        assert!(parse_runbook(&yaml("sometimes")).is_err());
+    }
+
+    #[test]
+    fn statement_support_unknown_mode_is_rejected() {
+        assert!(parse_runbook(&RB_V2.replace(
+            "promptTemplate:",
+            "statementSupport: guess\n    promptTemplate:"
+        ))
+        .is_err());
+    }
+
+    #[test]
     fn parses_the_reindex_pipeline() {
         let doc = parse_runbook(RB).expect("parses");
         assert_eq!(doc.runbook_ref(), "tickets-reindex@1");
@@ -1043,6 +1085,29 @@ spec:
 "#;
         let err = parse_runbook(yaml).unwrap_err();
         assert!(err.contains("'@'"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn statement_support_modes_are_versioned_and_strict() {
+        for mode in ["disclose", "refuse", "off", "guess"] {
+            let text = RB_V2.replace(
+                "promptTemplate:",
+                &format!("statementSupport: {mode}\n    promptTemplate:"),
+            );
+            let result = parse_runbook(&text);
+            if mode == "guess" {
+                assert!(result.is_err(), "unknown mode must fail at save");
+            } else {
+                let spec = result.unwrap().spec.completion.unwrap();
+                let value = serde_json::to_value(spec).unwrap();
+                assert_eq!(value["statementSupport"], mode);
+            }
+        }
+        let legacy = parse_runbook(RB_V2).unwrap().spec.completion.unwrap();
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("statementSupport")
+            .is_none());
     }
 
     #[test]

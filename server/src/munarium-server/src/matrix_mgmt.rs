@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use dto::*;
 use munarium_providers::outbound::{tls_reason, OutboundPolicy, TlsReason};
 use reqwest::header::{HeaderValue, AUTHORIZATION};
-use reqwest::{Method, Response, StatusCode, Url};
+use reqwest::{Method, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -122,6 +122,7 @@ pub(crate) type ResultOf<T> = Result<T, Error>;
 pub(crate) type Query<'a> = &'a [(&'a str, &'a str)];
 
 pub(crate) struct Client {
+    memory: std::sync::Arc<crate::body_budget::Budget>,
     http: reqwest::Client,
     control: Endpoint,
     query: Option<Endpoint>,
@@ -337,7 +338,7 @@ impl<'a> Call<'a> {
 
 struct Received {
     status: StatusCode,
-    body: Vec<u8>,
+    body: bytes::Bytes,
 }
 
 fn failure(id: &str) -> Error {
@@ -371,8 +372,12 @@ impl Client {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn from_config(config: &crate::config::Config) -> Result<Option<Self>, String> {
+    pub(crate) fn from_config(
+        config: &crate::config::Config,
+        memory: std::sync::Arc<crate::body_budget::Budget>,
+    ) -> Result<Option<Self>, String> {
         Self::new(
+            memory,
             config.matrix_management.clone(),
             config.matrix_base_url.as_deref(),
             &config.outbound,
@@ -380,6 +385,7 @@ impl Client {
     }
 
     fn new(
+        memory: std::sync::Arc<crate::body_budget::Budget>,
         settings: Settings,
         base: Option<&str>,
         policy: &OutboundPolicy,
@@ -399,6 +405,7 @@ impl Client {
             .build()
             .map_err(|_| "could not build the Matrix management client".to_owned())?;
         Ok(Some(Self {
+            memory,
             http,
             control: Endpoint::new(control),
             query,
@@ -414,6 +421,13 @@ impl Client {
     }
 
     fn check_local(admin: &AdminCtx, write: bool, id: &str) -> ResultOf<()> {
+        if admin
+            .operator
+            .as_ref()
+            .is_some_and(|o| o.sign_in == SignInKind::Oidc)
+        {
+            return Err(refused(id,"console-direct-oidc","Matrix requires a forwarded operator token. Direct OIDC sign-in does not retain one."));
+        }
         if write && admin.read_only() {
             return Err(refused(
                 id,
@@ -442,7 +456,7 @@ impl Client {
         let proxy = admin
             .operator
             .as_ref()
-            .is_some_and(|person| person.sign_in == SignInKind::Proxy);
+            .is_some_and(|person| matches!(person.sign_in, SignInKind::Proxy | SignInKind::Oidc));
         let service = || {
             let reference = self
                 .settings
@@ -823,7 +837,7 @@ impl Client {
             Body::Yaml(yaml) => request.header("content-type", "text/yaml").body(yaml),
             Body::Json(value) => request.json(&value),
         };
-        let mut response = request.send().await.map_err(|error| {
+        let response = request.send().await.map_err(|error| {
             if error.is_builder() {
                 return failure(id);
             }
@@ -845,7 +859,7 @@ impl Client {
         {
             return Err(self.unreachable(endpoint, id, None, write));
         }
-        let body = read_body(&mut response)
+        let body = crate::body_budget::remote(&self.memory, response, MAX_BODY)
             .await
             .map_err(|error| match error {
                 // A transport failure after response headers still occurred after send.
@@ -876,7 +890,7 @@ impl Client {
         received: Received,
         id: &str,
         identity: Option<&WhoAmIResponse>,
-    ) -> ResultOf<Vec<u8>> {
+    ) -> ResultOf<bytes::Bytes> {
         if received.status.is_success() {
             return Ok(received.body);
         }
@@ -948,7 +962,7 @@ impl Client {
             // bearer out of both decoded results and refusal fields.
             if let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(&response.body) {
                 redact_echo(&mut body, token.expose());
-                response.body = serde_json::to_vec(&body).map_err(|_| failure(id))?;
+                response.body = serde_json::to_vec(&body).map_err(|_| failure(id))?.into();
             }
         }
         self.json(response, id, identity.as_ref())
@@ -971,22 +985,6 @@ fn redact_echo(value: &mut serde_json::Value, token: &str) {
     }
 }
 
-async fn read_body(response: &mut Response) -> Result<Vec<u8>, Option<reqwest::Error>> {
-    if response
-        .content_length()
-        .is_some_and(|size| size > MAX_BODY as u64)
-    {
-        return Err(None);
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(Some)? {
-        if chunk.len() > MAX_BODY - body.len() {
-            return Err(None);
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
-}
 /// Matrix registry kinds. Each name and version is a single URL segment.
 #[derive(Clone, Copy)]
 pub(crate) enum AssetKind {
@@ -1233,7 +1231,8 @@ impl Client {
             ..Call::new(Operation::get(detail, None, Plane::Control))
         };
         let (response, identity) = self.perform(call, admin, id, None, None).await?;
-        String::from_utf8(Self::success(response, id, identity.as_ref())?).map_err(|_| failure(id))
+        String::from_utf8(Self::success(response, id, identity.as_ref())?.to_vec())
+            .map_err(|_| failure(id))
     }
 
     pub(crate) async fn verify(

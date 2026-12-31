@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! REST transport: reqwest + rustls, problem+json error decoding, automatic
 //! idempotency keys on commands, bounded retries. Retry classes:
-//! - idempotent reads (GETs + search): transient errors (connect, 5xx
-//!   gateway/overload) retried with backoff;
+//! - idempotent reads (GETs + search): transient errors (connect, a body
+//!   that ends early, 5xx gateway/overload) retried with backoff;
 //! - core commands: re-sent with the SAME idempotency key ONLY when the
 //!   request provably never reached the server (a connect-phase failure) or
 //!   the server shed it before executing — the server records an idempotency
@@ -10,9 +10,10 @@
 //!   re-sent (it could execute twice);
 //! - non-idempotent un-keyed writes (turns, provider calls, ingest, …): sent
 //!   exactly once.
-use crate::error::{MunariumError, Result};
+use crate::error::{body_error, request_detail, MunariumError, Result};
 use crate::new_idem_key;
 use crate::planes::*;
+use crate::retry::AttemptError;
 #[cfg(test)]
 use crate::MunariumClientOptions;
 use async_trait::async_trait;
@@ -89,6 +90,7 @@ pub struct RestTransport {
     http_sse: reqwest::Client,
     base: String,
     read_retries: u32,
+    request_timeout: Duration,
 }
 
 /// Percent-encode a path segment (RFC 3986 unreserved characters pass).
@@ -183,6 +185,7 @@ impl RestTransport {
             http_sse,
             base: options.endpoint.trim_end_matches('/').to_string(),
             read_retries: options.read_retries,
+            request_timeout: options.request_timeout,
         })
     }
 
@@ -191,19 +194,29 @@ impl RestTransport {
     }
 
     /// Decode a response: success -> T, error -> typed problem+json error
-    /// (Retry-After preserved on rate limits).
+    /// (Retry-After preserved on rate limits). A body that ends early is a
+    /// transport failure; a complete body that is not `T` is not.
     async fn decode<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {
+        Self::decode_attempt(resp).await.map_err(|e| e.error)
+    }
+
+    async fn decode_attempt<T: DeserializeOwned>(
+        resp: reqwest::Response,
+    ) -> std::result::Result<T, AttemptError> {
         let status = resp.status();
         if status.is_success() {
-            return resp
-                .json::<T>()
-                .await
-                .map_err(|e| MunariumError::Unexpected {
+            let code = status.as_u16();
+            let body = resp.bytes().await.map_err(|e| body_error(Some(code), e))?;
+            // serde's message can quote the body, so it is not passed on.
+            return serde_json::from_slice(&body).map_err(|_| {
+                MunariumError::Unexpected {
                     retryable: None,
                     retry_action: None,
-                    status: Some(status.as_u16()),
-                    detail: format!("undecodable success body: {e}"),
-                });
+                    status: Some(code),
+                    detail: "undecodable success body: error decoding response body".into(),
+                }
+                .into()
+            });
         }
         Err(Self::decode_error(resp).await)
     }
@@ -212,38 +225,47 @@ impl RestTransport {
     /// through the slug registry with the Retry-After header preserved.
     /// Every consumer of an error response (unary decode, text reads, the
     /// SSE pre-stream refusal) goes through here so none can drift.
-    async fn decode_error(resp: reqwest::Response) -> MunariumError {
+    async fn decode_error(resp: reqwest::Response) -> AttemptError {
         let code = resp.status().as_u16();
         let retry_after = resp
             .headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .and_then(parse_retry_after);
-        match resp.json::<serde_json::Value>().await {
-            Ok(body) => MunariumError::from_problem(code, retry_after, &body),
+        let body = match resp.bytes().await {
+            Ok(body) => body,
+            Err(e) => return body_error(Some(code), e).into(),
+        };
+        match serde_json::from_slice::<serde_json::Value>(&body) {
+            Ok(body) => AttemptError {
+                error: MunariumError::from_problem(code, retry_after, &body),
+                delay: retry_after,
+            },
             Err(_) => MunariumError::Unexpected {
                 retryable: None,
                 retry_action: None,
                 status: Some(code),
                 detail: format!("non-JSON error body (HTTP {code})"),
-            },
+            }
+            .into(),
         }
     }
 
     fn transport_err(e: reqwest::Error) -> MunariumError {
         if e.is_connect() || e.is_timeout() || e.is_request() {
+            // A connect-phase failure provably never delivered the
+            // request; a timeout on an established connection may have.
+            let may_have_reached_server = !e.is_connect();
             MunariumError::Transport {
-                detail: e.to_string(),
-                // A connect-phase failure provably never delivered the
-                // request; a timeout on an established connection may have.
-                may_have_reached_server: !e.is_connect(),
+                detail: request_detail(e),
+                may_have_reached_server,
             }
         } else {
             MunariumError::Unexpected {
                 retryable: None,
                 retry_action: None,
                 status: None,
-                detail: e.to_string(),
+                detail: request_detail(e),
             }
         }
     }
@@ -257,14 +279,14 @@ impl RestTransport {
         loop {
             attempt += 1;
             let outcome = match build().send().await {
-                Ok(resp) => Self::decode::<T>(resp).await,
-                Err(e) => Err(Self::transport_err(e)),
+                Ok(resp) => Self::decode_attempt::<T>(resp).await,
+                Err(e) => Err(Self::transport_err(e).into()),
             };
             match outcome {
-                Err(e) if e.is_transient() && attempt <= self.read_retries => {
-                    crate::retry::jitter_sleep(attempt).await;
+                Err(e) if e.error.is_transient() && attempt <= self.read_retries => {
+                    e.wait(attempt, Some(self.request_timeout)).await?;
                 }
-                other => return other,
+                other => return other.map_err(|e| e.error),
             }
         }
     }
@@ -321,17 +343,17 @@ impl RestTransport {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(bytes.clone());
             let outcome = match req.send().await {
-                Ok(resp) => Self::decode::<T>(resp).await,
-                Err(e) => Err(Self::transport_err(e)),
+                Ok(resp) => Self::decode_attempt::<T>(resp).await,
+                Err(e) => Err(Self::transport_err(e).into()),
             };
             match outcome {
                 // NOT `is_transient`: a command whose request may already
                 // have been delivered is surfaced to the caller instead of
                 // being re-sent — see `is_command_retry_safe`.
-                Err(e) if e.is_command_retry_safe() && attempt <= self.read_retries => {
-                    crate::retry::jitter_sleep(attempt).await;
+                Err(e) if e.error.is_command_retry_safe() && attempt <= self.read_retries => {
+                    e.wait(attempt, Some(self.request_timeout)).await?;
                 }
-                other => return other,
+                other => return other.map_err(|e| e.error),
             }
         }
     }
@@ -418,16 +440,19 @@ impl RestTransport {
             attempt += 1;
             let outcome = match self.http.get(self.url(path)).send().await {
                 Ok(resp) if resp.status().is_success() => {
-                    resp.text().await.map_err(Self::transport_err)
+                    let code = resp.status().as_u16();
+                    resp.text()
+                        .await
+                        .map_err(|e| body_error(Some(code), e).into())
                 }
                 Ok(resp) => Err(Self::decode_error(resp).await),
-                Err(e) => Err(Self::transport_err(e)),
+                Err(e) => Err(Self::transport_err(e).into()),
             };
             match outcome {
-                Err(e) if e.is_transient() && attempt <= self.read_retries => {
-                    crate::retry::jitter_sleep(attempt).await;
+                Err(e) if e.error.is_transient() && attempt <= self.read_retries => {
+                    e.wait(attempt, Some(self.request_timeout)).await?;
                 }
-                other => return other,
+                other => return other.map_err(|e| e.error),
             }
         }
     }
@@ -734,14 +759,14 @@ impl IngestPlane for RestTransport {
                 req = req.header("x-shape-ref", s);
             }
             let outcome = match req.body(body).send().await {
-                Ok(resp) => Self::decode(resp).await,
-                Err(e) => Err(Self::transport_err(e)),
+                Ok(resp) => Self::decode_attempt(resp).await,
+                Err(e) => Err(Self::transport_err(e).into()),
             };
             match outcome {
-                Err(e) if e.is_transient() && attempt <= self.read_retries => {
-                    crate::retry::jitter_sleep(attempt).await;
+                Err(e) if e.error.is_transient() && attempt <= self.read_retries => {
+                    e.wait(attempt, None).await?;
                 }
-                other => return other,
+                other => return other.map_err(|e| e.error),
             }
         }
     }
@@ -1165,7 +1190,7 @@ impl RestTransport {
             // Pre-stream failures (auth, refusals, shed) are plain
             // problem+json — decoded by the ONE error path, Retry-After
             // included.
-            return Err(Self::decode_error(resp).await);
+            return Err(Self::decode_error(resp).await.error);
         }
         Ok(turn_event_stream(resp.bytes_stream().boxed()))
     }
@@ -1281,7 +1306,7 @@ fn turn_event_stream(bytes: ByteStream) -> CoveredTurnStream {
                     }
                 },
                 Some(Err(e)) => {
-                    st.queue.push_back(Err(RestTransport::transport_err(e)));
+                    st.queue.push_back(Err(body_error(None, e)));
                     st.terminal = true;
                 }
                 None => {
@@ -1523,8 +1548,8 @@ impl MetaPlane for RestTransport {
 /// Both forms yield a delay from now; a date in the past yields zero.
 pub(crate) fn parse_retry_after(v: &str) -> Option<Duration> {
     let v = v.trim();
-    if let Ok(secs) = v.parse::<u64>() {
-        return Some(Duration::from_secs(secs));
+    if v.bytes().all(|b| b.is_ascii_digit()) {
+        return v.parse::<u64>().ok().map(Duration::from_secs);
     }
     let secs = httpdate::parse_http_date(v)
         .ok()?
@@ -1586,8 +1611,30 @@ impl crate::planes::EvidencePlane for RestTransport {
         if let Some(n) = q.limit {
             params.push(("limit", n.to_string()));
         }
-        self.get_json(&format!("/v1/evidence/{}/rows", seg(evidence_id)), &params)
-            .await
+        let page: dto::EvidenceRowsResponse = self
+            .get_json(&format!("/v1/evidence/{}/rows", seg(evidence_id)), &params)
+            .await?;
+        if page.total.is_none() {
+            return Err(MunariumError::Unexpected {
+                status: Some(200),
+                detail: "malformed evidence rows page: missing or null total".into(),
+                retryable: None,
+                retry_action: None,
+            });
+        }
+        for (i, row) in page.rows.iter().enumerate() {
+            if !row.is_object() {
+                return Err(MunariumError::Unexpected {
+                    status: Some(200),
+                    detail: format!(
+                        "malformed evidence rows page: rows[{i}] must be a JSON object"
+                    ),
+                    retryable: None,
+                    retry_action: None,
+                });
+            }
+        }
+        Ok(page)
     }
 }
 
@@ -2177,6 +2224,18 @@ mod clearview_wire_tests {
 
     fn sent_json(body: &[u8]) -> serde_json::Value {
         serde_json::from_slice(body).expect("json request body")
+    }
+
+    #[test]
+    fn metadata_filters_require_results_that_can_show_the_applied_restriction() {
+        let mut turn = turn_request(None);
+        turn.filter = Some(serde_json::json!({"source_path_prefixes":["notes/"]}));
+        assert!(reject_collection_availability(&turn).is_err());
+        let mut search = search_request(None);
+        search.filter = Some(serde_json::json!({"collections":["a"]}));
+        assert!(reject_disclose_execution(&search).is_ok());
+        search.filter = Some(serde_json::json!({"collections":["a"],"media_types":["text/plain"]}));
+        assert!(reject_disclose_execution(&search).is_err());
     }
 
     #[tokio::test]

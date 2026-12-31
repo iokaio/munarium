@@ -27,6 +27,8 @@ pub struct Faults {
     pub fail_session_checkpoint: std::sync::atomic::AtomicBool,
     pub before_session_checkpoint: SessionPause,
     pub before_first_turn: SessionPause,
+    /// The last outcome handed to `record_outcome`, kept without a database.
+    pub last_outcome: std::sync::Mutex<Option<Outcome>>,
 }
 
 /// Signal that the call reached this point and wait for cancellation.
@@ -76,6 +78,7 @@ impl AdmissionFailure {
 /// body, no credential, no retrieved text.
 #[derive(Debug, Clone)]
 pub struct Admission {
+    pub client_name: Option<String>,
     pub invocation_id: String,
     pub tenant_id: String,
     pub uid: String,
@@ -182,8 +185,8 @@ async fn insert_admission(
     sqlx::query(
         "INSERT INTO mcp_invocations
             (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
-             form, original_invocation_id, instance_id, tool_set, tool_set_version, tool_set_source)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+             form, original_invocation_id, instance_id, tool_set, tool_set_version, tool_set_source,client_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,$14)",
     )
     .bind(&a.invocation_id)
     .bind(&a.tenant_id)
@@ -198,6 +201,7 @@ async fn insert_admission(
     .bind(&a.tool_set)
     .bind(a.tool_set_version)
     .bind(a.tool_set_source)
+    .bind(&a.client_name)
     .execute(&mut **tx)
     .await
     .map(|_| ())
@@ -556,6 +560,9 @@ pub struct Outcome {
     pub turn_ordinal: Option<i32>,
     pub result_bytes: Option<i64>,
     pub result_too_large: bool,
+    /// Verified CSV row total when a page fits the final JSON-RPC reply.
+    /// Only evidence of kind `table` contributes to whole-table coverage.
+    pub evidence_table_rows: Option<i64>,
 }
 
 /// Record the observed outcome on the invocation and, for a keyed execution,
@@ -567,14 +574,21 @@ pub async fn record_outcome(
     keyed: bool,
     o: &Outcome,
 ) {
+    #[cfg(test)]
+    {
+        *state.mcp.faults.last_outcome.lock().unwrap() = Some(o.clone());
+    }
     let Some(pool) = state.pg_pool() else { return };
     if let Err(e) = sqlx::query(
-        "UPDATE mcp_invocations SET outcome = $2, outcome_status = $3, outcome_at = now()
+        "UPDATE mcp_invocations
+            SET outcome = $2, outcome_status = $3, outcome_at = now(),
+                evidence_table_rows = $4
           WHERE invocation_id = $1",
     )
     .bind(invocation_id)
     .bind(o.outcome)
     .bind(o.http_status)
+    .bind(o.evidence_table_rows)
     .execute(pool)
     .await
     {
@@ -612,6 +626,9 @@ pub async fn record_outcome(
 
 /// Spend observed for an original invocation: settled usage, outstanding
 /// (unsettled or uncertain) reservations and the attempt count. Read-only.
+///
+/// Like the budget report, a total above `i64::MAX` is sent as `i64::MAX` with the exact
+/// decimal text in `settled_tokens_exact` or `outstanding_reserved_tokens_exact`.
 pub async fn spend(
     state: &crate::state::AppState,
     tenant: &str,
@@ -620,10 +637,10 @@ pub async fn spend(
     let Some(pool) = state.pg_pool() else {
         return Ok(json!({"attempts": 0, "settled_tokens": 0, "outstanding_reserved_tokens": 0}));
     };
-    let (attempts, settled, outstanding): (i64, i64, i64) = sqlx::query_as(
+    let (attempts, settled, outstanding): (i64, String, String) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE state <> 'released'),
-                COALESCE(sum(settled_units) FILTER (WHERE state = 'settled'), 0)::bigint,
-                COALESCE(sum(bound_units) FILTER (WHERE state IN ('reserved', 'uncertain')), 0)::bigint
+                COALESCE(sum(settled_units) FILTER (WHERE state = 'settled'), 0)::text,
+                COALESCE(sum(bound_units) FILTER (WHERE state IN ('reserved', 'uncertain')), 0)::text
            FROM mcp_token_attempts WHERE tenant_id = $1 AND invocation_id = $2",
     )
     .bind(tenant)
@@ -631,11 +648,19 @@ pub async fn spend(
     .fetch_one(pool)
     .await
     .map_err(storage)?;
-    Ok(json!({
-        "attempts": attempts,
-        "settled_tokens": settled,
-        "outstanding_reserved_tokens": outstanding,
-    }))
+    let mut spend = json!({ "attempts": attempts });
+    for (field, sum) in [
+        ("settled_tokens", settled),
+        ("outstanding_reserved_tokens", outstanding),
+    ] {
+        let total = munarium_store_pg::budget::token_total(&sum)?;
+        let (tokens, exact) = munarium_core::budget::reported_tokens(total);
+        spend[field] = json!(tokens);
+        if let Some(exact) = exact {
+            spend[format!("{field}_exact")] = json!(exact);
+        }
+    }
+    Ok(spend)
 }
 
 /// Delete operation keys past their expiry by more than `grace_secs`, on the

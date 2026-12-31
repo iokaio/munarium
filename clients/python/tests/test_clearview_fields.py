@@ -449,3 +449,20 @@ def test_grpc_error_info_decodes_retry_guidance() -> None:
     bare = error_details_pb2.ErrorInfo(reason="invalid-input", domain="mmp.ioka.io")
     err = error_from_grpc("INVALID_ARGUMENT", "bad", bare)
     assert err.retryable is None and err.retry_action is None
+
+
+def test_metadata_filter_turn_wire() -> None:
+    selection = {"source_path_prefixes": ["notes/"]}
+    assert specs.turn_body("q", None, None, None, filter=selection)["filter"] == selection
+    core = _FakeCore(
+        session_pb2.TurnResponse(
+            session_id="s-1",
+            ordinal=1,
+            filter_json=json.dumps(selection),
+            documents_without_metadata_left_out=True,
+        )
+    )
+    sessions = SyncGrpcSessions(core)  # type: ignore[arg-type]
+    result = sessions.turn("s-1", query="q", filter=selection)
+    assert json.loads(core.sent[0].filter_json) == result.filter == selection
+    assert result.documents_without_metadata_left_out

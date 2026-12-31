@@ -231,9 +231,10 @@ public final class RestTransport implements Transport {
     }
 
     /** {@code Retry-After} is delta-seconds or an HTTP-date; both → delay. */
-    private static Duration retryAfter(HttpResponse<?> resp) {
+    public static Duration retryAfter(HttpResponse<?> resp) {
         return resp.headers().firstValue("retry-after").map(raw -> {
             try {
+                if (raw.startsWith("+") || raw.startsWith("-")) return null;
                 return Duration.ofSeconds(Long.parseLong(raw.trim()));
             } catch (NumberFormatException e) {
                 try {
@@ -324,7 +325,7 @@ public final class RestTransport implements Transport {
                     Wire.sleepBackoff(attempt);
                     continue;
                 }
-                throw new MunariumTransportException(e.toString(), delivered(e));
+                throw new MunariumTransportException(ClientTls.wireDetail(e, e.toString()), delivered(e));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new MunariumTransportException("interrupted", true);
@@ -342,7 +343,7 @@ public final class RestTransport implements Transport {
                     case WRITE_ONCE -> false;
                 };
                 if (retryable && attempt <= readRetries) {
-                    Wire.sleepBackoff(attempt);
+                    Wire.sleepBackoff(attempt, e, requestTimeout);
                     continue;
                 }
                 throw e;
@@ -617,7 +618,11 @@ public final class RestTransport implements Transport {
         var p = params();
         param(p, "from", q.from());
         param(p, "limit", q.limit());
-        return get("/v1/evidence/" + seg(evidenceId) + "/rows", p, Evidence.EvidenceRows.class);
+        var page = get("/v1/evidence/" + seg(evidenceId) + "/rows", p, Evidence.EvidenceRows.class);
+        if (page == null) {
+            throw new UnexpectedServerException("missing evidence row page", null);
+        }
+        return page;
     }
 
     @Override
@@ -660,13 +665,13 @@ public final class RestTransport implements Transport {
                     Wire.sleepBackoff(attempt);
                     continue;
                 }
-                throw new MunariumTransportException(e.toString(), delivered(e));
+                throw new MunariumTransportException(ClientTls.wireDetail(e, e.toString()), delivered(e));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new MunariumTransportException("interrupted", true);
             } catch (MunariumException e) {
                 if (e.isTransient() && attempt <= readRetries) {
-                    Wire.sleepBackoff(attempt);
+                    Wire.sleepBackoff(attempt, e, null);
                     continue;
                 }
                 throw e;
@@ -930,13 +935,13 @@ public final class RestTransport implements Transport {
                     Wire.sleepBackoff(attempt);
                     continue;
                 }
-                throw new MunariumTransportException(e.toString(), delivered(e));
+                throw new MunariumTransportException(ClientTls.wireDetail(e, e.toString()), delivered(e));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new MunariumTransportException("interrupted", true);
             } catch (MunariumException e) {
                 if (e.isTransient() && attempt <= readRetries) {
-                    Wire.sleepBackoff(attempt);
+                    Wire.sleepBackoff(attempt, e, requestTimeout);
                     continue;
                 }
                 throw e;
@@ -1040,6 +1045,7 @@ public final class RestTransport implements Transport {
         // not use a research profile must send the bytes it always sent.
         member(body, "research_profile", o.researchProfile());
         // ClearView C1: sent only when a policy was selected.
+        member(body, "filter", o.filter());
         member(body, "collection_availability", o.collectionAvailability());
         return body;
     }
@@ -1076,7 +1082,7 @@ public final class RestTransport implements Transport {
         try {
             resp = http.send(req, BodyHandlers.ofInputStream());
         } catch (IOException e) {
-            throw new MunariumTransportException(e.toString(), delivered(e));
+            throw new MunariumTransportException(ClientTls.wireDetail(e, e.toString()), delivered(e));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new MunariumTransportException("interrupted", true);

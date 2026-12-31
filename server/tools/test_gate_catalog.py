@@ -19,7 +19,16 @@ from check_matrix_contract import VENDORED, check as check_matrix_contract
 from matrix_pin import PIN_RS, pin_matrix_root, tracked_values
 from check_matrix_management import CLIENT, DTO, errors as management_errors
 from check_gate_equivalence import BASELINE, ROOT, check, check_agent_guidance
-from gate_catalog import boundaries, dependency_names, execute, load
+from gate_catalog import (
+    CRATE_TABLE,
+    CRATE_TABLE_HEADER,
+    boundaries,
+    check_crate_table,
+    crate_table,
+    dependency_names,
+    execute,
+    load,
+)
 
 PIN_CHECKOUT = "munarium-matrix-pin"
 MATRIX_COMMANDS = [
@@ -37,6 +46,175 @@ COMPAT_COMMANDS = [
 
 def catalog_step(catalog, step_id):
     return next(step for step in catalog["steps"] if step["id"] == step_id)
+
+
+class CrateTableTests(unittest.TestCase):
+    """The committed crate table, checked against graphs built for each case."""
+
+    def setUp(self):
+        self.server = ROOT / "server"
+        self.text = (ROOT / CRATE_TABLE).read_text(encoding="utf-8")
+        self.rows = crate_table(self.text)
+
+    def metadata(self, *edges, drop=()):
+        """Cargo metadata whose graph equals the table, plus or minus edges."""
+        graph = {
+            (crate, name): None
+            for crate, rule in self.rows.items()
+            for name in rule["depends"]
+        }
+        graph.update({(edge[0], edge[1]): (*edge, None)[2] for edge in edges})
+        for edge in drop:
+            del graph[edge]
+        names = {name for edge in graph for name in edge} | self.rows.keys()
+        return {
+            "packages": [
+                {
+                    "id": name,
+                    "name": name,
+                    "manifest_path": str(
+                        self.server / "src" / name / "Cargo.toml"
+                        if name in self.rows
+                        else self.server / "elsewhere" / name / "Cargo.toml"
+                    ),
+                }
+                for name in sorted(names)
+            ],
+            "workspace_members": sorted(self.rows.keys()),
+            "resolve": {
+                "nodes": [
+                    {
+                        "id": name,
+                        "deps": [
+                            {"pkg": to, "dep_kinds": [{"kind": kind}]}
+                            for (crate, to), kind in graph.items()
+                            if crate == name
+                        ],
+                    }
+                    for name in sorted(names)
+                ]
+            },
+        }
+
+    def problem(self, metadata, text=None):
+        with self.assertRaises(ValueError) as caught:
+            check_crate_table(text or self.text, metadata, self.server)
+        return str(caught.exception)
+
+    def test_matching_graph_passes(self):
+        check_crate_table(self.text, self.metadata(), self.server)
+        # Build and development dependencies are not part of the table.
+        for kind in ("dev", "build"):
+            edge = ("munarium-store-pg", "munarium-api-types", kind)
+            check_crate_table(self.text, self.metadata(edge), self.server)
+
+    def test_every_forbidden_name_of_every_row_is_rejected(self):
+        for crate, rule in self.rows.items():
+            for pattern in rule["banned"]:
+                name = pattern.replace("*", "-example")
+                with self.subTest(crate=crate, name=name):
+                    expected = f"{crate}: reaches forbidden {name}"
+                    self.assertIn(expected, self.problem(self.metadata((crate, name))))
+                    indirect = self.metadata((crate, "middle"), ("middle", name))
+                    self.assertIn(expected, self.problem(indirect))
+
+    def test_table_keeps_the_required_layers(self):
+        # Written out here, so a weaker table fails even if the graph matches it.
+        for crate, name in (
+            ("munarium-core", "sqlx"),
+            ("munarium-core", "axum"),
+            ("munarium-core", "tonic"),
+            ("munarium-core", "reqwest"),
+            ("munarium-core", "utoipa"),
+            ("munarium-core", "munarium-api-types"),
+            ("munarium-access", "axum"),
+            ("munarium-api-types", "munarium-core"),
+            ("munarium-datastore", "munarium-core"),
+            ("munarium-providers", "munarium-store-pg"),
+            ("munarium-store-mem", "munarium-api-types"),
+            ("munarium-store-pg", "munarium-api-types"),
+            ("munarium-store-pg", "munarium-proto"),
+            ("munarium-store-pg", "munarium-providers"),
+            ("munarium-store-objects", "sqlx"),
+            ("munarium-extract", "reqwest"),
+            ("munarium-retrieval-pg", "munarium-api-types"),
+            ("munarium-retrieval", "munarium-api-types"),
+            ("munarium-server", "munarium-matrix-client"),
+        ):
+            with self.subTest(crate=crate, name=name):
+                self.assertIn(
+                    f"{crate}: reaches forbidden {name}",
+                    self.problem(self.metadata((crate, name))),
+                )
+
+    def test_table_keeps_the_complete_rows(self):
+        # These rows list every dependency; losing "only" would allow new ones.
+        self.assertLessEqual(
+            {
+                "munarium-core",
+                "munarium-platform-identity",
+                "munarium-access",
+                "munarium-datastore",
+                "munarium-proto",
+                "munarium-api-types",
+                "munarium-api-conv",
+                "munarium-shapes",
+                "munarium-runbooks",
+            },
+            {crate for crate, rule in self.rows.items() if rule["only"]},
+        )
+
+    def test_limits_rejects_even_an_external_dependency(self):
+        self.assertIn(
+            "munarium-limits: depends on serde, which its row omits",
+            self.problem(self.metadata(("munarium-limits", "serde"))),
+        )
+
+    def test_unlisted_and_stale_dependencies_are_rejected(self):
+        for name in ("munarium-access", "munarium-from-a-registry"):
+            extra = self.metadata(("munarium-store-pg", name))
+            self.assertIn(
+                f"munarium-store-pg: depends on {name}, which its row omits",
+                self.problem(extra),
+            )
+        unknown = self.metadata(("munarium-core", "axum", "normal"))
+        self.assertIn("munarium-core: reaches forbidden axum", self.problem(unknown))
+        # Only a row marked "only" lists every external crate.
+        check_crate_table(
+            self.text, self.metadata(("munarium-store-pg", "tracing")), self.server
+        )
+        self.assertIn(
+            "munarium-core: depends on tracing",
+            self.problem(self.metadata(("munarium-core", "tracing"))),
+        )
+        stale = self.metadata(drop=[("munarium-store-objects", "munarium-datastore")])
+        self.assertIn("munarium-datastore, not a dependency", self.problem(stale))
+
+    def test_missing_stale_and_malformed_rows_are_rejected(self):
+        lines = self.text.splitlines()
+        row = next(line for line in lines if line.startswith("| `munarium-cli` |"))
+        without = self.text.replace(row + "\n", "")
+        self.assertIn("munarium-cli: no row", self.problem(self.metadata(), without))
+        stale = self.text.replace(row, row + "\n| `gone` | nothing | `axum` |")
+        self.assertIn("gone: no such crate", self.problem(self.metadata(), stale))
+        for text in (
+            "",
+            self.text.replace(CRATE_TABLE_HEADER, "| Crate |"),
+            self.text + "\n" + CRATE_TABLE_HEADER + "\n",
+            f"{CRATE_TABLE_HEADER}\n|---|---|---|\n",
+            self.text.replace(row, row + "\n" + row),
+            self.text.replace(row, "| `munarium-cli` | reqwest | `axum` |"),
+            self.text.replace(row, "| `munarium-cli` | `reqwest` | storage |"),
+            self.text.replace(row, "| `munarium-cli` | `reqwest` |"),
+            self.text.replace(row, "| cli | `reqwest` | `axum` |"),
+        ):
+            with self.subTest(text=text[-80:]), self.assertRaises(ValueError):
+                crate_table(text)
+
+    def test_empty_metadata_is_not_a_clean_graph(self):
+        metadata = self.metadata()
+        metadata["workspace_members"] = []
+        self.assertIn("lists no crate", self.problem(metadata))
 
 
 class CatalogTests(unittest.TestCase):
@@ -397,8 +575,21 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(three["outcome"], "passed")
 
     def tree_runner(self, inject=None):
+        table = CrateTableTests()
+        table.setUp()
+        page = self.root / CRATE_TABLE
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(table.text, encoding="utf-8")
+        table.server = self.root / "server"
+
         def run(argv, **kwargs):
             self.assertTrue(kwargs["check"])
+            if argv[1] == "metadata":
+                self.assertIn("--locked", argv)
+                self.assertIn("--all-features", argv)
+                edges = [inject[1:]] if inject and inject[0] == "metadata" else []
+                output = json.dumps(table.metadata(*edges))
+                return subprocess.CompletedProcess(argv, 0, output)
             crate = argv[argv.index("-p") + 1]
             if crate == "munarium-api-types":
                 self.assertIn("--all-features", argv)
@@ -428,6 +619,11 @@ class CatalogTests(unittest.TestCase):
                     self.root,
                     self.tree_runner((crate, banned)),
                 )
+
+    def test_crate_gate_compares_the_table_with_cargo_metadata(self):
+        edge = ("metadata", "munarium-store-pg", "munarium-api-types")
+        with self.assertRaisesRegex(ValueError, "munarium-store-pg: reaches forbidden"):
+            boundaries("crates", self.root, self.tree_runner(edge))
 
     def test_failed_resolution_is_not_clean_graph(self):
         runner = Mock(side_effect=subprocess.CalledProcessError(42, ["cargo", "tree"]))

@@ -23,15 +23,22 @@ pub async fn op_issue_token(
     tenant_id: &str,
     req: dto::IssueTokenRequest,
 ) -> Result<dto::IssueTokenResponse, KernelError> {
-    let secret = state.config.token_secret.as_ref().ok_or_else(|| {
-        KernelError::InvalidInput(
-            "token issuance requires MUNARIUM_TOKEN_SECRET (or _FILE) to be configured".into(),
-        )
-    })?;
-    let jti = format!("tok-{}", uuid::Uuid::now_v7().simple());
+    if munarium_access::requires_named_person(&req.scopes)
+        && matches!(state.config.auth, crate::config::AuthMode::Disabled)
+    {
+        return Err(KernelError::Forbidden(
+            "requested scope requires a management credential".into(),
+        ));
+    }
+    let keys = &state.config.token_keys;
+    let prefix = if keys.signing_id().is_some() {
+        "ed"
+    } else {
+        "tok"
+    };
+    let jti = format!("{prefix}-{}", uuid::Uuid::now_v7().simple());
     let ttl = req.ttl_secs.unwrap_or(state.config.token_ttl_secs);
-    let (token, claims) = munarium_access::issue_with_mcp_sets(
-        secret,
+    let claims = munarium_access::prepare_claims(
         req.uid.trim(),
         tenant_id,
         req.access_level,
@@ -44,6 +51,17 @@ pub async fn op_issue_token(
     )
     .map_err(|e| KernelError::InvalidInput(e.to_string()))?;
 
+    let token = if keys.signing_id().is_some() {
+        keys.sign(&claims)
+    } else {
+        let secret = state.config.token_secret.as_deref().ok_or_else(|| {
+            KernelError::InvalidInput(
+                "token issuance requires MUNARIUM_TOKEN_SECRET or an Ed25519 signing key".into(),
+            )
+        })?;
+        munarium_access::mint(secret, &claims)
+    }
+    .map_err(|_| KernelError::InvalidInput("token signing unavailable".into()))?;
     let expires_at = chrono::DateTime::<chrono::Utc>::from_timestamp(claims.exp, 0)
         .ok_or_else(|| KernelError::InvalidInput("token expiry out of range".into()))?;
 
@@ -52,8 +70,8 @@ pub async fn op_issue_token(
         sqlx::query(
             "INSERT INTO access_tokens
                (tenant_id, jti, uid, access_level, compartments, scopes,
-                runbook_refs, mcp_sets, issued_by, expires_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+                runbook_refs, mcp_sets, issued_by, expires_at, signing_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         )
         .bind(tenant_id)
         .bind(&jti)
@@ -65,6 +83,7 @@ pub async fn op_issue_token(
         .bind(&claims.mcp_sets)
         .bind(issued_by)
         .bind(expires_at)
+        .bind(keys.signing_id())
         .execute(pool)
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
@@ -85,7 +104,7 @@ pub async fn op_issue_token(
     request_body = dto::IssueTokenRequest,
     responses(
         (status = 200, description = "capability token minted", body = dto::IssueTokenResponse),
-        (status = 400, description = "invalid request or token secret not configured"),
+        (status = 400, description = "invalid request or no signing key configured"),
         (status = 403, description = "caller is not the management plane (mgmt role required)")
     )
 )]

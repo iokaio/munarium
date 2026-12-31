@@ -32,8 +32,69 @@ step both ways and checks that every entry script performs this check.
 `-Platform`; new examples use `-Platform`. The default profile clears the test
 database URL for workspace tests and restores the caller's value afterward.
 Database integration functions that return early without a URL are not evidence
-of PostgreSQL coverage. The JSON qualification database tests use explicit
+of PostgreSQL coverage. The `ux13_` tests in `munarium-server` are reported as
+ignored when they are built without the URL. The JSON qualification database tests use explicit
 `--ignored` selection and require a URL rather than returning early.
+
+## Regenerate the Server API files
+
+After changing a REST endpoint, a proto or a Server setting, run the first
+command from `server/`. Use the second to check a checkout without writing
+to it. Both work in PowerShell and a Linux shell.
+
+```console
+python tools/gate_catalog.py regenerate
+python tools/gate_catalog.py regenerate --check
+```
+
+Use a Git checkout, Python 3.11 or later with the
+[Python client development dependencies](../../../clients/python/pyproject.toml),
+and the [Server Rust toolchain](../../rust-toolchain.toml). For the stub
+generator alone, `python -m pip install grpcio-tools==1.83.1` supplies the
+required Python package. Stage new Server source files so Git can list them.
+The command reads working files, including unstaged edits to tracked inputs.
+It builds in a temporary copy. An absolute `CARGO_TARGET_DIR` outside the
+checkout can cache dependencies between runs.
+
+The [inventory](../../tools/regenerate.py) lists all 46 tracked outputs.
+Pass `--only NAME` to either command to run one row using the upstream files
+already on disk. For example, `--only api` reads the existing OpenAPI document
+and leaves both proto consumers to run. The command labels later steps that
+depend on the selection and those that can run independently.
+
+| Name | Input and generator | Files under the repository root |
+|---|---|---|
+| `openapi` | Server route annotations, schemas and `openapi.rs` via the Server's `openapi` command | `server/docs/api/openapi.json` |
+| `api` | OpenAPI operations and version via [generate_server_api.py](../../../scripts/generate_server_api.py) | `server/proto/mmp/v1/server_api.proto`, `server/src/munarium-server/src/grpc_api_generated.rs`, `clients/server-api.json` and the Python, Rust, .NET and Java Server API methods |
+| `grpc` | The compiled descriptor and comments from all eleven Server protos via `gen-grpc-docs` | `server/docs/api/grpc-reference.md` |
+| `python` | The same eleven protos via [gen_protos.py](../../../clients/python/scripts/gen_protos.py) | Three package markers and eleven sets of `*_pb2.py`, `*_pb2.pyi` and `*_pb2_grpc.py` under `clients/python/src/munarium_client/_proto/` |
+| `settings` | The settings registry via the Server's `settings-reference` command | `server/docs/reference/settings.md` |
+
+The Server needs its generated Rust bridge and proto to compile. The temporary
+build starts with those two files from `HEAD`, so a broken local output can
+still be checked. The full chain replaces both before generating the reference
+and Python stubs. Rust builds use `--locked`, including the vendored protoc.
+The command verifies Cargo, rustc, the Python stub compiler and both Python
+generator scripts before generation. Review the output inventory and update
+the script's LF SHA-256 pin when changing a generator.
+
+A version mismatch stops the run. A missing generator marks affected steps
+`not checked` and returns a failure. Check mode still runs independent steps.
+It lists each stale or missing path and exits nonzero for any difference
+except CRLF versus LF. Write mode waits for all selected generators to succeed
+before replacing changed files. Review the diff and run the existing drift
+checks and `cargo test --locked -p munarium-server docs_coverage`.
+
+Keep the REST route map, errors, gRPC parity notes and the developer guide's
+Appendix F in sync by hand. The route index script suggests rows but does
+not preserve the guide's curated chapter links. Rust, Java and .NET compile
+their protobuf bindings at build time. Contract publication is separate.
+
+Run `python -m unittest discover -s tools -p test_regenerate.py` for the fast
+checks. After a clean comparison, `python -B tools/check_regeneration.py`
+exercises real builds in disposable copies. It changes one byte in each
+output, then checks the exact files affected by an endpoint, a proto field
+and a setting in separate copies.
 
 ## Shared gates and CI inventory
 
@@ -62,6 +123,14 @@ boundary rules. It substitutes the reviewed catalog calls and hashes the rest
 of the workflow, preserving triggers, paths, permissions, runner assignments,
 services, independent jobs and their commands. New runner/checker self-tests are
 explicit additions. It also requires byte-identical root agent guidance.
+
+`boundaries.crates` also reads the crate table in
+[architecture.md](../concepts/architecture.md#3-rust-workspace) and compares every
+row with `cargo metadata --locked --all-features`, which covers every feature and
+target. A crate without a row, a stale name, an unlisted workspace dependency and a
+forbidden direct or indirect dependency each fail. To add a workspace dependency,
+change the table in the same commit. The catalog tests check the committed table
+against dependency graphs with one forbidden edge added.
 
 The monorepo baseline replaces push and pull-request path filters (including the
 Python platform paths) with manual dispatch and a call from the
@@ -383,14 +452,17 @@ failures with locked `serde_json` 1.0.151 and `arbitrary_precision`: a literal
 `{"$serde_json::private::Number":"123"}` became the number `123`, and runbook
 JSONB containing a nonnumeric value under that key failed to decode.
 
-The shared `munarium_api_types::json::LiteralValue` adapter now decodes JSON
+The shared `LiteralValue` adapter now decodes JSON
 containers from raw tokens before constructing `Value`. Object keys stay keys,
 including nested marker-like keys. It applies to DTO `Value` fields and the
 ledger metadata/evidence, runbook result, and session JSONB readers. The adapter
 retains scalar decoding for each serde_json configuration, bounds nesting at
 128 levels, and rejects malformed input. It is for JSON boundaries, not a
 general YAML or binary-format deserializer. Scalar precision beyond the declared
-default policy is not an additional API guarantee.
+default policy is not an additional API guarantee. The adapter exists twice:
+`munarium_api_types::json` for the wire types and `munarium_core::json` for the
+stores, because the published wire crate and the kernel may not depend on each
+other. A `munarium-api-conv` test requires the same source text in both.
 
 Both feature configurations pass the qualification, including literal pre-fix
 JSONB fixtures inserted independently of the adapter, read after reopening, and

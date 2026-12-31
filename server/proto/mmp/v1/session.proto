@@ -42,6 +42,7 @@ message TurnRequest {
   // with no active index is listed in `skipped` and any other member failure
   // fails the turn. Any other value is INVALID_ARGUMENT.
   string collection_availability = 7;
+  string filter_json = 8; // Empty means no document restriction.
 }
 
 message TurnHit {
@@ -55,6 +56,7 @@ message TurnHit {
 }
 
 message CollectionEnvelope {
+  string filter_json = 3;
   string collection = 1;
   ProvenanceEnvelope envelope = 2;
 }
@@ -70,6 +72,84 @@ message TurnVerification {
   repeated string violations = 4;     // empty = verified
 }
 
+// Inclusive minima for this reranker revision.
+message StatementLimits {
+  double weak = 1;
+  double supported = 2;
+}
+
+message StatementResult {
+  uint32 start = 1;  // UTF-8 bytes in unchanged answer, inclusive
+  uint32 end = 2;    // exclusive
+  string result = 3; // supported, weak, unsupported, not_checked, not_statement
+  uint32 passages = 4;
+  string reason = 5; // empty when absent
+  string model_revision = 6; // empty when no model selected
+  StatementLimits limits = 7;
+}
+
+message StatementSupport {
+  string mode = 1;
+  bool refused = 2;
+  uint32 supported = 3;
+  uint32 weak = 4;
+  uint32 unsupported = 5;
+  uint32 not_checked = 6;
+  uint32 not_statement = 7;
+  repeated StatementResult results = 8;
+}
+
+// A document hit in the context, identified by its turn and index pin.
+message CollectionCitation {
+  string collection = 1;
+  string chunk_id = 2;
+  string index_version = 3;
+}
+
+// Half-open UTF-8 byte range in completion.text. Only verified labels appear.
+message AttributedStatement {
+  uint32 start = 1;
+  uint32 end = 2;
+  bool uncited = 3;
+  repeated CollectionCitation citations = 4;
+}
+
+// An exact substring of this hit in the served version.
+message ConflictSide {
+  string collection = 1;
+  string chunk_id = 2;
+  string index_version = 3;
+  string quote = 4;
+}
+
+// A model-proposed difference. Only the quotations and their origin are verified.
+message CollectionConflict {
+  ConflictSide left = 1;
+  ConflictSide right = 2;
+}
+
+// Evidence from one completion. The conflict list is never exhaustive.
+message MultiCollection {
+  repeated string compared = 1;
+  repeated string not_searched = 2;
+  bool partial = 3;
+  bool exhaustive = 4;
+  uint32 unverified = 5;
+  repeated AttributedStatement statements = 6;
+  repeated CollectionConflict conflicts = 7;
+}
+
+// Counts refer to whole evidence entries. The estimate names the fit rule,
+// never provider-measured token usage.
+message ModelContext {
+  string window = 1;
+  optional uint32 window_tokens = 2;
+  optional string estimate = 3;
+  uint32 passages_sent = 4;
+  uint32 passages_omitted = 5;
+  uint32 reserved_output_tokens = 6;
+}
+
 message TurnCompletion {
   string provider = 1;
   string model = 2;
@@ -77,6 +157,9 @@ message TurnCompletion {
   string text = 4;
   uint64 input_tokens = 5;            // totals across ALL completions paid
   uint64 output_tokens = 6;           // for this turn, retries included
+  StatementSupport statement_support = 8; // absent when off
+  MultiCollection multi_collection = 9; // absent when off
+  ModelContext model_context = 10;
   TurnVerification verification = 7;  // absent when verification not declared
 }
 
@@ -92,6 +175,9 @@ message TurnResponse {
   EvidenceHierarchyDecision hierarchy = 8;
   // Present only when the request selected collection_availability.
   TurnCoverage coverage = 9;
+  string filter_json = 10;
+  bool documents_without_metadata_left_out = 11;
+  repeated string shortened_stages = 12;
 }
 
 // One visible member of a multi-collection read (ClearView C1).

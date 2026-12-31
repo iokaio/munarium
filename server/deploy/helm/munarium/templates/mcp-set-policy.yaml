@@ -1,0 +1,9 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- if ne (.Values.mcp | default dict).setPolicy nil }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: munarium-mcp-set-policy
+data:
+  policy.json: {{ mustToJson .Values.mcp.setPolicy | quote }}
+{{- end }}

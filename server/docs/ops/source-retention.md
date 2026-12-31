@@ -1,5 +1,14 @@
 # Source denial and PostgreSQL original cleanup
 
+[Original downloads](../api/rest.md#download-an-original) recheck denial even
+for a range and return `evidence-expired` to a cleared reader when the bytes
+are unavailable. A cleanup hold only prevents erasure. Migration 0108 adds
+`original_reads`, recording tenant, uid, collection, source, digest, index,
+publication where known, requested range and outcome. An `authorized` row
+records permission to release verified bytes before transmission. It cannot
+prove that the caller finished reading. The interaction record counts streamed
+bytes without recording the original itself.
+
 Source retention is an explicit management action for a tenant's stable logical
 path. It is separate from runbook soft removal and sealed-evidence retention.
 The default remains retained and readable under existing endpoint authority.
@@ -40,8 +49,8 @@ tenant-local retention record's source ID to its logical path. A build that
 excludes every eligible source can activate an empty index. Its Datastore
 artifact verifies that the record and lexical indexes are empty. After cutover,
 search uses the permitted corpus. When the new version records different
-retention exclusions, cutover clears the collection vocabulary for regeneration
-from permitted sources. Semantic indexing excludes denied sources when selecting
+retention exclusions, cutover clears the collection vocabulary and its phrase index in the same
+transaction. Regeneration uses permitted sources. Semantic indexing excludes denied sources when selecting
 chunks for embedding.
 
 Explicit bindings, including content hashes declared in the runbook, still
@@ -66,6 +75,10 @@ session transports. New answers recheck their referenced sources. Requests that
 already passed a check may have sent data to a provider or caller before a
 concurrent denial: drain in-flight work when a strict cutover is required.
 Delivered copies cannot be recalled.
+
+An [answer trace](../api/rest.md#answer-trace) keeps activity metadata
+when a cited source is denied. It marks the stored question, answer and
+passages as withheld even for a reader with collection clearance.
 
 ## Cleanup, shared ownership and holds
 

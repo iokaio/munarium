@@ -424,6 +424,30 @@ impl SourceStore for ObjectSourceStore {
         Ok(bytes)
     }
 
+    async fn read_window(&self, key: &SourceKey, offset: u64) -> Result<(u64, Vec<u8>)> {
+        let path = Self::object_path(key)?;
+        let map = |error| match error {
+            object_store::Error::NotFound { .. } => KernelError::NotFound {
+                kind: "source blob",
+                id: key.blob_name(),
+            },
+            other => self.storage_err("GET", key, other),
+        };
+        let size = self.store.head(&path).await.map_err(map)?.size;
+        if offset >= size {
+            return Ok((size, Vec::new()));
+        }
+        let end = offset
+            .saturating_add(munarium_core::sources::SOURCE_WINDOW as u64)
+            .min(size);
+        let bytes = self
+            .store
+            .get_range(&path, offset..end)
+            .await
+            .map_err(map)?;
+        Ok((size, bytes.to_vec()))
+    }
+
     async fn exists(&self, key: &SourceKey) -> Result<bool> {
         let path = Self::object_path(key)?;
         match self.store.head(&path).await {

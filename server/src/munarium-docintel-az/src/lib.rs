@@ -76,7 +76,7 @@ impl Default for AzureDocIntelConfig {
             endpoint: String::new(),
             auth: DocIntelAuth::ManagedIdentity { client_id: None },
             model: DEFAULT_MODEL.to_string(),
-            max_bytes: 100 * 1024 * 1024,
+            max_bytes: munarium_limits::Limit::DocIntel.default_value() as usize,
             timeout: Duration::from_secs(180),
         }
     }
@@ -183,9 +183,9 @@ impl DocumentIntelligence for AzureDocIntel {
     async fn analyze(&self, media_type: &str, bytes: &[u8]) -> Result<AnalyzedDocument> {
         if bytes.len() > self.cfg.max_bytes {
             return Err(KernelError::InvalidInput(format!(
-                "document is {} bytes, over the {} byte document-intelligence limit",
-                bytes.len(),
-                self.cfg.max_bytes
+                "document is over the document-intelligence limit: {}",
+                munarium_limits::Limit::DocIntel
+                    .refusal(self.cfg.max_bytes as u64, Some(bytes.len() as u64))
             )));
         }
         let started = Instant::now();
@@ -486,5 +486,10 @@ mod tests {
             .await
             .expect_err("too big");
         assert!(err.to_string().contains("over the"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("document_intelligence.bytes limit 16 bytes, received 32"),
+            "{err}"
+        );
     }
 }

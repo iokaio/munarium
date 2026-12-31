@@ -277,6 +277,16 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin")
             .matrix(Transport::NameMismatch, Condition::Healthy)
             .expect(&["not-configured"]),
+        Case::page("/admin/reviews").expect(&["empty"]),
+        Case::page("/admin/reviews?kind=finding").expect(&["ok"]),
+        Case::page("/admin/reviews?kind=finding")
+            .view()
+            .expect(&["ok"]),
+        Case::page("/admin/reviews/finding-1").expect(&["ok"]),
+        Case::page("/admin/reviews/finding-1")
+            .view()
+            .expect(&["ok"]),
+        Case::page("/admin/reviews/missing").status(404),
         Case::page("/admin/attention"),
         Case::page("/admin/attention").view(),
         Case::page("/admin/attention").matrix(Transport::Tls, Condition::Healthy),
@@ -319,6 +329,8 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin/audit?errors=1"),
         Case::page("/admin/findings"),
         Case::page("/admin/mcp"),
+        Case::page("/admin/mcp/whole-table-reads"),
+        Case::page("/admin/mcp/whole-table-reads").view(),
         Case::page("/admin/mcp/tool-sets").expect(&["ok"]),
         Case::page("/admin/console-sessions"),
         Case::page("/admin/console-actions").expect(&["empty"]),
@@ -335,6 +347,8 @@ pub(super) fn cases() -> Vec<Case> {
         // platform
         Case::page("/admin/providers").waive(PROVIDERS_TABLES),
         Case::page("/admin/health"),
+        Case::page("/admin/settings?product=limits").expect(&["ok"]),
+        Case::page("/admin/settings?product=limits").view().expect(&["ok"]),
         Case::page("/admin/settings").expect(&["not-configured"]),
         Case::page("/admin/settings?product=matrix").expect(&["not-configured"]),
         Case::page("/admin/settings?product=matrix")
@@ -778,6 +792,27 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
         .console
         .configure_deployment(listener_transport(case.listener), false)
         .unwrap();
+    if case.path.starts_with("/admin/reviews") && case.path.contains("finding") {
+        let store = state.store_for(TENANT).await.map_err(|e| e.to_string())?;
+        let version = store
+            .create_version(None, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        store
+            .record_findings(
+                &version,
+                0,
+                &[munarium_core::types::GateFinding {
+                    rule_id: "gate.test".into(),
+                    severity: munarium_core::types::Severity::Warn,
+                    message: "review <sample>".into(),
+                    scope_path: None,
+                    detail: None,
+                }],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let request = match case.login {
         Some(kind @ (LoginCase::ProxySessionRevoked | LoginCase::ProxySessionEnded)) => {
             use crate::console_sessions::{self, SessionCreation};
@@ -1274,6 +1309,51 @@ pub(super) async fn run_all(cases: &[Case]) -> Vec<String> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn review_requires_write_access_and_fresh_confirmation() {
+        let path = "/admin/reviews/finding-1";
+        let page = run_case(&Case::page(path), &RunPki::generate())
+            .await
+            .unwrap();
+        let state = page.state;
+        let csrf = super::super::tests::csrf_for(&state, MGMT_TOKEN);
+        let post = |body: String, view_only: bool| {
+            let state = state.clone();
+            async move {
+                let mut req = Request::post(path)
+                    .header("authorization", format!("Bearer {MGMT_TOKEN}"))
+                    .header("content-type", "application/x-www-form-urlencoded");
+                if view_only {
+                    req = req.header(VIEW_ONLY_HEADER, "1");
+                }
+                render_request(&state, req.body(Body::from(body)).unwrap()).await
+            }
+        };
+        let body = format!("_csrf={csrf}&name=lee&action=assign&head=0&key=assign&reason=check");
+        assert_eq!(post(body.clone(), true).await.0, 403);
+        assert_eq!(post(body.replace(&csrf, "wrong"), false).await.0, 403);
+        let (status, preview) = post(body.clone(), false).await;
+        assert_eq!(status, 200);
+        let plan = super::super::tests::plan_in(&preview).unwrap();
+        let confirm = format!("{body}&plan={plan}&confirm=finding-1");
+        assert_eq!(
+            post(confirm.replace("finding-1", "wrong"), false).await.0,
+            422
+        );
+        assert_eq!(
+            post(confirm.replace("reason=check", "reason=changed"), false)
+                .await
+                .0,
+            409
+        );
+        assert_eq!(post(confirm.clone(), false).await.0, 200);
+        assert_eq!(post(confirm, false).await.0, 409);
+        let (status, view) = fetch(&state, path, Role::View).await;
+        assert_eq!(status, 200);
+        assert!(view.contains("lee"));
+        assert!(!view.contains("name=\"action\""));
+    }
+
     /// Every page in every listed state passes every rule.
     #[tokio::test]
     async fn every_case_passes_every_rule() {
@@ -1304,6 +1384,24 @@ mod tests {
         )));
         assert!(page.body.contains("Matrix refused this"));
         assert!(page.body.contains("<h2>Token sign-in</h2>"));
+    }
+
+    #[tokio::test]
+    async fn settings_limits_is_a_read_only_report() {
+        let pki = RunPki::generate();
+        let path = "/admin/settings?product=limits";
+        let page = run_case(&Case::page(path), &pki).await.unwrap();
+        for role in [Role::View, Role::Mgmt] {
+            let (status, body) = fetch(&page.state, path, role).await;
+            assert_eq!(status, 200);
+            assert!(body.contains("Refusals"));
+            for id in munarium_limits::Limit::ALL {
+                assert!(body.contains(id.definition().name), "missing {id:?}");
+            }
+        }
+        let (status, body) = fetch(&page.state, path, Role::SignedOut).await;
+        assert_eq!(status, 303);
+        assert!(!body.contains("request.bytes"));
     }
 
     #[tokio::test]
@@ -1385,18 +1483,11 @@ mod tests {
 
         let pki = RunPki::generate();
         let endpoint = stubs::inference(&pki, Transport::Plaintext, Condition::Healthy).await;
-        endpoint.set("GET", "/readyz", Reply::Json(200, serde_json::json!({
-            "version": "1.6.0-test",
-            "stages": [{
-                "stage": "embed",
-                "model": "stub-embed",
-                "backend": "fixture-backend",
-                "retrieval_model": true,
-                "dimensions": 768,
-                "manifest_sha256": "fixture-digest",
-                "limits": {"max_body_bytes": 4096, "max_items": 8, "max_input_tokens": 128, "max_batch_tokens": 256}
-            }]
-        })));
+        endpoint.set(
+            "GET",
+            "/readyz",
+            Reply::Json(200, stubs::ready_report("1.6.0-test")),
+        );
         for (owner, name) in [
             (&tenant, "your-endpoint"),
             (&other_tenant, "other-endpoint"),

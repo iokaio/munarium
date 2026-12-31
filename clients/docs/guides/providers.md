@@ -125,9 +125,9 @@ Notes:
 - Embeddings are cached by request hash (`cache_hit` on the result).
 - Rate limits (`rpm`/`tpm` budgets) surface as typed rate-limited errors.
   The clients deliberately do NOT auto-retry them — pace your own calls.
-  They read a `Retry-After` header opportunistically into the error's
-  `retry_after`. Server REST 429 responses provide 60 seconds for rate budgets
-  or the time to UTC midnight for a daily cap. Respect the hint when present;
+  REST `Retry-After` and gRPC `RetryInfo` give the same delay on the error.
+  Allow 60 seconds for rate budgets or until UTC midnight for a daily cap.
+  Respect the hint when present and
   use your own backoff when a transport or intermediary omits it.
 - Provider calls are never auto-retried (a completion is not replayable).
 - gRPC sentinel note: `temperature: 0.0` / `max_tokens: 0` cannot ride the

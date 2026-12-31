@@ -1,11 +1,88 @@
 // SPDX-License-Identifier: Apache-2.0
+using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Xunit;
 
 namespace Ioka.Munarium.Client.Conformance;
 
 public class ServerApiTests
 {
+    private static async Task CheckEvidenceTable(
+        MunariumClientOptions options, ServerApiClient writer, ServerApiClient admin, bool grpc)
+    {
+        using var fixture = JsonDocument.Parse(File.ReadAllBytes(
+            Path.Combine(AppContext.BaseDirectory, "evidence-table.json")));
+        var seed = fixture.RootElement;
+        var csv = new StringBuilder(seed.GetProperty("header").GetString());
+        var suffix = seed.GetProperty("suffix").GetString();
+        for (int i = 0; i < 1001; i++)
+            csv.Append('"').Append(i.ToString(CultureInfo.InvariantCulture)).Append('"').Append(suffix);
+        var dataBytes = Encoding.UTF8.GetBytes(csv.ToString());
+        Assert.Equal(seed.GetProperty("manifest").GetProperty("artifact_hash").GetString(),
+            "sha256:" + Convert.ToHexStringLower(SHA256.HashData(dataBytes)));
+        var seal = (await writer.SealAsync(ApiRequest.Json(new
+        {
+            manifest = seed.GetProperty("manifest"),
+            bytes_base64 = Convert.ToBase64String(dataBytes),
+        }))).Json();
+        Assert.Equal("committed", seal.GetProperty("state").GetString());
+        var id = seal.GetProperty("evidence_id").GetString()!;
+        var request = new ApiRequest { Path = new Dictionary<string, string> { ["evidence_id"] = id } };
+        IReadOnlyList<JsonElement> rows;
+        if (grpc)
+        {
+            // The complete API exposes gRPC pages. The typed helpers are REST-only.
+            var pages = new List<JsonElement>();
+            foreach (var start in new[] { 0, 1000 })
+            {
+                var page = (await writer.GetRowsAsync(request with
+                {
+                    Query = [new("from", start.ToString(CultureInfo.InvariantCulture)), new("limit", "1000")],
+                })).Json();
+                Assert.Equal(id, page.GetProperty("evidence_id").GetString());
+                Assert.Equal(start, page.GetProperty("from").GetInt32());
+                Assert.Equal(1001, page.GetProperty("total").GetInt32());
+                Assert.Equal(start == 0, page.GetProperty("has_more").GetBoolean());
+                var data = page.GetProperty("rows");
+                Assert.Equal(Math.Min(1000, 1001 - start), data.GetArrayLength());
+                pages.AddRange(data.EnumerateArray());
+            }
+            rows = pages;
+        }
+        else
+        {
+            var readUid = $"dotnet-rest-{Guid.NewGuid():N}";
+            var countUid = $"dotnet-rest-{Guid.NewGuid():N}";
+            await using var reader = MunariumClient.Rest(options with { Uid = readUid });
+            await using var counter = MunariumClient.Rest(options with { Uid = countUid });
+            rows = await reader.Evidence.AllRowsAsync(id);
+            Assert.Equal(1001, await counter.Evidence.CountRowsAsync(id));
+
+            var audit = (await admin.GetAccessesAsync(request)).Json();
+            foreach (var uid in new[] { readUid, countUid })
+            {
+                var starts = audit.GetProperty("accesses").EnumerateArray()
+                    .Where(a => a.GetProperty("uid").GetString() == uid &&
+                        a.GetProperty("kind").GetString() == "rows" &&
+                        a.GetProperty("outcome").GetString() == "ok" &&
+                        a.GetProperty("row_limit").GetInt32() == 1000)
+                    .Select(a => a.GetProperty("row_from").GetInt32()).Order();
+                Assert.Equal(new[] { 0, 1000 }, starts);
+            }
+        }
+
+        Assert.Equal(1001, rows.Count);
+        var expected = seed.GetProperty("expected").Deserialize<Dictionary<string, string?>>()!;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            expected["position"] = i.ToString(CultureInfo.InvariantCulture);
+            Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(expected), rows[i]),
+                $"Unexpected evidence row {i}: {rows[i]}");
+        }
+    }
+
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
@@ -20,13 +97,17 @@ public class ServerApiTests
         var bundle = Environment.GetEnvironmentVariable("MUNARIUM_TEST_CA_BUNDLE_FILE");
         var options = new MunariumClientOptions
         {
-            Endpoint = endpoint!, Token = mgmt, CaBundleFile = bundle, Uid = "c01-dotnet",
+            Endpoint = endpoint!,
+            Token = mgmt,
+            CaBundleFile = bundle,
+            Uid = "c01-dotnet",
         };
         ServerApiClient Open(MunariumClientOptions settings) =>
             grpc ? ServerApiClient.Grpc(settings) : ServerApiClient.Rest(settings);
 
         await using var admin = Open(options);
-        await using var writer = Open(options with { Token = Environment.GetEnvironmentVariable("MUNARIUM_TOKEN") ?? "devtoken" });
+        var writerOptions = options with { Token = Environment.GetEnvironmentVariable("MUNARIUM_TOKEN") ?? "devtoken" };
+        await using var writer = Open(writerOptions);
         await using var foreign = Open(options with { Token = other });
         var statusRequest = new ApiRequest { Path = new Dictionary<string, string> { ["name"] = provider! } };
         var auditRequest = new ApiRequest { Query = [new("operator", "c01-operator"), new("limit", "1")] };
@@ -62,9 +143,10 @@ public class ServerApiTests
         await Assert.ThrowsAsync<ForbiddenException>(() => writer.ConsoleActionsReportAsync(auditRequest));
         await Assert.ThrowsAsync<ForbiddenException>(() => writer.InferenceReportAsync(window));
 
+        await CheckEvidenceTable(writerOptions, writer, admin, grpc);
+
         if (bundle != null)
         {
-            var writerOptions = options with { Token = Environment.GetEnvironmentVariable("MUNARIUM_TOKEN") ?? "devtoken" };
             MunariumClient OpenTyped(MunariumClientOptions settings) =>
                 grpc ? MunariumClient.Grpc(settings) : MunariumClient.Rest(settings);
             await using var typed = OpenTyped(writerOptions);

@@ -18,6 +18,10 @@ enter only the token. On a new PostgreSQL deployment with bootstrap
 enabled, use the first-run token from the Server startup log within 24
 hours. [First-run token sign-in](console-proxy-sign-on.md#first-run-token-sign-in)
 
+In [direct OIDC mode](console-oidc.md), open the console, sign in at your
+identity provider and select **Continue to the console**. Give the request ID
+to the operator if sign-in fails.
+
 In proxy mode, enter through your organization's sign-in page. The
 operator map assigns your tenant and grants either `view` for reads or
 `mgmt` for management. Each operation still checks its own authority.
@@ -325,7 +329,19 @@ its deployment. [Inference setup](inference-endpoints.md)
   console operations and sign-in activity with the outcome and request
   ID. Use the request ID to find a corresponding Matrix journal entry
   when Matrix provides one.
-- **Gate findings** and **MCP** show recorded gate and MCP activity.
+- **[Review queue](review-queue.md)** lists disputes, findings, flagged
+  answers and proposals. Open an item for its history and a preview of
+  the next action. View-only sessions can read the same pages.
+- **Gate findings** shows recorded gate findings. **MCP** shows recorded
+  MCP activity and active MCP tokens. It links to a separate page,
+  `/admin/mcp/whole-table-reads`, with the tenant's exact
+  [whole-table evidence reads](../ops/mcp.md#whole-table-evidence-reads).
+  That page can take longer to load. Its query uses one of the database
+  connections that all requests of the Server process share, so each process
+  runs one such query at a time and stops it after 15 seconds by default.
+  When that prevents the totals, the page says that exact totals are
+  unavailable and how to try again. It never shows an estimate or a partial
+  count.
 - **Console sessions** shows revocable sessions when the fleet uses
   them. **Operators** compares the Server and Matrix identity and
   tenant resolution. [Console actions report](../api/rest.md#console-actions-report)
@@ -366,7 +382,7 @@ sets or issuing tokens with named grants.
 ### Capability tokens
 
 Open **Access and audit → Tokens → Issue a token**. Choose from `query`, `ingest`,
-`mcp`, `evidence`, `findings`, `vocabulary`, and `evidence_read`. Set the recipient,
+`mcp`, `evidence`, `findings`, `vocabulary`, `review`, and `evidence_read`. Set the recipient,
 access level, compartments, lifetime, and optional runbook name allowlist.
 The optional **MCP tool sets** field accepts up to 16 distinct names separated
 by commas. Leave it blank for `research` only. A filled list is the complete
@@ -383,7 +399,10 @@ confirm. Capability-token enforcement depends on
 ## Platform
 
 Use **Health** to inspect Server dependencies and readiness. Open
-**Settings** and select Server, Matrix, or inference. Server shows
+**Settings** and select Server, Limits, Matrix, or inference. The read-only
+**Limits** tab shows the [current values](../api/rest.md#server-limits)
+for this tenant and the refusal counts for all traffic on this replica
+since startup. Server shows
 effective configuration and its source alongside tenant records. Matrix
 settings depend on the configured Matrix control endpoint and its
 management capabilities. Inference shows Server's stored configuration

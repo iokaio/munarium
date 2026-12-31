@@ -29,16 +29,51 @@ public sealed record StoredFinding
 /// Served for canonical-CSV artifacts only. A Parquet artifact is sealed and
 /// replayable byte-for-byte, but the server does not decode it and says so
 /// rather than pretending the rows are unavailable.</summary>
-public sealed record EvidenceRows
+public sealed record EvidenceRows : IJsonOnDeserialized
 {
+    [JsonRequired]
     [JsonPropertyName("evidence_id")] public required string EvidenceId { get; init; }
     /// <summary>Zero-based index of the first row returned.</summary>
+    [JsonRequired]
     [JsonPropertyName("from")] public int From { get; init; }
+    [JsonRequired]
     [JsonPropertyName("rows")] public IReadOnlyList<JsonElement> Rows { get; init; } = [];
-    /// <summary>Total rows in the artifact, when the serialization allows
-    /// counting them without decoding everything.</summary>
+    /// <summary>Total rows reported by the Server, required on every page.</summary>
+    [JsonRequired]
     [JsonPropertyName("total")] public int? Total { get; init; }
+    [JsonRequired]
     [JsonPropertyName("has_more")] public bool HasMore { get; init; }
+
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        if (EvidenceId is null)
+        {
+            throw new JsonException("evidence_id must not be null");
+        }
+        if (From < 0)
+        {
+            throw new JsonException("from must not be negative");
+        }
+        if (Rows is null)
+        {
+            throw new JsonException("rows must not be null");
+        }
+        for (var i = 0; i < Rows.Count; i++)
+        {
+            if (Rows[i].ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException($"rows[{i}] must be a JSON object");
+            }
+        }
+        if (Total is null)
+        {
+            throw new JsonException("total must not be null");
+        }
+        if (Total < 0)
+        {
+            throw new JsonException("total must not be negative");
+        }
+    }
 }
 
 // -- ingest: file plane + bulk upload sessions ------------------------------
@@ -434,6 +469,7 @@ public sealed record ModelOverride
 /// <summary>One retrieval turn's request.</summary>
 public sealed record TurnRequest
 {
+    [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
     [JsonPropertyName("query")] public required string Query { get; init; }
     /// <summary>Null = runbook default.</summary>
     [JsonPropertyName("top_k")] public uint? TopK { get; init; }
@@ -515,6 +551,8 @@ public sealed record TurnHit
 
 public sealed record CollectionEnvelope
 {
+    [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
+    [JsonPropertyName("documents_without_metadata_left_out")] public bool? DocumentsWithoutMetadataLeftOut { get; init; }
     [JsonPropertyName("collection")] public required string Collection { get; init; }
     [JsonPropertyName("envelope")] public required ProvenanceEnvelope Envelope { get; init; }
 }
@@ -534,8 +572,47 @@ public sealed record TurnVerification
     [JsonPropertyName("violations")] public IReadOnlyList<string> Violations { get; init; } = [];
 }
 
+public sealed record CollectionCitation(
+    [property: JsonPropertyName("collection")] string Collection,
+    [property: JsonPropertyName("chunk_id")] string ChunkId,
+    [property: JsonPropertyName("index_version")] string IndexVersion);
+
+public sealed record AttributedStatement(
+    [property: JsonPropertyName("start")] uint Start,
+    [property: JsonPropertyName("end")] uint End,
+    [property: JsonPropertyName("uncited")] bool Uncited,
+    [property: JsonPropertyName("citations")] CollectionCitation[] Citations);
+
+public sealed record ConflictSide(
+    [property: JsonPropertyName("collection")] string Collection,
+    [property: JsonPropertyName("chunk_id")] string ChunkId,
+    [property: JsonPropertyName("index_version")] string IndexVersion,
+    [property: JsonPropertyName("quote")] string Quote);
+
+public sealed record CollectionConflict(
+    [property: JsonPropertyName("left")] ConflictSide Left,
+    [property: JsonPropertyName("right")] ConflictSide Right);
+
+public sealed record MultiCollection(
+    [property: JsonPropertyName("compared")] string[] Compared,
+    [property: JsonPropertyName("not_searched")] string[] NotSearched,
+    [property: JsonPropertyName("partial")] bool Partial,
+    [property: JsonPropertyName("exhaustive")] bool Exhaustive,
+    [property: JsonPropertyName("unverified")] uint Unverified,
+    [property: JsonPropertyName("statements")] AttributedStatement[] Statements,
+    [property: JsonPropertyName("conflicts")] CollectionConflict[] Conflicts);
+
+public sealed record ModelContext(
+    [property: JsonPropertyName("window")] string Window,
+    [property: JsonPropertyName("window_tokens")] uint? WindowTokens,
+    [property: JsonPropertyName("estimate")] string? Estimate,
+    [property: JsonPropertyName("passages_sent")] uint PassagesSent,
+    [property: JsonPropertyName("passages_omitted")] uint PassagesOmitted,
+    [property: JsonPropertyName("reserved_output_tokens")] uint ReservedOutputTokens);
+
 public sealed record TurnCompletion
 {
+    [JsonPropertyName("model_context")] public ModelContext? ModelContext { get; init; }
     [JsonPropertyName("provider")] public required string Provider { get; init; }
     [JsonPropertyName("model")] public required string Model { get; init; }
     /// <summary>Whether an API model override decided the provider/model.</summary>
@@ -546,6 +623,36 @@ public sealed record TurnCompletion
     [JsonPropertyName("input_tokens")] public ulong InputTokens { get; init; }
     [JsonPropertyName("output_tokens")] public ulong OutputTokens { get; init; }
     [JsonPropertyName("verification")] public TurnVerification? Verification { get; init; }
+    [JsonPropertyName("statement_support")] public StatementSupport? StatementSupport { get; init; }
+    [JsonPropertyName("multi_collection")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MultiCollection? MultiCollection { get; init; }
+}
+
+public sealed record StatementLimits(
+    [property: JsonPropertyName("weak")] double Weak,
+    [property: JsonPropertyName("supported")] double Supported);
+
+/// <summary>Half-open UTF-8 byte range of the original answer.</summary>
+public sealed record StatementResult(
+    [property: JsonPropertyName("start")] uint Start,
+    [property: JsonPropertyName("end")] uint End,
+    [property: JsonPropertyName("result")] string Result,
+    [property: JsonPropertyName("passages")] uint Passages,
+    [property: JsonPropertyName("reason")] string? Reason,
+    [property: JsonPropertyName("model_revision")] string? ModelRevision,
+    [property: JsonPropertyName("limits")] StatementLimits? Limits);
+
+public sealed record StatementSupport
+{
+    [JsonPropertyName("mode")] public required string Mode { get; init; }
+    [JsonPropertyName("refused")] public required bool Refused { get; init; }
+    [JsonPropertyName("supported")] public required uint Supported { get; init; }
+    [JsonPropertyName("weak")] public required uint Weak { get; init; }
+    [JsonPropertyName("unsupported")] public required uint Unsupported { get; init; }
+    [JsonPropertyName("not_checked")] public required uint NotChecked { get; init; }
+    [JsonPropertyName("not_statement")] public required uint NotStatement { get; init; }
+    [JsonPropertyName("results")] public required StatementResult[] Results { get; init; }
 }
 
 /// <summary>What one evidence layer produced.</summary>
@@ -594,6 +701,9 @@ public sealed record EvidenceHierarchyDecision
 
 public sealed record TurnResult
 {
+    [JsonPropertyName("shortened_stages")] public IReadOnlyList<string> ShortenedStages { get; init; } = [];
+    [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
+    [JsonPropertyName("documents_without_metadata_left_out")] public bool? DocumentsWithoutMetadataLeftOut { get; init; }
     [JsonPropertyName("session_id")] public required string SessionId { get; init; }
     [JsonPropertyName("ordinal")] public uint Ordinal { get; init; }
     /// <summary>Collections actually searched (post access filtering).</summary>
@@ -831,7 +941,9 @@ public sealed record UsageRow
     [JsonPropertyName("interactions")] public long Interactions { get; init; }
     [JsonPropertyName("turns")] public long Turns { get; init; }
     [JsonPropertyName("completion_input_tokens")] public long CompletionInputTokens { get; init; }
+    [JsonPropertyName("completion_input_tokens_exact")] public string? CompletionInputTokensExact { get; init; }
     [JsonPropertyName("completion_output_tokens")] public long CompletionOutputTokens { get; init; }
+    [JsonPropertyName("completion_output_tokens_exact")] public string? CompletionOutputTokensExact { get; init; }
     [JsonPropertyName("avg_latency_ms")] public double? AvgLatencyMs { get; init; }
 }
 
@@ -877,7 +989,9 @@ public sealed record CostRow
     [JsonPropertyName("turns")] public long Turns { get; init; }
     [JsonPropertyName("overridden_turns")] public long OverriddenTurns { get; init; }
     [JsonPropertyName("input_tokens")] public long InputTokens { get; init; }
+    [JsonPropertyName("input_tokens_exact")] public string? InputTokensExact { get; init; }
     [JsonPropertyName("output_tokens")] public long OutputTokens { get; init; }
+    [JsonPropertyName("output_tokens_exact")] public string? OutputTokensExact { get; init; }
 }
 
 public sealed record CostReport

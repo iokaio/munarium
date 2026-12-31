@@ -1,0 +1,40 @@
+{
+  "header": "\"position\",\"missing\",\"empty\",\"units\",\"price\",\"label\",\"observed\"\n",
+  "suffix": ",,\"\",\"9007199254740993\",\"1.10\",\"Αθήνα, 東京\nالقاهرة\",\"2026-03-14T12:34:56.123456Z\"\n",
+  "expected": {
+    "missing": null,
+    "empty": "",
+    "units": "9007199254740993",
+    "price": "1.10",
+    "label": "Αθήνα, 東京\nالقاهرة",
+    "observed": "2026-03-14T12:34:56.123456Z"
+  },
+  "manifest": {
+    "contract_version": "0.1.0",
+    "canon": "canon@1",
+    "tenant": "ci-clients",
+    "kind": "table",
+    "logical_result_hash": "sha256:df90fb41f248fda191c882e5c4e34a8c4aafc7e01570a61b6b6a6f8d11c117ae",
+    "artifact_hash": "sha256:bc5a0a621e9cd9ed32b9851d0711be1c1e1cd54c89f02731f37045dad2ab246e",
+    "bytes_len": 102057,
+    "media_type": "text/csv; charset=utf-8",
+    "source": {"source_id": "fictional-inventory", "source_version": 1, "adapter": "fixture"},
+    "versions": {"policy": "conformance@1"},
+    "schema": {
+      "columns": [
+        {"id": "c0", "name": "position", "type": "int64", "nullable": false},
+        {"id": "c1", "name": "missing", "type": "string", "nullable": true},
+        {"id": "c2", "name": "empty", "type": "string", "nullable": false},
+        {"id": "c3", "name": "units", "type": "int64", "nullable": false},
+        {"id": "c4", "name": "price", "type": "decimal", "scale": 2, "nullable": false},
+        {"id": "c5", "name": "label", "type": "string", "nullable": false},
+        {"id": "c6", "name": "observed", "type": "timestamp_tz", "nullable": false}
+      ]
+    },
+    "identity": {"row_id_rule": "position", "order_by": ["position"], "rows": 1001},
+    "completeness": {"truncated": false},
+    "snapshot_vector": [{"source_id": "fictional-inventory", "replay_level": "sealed_result"}],
+    "execution": {"started_at": "2026-03-14T12:34:56Z", "ended_at": "2026-03-14T12:34:57Z"},
+    "authorization_class": {"access_level": 0, "compartments": []}
+  }
+}

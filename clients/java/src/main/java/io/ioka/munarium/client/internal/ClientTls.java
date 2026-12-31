@@ -15,7 +15,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.security.cert.CertPathBuilderException;
+import java.security.cert.CertPathValidatorException;
+import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
+import java.security.cert.PKIXReason;
 import java.util.Locale;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
@@ -25,6 +29,33 @@ import javax.net.ssl.X509TrustManager;
 /** TLS setup shared by the SDK-owned REST and gRPC transports. */
 public final class ClientTls {
     private ClientTls() {}
+
+    /** Classify the verifier's failure without copying its diagnostics into the message. */
+    public static String wireDetail(Throwable error, String fallback) {
+        String failed = "server certificate verification failed";
+        boolean certificate = false;
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof CertPathBuilderException
+                    || cause instanceof CertPathValidatorException validation
+                    && validation.getReason() == PKIXReason.NO_TRUST_ANCHOR) {
+                return failed + ": the authority is untrusted";
+            }
+            if (cause instanceof CertificateException
+                    || cause instanceof CertPathValidatorException
+                    || cause instanceof javax.net.ssl.SSLPeerUnverifiedException) {
+                certificate = true;
+                // JSSE reports name mismatch through CertificateException with no reason code.
+                String message = String.valueOf(cause.getMessage()).toLowerCase(Locale.ROOT);
+                if (message.contains("no subject alternative")
+                        || message.contains("no name matching")
+                        || message.contains("hostname mismatch")
+                        || message.contains("host name does not match")) {
+                    return failed + ": the host name does not match";
+                }
+            }
+        }
+        return certificate ? failed : fallback;
+    }
 
     public static URI endpoint(String input) {
         int delimiter = input.indexOf("://");

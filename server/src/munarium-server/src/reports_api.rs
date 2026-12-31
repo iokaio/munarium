@@ -10,6 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use munarium_api_types as dto;
+use munarium_core::budget::{reported_tokens, tokens_left, MAX_TOKEN_ALLOWANCE};
 use munarium_core::{KernelError, Result};
 use std::sync::Arc;
 
@@ -59,6 +60,24 @@ pub struct UsageQuery {
     to: Option<String>,
 }
 
+// PostgreSQL returns the integer sum as decimal text. Preserve all signed
+// values that the old bigint report could return. A JSON number and its
+// aggregate need not fit a ledger counter or even a Rust i128.
+fn report_total(decimal: String) -> Result<(i64, Option<String>)> {
+    match decimal.parse::<i64>() {
+        Ok(value) => Ok((value, None)),
+        Err(e)
+            if *e.kind() == std::num::IntErrorKind::PosOverflow
+                && decimal.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Ok((i64::MAX, Some(decimal)))
+        }
+        Err(_) => Err(KernelError::Storage(
+            "invalid stored report token sum".into(),
+        )),
+    }
+}
+
 pub async fn op_usage(
     state: &AppState,
     tenant: &str,
@@ -95,8 +114,8 @@ pub async fn op_usage(
                AND ($3::timestamptz IS NULL OR created_at <  $3)
          ), t AS (
             SELECT unnest(collections_searched) AS key,
-                   COALESCE((completion->>'input_tokens')::bigint, 0)  AS itok,
-                   COALESCE((completion->>'output_tokens')::bigint, 0) AS otok
+                   COALESCE((completion->>'input_tokens')::numeric, 0)  AS itok,
+                   COALESCE((completion->>'output_tokens')::numeric, 0) AS otok
               FROM session_turns
              WHERE tenant_id = $1
                AND ($2::timestamptz IS NULL OR created_at >= $2)
@@ -105,13 +124,14 @@ pub async fn op_usage(
          SELECT COALESCE(i.key, t.key) AS key,
                 COALESCE(i.interactions, 0) AS interactions,
                 COALESCE(t.turns, 0) AS turns,
-                COALESCE(t.itok, 0) AS itok, COALESCE(t.otok, 0) AS otok,
+                COALESCE(t.itok, 0)::text AS itok, COALESCE(t.otok, 0)::text AS otok,
                 i.avg_latency
            FROM (SELECT key, count(*) AS interactions, avg(latency_ms)::float8 AS avg_latency
                    FROM i GROUP BY key) i
            FULL OUTER JOIN
-                (SELECT key, count(*) AS turns, sum(itok)::bigint AS itok, sum(otok)::bigint AS otok
+                (SELECT key, count(*) AS turns, sum(itok) AS itok, sum(otok) AS otok
                    FROM t GROUP BY key) t USING (key)
+          WHERE $4::text[] IS NULL OR COALESCE(i.key,t.key)=ANY($4)
           ORDER BY interactions DESC NULLS LAST, key LIMIT 500"
             .to_string()
     } else {
@@ -119,7 +139,7 @@ pub async fn op_usage(
             "SELECT COALESCE(i.key, t.key) AS key,
                     COALESCE(i.interactions, 0) AS interactions,
                     COALESCE(t.turns, 0) AS turns,
-                    COALESCE(t.itok, 0) AS itok, COALESCE(t.otok, 0) AS otok,
+                    COALESCE(t.itok, 0)::text AS itok, COALESCE(t.otok, 0)::text AS otok,
                     i.avg_latency
                FROM (SELECT {ikey} AS key, count(*) AS interactions,
                             avg(i.latency_ms)::float8 AS avg_latency
@@ -130,8 +150,8 @@ pub async fn op_usage(
                       GROUP BY {ikey}) i
                FULL OUTER JOIN
                     (SELECT {tkey} AS key, count(*) AS turns,
-                            sum(COALESCE((t.completion->>'input_tokens')::bigint, 0))::bigint  AS itok,
-                            sum(COALESCE((t.completion->>'output_tokens')::bigint, 0))::bigint AS otok
+                            sum(COALESCE((t.completion->>'input_tokens')::numeric, 0)) AS itok,
+                            sum(COALESCE((t.completion->>'output_tokens')::numeric, 0)) AS otok
                        FROM session_turns t {tkey_join}
                       WHERE t.tenant_id = $1
                         AND ($2::timestamptz IS NULL OR t.created_at >= $2)
@@ -141,26 +161,46 @@ pub async fn op_usage(
         )
     };
 
-    let rows: Vec<(String, i64, i64, i64, i64, Option<f64>)> = sqlx::query_as(&sql)
-        .bind(tenant)
-        .bind(from)
-        .bind(to)
+    let mut query = sqlx::query_as(&sql).bind(tenant).bind(from).bind(to);
+    if group_by == "collection" {
+        // Some historical records use names and others use ids. Apply
+        // the policy before the report limit and before MCP pagination.
+        let keys = if crate::mcp_set_policy::active() {
+            Some(
+                state
+                    .retrieval_for(tenant)?
+                    .list_collections()
+                    .await?
+                    .into_iter()
+                    .filter(|c| c.status == "active")
+                    .flat_map(|c| [c.id, c.name])
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        query = query.bind(keys);
+    }
+    let rows: Vec<(String, i64, i64, String, String, Option<f64>)> = query
         .fetch_all(pool(state)?)
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(key, interactions, turns, itok, otok, avg_latency)| dto::UsageRow {
+    rows.into_iter()
+        .map(|(key, interactions, turns, itok, otok, avg_latency)| {
+            let (completion_input_tokens, completion_input_tokens_exact) = report_total(itok)?;
+            let (completion_output_tokens, completion_output_tokens_exact) = report_total(otok)?;
+            Ok(dto::UsageRow {
                 key,
                 interactions,
                 turns,
-                completion_input_tokens: itok,
-                completion_output_tokens: otok,
+                completion_input_tokens,
+                completion_input_tokens_exact,
+                completion_output_tokens,
+                completion_output_tokens_exact,
                 avg_latency_ms: avg_latency,
-            },
-        )
-        .collect())
+            })
+        })
+        .collect()
 }
 
 /// GET /v1/reports/usage
@@ -277,7 +317,10 @@ pub async fn op_audit(
 ) -> Result<dto::AuditResponse> {
     let from = parse_ts(&q.from, "from")?;
     let to = parse_ts(&q.to, "to")?;
-    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    let limit = q
+        .limit
+        .unwrap_or(munarium_limits::Limit::ReportRows.default_value() as _)
+        .clamp(1, munarium_limits::Limit::ReportRows.max() as _);
     let rows: Vec<(
         String,
         String,
@@ -381,13 +424,13 @@ pub async fn op_cost(
     from: Option<chrono::DateTime<chrono::Utc>>,
     to: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<Vec<dto::CostRow>> {
-    let rows: Vec<(String, String, i64, i64, i64, i64)> = sqlx::query_as(
+    let rows: Vec<(String, String, i64, i64, String, String)> = sqlx::query_as(
         "SELECT completion->>'provider' AS provider,
                 completion->>'model' AS model,
                 count(*) AS turns,
                 count(*) FILTER (WHERE (completion->'resolved'->>'was_override')::boolean) AS overridden,
-                sum(COALESCE((completion->>'input_tokens')::bigint, 0))::bigint  AS itok,
-                sum(COALESCE((completion->>'output_tokens')::bigint, 0))::bigint AS otok
+                sum(COALESCE((completion->>'input_tokens')::numeric, 0))::text  AS itok,
+                sum(COALESCE((completion->>'output_tokens')::numeric, 0))::text AS otok
            FROM session_turns
           WHERE tenant_id = $1 AND completion IS NOT NULL
             AND ($2::timestamptz IS NULL OR created_at >= $2)
@@ -396,8 +439,8 @@ pub async fn op_cost(
           -- ORDER BY cannot use `itok + otok`: Postgres resolves output
           -- aliases in ORDER BY only as bare column references, never inside
           -- expressions (found live 2026-08-12 — the alias form 500s).
-          ORDER BY sum(COALESCE((completion->>'input_tokens')::bigint, 0))
-                 + sum(COALESCE((completion->>'output_tokens')::bigint, 0)) DESC",
+          ORDER BY sum(COALESCE((completion->>'input_tokens')::numeric, 0))
+                 + sum(COALESCE((completion->>'output_tokens')::numeric, 0)) DESC",
     )
     .bind(tenant)
     .bind(from)
@@ -405,19 +448,22 @@ pub async fn op_cost(
     .fetch_all(pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(provider, model, turns, overridden, itok, otok)| dto::CostRow {
+    rows.into_iter()
+        .map(|(provider, model, turns, overridden, itok, otok)| {
+            let (input_tokens, input_tokens_exact) = report_total(itok)?;
+            let (output_tokens, output_tokens_exact) = report_total(otok)?;
+            Ok(dto::CostRow {
                 provider,
                 model,
                 turns,
                 overridden_turns: overridden,
-                input_tokens: itok,
-                output_tokens: otok,
-            },
-        )
-        .collect())
+                input_tokens,
+                input_tokens_exact,
+                output_tokens,
+                output_tokens_exact,
+            })
+        })
+        .collect()
 }
 
 /// GET /v1/reports/cost — completion token spend per resolved provider/model,
@@ -451,21 +497,25 @@ pub async fn cost(
 /// read through the store's own window expression — the report and the
 /// enforcer must never disagree about which day it is — and a configured cap
 /// with no traffic yet still gets a zero row, because "0 of 1,000,000" is
-/// the row an operator looks for.
+/// the row an operator looks for. The report shows the ceiling that is enforced: a
+/// stored configuration with a larger one acts as `MAX_TOKEN_ALLOWANCE`.
 pub async fn op_budgets(state: &AppState, tenant: &str) -> Result<Vec<dto::BudgetRow>> {
     let ledger = state.budgets().ledger(tenant).await?;
     let mut limits: std::collections::HashMap<(String, String), u64> =
         std::collections::HashMap::new();
     for entry in state.providers.list(state, tenant).await? {
         if let Some(limit) = entry.doc.spec.budgets.daily_total_tokens {
-            limits.insert((entry.doc.metadata.name.clone(), "all".into()), limit);
+            limits.insert(
+                (entry.doc.metadata.name.clone(), "all".into()),
+                limit.min(MAX_TOKEN_ALLOWANCE),
+            );
         }
         let caps = &entry.doc.spec.budgets.daily_tokens;
         for tier in munarium_providers::ModelTier::ALL {
             if let Some(limit) = caps.for_tier(tier) {
                 limits.insert(
                     (entry.doc.metadata.name.clone(), tier.as_str().to_string()),
-                    limit,
+                    limit.min(MAX_TOKEN_ALLOWANCE),
                 );
             }
         }
@@ -476,20 +526,21 @@ pub async fn op_budgets(state: &AppState, tenant: &str) -> Result<Vec<dto::Budge
         let key = (row.config.clone(), row.tier.clone());
         let limit = limits.get(&key).copied();
         seen.insert(key);
-        let used = row
-            .held_units
-            .checked_add(row.settled_units)
-            .ok_or_else(|| KernelError::Storage("budget report total exceeds u64".into()))?;
+        let used = row.held_units.saturating_add(row.settled_units);
+        let (held_tokens, held_tokens_exact) = reported_tokens(row.held_units);
+        let (settled_tokens, settled_tokens_exact) = reported_tokens(row.settled_units);
         rows.push(dto::BudgetRow {
             config: row.config,
             tier: row.tier,
             day: row.day,
-            held_tokens: budget_report_integer(row.held_units)?,
-            settled_tokens: budget_report_integer(row.settled_units)?,
+            held_tokens,
+            held_tokens_exact,
+            settled_tokens,
+            settled_tokens_exact,
             reservations: budget_report_integer(row.reservations)?,
             limit: limit.map(budget_report_integer).transpose()?,
             remaining: limit
-                .map(|l| budget_report_integer(l.saturating_sub(used)))
+                .map(|l| budget_report_integer(tokens_left(used, l)))
                 .transpose()?,
         });
     }
@@ -501,7 +552,9 @@ pub async fn op_budgets(state: &AppState, tenant: &str) -> Result<Vec<dto::Budge
                 tier: tier.clone(),
                 day: today.clone(),
                 held_tokens: 0,
+                held_tokens_exact: None,
                 settled_tokens: 0,
+                settled_tokens_exact: None,
                 reservations: 0,
                 limit: Some(budget_report_integer(*limit)?),
                 remaining: Some(budget_report_integer(*limit)?),
@@ -513,8 +566,9 @@ pub async fn op_budgets(state: &AppState, tenant: &str) -> Result<Vec<dto::Budge
 }
 
 // v1 reports use signed integer fields even though the budget trait uses u64.
-// Unrepresentable persisted/configured values are storage errors, never negative
-// usage or silently saturated totals.
+// Limits, balances and counts always fit; one that does not is a storage error,
+// never a negative number. Token totals go through `reported_tokens`, which adds the
+// exact text when the field cannot hold the total.
 fn budget_report_integer(value: u64) -> Result<i64> {
     i64::try_from(value)
         .map_err(|_| KernelError::Storage("budget report value exceeds signed-64 range".into()))
@@ -881,7 +935,7 @@ pub async fn op_collection_ops(
 
 /// window=1h|24h|7d|30d → (seconds, bucket_seconds). The bucket widths keep
 /// every window at 60–120 points — enough for a chart, bounded for a query.
-fn parse_window(window: &str) -> Result<(i64, i64)> {
+pub(crate) fn parse_window(window: &str) -> Result<(i64, i64)> {
     match window {
         "1h" => Ok((3_600, 60)),
         "24h" => Ok((86_400, 900)),
@@ -1043,7 +1097,10 @@ pub async fn endpoints(
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
     let window = q.window.as_deref().unwrap_or("24h");
-    let limit = q.limit.unwrap_or(20).clamp(1, 200);
+    let limit = q
+        .limit
+        .unwrap_or(munarium_limits::Limit::ReportList.default_value() as _)
+        .clamp(1, munarium_limits::Limit::ReportList.max() as _);
     Ok(Json(
         op_endpoints(&state, &ctx.tenant_id, window, limit).await?,
     ))
@@ -1295,8 +1352,8 @@ pub async fn op_list_tokens(
         .collect())
 }
 
-/// POST /v1/access-tokens/{jti}/revoke — deny-list entry; enforced at verify
-/// time only when MUNARIUM_TOKEN_REVOCATION_CHECK=true (the response says which).
+/// POST /v1/access-tokens/{jti}/revoke records revocation. The response
+/// reports enforcement for this token. Only HS256 checks can be disabled.
 #[utoipa::path(post, path = "/v1/access-tokens/{jti}/revoke",
     params(("jti" = String, Path)),
     responses((status = 200, body = dto::RevokeTokenResponse),
@@ -1333,9 +1390,11 @@ pub async fn op_revoke_token(
         });
     }
     Ok(dto::RevokeTokenResponse {
-        jti,
+        jti: jti.clone(),
         revoked: true,
-        revocation_check_enabled: state.config.token_revocation_check,
+        revocation_check_enabled: state.config.token_revocation_check
+            || jti.starts_with("app-")
+            || jti.starts_with("ed-"),
     })
 }
 
@@ -1429,8 +1488,8 @@ pub struct ListPage<T> {
 /// unparsable value is "not given", like the other console form fields.
 pub fn console_page_limit(raw: Option<&str>) -> i64 {
     raw.and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(50)
-        .clamp(1, 200)
+        .unwrap_or(munarium_limits::Limit::ConsoleList.default_value() as i64)
+        .clamp(1, munarium_limits::Limit::ConsoleList.max() as i64)
 }
 
 /// The sort timestamp of a console list row, rendered for its cursor: RFC
@@ -1755,8 +1814,8 @@ pub async fn op_matrix_report(state: &AppState, tenant: &str) -> Result<dto::Mat
     Ok(dto::MatrixReportResponse {
         // Not configured and configured-but-failing must not read the same.
         configured: state.config.matrix_base_url.is_some(),
-        circuit_open: state.matrix_breaker.is_open(),
-        consecutive_failures: state.matrix_breaker.consecutive_failures(),
+        circuit_open: state.matrix.breaker.is_open(),
+        consecutive_failures: state.matrix.breaker.consecutive_failures(),
         data_views,
     })
 }
@@ -1771,6 +1830,10 @@ pub async fn matrix_report(
     ctx.require_mgmt()?;
     Ok(Json(op_matrix_report(&state, &ctx.tenant_id).await?))
 }
+
+#[cfg(test)]
+#[path = "report_totals.rs"]
+mod report_totals;
 
 #[cfg(test)]
 mod s35_tests {

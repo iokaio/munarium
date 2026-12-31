@@ -6,13 +6,14 @@ authoritative, machine-readable answer, and this page is the short prose explana
 
 ## Compatibility
 
-The current Server target is **1.5.0**, with declared minor versions
-**1.5 and 1.4**. Published packages retain their historical metadata;
-published 1.4.0 keeps its 1.4/1.3 range. See the
-[1.5 release guide](../../../server/docs/guides/server-1.5.md) for the published release.
-All four Server client packages are published at **1.5.0**. Matrix client
-compatibility is recorded [with those clients](../../../matrix/clients/README.md#compatibility). See [installation and publication](../../README.md#installation-and-publication)
-for available registry versions and package links. The complete `ServerApiClient`
+All four Server client packages are published at **1.6.0**. They target
+Server **1.6.0** and support Server **1.6 and 1.5**. Older packages keep their
+declared ranges. For example, 1.4.0 supports Server 1.4 and 1.3. See the
+[1.6 upgrade guide](../../../server/docs/guides/server-1.6.md) and the
+[registry versions and package links](../../README.md#installation-and-publication).
+Matrix clients have their own [compatibility policy](../../../matrix/clients/README.md#compatibility).
+
+The complete `ServerApiClient`
 includes operations introduced in Server 1.2 and collection-query and
 publication-governance operations introduced in 1.2.1; see the
 [Server 1.2 guide](../guides/server-1.2.md). New platform operations require
@@ -51,8 +52,26 @@ that matters if the server ever adds a new failure type after this client versio
 every problem slug Munarium can emit, what it means, and which extra fields (if any) come
 attached to it — the stale-head values on a head conflict, the gate findings on a policy
 rejection, and so on. It's short enough to read end to end, and several of the concept pages in
-this set link into specific rows of it (evidence's five refusal types, the token mismatch and
+this set link into specific rows of it (evidence refusals, the token mismatch and
 override-not-allowed errors, and the rest).
+
+### Python client 1.7.0 migration
+
+The upcoming Python client 1.7.0 requires all five fields when you construct
+`EvidenceRows`. Pass `evidence_id` as a string, `rows` as a list of dictionaries
+and `has_more` as a boolean. Both `from_` and `total` must be Python `int` values
+from 0 through `2^64 - 1`. Use the whole table’s row count for `total`, even
+on a partial page. For an empty table, use the following values.
+
+```python
+from munarium_client.models import EvidenceRows
+
+page = EvidenceRows(evidence_id="ev-1", from_=0, rows=[], total=0, has_more=False)
+```
+
+A Server reply must use `from` for the offset. If `evidence.rows` receives a
+malformed page, catch `UnexpectedError` instead of `ValidationError`. Direct
+construction of an invalid `EvidenceRows` still raises Pydantic’s `ValidationError`.
 
 ### Rust client 1.5 migration
 
@@ -78,7 +97,7 @@ documentation, and a bug report that crosses a language boundary doesn't need tr
 
 - [Capability tokens](capability-tokens.md) — the uid-mismatch and revocation-related errors
   a token-authenticated call can draw.
-- [Evidence](evidence.md) — the five citation-resolution refusals, each its own row in
-  `errors.md`.
+- [Evidence refusal table](../guides/evidence.md#refusals-you-will-meet) — reasons a
+  citation lookup, row read or deletion can fail.
 - [Conformance as specification](conformance-as-spec.md) — `ledger.append-head-conflict` is the
   scenario that specifically exercises the head-conflict error this page describes.

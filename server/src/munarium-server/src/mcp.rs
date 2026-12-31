@@ -108,13 +108,23 @@ pub struct McpSettings {
     /// `MUNARIUM_MCP_GENERATION_POLICY`: the trusted collection/index
     /// generation policy (A2/A8), a JSON file. Absent: no scope may generate.
     pub generation: crate::mcp_generation::GenerationPolicy,
+    pub(crate) set_policy: Option<Arc<crate::mcp_set_policy::Policy>>,
+    /// `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS`: the time limit of the
+    /// exact totals query behind `/admin/mcp/whole-table-reads`.
+    pub whole_table_reads_timeout_secs: u64,
 }
 
-pub const DEFAULT_RESULT_MAX_BYTES: usize = 262_144;
-pub const DEFAULT_INPUT_MAX_BYTES: usize = 1_048_576;
+pub const DEFAULT_RESULT_MAX_BYTES: usize =
+    munarium_limits::Limit::McpOutput.default_value() as usize;
+pub const DEFAULT_INPUT_MAX_BYTES: usize =
+    munarium_limits::Limit::McpInput.default_value() as usize;
 pub const DEFAULT_AUDIT_DEADLINE_MS: u64 = 2_000;
 pub const DEFAULT_CALL_DEADLINE_SECS: u64 = 300;
 pub const DEFAULT_KEY_MAX_VALIDITY_SECS: u64 = 86_400;
+/// Over three times the four seconds measured for one million recorded reads, and
+/// half of the 30 seconds that other work waits for a pooled connection.
+pub const DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS: u64 =
+    munarium_limits::Limit::WholeTableTimeout.default_value();
 
 impl Default for McpSettings {
     fn default() -> Self {
@@ -123,7 +133,7 @@ impl Default for McpSettings {
             tool_sets_enabled: false,
             tool_sets_file: None,
             allowed_origins: Vec::new(),
-            max_concurrency: 0,
+            max_concurrency: munarium_limits::Limit::McpRequests.default_value() as usize,
             paid_tools: false,
             execution: Execution::Enabled,
             result_max_bytes: DEFAULT_RESULT_MAX_BYTES,
@@ -132,6 +142,8 @@ impl Default for McpSettings {
             call_deadline_secs: DEFAULT_CALL_DEADLINE_SECS,
             key_max_validity_secs: DEFAULT_KEY_MAX_VALIDITY_SECS,
             generation: Default::default(),
+            set_policy: None,
+            whole_table_reads_timeout_secs: DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS,
         }
     }
 }
@@ -171,6 +183,11 @@ impl McpSettings {
                 }
             }
         };
+        let bounded = |key: &str, id: munarium_limits::Limit| -> Result<usize, String> {
+            let value = number(key, id.default_value(), 0, u64::MAX)?;
+            id.check(value).map_err(|e| format!("{key}: {e}"))?;
+            Ok(value as usize)
+        };
         let execution = match get("MUNARIUM_MCP_EXECUTION").as_deref() {
             None | Some("enabled") => Execution::Enabled,
             Some("recovery-only") => Execution::RecoveryOnly,
@@ -196,6 +213,16 @@ impl McpSettings {
                 ));
             }
         }
+        let setting = crate::settings::MCP_SET_POLICY.name;
+        let set_policy = get(setting)
+            .map(|path| {
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("{setting}: cannot read '{path}': {e}"))?;
+                crate::mcp_set_policy::Policy::parse(&bytes)
+                    .map(Arc::new)
+                    .map_err(|e| format!("{setting}: {e}"))
+            })
+            .transpose()?;
         let generation = match get("MUNARIUM_MCP_GENERATION_POLICY") {
             None => crate::mcp_generation::GenerationPolicy::default(),
             Some(path) => {
@@ -223,21 +250,20 @@ impl McpSettings {
             tool_sets_enabled,
             tool_sets_file,
             allowed_origins,
-            max_concurrency: number("MUNARIUM_MCP_MAX_CONCURRENCY", 0, 0, 100_000)? as usize,
+            max_concurrency: bounded(
+                "MUNARIUM_MCP_MAX_CONCURRENCY",
+                munarium_limits::Limit::McpRequests,
+            )?,
             paid_tools: switch("MUNARIUM_MCP_PAID_TOOLS", false)?,
             execution,
-            result_max_bytes: number(
+            result_max_bytes: bounded(
                 "MUNARIUM_MCP_RESULT_MAX_BYTES",
-                DEFAULT_RESULT_MAX_BYTES as u64,
-                4_096,
-                16 * 1_048_576,
-            )? as usize,
-            input_max_bytes: number(
+                munarium_limits::Limit::McpOutput,
+            )?,
+            input_max_bytes: bounded(
                 "MUNARIUM_MCP_INPUT_MAX_BYTES",
-                DEFAULT_INPUT_MAX_BYTES as u64,
-                1_024,
-                crate::rest::DEFAULT_BODY_LIMIT as u64,
-            )? as usize,
+                munarium_limits::Limit::McpInput,
+            )?,
             audit_deadline_ms: number(
                 "MUNARIUM_MCP_AUDIT_DEADLINE_MS",
                 DEFAULT_AUDIT_DEADLINE_MS,
@@ -257,6 +283,15 @@ impl McpSettings {
                 7 * 86_400,
             )?,
             generation,
+            set_policy,
+            whole_table_reads_timeout_secs: number(
+                "MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS",
+                DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS,
+                munarium_limits::Limit::WholeTableTimeout
+                    .definition()
+                    .minimum,
+                munarium_limits::Limit::WholeTableTimeout.max(),
+            )?,
         };
         if s.key_max_validity_secs <= s.call_deadline_secs {
             return Err(format!(
@@ -283,9 +318,9 @@ impl McpSettings {
                     .into(),
             );
         }
-        if config.token_secret.is_none() {
+        if config.token_secret.is_none() && !config.token_keys.configured() {
             return Err(
-                "MUNARIUM_MCP=enabled requires MUNARIUM_TOKEN_SECRET: MCP accepts only \
+                "MUNARIUM_MCP=enabled requires MUNARIUM_TOKEN_SECRET or MUNARIUM_TOKEN_ED25519: MCP accepts only \
                         capability JWTs, which cannot be verified without it"
                     .into(),
             );
@@ -307,6 +342,9 @@ pub struct McpRuntime {
     /// The MCP concurrency bound, resolved at startup.
     pub slots: Arc<tokio::sync::Semaphore>,
     pub slot_capacity: usize,
+    /// The bound on the exact whole-table read totals query, which needs no
+    /// enabled endpoint: the console page exists either way.
+    pub(crate) totals: crate::evidence_reads::TotalsLimit,
     /// Test-only fault injection for the durable admission (A6-T1).
     #[cfg(test)]
     pub faults: crate::mcp_store::Faults,
@@ -321,8 +359,12 @@ impl McpRuntime {
         } else {
             settings.max_concurrency
         };
+        let totals = crate::evidence_reads::TotalsLimit::new(std::time::Duration::from_secs(
+            settings.whole_table_reads_timeout_secs,
+        ));
         Self {
             settings,
+            totals,
             slots: Arc::new(tokio::sync::Semaphore::new(capacity)),
             slot_capacity: capacity,
             #[cfg(test)]
@@ -339,11 +381,12 @@ impl McpRuntime {
 
 /// Marks an in-process dispatch from an admitted MCP tool call. The REST
 /// capture middleware neither charges a second R7 slot nor records a second
-/// interaction for it: the MCP layer already did both, once (§7.4, A6). Only
-/// this module can construct it; it never comes off the wire.
+/// interaction for it: the MCP layer already did both, once (§7.4, A6).
+/// Evidence read handlers also read `invocation_id` to link `evidence_access`
+/// rows to the originating MCP call. Only in-process MCP dispatch constructs
+/// it; it never comes off the wire.
 #[derive(Debug, Clone)]
 pub struct McpInner {
-    #[allow(dead_code)]
     pub invocation_id: String,
 }
 
@@ -474,15 +517,12 @@ fn api_problem(e: ApiError) -> Response {
     no_store(r)
 }
 
-fn shed(state: &AppState, why: &'static str) -> Response {
+fn shed(state: &AppState, why: &'static str, error: CustomError) -> Response {
     state.metrics.inc(
         "munarium_mcp_requests_total",
         crate::metrics::labels(&[("method", "(unparsed)"), ("outcome", why)]),
     );
-    let mut r = problem(CustomError::overloaded());
-    r.headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-    r
+    problem(error)
 }
 
 fn count(state: &AppState, method: &str, outcome: &str) {
@@ -568,7 +608,7 @@ pub(crate) async fn authorize_caller(
         )));
     }
     state
-        .check_revocation(&access.tenant_id, &access.jti)
+        .check_revocation(access)
         .await
         .map_err(|e| api_problem(crate::rest::promote_auth_error(e)))?;
     if !access.has_scope(munarium_access::SCOPE_MCP) {
@@ -726,7 +766,10 @@ pub(crate) fn finalize_rpc_response(
         let error_body = rpc_error_body(
             Some(id),
             INVALID_REQUEST,
-            "the response exceeds MUNARIUM_MCP_RESULT_MAX_BYTES",
+            &munarium_limits::Limit::McpOutput.refusal(
+                state.mcp.settings.result_max_bytes as u64,
+                Some(bytes.len() as u64),
+            ),
             None,
         );
         let error_bytes = serde_json::to_vec(&error_body).unwrap_or_default();
@@ -764,18 +807,6 @@ async fn handle(
             .insert(header::ALLOW, HeaderValue::from_static("POST"));
         return no_store(r);
     }
-    // R7 before the body is read: an ordinary REST slot (MCP fits inside the
-    // REST ceiling and never takes the control reserve), then the MCP bound.
-    let Some(_permit) = state.admission.rest.admit(
-        &state.metrics,
-        crate::admission::WorkClass::Ordinary,
-        |_| false,
-    ) else {
-        return shed(&state, "shed");
-    };
-    let Ok(_slot) = state.mcp.slots.clone().try_acquire_owned() else {
-        return shed(&state, "shed-mcp");
-    };
     let (parts, body) = req.into_parts();
     let headers = parts.headers;
 
@@ -889,17 +920,38 @@ async fn handle(
         );
     }
     let limit = state.mcp.settings.input_max_bytes;
-    let bytes = match axum::body::to_bytes(body, limit).await {
-        Ok(b) => b,
-        Err(_) => {
+    let received = match crate::body_budget::declared(&headers, &body) {
+        Ok(n) => n,
+        Err(e) => return problem(e),
+    };
+    let id = munarium_limits::Limit::McpInput;
+    if let Err(e) = crate::body_budget::check_length(received, id, limit) {
+        count(&state, "(http)", "too-large");
+        return rpc_error(e.status, None, INVALID_REQUEST, &e.detail, None);
+    }
+    // R7 before the body is read: an ordinary REST slot (MCP fits inside the
+    // REST ceiling and never takes the control reserve), then the MCP bound.
+    let _permit = match state.admission.rest.admit(
+        &state.metrics,
+        crate::admission::WorkClass::Ordinary,
+        |_| false,
+    ) {
+        Ok(permit) => permit,
+        Err(error) => return shed(&state, "shed", error),
+    };
+    let Ok(_slot) = state.mcp.slots.clone().try_acquire_owned() else {
+        return shed(
+            &state,
+            "shed-mcp",
+            CustomError::at_capacity(munarium_limits::Limit::McpRequests, state.mcp.slot_capacity),
+        );
+    };
+    let bytes = match crate::body_budget::collect(&state.memory, body, received, id, limit).await {
+        Ok(bytes) => bytes,
+        Err(e) if e.status == StatusCode::SERVICE_UNAVAILABLE => return shed(&state, "shed", e),
+        Err(e) => {
             count(&state, "(http)", "too-large");
-            return rpc_error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                None,
-                INVALID_REQUEST,
-                &format!("the request body exceeds the {limit}-byte input limit"),
-                None,
-            );
+            return rpc_error(e.status, None, INVALID_REQUEST, &e.detail, None);
         }
     };
     let message = match serde_json::from_slice::<munarium_api_types::json::LiteralValue>(&bytes) {
@@ -1111,6 +1163,7 @@ async fn handle(
                 &caller,
                 &resolved_set,
                 revision,
+                &id,
                 &request_id,
                 &params,
             )
@@ -1142,7 +1195,14 @@ async fn handle(
             } else {
                 count(&state, method, "ok");
             }
-            let mut r = (finalized.status, Body::from(finalized.bytes)).into_response();
+            let mut r = (
+                finalized.status,
+                Body::from(crate::body_budget::delivered(
+                    &state.memory,
+                    finalized.bytes.into(),
+                )),
+            )
+                .into_response();
             r.headers_mut().insert(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/json"),

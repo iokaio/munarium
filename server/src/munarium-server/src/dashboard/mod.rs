@@ -48,9 +48,11 @@
 mod attention;
 mod console_actions;
 mod console_sessions;
+mod direct;
 #[cfg(test)]
 mod html_checks;
 mod inference;
+mod reviews;
 pub(crate) use inference::InferenceStatusCache;
 mod inventory;
 mod jobs;
@@ -58,6 +60,7 @@ mod matrix;
 mod mcp;
 mod mcp_tool_sets;
 mod monitoring;
+pub(crate) use monitoring::tenant_attention;
 mod operators;
 #[cfg(test)]
 mod page_harness;
@@ -156,6 +159,7 @@ pub(crate) enum SignInKind {
     Token,
     /// A verified identity-provider token forwarded by the sign-in proxy.
     Proxy,
+    Oidc,
     Bootstrap,
 }
 
@@ -164,6 +168,7 @@ impl SignInKind {
         match self {
             SignInKind::Token => "token",
             SignInKind::Proxy => "proxy",
+            SignInKind::Oidc => "oidc",
             SignInKind::Bootstrap => "bootstrap",
         }
     }
@@ -559,6 +564,17 @@ async fn proxy_signed_out(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
+    if state
+        .console
+        .proxy
+        .as_ref()
+        .is_some_and(|p| p.direct.is_some())
+    {
+        return direct::protect(proxy_sign_in_document(
+            StatusCode::OK,
+            r#"<h2>Signed out</h2><p><a href="/admin/login">Sign in again</a></p>"#,
+        ));
+    }
     let nonce = cookie_value(&headers, reentry_cookie_name(&state.console.settings))
         .filter(|nonce| crate::console_sessions::is_reentry_nonce(nonce));
     let link = nonce.as_deref().map_or_else(
@@ -650,6 +666,73 @@ async fn scoped_signin_refusal(
     response
 }
 
+// Inside the proxy layer so that a verified proxy identity is available
+// before Form extracts any bytes. Keep the handler's CSRF and role checks.
+async fn form_body(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if req.method() != axum::http::Method::POST {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    let id = if parts.uri.path() == "/admin/login" {
+        munarium_limits::Limit::SmallBody
+    } else {
+        // Use the same refusal audit as the action handler, with only the
+        // target in the route. No form-supplied assertion is trusted here.
+        let path = parts.uri.path().split('/').collect::<Vec<_>>();
+        let action = match path.as_slice() {
+            ["", "admin", "mcp", "tool-sets", "confirm"] => Some(ServerAction::McpToolSetAttempt),
+            ["", "admin", "tokens", "issue"] => Some(ServerAction::TokenIssue),
+            ["", "admin", "tokens", id, "revoke", "confirm"] => Some(ServerAction::TokenRevoke(id)),
+            ["", "admin", "console-sessions", id, "revoke", "confirm"] => {
+                Some(ServerAction::SessionRevoke(id))
+            }
+            ["", "admin", "runs", id, "steps", n, "approve", "confirm"] => {
+                n.parse().ok().map(|n| ServerAction::StepApprove(id, n))
+            }
+            ["", "admin", "inference", _, "check"] => Some(ServerAction::InferenceCheck(None)),
+            ["", "admin", "inference", _, "probe"] => Some(ServerAction::InferenceProbe(None)),
+            ["", "admin", "collections", id, "actions", "activate-index"] => {
+                Some(ServerAction::CollectionIndexActivate(id))
+            }
+            ["", "admin", "collections", id, "actions", "enroll"] => {
+                Some(ServerAction::InferenceEnroll(id))
+            }
+            ["", "admin", "collections", id, "actions", "rollback"] => {
+                Some(ServerAction::InferenceRollback(id))
+            }
+            _ => None,
+        };
+        let auth = match action {
+            Some(action) => console_actions::action_auth(&state, &parts.headers, action).await,
+            None => admin_auth(&state, &parts.headers).await,
+        };
+        if let Err(r) = auth {
+            return r;
+        }
+        munarium_limits::Limit::RequestBytes
+    };
+    let declared = match crate::body_budget::declared(&parts.headers, &body) {
+        Ok(n) => n,
+        Err(e) => return crate::body_budget::response(e),
+    };
+    let bytes =
+        match crate::body_budget::collect(&state.memory, body, declared, id, id.max() as usize)
+            .await
+        {
+            Ok(b) => b,
+            Err(e) => return crate::body_budget::response(e),
+        };
+    next.run(axum::extract::Request::from_parts(
+        parts,
+        axum::body::Body::from(bytes),
+    ))
+    .await
+}
+
 async fn proxy_console(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     request: axum::extract::Request,
@@ -696,9 +779,16 @@ async fn authenticate_console_request(
     } else {
         requested_page
     };
-    let refuse =
-        |reason, status, message| proxy_refusal(reason, status, message, page, proxy.token_sign_in);
+    let refuse = |reason, status, message| {
+        if proxy.direct.is_some() {
+            return direct::refuse(state, reason);
+        }
+        proxy_refusal(reason, status, message, page, proxy.token_sign_in)
+    };
     let refuse_unscoped = |category, reason, status, message| {
+        if proxy.direct.is_some() {
+            return direct::refuse(state, reason);
+        }
         console_audit::record_unscoped_signin_refusal(state, category, reason);
         proxy_login_page(status, message, page, proxy.token_sign_in)
     };
@@ -708,7 +798,9 @@ async fn authenticate_console_request(
         SessionUse::Active
     };
     let mut values = headers.get_all(&proxy.header).iter();
-    let value = values.next();
+    let value = values
+        .next()
+        .filter(|_| proxy.direct.is_none() || proxy.token_sign_in);
     let authorization = proxy.header == axum::http::header::AUTHORIZATION;
     let token = match value {
         Some(value) if values.next().is_none() => value
@@ -733,7 +825,9 @@ async fn authenticate_console_request(
         );
     }
     let bearer = crate::rest::bearer(headers);
-    let id_token = token.filter(|token| !authorization || token.split('.').count() == 3);
+    let id_token = token.filter(|token| {
+        proxy.direct.is_none() && (!authorization || token.split('.').count() == 3)
+    });
     let settings = &state.console.settings;
     let handle = cookie_value(headers, settings.cookie_name());
     if proxy.token_sign_in
@@ -981,6 +1075,44 @@ async fn authenticate_console_request(
         };
         (live, Some(operator), Some(Secret::new(token.to_owned())))
     } else {
+        if let (Some(_), Some(handle)) = (&proxy.direct, handle.as_deref()) {
+            match crate::console_sessions::resolve_direct(state, proxy, handle, using).await {
+                Ok(Some((live, operator))) => {
+                    if !reading && operator.role == ConsoleRole::View && path != "/admin/logout" {
+                        let response = proxy_sign_in_document(
+                            StatusCode::FORBIDDEN,
+                            "<p>This console sign-in is read-only.</p>",
+                        );
+                        return scoped_signin_refusal(
+                            state,
+                            &live.tenant,
+                            Some(&operator),
+                            "view_only",
+                            response,
+                        )
+                        .await;
+                    }
+                    return proxy_session_response(
+                        state,
+                        request,
+                        next,
+                        live,
+                        Some(operator),
+                        None,
+                        None,
+                    )
+                    .await;
+                }
+                Err("session_unavailable") => {
+                    return proxy_sign_in_document(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "<p>The console session could not be checked.</p>",
+                    )
+                }
+                Err(reason) => return direct::refuse(state, reason),
+                Ok(None) => {}
+            }
+        }
         if proxy.token_sign_in {
             if let Some(bearer) = bearer {
                 if let Ok(tenant) = state.authenticate(Some(bearer)) {
@@ -1041,6 +1173,13 @@ async fn authenticate_console_request(
                 }
             }
         }
+        if let Some(client) = &proxy.direct {
+            return if request.method() == axum::http::Method::GET {
+                direct::begin(state, proxy, client, page).await
+            } else {
+                direct::refuse(state, "session_required")
+            };
+        }
         let message = if handle.is_some() {
             "Your sign-in needs refreshing."
         } else {
@@ -1082,10 +1221,12 @@ async fn proxy_session_response(
         binding: live.binding_secret,
         session: Some(live.session_id),
         bootstrap: false,
+        // The passthrough flag also hides sign-out. Direct viewers may
+        // sign out, but read_only() and the route guard still enforce view.
         view_only: view_only_requested(request.headers())
             || operator
                 .as_ref()
-                .is_some_and(|op| op.role == ConsoleRole::View),
+                .is_some_and(|op| op.sign_in == SignInKind::Proxy && op.role == ConsoleRole::View),
         tenant: live.tenant,
         instance: state.config.instance_id.clone(),
         store: if state.pg_pool().is_some() {
@@ -1285,6 +1426,10 @@ pub(crate) const NAV: &[NavGroup] = &[
                 "/admin",
                 "overview",
                 "Whether anything needs attention, and the size of what is deployed.", &["observability.md", "ops/troubleshooting.md"]),
+            nav_page(
+                "/admin/reviews",
+                "review queue",
+                "Take an item, record a decision or read the history of a review.", &["guides/review-queue.md"]),
             nav_page(
                 "/admin/attention",
                 "needs attention",
@@ -2299,7 +2444,14 @@ async fn logout_attempt(
     if !csrf_ok(admin, csrf) {
         return Completion::Refused("csrf").respond(stale_form(admin, "overview", "Sign out"));
     }
-    let location = if admin.operator.is_some() {
+    let direct = state
+        .console
+        .proxy
+        .as_ref()
+        .filter(|p| p.direct.is_some() && admin.operator.is_some());
+    let location = if direct.is_some() {
+        "/".to_owned()
+    } else if admin.operator.is_some() {
         states::proxy_sign_out_path(
             state
                 .console
@@ -2318,7 +2470,7 @@ async fn logout_attempt(
         let settings = &state.console.settings;
         if let Some(handle) = cookie_value(headers, settings.cookie_name()) {
             match crate::console_sessions::sign_out(state, &handle).await {
-                Ok(Some(nonce)) if admin.operator.is_some() => {
+                Ok(Some(nonce)) if admin.operator.is_some() && direct.is_none() => {
                     // Carry the challenge across the IdP's logout redirect so
                     // the landing page can start a new authorization in one click.
                     append_cookie(&mut resp, &reentry_cookie(settings, &nonce, 600));
@@ -2334,6 +2486,11 @@ async fn logout_attempt(
                     *failed.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
                     return Completion::Failed.respond(failed);
                 }
+            }
+        }
+        if let Some(auth) = direct {
+            if let Some(end) = auth.verifier.end_session().await {
+                resp = Redirect::to(end.as_str()).into_response();
             }
         }
         append_cookie(&mut resp, &settings.clear_cookie());
@@ -2409,6 +2566,10 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         // ClearView §9.3: MCP activity, read-only; revocation is the token
         // review above.
         .route("/admin/mcp", get(mcp::page))
+        .route(
+            mcp::WHOLE_TABLE_READS_PATH,
+            get(mcp::whole_table_reads_page),
+        )
         .merge(mcp_tool_sets::routes())
         .route(
             "/admin/console-sessions/{session_id}/revoke",
@@ -2423,6 +2584,7 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         // 1.6.0 pages (unit S-01): each module owns its routes, so the unit
         // that implements a page changes only its own module.
         .merge(attention::routes())
+        .merge(reviews::routes())
         .merge(matrix::routes())
         .merge(inference::routes())
         .merge(console_actions::routes())
@@ -2430,8 +2592,22 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .merge(settings::routes())
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
+            form_body,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
             proxy_console,
         ));
+    let console = if state
+        .console
+        .proxy
+        .as_ref()
+        .is_some_and(|p| p.direct.is_some())
+    {
+        console.route(crate::console_oidc::CALLBACK, get(direct::callback))
+    } else {
+        console
+    };
     // Let the IdP return to the origin without starting another sign-in.
     let console = if state.console.proxy.is_some() {
         console.route("/", get(proxy_signed_out))
@@ -2447,6 +2623,7 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod direct_tests;
     use crate::config::{AuthMode, Config, DocIntelConfig, SourceStoreConfig, StoreKind};
     use tower::ServiceExt;
 
@@ -2460,6 +2637,7 @@ mod tests {
             platform: None,
             auth,
             shutdown_grace_secs: 1,
+            token_keys: Default::default(),
             token_secret: Some("test-secret-for-the-admin-tests".into()),
             token_ttl_secs: 3600,
             require_uid: false,
@@ -2997,6 +3175,7 @@ mod tests {
 
     /// Implemented navigation pages added after v1.4.
     const NEW_PAGES: &[&str] = &[
+        "/admin/reviews",
         "/admin/console-sessions",
         "/admin/build-jobs",
         "/admin/mcp",
@@ -3771,6 +3950,70 @@ mod tests {
             }),
             "verified save must record reviewed action, target, decision_id and reason: {created:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn set_policy_credential_preview_lists_only_visible_collections() {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("MCP policy preview test NOT RUN. MUNARIUM_TEST_DATABASE_URL is unset.");
+            return;
+        };
+        let tenant = format!("preview-{}", uuid::Uuid::new_v4().simple());
+        let mut cfg = test_config(AuthMode::Static(vec![(
+            "m".into(),
+            tenant.clone(),
+            crate::config::StaticRole::Mgmt,
+        )]));
+        cfg.store = StoreKind::Postgres;
+        cfg.database_url = Some(url);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.json");
+        std::fs::write(&path,serde_json::json!({"version":1,"collections":[{"tenant":tenant,"collection":"private-archive","sets":[]}]}).to_string()).unwrap();
+        let settings = crate::mcp::McpSettings::from_lookup(|key| match key {
+            "MUNARIUM_MCP_SET_POLICY" => Some(path.to_string_lossy().into_owned()),
+            "MUNARIUM_MCP" => Some("enabled".into()),
+            _ => None,
+        })
+        .unwrap();
+        let state = AppState::new_with_mcp(cfg, settings).await.unwrap();
+        state.fleet.set_environment(&tenant);
+        crate::replica_fleet::beat(&state).await.unwrap();
+        s04_article_shape(&state, &tenant).await;
+        for (name, level) in [
+            ("public-archive", 0),
+            ("private-archive", 0),
+            ("higher-archive", 5),
+        ] {
+            state
+                .retrieval_for(&tenant)
+                .unwrap()
+                .ensure_collection(name, "article@1", level, &[], None)
+                .await
+                .unwrap();
+        }
+        let bearer = munarium_access::issue(
+            state.config.token_secret.as_ref().unwrap(),
+            "reader",
+            &tenant,
+            0,
+            vec![],
+            vec!["mcp".into(), "query".into()],
+            None,
+            3600,
+            "fixture".into(),
+        )
+        .unwrap()
+        .0;
+        let form = format!(
+            "_csrf={}&credential={}&protocol_version=2026-07-28",
+            csrf_for(&state, "m"),
+            inventory::urlencode(&bearer)
+        );
+        let response = post_form(&state, "/admin/mcp/tool-sets/preview", "m", &form).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_string(response).await;
+        assert!(body.contains("public-archive"));
+        assert!(!body.contains("private-archive") && !body.contains("higher-archive"));
     }
 
     #[tokio::test]
@@ -4723,6 +4966,8 @@ mod tests {
         let state = state(static_auth()).await;
         let secret = state.config.token_secret.as_ref().unwrap();
         let csrf = csrf_for(&state, "m");
+        let page = body_string(get(&state, "/admin/tokens/issue", Some("m"), false).await).await;
+        assert!(page.contains(r#"name="scope_ops_read" value="1">"#));
         for scope in munarium_access::KNOWN_SCOPES {
             let review_url = format!(
                 "/admin/tokens/issue?review=1&uid=alice&access_level=2&scope_{scope}=1&compartments=finance%2Clegal&runbook_refs=handbook&ttl_secs=60"
@@ -7065,8 +7310,8 @@ spec:
     // -----------------------------------------------------------------------
 
     /// The pages a structural check renders without a database: every
-    /// navigation page, the token issue page, a revocation review, a missing
-    /// shape (the error panel) and the login form.
+    /// navigation page, the token issue page, a revocation review, the
+    /// whole-table totals, a missing shape (the error panel) and the login form.
     fn memory_pages() -> Vec<String> {
         let mut pages: Vec<String> = NAV
             .iter()
@@ -7077,6 +7322,7 @@ spec:
                 "/admin/tokens/issue",
                 "/admin/tokens/tok-x/revoke",
                 "/admin/runs/run-x/steps/0/approve",
+                mcp::WHOLE_TABLE_READS_PATH,
                 "/admin/shapes/nope@9",
                 "/admin/login",
             ]
@@ -9198,6 +9444,106 @@ operators:
             let body = body_string(get(&state, path, Some("m"), false).await).await;
             html_checks::assert_operable(path, &body);
         }
+    }
+
+    /// The totals read a tenant's whole access history, so the MCP page links
+    /// to them and never loads them, nor asks the browser to load them early.
+    /// Its card shows no number and no store notice: nothing was read, and a
+    /// zero would look like a measurement.
+    #[tokio::test]
+    async fn the_mcp_page_links_to_the_whole_table_totals_without_loading_them() {
+        let state = state(static_auth()).await;
+        for view_only in [false, true] {
+            let resp = get(&state, "/admin/mcp", Some("m"), view_only).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            // A `Link` response header can ask the browser to load a page too.
+            assert!(
+                !resp.headers().contains_key(axum::http::header::LINK),
+                "{:?}",
+                resp.headers()
+            );
+            let body = body_string(resp).await;
+            // The link below is the only place the page names the address.
+            assert_eq!(body.matches("whole-table-reads").count(), 1, "{body}");
+            for hint in ["prefetch", "preload", "prerender"] {
+                assert!(!body.to_ascii_lowercase().contains(hint), "{hint}: {body}");
+            }
+            let (_, rest) = body
+                .split_once("<h2>Whole-table evidence reads</h2>")
+                .unwrap_or_else(|| panic!("the page has no whole-table card: {body}"));
+            let card = rest.split(r#"<div class="card">"#).next().unwrap();
+            assert!(
+                card.contains(
+                    r#"<a href="/admin/mcp/whole-table-reads">Load exact whole-table evidence read totals</a>"#
+                ),
+                "no link to the totals: {card}"
+            );
+            assert!(card.contains("not loaded on this page"), "{card}");
+            assert!(
+                !card.contains(r#"class="notice""#),
+                "the totals ran: {card}"
+            );
+            assert!(
+                !card.contains("<td>") && !card.contains(|c: char| c.is_ascii_digit()),
+                "a number that was not read: {card}"
+            );
+        }
+    }
+
+    /// Without a readable store the separate whole-table totals page shows the
+    /// whole-table card with the store notice and a return link. It shows no
+    /// number, because a zero would read as a measurement.
+    #[tokio::test]
+    async fn the_mcp_page_shows_the_whole_table_card_and_no_number_without_a_store() {
+        let state = state(static_auth()).await;
+        for view_only in [false, true] {
+            let resp = get(&state, mcp::WHOLE_TABLE_READS_PATH, Some("m"), view_only).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = body_string(resp).await;
+            html_checks::assert_operable(mcp::WHOLE_TABLE_READS_PATH, &body);
+            assert!(
+                body.contains("<h1>MCP whole-table evidence reads</h1>"),
+                "{body}"
+            );
+            assert!(
+                body.contains(r#"<a href="/admin/mcp">Back to MCP</a>"#),
+                "{body}"
+            );
+            let (_, rest) = body
+                .split_once("<h2>Whole-table evidence reads</h2>")
+                .unwrap_or_else(|| panic!("the page has no whole-table card: {body}"));
+            let card = rest.split(r#"<div class="card">"#).next().unwrap();
+            assert!(card.contains("needs the postgres store"), "{card}");
+            assert!(!card.contains("<td>"), "a number without a store: {card}");
+            assert!(
+                !card.contains("<p>0</p>") && !card.contains("no recorded MCP call"),
+                "a zero without a store: {card}"
+            );
+        }
+    }
+
+    /// The separate whole-table totals route is covered by the page harness
+    /// (management and view roles) and by the memory-store structural and
+    /// role-refusal inventory.
+    #[test]
+    fn whole_table_reads_route_is_in_page_harness_and_memory_pages() {
+        let cases = page_harness::cases();
+        for role in [page_harness::Role::Mgmt, page_harness::Role::View] {
+            assert!(
+                cases
+                    .iter()
+                    .any(|c| c.path == mcp::WHOLE_TABLE_READS_PATH && c.role == role),
+                "missing page_harness case for {} in role {role:?}",
+                mcp::WHOLE_TABLE_READS_PATH,
+            );
+        }
+        assert!(
+            memory_pages()
+                .iter()
+                .any(|p| p == mcp::WHOLE_TABLE_READS_PATH),
+            "missing {} from memory_pages()",
+            mcp::WHOLE_TABLE_READS_PATH,
+        );
     }
 
     /// A self-reloading page's refresh (the build-job page's meta refresh)

@@ -1,5 +1,12 @@
 # Deploying and operating Munarium Datastore
 
+For [document filters](../api/rest.md#document-filters), PostgreSQL and
+the datastore resolve sources from the same pinned index metadata. The
+datastore restricts lexical candidates and exact vector scans before each
+limit. An index that cannot apply the restriction, including an approximate
+vector index without filtered search, refuses the request. A collection
+selected for datastore serving never falls back to PostgreSQL on refusal.
+
 Munarium Datastore serves retrieval from immutable search artifacts. PostgreSQL
 continues to hold the ledger, collection and index metadata, artifact catalog,
 bindings, jobs and rollout decisions. Raw documents remain in the configured

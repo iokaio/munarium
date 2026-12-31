@@ -47,6 +47,12 @@ that the Server consumer preserves citation identity after reordering. The
 [local walkthrough](../guides/local-development.md) probes discovery, both
 operations and the refusals against the reference backend.
 
+The [candidate wire fixtures](../../fixtures/wire-v1/README.md) hold these cases
+for the implemented profile below. Lens and Server both test against them. They
+contain no citations, so citation identity stays with Server's own tests. The
+fixtures' guide also lists the differences between Lens and Server that need a
+maintainer decision.
+
 ## LENS-1 implemented profile (clarifications, proposed)
 
 > **For Server IR-0/IR-1 implementers.** This section records what the
@@ -123,29 +129,41 @@ original order (`-0.0` ties `0.0`). Results carry no `document` text.
 `usage` counts the backend's tokens for the exact effective inputs; a rerank
 pair counts query plus document, including any template.
 
-**Refusals.** Every refusal body is `{"code":...,"stage":...}` with no request
-content; readiness omits `stage`. Checks run in this order and the first
-failure wins:
+**Refusals.** A refusal body contains a fixed `code` and no request content.
+Stage refusals also include `stage` (`embedding` or `reranking`). Authentication
+and readiness refusals omit `stage`. Lens sends `Content-Type: application/json`
+with JSON bodies. The first failed check determines the response.
 
 | Order | Status and `code` | Condition |
 |---|---|---|
-| 1 | 401 `service_auth_required` | When configured, the pool service bearer is missing or invalid. Lens returns `WWW-Authenticate: Bearer` with a content-free body before reading the request. The [serving guide](../operations/serving.md#service-authentication) describes the proposed profile. |
+| 1 | 401 `service_auth_required` | When configured, the pool service bearer is missing or invalid. Before reading the request, Lens returns `WWW-Authenticate: Bearer`, `Cache-Control: no-store` and `{"code":"service_auth_required"}`. The [serving guide](../operations/serving.md#service-authentication) describes the proposed profile. |
 | 2 | 415 `unsupported_media_type` | Missing or non-JSON content type. |
 | 3 | 413 `body_too_large` | Body above `max_body_bytes`. |
 | 4 | 400 `invalid_request` | Malformed JSON, unknown or missing field, wrong type, empty `model`, `input`, `query` or `documents`. |
-| 5 | 503 `inference_unavailable` | Stage disabled, failed its startup probe, or the backend reported unavailability during work. |
+| 5 | 503 `inference_unavailable` | Stage disabled or failed its startup probe. |
 | 6 | 404 `model_not_found` | `model` is not the stage's exact served name. |
 | 7 | 413 `too_many_items` | More items than `max_items`. Checked before tokenization. |
 | 8 | 413 `input_too_long` | One input, or one query and document pair, above `max_input_tokens`. The whole request is refused when the backend count exceeds the limit. |
 | 9 | 413 `batch_too_large` | Total tokens above `max_batch_tokens`. |
 | 10 | 503 `overloaded` with `Retry-After: 1` | No execution slot and the bounded queue is full, or the queue wait exceeded its timeout. Refused before dispatch. |
-| 11 | 500 `inference_failed` | The backend panicked or returned a wrong count, wrong dimension or a non-finite value. No partial result is sent. |
+| 11 | 500 `inference_failed` or 503 `inference_unavailable` | During execution, an unavailable backend gives 503. A panic, wrong count, wrong dimension or non-finite value gives 500. No partial result is sent. |
+
+Wait for readiness to change before retrying either form of `inference_unavailable`.
 
 Example with more than one failure: a request naming another model with too
 many items returns 404 `model_not_found`; a request with too many items and an
 overlong item returns 413 `too_many_items`. Usage for refused work is not
-reported. Lens does not yet read a caller deadline; queue wait is bounded by
-`LENS_QUEUE_TIMEOUT_MS`. Agreeing on a deadline header is open.
+reported.
+
+**Deadlines.** Server sends the remaining milliseconds in the optional
+`x-munarium-deadline-ms` request header. Lens ignores this header, including
+expired or unreadable values. `LENS_QUEUE_TIMEOUT_MS` bounds the queue wait.
+Server enforces its own deadline across attempts.
+
+**Routing.** An unknown route returns 404 without a body, with or without
+a bearer. A wrong method on a known route returns 405 with `Allow` and no
+body. On the four protected routes, a missing or invalid configured bearer
+takes precedence and returns 401 with `Allow`. `/healthz` keeps the 405.
 
 **Limits and admission.** Each stage has its own execution slots
 (`LENS_MAX_IN_FLIGHT`) and queue (`LENS_MAX_QUEUE`). The defaults above are

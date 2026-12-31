@@ -269,6 +269,35 @@ fn trim_hash(hash: &str) -> &str {
     hash.strip_prefix("sha256:").unwrap_or(hash)
 }
 
+/// Check the upload credential before accepting bytes. A slow sender can
+/// outlive or race a grant, so op_put_bytes still verifies and spends it.
+pub(crate) async fn preflight_upload(
+    state: &AppState,
+    access: &munarium_access::AccessCtx,
+    id: &str,
+    grant: &str,
+) -> ApiResult<()> {
+    let store = state.evidence();
+    if !store
+        .grant_available(&access.tenant_id, id, grant, &now_rfc3339())
+        .await?
+    {
+        return Err(CustomError::evidence_grant_invalid().into());
+    }
+    let artifact = store
+        .get(&access.tenant_id, id)
+        .await?
+        .ok_or_else(CustomError::evidence_grant_invalid)?;
+    if !artifact.manifest.authorization_class.dominated_by(
+        access.level,
+        &access.compartments,
+        access.all_compartments,
+    ) {
+        return Err(CustomError::evidence_forbidden().into());
+    }
+    Ok(())
+}
+
 /// `PUT /v1/evidence/{id}/bytes` — spend a grant and store the bytes.
 pub async fn op_put_bytes(
     state: &AppState,
@@ -297,6 +326,8 @@ pub async fn op_put_bytes(
     // mismatch would turn a client-side error into an unrecoverable one.
     verify_bytes(&artifact.manifest, bytes)?;
 
+    // A refusal to allocate the storage copy must not spend a grant.
+    let _store = state.memory.reserve(bytes.len())?;
     let spent = evidence
         .consume_grant(tenant, evidence_id, grant_id, &now_rfc3339())
         .await?;
@@ -352,6 +383,9 @@ pub async fn op_commit(
     // Only ABSENCE is the client's state (`evidence-not-committed`, 409:
     // upload first). A backend outage on the read is a storage error and
     // must not send the caller off to re-upload bytes that are there.
+    let _memory = state
+        .memory
+        .copies(artifact.manifest.bytes_len as usize, 2)?;
     let stored = state.source_store().get(&key).await.map_err(|e| match e {
         KernelError::NotFound { .. } => {
             ApiError::Custom(CustomError::evidence_not_committed(evidence_id))
@@ -380,7 +414,8 @@ async fn resolve_readable(
     kind: &str,
     row_from: Option<i64>,
     row_limit: Option<i64>,
-) -> ApiResult<EvidenceArtifact> {
+    mcp_invocation_id: Option<&str>,
+) -> ApiResult<(EvidenceArtifact, crate::body_budget::Reservation)> {
     let tenant = &access.tenant_id;
     let evidence = state.evidence();
 
@@ -393,6 +428,7 @@ async fn resolve_readable(
         row_limit,
         outcome: "denied".into(),
         at: now_rfc3339(),
+        mcp_invocation_id: mcp_invocation_id.map(str::to_string),
     };
 
     let found = evidence.get(tenant, evidence_id).await?;
@@ -427,9 +463,25 @@ async fn resolve_readable(
             evidence_id,
         )));
     }
+    // A successful access record is an effect. Admit the verified CSV
+    // read first. MCP already has a durable invocation at this point.
+    let bytes = if kind == "rows" {
+        artifact.manifest.bytes_len as usize
+    } else {
+        0
+    };
+    let memory = if mcp_invocation_id.is_some() {
+        state.memory.reply(if bytes > crate::body_budget::SMALL {
+            bytes.saturating_mul(2)
+        } else {
+            0
+        })
+    } else {
+        state.memory.copies(bytes, 2)?
+    };
     audit.outcome = "ok".into();
     evidence.record_access(&audit).await?;
-    Ok(artifact)
+    Ok((artifact, memory))
 }
 
 /// `GET /v1/evidence/{id}` — the manifest, access-checked and audited.
@@ -445,8 +497,18 @@ pub async fn op_get_manifest(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     evidence_id: &str,
+    mcp_invocation_id: Option<&str>,
 ) -> ApiResult<munarium_api_types::EvidenceManifestResponse> {
-    let artifact = resolve_readable(state, access, evidence_id, "manifest", None, None).await?;
+    let (artifact, _) = resolve_readable(
+        state,
+        access,
+        evidence_id,
+        "manifest",
+        None,
+        None,
+        mcp_invocation_id,
+    )
+    .await?;
     let mut manifest = artifact.manifest;
     manifest.evidence_id = Some(artifact.evidence_id.clone());
     serde_json::to_value(&manifest).map_err(|e| ApiError::Mesh(KernelError::Storage(e.to_string())))
@@ -465,19 +527,24 @@ pub async fn op_get_rows(
     evidence_id: &str,
     from: usize,
     limit: usize,
-) -> ApiResult<munarium_api_types::EvidenceRowsResponse> {
+    mcp_invocation_id: Option<&str>,
+) -> ApiResult<(
+    munarium_api_types::EvidenceRowsResponse,
+    crate::body_budget::Reservation,
+)> {
     let limit = limit.clamp(1, MAX_ROW_LIMIT);
     let row_from = i64::try_from(from)
         .map_err(|_| KernelError::InvalidInput("row from exceeds signed-64 range".into()))?;
     let row_limit = i64::try_from(limit)
         .map_err(|_| KernelError::InvalidInput("row limit exceeds signed-64 range".into()))?;
-    let artifact = resolve_readable(
+    let (artifact, read_memory) = resolve_readable(
         state,
         access,
         evidence_id,
         "rows",
         Some(row_from),
         Some(row_limit),
+        mcp_invocation_id,
     )
     .await?;
 
@@ -508,17 +575,22 @@ pub async fn op_get_rows(
         .evidence_rows
         .read(state, key, &artifact.manifest, columns.len())
         .await?;
+    drop(read_memory);
+    let page_memory = state.memory.reply(table.page_bytes(from, limit, &columns));
     let page = table
         .page(from, limit, &columns)
         .map_err(|detail| ApiError::Custom(CustomError::evidence_malformed(detail)))?;
 
-    Ok(munarium_api_types::EvidenceRowsResponse {
-        evidence_id: artifact.evidence_id,
-        from,
-        has_more: from + page.len() < table.total,
-        rows: page,
-        total: Some(table.total),
-    })
+    Ok((
+        munarium_api_types::EvidenceRowsResponse {
+            evidence_id: artifact.evidence_id,
+            from,
+            has_more: from + page.len() < table.total,
+            rows: page,
+            total: Some(table.total),
+        },
+        page_memory,
+    ))
 }
 
 #[derive(Default)]

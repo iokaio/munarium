@@ -15,9 +15,19 @@ use munarium_core::{
     provider::{UsageEvidence, UsageSource},
     KernelError, Result,
 };
-use munarium_providers::accounting::{AttemptObserver, Context, CONTEXT};
+use munarium_providers::accounting::{
+    counts_reliable, AttemptObserver, Context, ReplyNote, CONTEXT,
+};
 use munarium_store_pg::money::{MoneyStore, Observation};
 use std::sync::Arc;
+
+#[cfg(test)]
+#[path = "money_api_settlement_tests.rs"]
+mod settlement_tests;
+
+#[cfg(test)]
+#[path = "money_api_limit_tests.rs"]
+mod limit_tests;
 
 fn store(state: &AppState) -> Result<MoneyStore> {
     Ok(MoneyStore(crate::runbooks_api::pool(state)?.clone()))
@@ -57,13 +67,14 @@ impl AttemptObserver for Observer {
         // included, is its own reservation.
         let mcp_attempt = match &self.mcp {
             Some((ctx, bound, fleet)) => {
-                use crate::mcp_generation::{accounting, not_authorized};
+                use crate::mcp_generation::{accounting_unavailable, not_authorized};
                 if ctx.paid_enabled && ctx.policy.is_ok() {
-                    let pool = self
-                        .pool
-                        .as_ref()
-                        .ok_or_else(|| accounting("no durable store"))?;
-                    if !fleet.agrees(pool).await.map_err(accounting)? {
+                    let pool = self.pool.as_ref().ok_or_else(accounting_unavailable)?;
+                    if !fleet
+                        .agrees(pool)
+                        .await
+                        .map_err(|_| accounting_unavailable())?
+                    {
                         return Err(not_authorized(
                             "the MCP generation policy is not confirmed across live Server replicas",
                         ));
@@ -97,14 +108,22 @@ impl AttemptObserver for Observer {
         Ok(id)
     }
     async fn finish(&self, attempt: &str, usage: MoneyUsage) -> Result<()> {
+        self.finish_with_notes(attempt, usage, &[]).await
+    }
+    async fn finish_with_notes(
+        &self,
+        attempt: &str,
+        usage: MoneyUsage,
+        notes: &[ReplyNote],
+    ) -> Result<()> {
         let mcp_attempt = self.mcp_attempts.lock().await.remove(attempt);
-        if let (Some((ctx, _, _)), Some(a)) = (&self.mcp, mcp_attempt) {
-            // Settle once against reliable usage: both counts reported and no
-            // unknown categories. Anything else keeps the full reservation.
-            let observed = match (usage.input, usage.output) {
-                (Some(i), Some(o)) if !usage.unknown_categories => i.checked_add(o),
-                _ => None,
-            };
+        if let (Some((ctx, bound, _)), Some(a)) = (&self.mcp, mcp_attempt) {
+            // Settle once against reliable usage, or against an unreliable sum
+            // when both counts are present and exceed the reservation bound.
+            // Price-only notes keep reliable counts usable; missing or
+            // overflowing sums, or unreliable sums at or below the bound, keep
+            // the full reservation.
+            let observed = mcp_settled_tokens(&usage, notes, *bound);
             match crate::mcp_generation::settle(self.pool.as_ref(), &a, observed).await {
                 Ok((_, excess)) if excess > 0 => self.metrics.inc_by(
                     "munarium_mcp_generation_excess_tokens_total",
@@ -119,7 +138,58 @@ impl AttemptObserver for Observer {
                 }
             }
         }
-        self.finish_native(attempt, usage).await
+        self.finish_native(attempt, usage, notes).await
+    }
+}
+
+/// Observed token total passed to `mcp_generation::settle`: `Some(input + output)`
+/// when counts are reliable, or when counts are unreliable but both are present
+/// and their checked `u64` sum exceeds `bound`. Otherwise `None`, so the full
+/// MCP reservation bound stands.
+pub(crate) fn mcp_settled_tokens(
+    usage: &MoneyUsage,
+    notes: &[ReplyNote],
+    bound: u64,
+) -> Option<u64> {
+    let sum = usage
+        .input
+        .zip(usage.output)
+        .and_then(|(i, o)| i.checked_add(o));
+    if counts_reliable(usage, notes) {
+        sum
+    } else {
+        sum.filter(|&total| total > bound)
+    }
+}
+
+/// Daily physical-attempt budget evidence derived from reported usage and reply notes.
+pub(crate) fn native_budget_evidence(usage: &MoneyUsage, notes: &[ReplyNote]) -> UsageEvidence {
+    let unreliable_note = notes.iter().any(|n| n.makes_counts_unreliable())
+        || (usage.unknown_categories && !notes.iter().any(|n| n.makes_cost_unknown()));
+    let source = if usage.input.is_none() && usage.output.is_none() && !usage.unknown_categories {
+        UsageSource::Missing
+    } else if unreliable_note {
+        UsageSource::Malformed
+    } else {
+        UsageSource::ProviderReported
+    };
+    UsageEvidence {
+        input_tokens: usage.input,
+        output_tokens: usage.output,
+        source,
+    }
+}
+
+/// Accounted units for the monetary ledger observation row. Keeps at least the
+/// pre-send estimate while `usage.unknown_categories` is true, matching
+/// `MoneyStore::observe`'s shared validation rule.
+pub(crate) fn monetary_accounted_units(usage: &MoneyUsage, estimate: u64) -> Option<u64> {
+    match (usage.input, usage.output) {
+        (Some(i), Some(o)) if !usage.unknown_categories => i.checked_add(o),
+        (i, o) => i
+            .unwrap_or(0)
+            .checked_add(o.unwrap_or(0))
+            .map(|v| v.max(estimate)),
     }
 }
 
@@ -207,19 +277,14 @@ impl Observer {
             }
         }
     }
-    async fn finish_native(&self, attempt: &str, usage: MoneyUsage) -> Result<()> {
+    async fn finish_native(
+        &self,
+        attempt: &str,
+        usage: MoneyUsage,
+        notes: &[ReplyNote],
+    ) -> Result<()> {
         if let Some(r) = self.reservations.lock().await.remove(attempt) {
-            let evidence = UsageEvidence {
-                input_tokens: usage.input,
-                output_tokens: usage.output,
-                source: if usage.unknown_categories {
-                    UsageSource::Malformed
-                } else if usage.input.is_none() && usage.output.is_none() {
-                    UsageSource::Missing
-                } else {
-                    UsageSource::ProviderReported
-                },
-            };
+            let evidence = native_budget_evidence(&usage, notes);
             match evidence.accounted_units(self.estimate) {
                 Ok(units) => {
                     if self
@@ -237,14 +302,7 @@ impl Observer {
         let Some(store) = &self.store else {
             return Ok(());
         };
-        let accounted = match (usage.input, usage.output) {
-            (Some(i), Some(o)) if !usage.unknown_categories => i.checked_add(o),
-            (i, o) => i
-                .unwrap_or(0)
-                .checked_add(o.unwrap_or(0))
-                .map(|v| v.max(self.estimate)),
-        };
-        let Some(accounted_units) = accounted else {
+        let Some(accounted_units) = monetary_accounted_units(&usage, self.estimate) else {
             tracing::warn!("monetary usage overflow; attempt remains unresolved");
             return Ok(());
         };

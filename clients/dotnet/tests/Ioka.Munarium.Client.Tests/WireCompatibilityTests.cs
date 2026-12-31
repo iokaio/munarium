@@ -9,6 +9,22 @@ namespace Ioka.Munarium.Client.Tests;
 
 public class WireCompatibilityTests
 {
+    [Fact]
+    public void ExactTokenTotals()
+    {
+        var cost = JsonSerializer.Deserialize(
+            """{"rows":[{"provider":"p","model":"m","turns":2,"overridden_turns":0,"output_tokens":1,"input_tokens":9223372036854775807,"input_tokens_exact":"9223372036854775808"}]}""",
+            MunariumJsonContext.Default.CostReport)!.Rows[0];
+        Assert.Equal(long.MaxValue, cost.InputTokens);
+        Assert.Equal("9223372036854775808", cost.InputTokensExact);
+        Assert.Null(cost.OutputTokensExact);
+        var usage = JsonSerializer.Deserialize(
+            """{"group_by":"session","rows":[{"key":"k","interactions":1,"turns":3,"completion_input_tokens":1,"completion_output_tokens":9223372036854775807,"completion_output_tokens_exact":"18446744073709551616"}]}""",
+            MunariumJsonContext.Default.UsageReport)!.Rows[0];
+        Assert.Equal("18446744073709551616", usage.CompletionOutputTokensExact);
+        Assert.Null(usage.CompletionInputTokensExact);
+    }
+
     [Theory]
     [InlineData(64)]
     [InlineData(768)]

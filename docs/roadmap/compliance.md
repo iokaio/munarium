@@ -3,25 +3,13 @@
 
 ## Audit export to security monitoring
 
-Audit records would flow to the customer's security monitoring system
-(SIEM), such as Microsoft Sentinel or Splunk, as they happen.
+Server can [export audit metadata](../../server/docs/ops/audit-export.md)
+from PostgreSQL to HTTPS receivers and OTLP logs over HTTP. Each
+destination has an ordered chain of stored batches. A receiver can
+check for missing or changed batches and see known capture and retention
+gaps. Records never captured by Server cannot be proven by this chain.
 
-**1.6 today.** Audit records live in each product's database:
-- **Server:** the ledger, interaction records and console audit. The
-  management role reads them through the `/v1/reports/audit` API.
-- **Matrix:** its journal.
-
-Nothing streams them out.
-
-**Proposal (M).** An audit export in Server and Matrix that delivers
-records at least once, from a stored cursor, to one or more destinations:
-- OpenTelemetry Protocol (OTLP) logs;
-- syslog over TLS (RFC 5424);
-- an HTTPS endpoint.
-
-Each batch carries a hash chained to the previous batch, so a receiver can
-show that nothing was removed or changed. The export follows the
-no-content rules of the [telemetry profile](telemetry.md#principles).
+Syslog over TLS and export from the Matrix journal remain open.
 
 ## Compliance mapping and security assurance
 

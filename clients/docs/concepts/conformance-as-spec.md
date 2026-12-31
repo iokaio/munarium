@@ -43,6 +43,28 @@ as a **kernel scenario**: it exercises a pure evaluation over declarative rules 
 made to any server, so it has nothing for a client to port and stays part of the server's own
 in-process suite rather than any client's.
 
+## Sealed evidence across pages
+
+For Server 1.7.0, all four operator suites seal the same [fictional inventory
+table](../../conformance/evidence-table.json) in the `ci-clients` tenant.
+The first column numbers the rows from 0 through 1,000. Each suite appends
+the same CSV fields to each position, then compares the result of each read
+with that position and the fixture's expected JSON fields. Server can reuse
+an existing seal without reading the upload again, so each suite checks the
+SHA-256 digest of its own CSV bytes against the manifest before sealing.
+
+Both the plaintext and private-CA TLS jobs compare every row in order. They
+check that NULL stays distinct from empty text, that `9007199254740993` and
+`1.10` keep their exact digits, and that the multilingual label, embedded
+line break and UTC timestamp survive unchanged.
+
+Each [whole-table REST helper](../guides/evidence.md#read-or-count-a-whole-table)
+uses a fresh caller ID. The suite checks the access log for both page starts
+(0 and 1,000) for each caller and verifies that the count is 1,001. On gRPC,
+the complete Server API supplies the two pages directly. The suite checks
+their offsets, total and final-page marker as well as the rows. Python and
+Java run both synchronous and asynchronous reads.
+
 ## Reading the scenarios yourself
 
 `SCENARIOS.md` states, for each scenario, its setup, its steps in order, and exactly what a

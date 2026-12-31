@@ -73,6 +73,17 @@ fn pager(shown: usize, total: i64, newest: Option<String>, older: Option<String>
 /// 1.5.3 legend into columns at the inline `<code>`.
 const PROVIDERS_LEGEND: &str = r#"<div class="legend"><span>source: applied = a tenant ProviderConfig (POST /v1/providers); default = synthesized from the family's MUNARIUM_SECRET_* env var. The reserved config name <code>default</code> resolves anthropic → openai → openrouter, first usable credential wins. Ollama uses an applied config with an explicit endpoint and model; credential readiness also includes local endpoints that need no key.</span></div>"#;
 
+fn spend_totals(row: &munarium_api_types::CostRow) -> (String, String) {
+    (
+        row.input_tokens_exact
+            .clone()
+            .unwrap_or_else(|| row.input_tokens.to_string()),
+        row.output_tokens_exact
+            .clone()
+            .unwrap_or_else(|| row.output_tokens.to_string()),
+    )
+}
+
 pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let admin = match admin_auth(&state, &headers).await {
         Ok(c) => c,
@@ -123,10 +134,14 @@ pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: Heade
                 &rows
                     .iter()
                     .map(|r| {
+                        let (input, output) = spend_totals(r);
                         (
                             format!("{}/{}", r.provider, r.model),
-                            (r.input_tokens + r.output_tokens) as f64,
-                            format!("in {} / out {}", r.input_tokens, r.output_tokens),
+                            // Only the bar width is approximate. Keep its label exact.
+                            (input.parse::<f64>().unwrap_or_default()
+                                + output.parse::<f64>().unwrap_or_default())
+                            .min(f64::MAX),
+                            format!("in {input} / out {output}"),
                         )
                     })
                     .collect::<Vec<_>>(),
@@ -143,13 +158,14 @@ pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: Heade
                 &rows
                     .iter()
                     .map(|r| {
+                        let (input, output) = spend_totals(r);
                         vec![
                             r.provider.clone(),
                             r.model.clone(),
                             r.turns.to_string(),
                             r.overridden_turns.to_string(),
-                            r.input_tokens.to_string(),
-                            r.output_tokens.to_string(),
+                            input,
+                            output,
                         ]
                     })
                     .collect::<Vec<_>>(),
@@ -1450,6 +1466,8 @@ fn issue_form(admin: &super::AdminCtx) -> String {
 <label>compartments <input type="text" name="compartments" placeholder="finance,legal"></label>
 <fieldset><legend>scopes</legend>
 {scopes}
+<p>For an operations assistant, clear query and choose mcp and ops_read. Enter the named holder’s uid, a short lifetime and operator as the tool set. This grants read-only operational summaries for this tenant.</p>
+<p>For an auditor, clear query and choose audit_read. Enter the named auditor’s uid, clearance and lifetime. For MCP also select mcp and enter audit as the tool set. Add evidence_read only for sealed evidence reads.</p>
 </fieldset>
 <label>runbooks <input type="text" name="runbook_refs" placeholder="name allowlist, comma-separated"></label>
 <label>MCP tool sets <input type="text" name="mcp_sets" placeholder="optional set names, comma-separated (blank = research only)"></label>
@@ -2037,7 +2055,7 @@ pub(super) async fn token_revoke(
         Ok(c) => c,
         Err(r) => return r,
     };
-    if admin.view_only {
+    if admin.read_only() {
         return notice(
             &admin,
             "tokens",

@@ -21,18 +21,15 @@ use std::sync::Arc;
 type ApiResult<T> = Result<T, ApiError>;
 
 /// Upload ceiling for `PUT /v1/sources` (the handler buffers the body).
-pub const MAX_SOURCE_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_SOURCE_BYTES: usize = munarium_limits::Limit::UploadBytes.max() as usize;
 
 /// axum's own default body limit (2 MiB), restated so the capture
 /// middleware's buffering ceiling and the extractors' agree by construction.
-pub const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
+pub const DEFAULT_BODY_LIMIT: usize = munarium_limits::Limit::RequestBytes.max() as usize;
 
 /// The route TEMPLATES that carry whole documents and therefore declare the
 /// 256 MiB `DefaultBodyLimit` below. Kept as one list so the middleware's
-/// pre-authentication buffering ceiling (`body_limit_for_route`) cannot drift
-/// from the routes' declared limits: a route added to one and not the other
-/// is either 413'd at 2 MiB or buffered at 256 MiB before its handler has
-/// looked at a credential.
+/// buffering ceiling (`body_limit_for_route`) matches the extractor limit.
 pub const LARGE_BODY_ROUTES: &[&str] = &[
     "/v1/sources",
     "/v1/ingest",
@@ -44,11 +41,13 @@ pub const LARGE_BODY_ROUTES: &[&str] = &[
 
 /// The body ceiling the capture middleware buffers a request under, by
 /// matched route template. Unmatched paths get the small ceiling.
-pub fn body_limit_for_route(route: &str) -> usize {
-    if LARGE_BODY_ROUTES.contains(&route) {
-        MAX_SOURCE_BYTES
+pub fn body_limit_for_route(route: &str) -> munarium_limits::Limit {
+    if route == "/v1/application-tokens" {
+        munarium_limits::Limit::SmallBody
+    } else if LARGE_BODY_ROUTES.contains(&route) {
+        munarium_limits::Limit::UploadBytes
     } else {
-        DEFAULT_BODY_LIMIT
+        munarium_limits::Limit::RequestBytes
     }
 }
 
@@ -83,6 +82,15 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// auth layer speaks KernelError, so the sentinel details promote here.
 pub(crate) fn promote_auth_error(e: KernelError) -> ApiError {
     if let KernelError::Unauthenticated(detail) = &e {
+        if detail == crate::state::APPLICATION_SUSPENDED_DETAIL {
+            return ApiError::Custom(crate::error::CustomError {
+                slug: "application-suspended",
+                status: axum::http::StatusCode::UNAUTHORIZED,
+                code: tonic::Code::Unauthenticated,
+                title: "application suspended",
+                detail: "the application registration is suspended".into(),
+            });
+        }
         if detail == crate::state::TOKEN_EXPIRED_DETAIL {
             return ApiError::Custom(crate::error::CustomError::token_expired());
         }
@@ -115,7 +123,7 @@ pub(crate) fn auth_ctx(state: &AppState, headers: &HeaderMap) -> ApiResult<Tenan
 /// Resolve the caller to a data-plane AccessCtx carrying `uid` — the ONE
 /// shared entry point for the query/ingest planes (sessions, turns, ingest)
 /// and the collection-filtered `/v1/search`. Enforces the scope, runs the
-/// optional revocation check, and promotes token-lifecycle errors. Static
+/// applicable revocation check, and promotes token-lifecycle errors. Static
 /// rw/ro tokens map to unrestricted/query-only; mgmt is refused (management
 /// stays off the data path). See docs/security-posture.md.
 pub(crate) async fn data_plane_access(
@@ -135,7 +143,7 @@ pub(crate) async fn data_plane_access(
     }
     if !access.jti.is_empty() {
         state
-            .check_revocation(&access.tenant_id, &access.jti)
+            .check_revocation(&access)
             .await
             .map_err(promote_auth_error)?;
     }
@@ -163,7 +171,7 @@ pub(crate) async fn data_plane_access_any(
     }
     if !access.jti.is_empty() {
         state
-            .check_revocation(&access.tenant_id, &access.jti)
+            .check_revocation(&access)
             .await
             .map_err(promote_auth_error)?;
     }
@@ -762,7 +770,7 @@ pub(crate) async fn record_findings(
             }
             if !a.jti.is_empty() {
                 state
-                    .check_revocation(&a.tenant_id, &a.jti)
+                    .check_revocation(a)
                     .await
                     .map_err(promote_auth_error)?;
             }
@@ -832,7 +840,7 @@ pub(crate) async fn record_findings(
     // is stated: a lineage carrying more than this many findings under one
     // rule id is beyond what dedup-by-read can promise, and a duplicate would
     // then slip through rather than a finding being lost. Loud in the log.
-    const DEDUP_READ_CAP: usize = 50_000;
+    const DEDUP_READ_CAP: usize = munarium_limits::Limit::FindingRead.max() as usize;
     let mut seen = std::collections::HashSet::new();
     let mut rule_ids: Vec<&str> = incoming.iter().map(|f| f.rule_id.as_str()).collect();
     rule_ids.sort_unstable();
@@ -1079,6 +1087,7 @@ async fn put_source(
             )
         })?;
     let shape_ref = headers.get("x-shape-ref").and_then(|v| v.to_str().ok());
+    let _store = state.memory.reserve(body.len())?;
     let (source_id, content_hash, already_existed) = retrieval
         .put_source(declared, media_type, filename, shape_ref, &body)
         .await?;
@@ -1208,6 +1217,8 @@ pub(crate) fn disclose(
     requested: Option<bool>,
 ) -> dto::DisclosedSearchResponse {
     dto::DisclosedSearchResponse {
+        filter: None,
+        documents_without_metadata_left_out: None,
         result: result.convert(),
         // An enrolled collection's stage receipts are always returned: its
         // read is not a v1.4 read, and a fallback must be disclosed.
@@ -1252,6 +1263,52 @@ pub(crate) fn stage_dto(s: &munarium_retrieval::inference::StageReceipt) -> dto:
     }
 }
 
+/// Both transports authorize collection reads before resolving index metadata.
+pub(crate) async fn collection_search(
+    state: &AppState,
+    access: &munarium_access::AccessCtx,
+    name: &str,
+    query: &str,
+    top_k: usize,
+    pin: Option<&str>,
+    filter: Option<&munarium_retrieval::inference::DocumentFilter>,
+) -> ApiResult<(
+    munarium_core::retrieval::SearchResult,
+    munarium_retrieval::SearchExecution,
+)> {
+    let retrieval = state
+        .retrieval_for(&access.tenant_id)?
+        .with_caller(&access.uid);
+    let info = match retrieval.collection_by_id(name).await {
+        Ok(info) => info,
+        Err(KernelError::NotFound { .. }) => retrieval.collection_by_name(name).await?,
+        Err(e) => return Err(e.into()),
+    };
+    if info.status != "active" || !access.permits(info.access_level, &info.compartments) {
+        // Same shape as a real miss: never reveal that a collection the
+        // caller cannot clear exists.
+        return Err(ApiError::Mesh(KernelError::NotFound {
+            kind: "collection",
+            id: name.to_owned(),
+        }));
+    }
+    let params = munarium_core::retrieval::SearchParams {
+        top_k,
+        query_expansions: crate::vocabulary_api::Expansion::new(query)
+            .rules(state, &access.tenant_id, &info.id)
+            .await?
+            .1,
+        ..Default::default()
+    };
+    // The same prepared query and dispatch `search_collection` uses; the
+    // disclosed variant only keeps the observations.
+    let prepared = retrieval.prepare_query(query, &params);
+    let (result, execution) = retrieval
+        .search_documents(&info.id, &prepared, pin, None, filter)
+        .await?;
+    Ok((result, execution))
+}
+
 #[utoipa::path(post, path = "/v1/search",
     request_body = dto::SearchRequest,
     responses((status = 200, body = dto::DisclosedSearchResponse)), tag = "retrieval")]
@@ -1261,68 +1318,30 @@ async fn hybrid_search(
     uid: Option<axum::Extension<crate::middleware::Uid>>,
     ProblemJson(req): ProblemJson<dto::SearchRequest>,
 ) -> ApiResult<Json<dto::DisclosedSearchResponse>> {
-    // the one implemented filter is {"collections": ["<name-or-id>"]} —
-    // route the search to that collection's partitioned index. One collection
-    // per search so the single ProvenanceEnvelope stays truthful; merged
-    // multi-collection retrieval rides the session plane. The filtered
-    // path is a DATA-plane read: it enforces the collection's access level and
-    // compartments (query scope), so a collection filter cannot read past a
-    // caller's clearance. The unfiltered legacy shape-scoped path below stays
-    // a control-plane read (static rw/ro).
     if let Some(filter) = &req.filter {
-        let names = filter
-            .as_object()
-            .filter(|o| o.len() == 1)
-            .and_then(|o| o.get("collections"))
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect::<Vec<_>>()
-            })
-            .ok_or_else(|| {
-                KernelError::InvalidInput(
-                    "the only supported filter is {\"collections\": [\"<name-or-id>\"]}".into(),
-                )
-            })?;
-        let [name] = names.as_slice() else {
-            return Err(ApiError::Mesh(KernelError::InvalidInput(
-                "exactly one collection per search (multi-collection retrieval is the session plane)"
-                    .into(),
-            )));
-        };
+        let parsed =
+            crate::metadata_filter::parse(Some(filter), crate::metadata_filter::Scope::Search)?;
         let uid = uid
             .map(|axum::Extension(u)| u.0)
             .unwrap_or_else(|| "anonymous".to_string());
         let access =
             data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY).await?;
-        let retrieval = state.retrieval_for(&access.tenant_id)?.with_caller(&uid);
-        let info = match retrieval.collection_by_id(name).await {
-            Ok(info) => info,
-            Err(KernelError::NotFound { .. }) => retrieval.collection_by_name(name).await?,
-            Err(e) => return Err(e.into()),
-        };
-        if info.status != "active" || !access.permits(info.access_level, &info.compartments) {
-            // Same shape as a real miss: never reveal that a collection the
-            // caller cannot clear exists.
-            return Err(ApiError::Mesh(KernelError::NotFound {
-                kind: "collection",
-                id: name.clone(),
-            }));
+        let (result, execution) = collection_search(
+            &state,
+            &access,
+            parsed.collection.as_deref().unwrap_or_default(),
+            req.query.as_deref().unwrap_or_default(),
+            req.top_k.unwrap_or(10) as usize,
+            req.index_version.as_deref(),
+            parsed.documents.as_ref(),
+        )
+        .await?;
+        let mut response = disclose(result, execution, req.disclose_execution);
+        if parsed.documents.is_some() {
+            response.filter = req.filter;
+            response.documents_without_metadata_left_out = Some(true);
         }
-        let params = munarium_core::retrieval::SearchParams {
-            top_k: req.top_k.map(|k| k as usize).unwrap_or(10),
-            query_expansions: crate::vocabulary_api::rules(&state, &access.tenant_id, &info.id)
-                .await?,
-            ..Default::default()
-        };
-        // The same prepared query and dispatch `search_collection` uses; the
-        // disclosed variant only keeps the observations.
-        let prepared = retrieval.prepare_query(req.query.as_deref().unwrap_or_default(), &params);
-        let (result, execution) = retrieval
-            .search_collection_disclosed(&info.id, &prepared, req.index_version.as_deref())
-            .await?;
-        return Ok(Json(disclose(result, execution, req.disclose_execution)));
+        return Ok(Json(response));
     }
     let ctx = auth_ctx(&state, &headers)?;
     let retrieval = state.retrieval_for(&ctx.tenant_id)?;
@@ -1352,17 +1371,8 @@ async fn healthz() -> Json<dto::OkResponse> {
     responses((status = 200, body = dto::OkResponse),
               (status = 503, body = dto::OkResponse, description = "backing store unreachable")),
     tag = "meta")]
-async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    // One readiness probe for both planes: AppState::store_ready (the ops
-    // plane's /readyz calls the same fn, so they cannot disagree). A
-    // draining instance reports not-ready immediately.
-    // Datastore admission (§9.2) joins the probe in datastore mode: a
-    // replica with selected scopes whose serving-required set is not yet open
-    // must not receive traffic. The check reads maintained state — the warmer
-    // does the I/O, never this handler.
-    let ready = !state.draining.load(std::sync::atomic::Ordering::Relaxed)
-        && state.store_ready().await
-        && state.datastore_readiness().admits();
+async fn readyz(State(state): State<crate::state::Readiness>) -> impl IntoResponse {
+    let ready = !state.draining() && state.ready().await;
     let status = if ready {
         axum::http::StatusCode::OK
     } else {
@@ -1434,8 +1444,29 @@ pub fn router_without_mcp(state: Arc<AppState>) -> Router {
     build_router(state, false)
 }
 
-fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
-    let routes = Router::new()
+// Keep the actual registrations available to the permission coverage test.
+// Axum exposes the registered methods through Allow but has no path iterator.
+#[derive(Default)]
+pub(crate) struct NativeRoutes {
+    pub(crate) router: Router<Arc<AppState>>,
+    #[cfg(test)]
+    pub(crate) paths: Vec<&'static str>,
+}
+impl NativeRoutes {
+    fn route(
+        mut self,
+        path: &'static str,
+        methods: axum::routing::MethodRouter<Arc<AppState>>,
+    ) -> Self {
+        #[cfg(test)]
+        self.paths.push(path);
+        self.router = self.router.route(path, methods);
+        self
+    }
+}
+
+pub(crate) fn native_routes() -> NativeRoutes {
+    NativeRoutes::default()
         .route(
             "/v1/platform/{tenant}/activation",
             post(crate::platform_activation::platform_activation)
@@ -1468,6 +1499,10 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
                 .post(crate::source_retention_api::change_source_retention),
         )
         .route("/version", get(version_info))
+        .route(
+            "/v1/capabilities",
+            get(crate::capabilities::get_capabilities),
+        )
         .route("/openapi.json", get(openapi_json))
         .route("/docs", get(docs_page))
         .route("/v1/versions", post(create_version))
@@ -1524,6 +1559,10 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
         .route("/v1/indexes/{shape_ref}", get(get_index))
         .route("/v1/search", post(hybrid_search))
         .route("/v1.2/answers", post(crate::answers_api::answer))
+        .route(
+            crate::original_api::ROUTE,
+            get(crate::original_api::download_original),
+        )
         .route("/v1.2/query", post(crate::query_api::query_collections))
         .route(
             "/v1.2/collections/{id}/publications/{publication_id}",
@@ -1639,6 +1678,21 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
             "/v1/runbooks/{name}/sessions",
             post(crate::sessions_api::create_session),
         )
+        .route("/v1/reviews", get(crate::curation::review::list_reviews))
+        .route(
+            "/v1/reviews/{id}",
+            get(crate::curation::review::get_review).post(crate::curation::review::change_review),
+        )
+        .route(
+            "/v1/answer-feedback",
+            get(crate::curation::list_answer_feedback)
+                .post(crate::curation::create_answer_feedback),
+        )
+        .route(
+            "/v1/vocabulary-proposals",
+            get(crate::curation::list_vocabulary_proposals)
+                .post(crate::curation::create_vocabulary_proposal),
+        )
         .route("/v1/sessions/{id}/turns", post(crate::sessions_api::turn))
         .route(
             "/v1/sessions/{id}/turns/stream",
@@ -1723,6 +1777,14 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
             post(crate::runbooks_api::approve_step),
         )
         .route(
+            "/v1/application-tokens",
+            post(crate::applications::exchange_application_key),
+        )
+        .route(
+            "/v1/applications",
+            post(crate::applications::manage_application),
+        )
+        .route(
             "/v1/access-tokens",
             post(crate::tokens_api::issue_access_token).get(crate::reports_api::list_tokens),
         )
@@ -1731,6 +1793,10 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
             post(crate::reports_api::revoke_token),
         )
         .route("/v1/reports/usage", get(crate::reports_api::usage))
+        .route(
+            "/v1/audit/sessions/{session_id}/turns/{ordinal}",
+            get(crate::audit::trace_answer),
+        )
         .route("/v1/reports/audit", get(crate::reports_api::audit))
         .route("/v1/reports/cost", get(crate::reports_api::cost))
         .route("/v1/reports/money", get(crate::money_api::monetary_report))
@@ -1755,6 +1821,7 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
             "/v1/reports/budget-usage",
             get(crate::budget_api::budget_usage_report),
         )
+        .route("/v1/limits", get(crate::settings::limits::get_limits))
         .route(
             "/v1/max-tokens",
             get(crate::max_tokens_api::get_max_tokens)
@@ -1882,6 +1949,11 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
             "/v1/retrieval-rollout/{scope_kind}/{scope_id}",
             get(crate::datastore_serving::rollout_get),
         )
+}
+
+fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
+    let routes = native_routes()
+        .router
         // /admin operator console — dashboards + control-plane viewers and
         // actions (mgmt-auth HTML; outside /v1 and outside the OpenAPI
         // contract, like /docs).

@@ -2743,3 +2743,47 @@ async fn reverting_a_configuration_needs_a_fresh_probe() {
 
 #[path = "inference_fanout_tests.rs"]
 mod fanout;
+
+#[tokio::test]
+async fn metadata_filter_precedes_semantic_candidates_and_reranking() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let h = harness_with_sources(
+        url,
+        true,
+        &[
+            ("a.txt", "orchid nebula"),
+            ("b.txt", "orchid galaxy"),
+            ("c.txt", "garden orchard"),
+        ],
+    )
+    .await;
+    let (stub, _) = enrolled(&h, None).await;
+    let filter = json!({"collections":["alpha"],"source_path_prefixes":["c."]});
+    let (status, out) = call(
+        &h.router,
+        "POST",
+        "/v1/search",
+        h.reader,
+        Some(json!({"query":"orchid nebula","top_k":1,"filter":filter})),
+    )
+    .await;
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(out["hits"][0]["source_path"], "c.txt");
+    let before = stub.calls().rerank.load(AtomicOrdering::SeqCst);
+    let filter = json!({"collections":["alpha"],"source_path_prefixes":["b.", "c."]});
+    let (status, out) = call(
+        &h.router,
+        "POST",
+        "/v1/search",
+        h.reader,
+        Some(json!({"query":"orchid nebula","top_k":2,"filter":filter})),
+    )
+    .await;
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(stub.calls().rerank.load(AtomicOrdering::SeqCst), before + 1);
+    assert_eq!(out["hits"].as_array().unwrap().len(), 2);
+    assert_eq!(out["hits"][0]["source_path"], "b.txt");
+    assert_eq!(out["hits"][1]["source_path"], "c.txt");
+}

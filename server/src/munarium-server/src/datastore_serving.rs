@@ -62,7 +62,7 @@ impl DatastoreParts {
     /// Build the parts, or say exactly why there are none. Shared by shadow
     /// and serving arming; the mode gate is the CALLER's, because which modes
     /// need parts is the caller's contract.
-    pub fn build(state: &AppState) -> std::result::Result<Arc<Self>, String> {
+    pub fn build(config: &crate::config::Config) -> std::result::Result<Arc<Self>, String> {
         let local_root = std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
             .map_err(|_| "MUNARIUM_DATASTORE_LOCAL_ROOT is unset".to_string())?;
         let high = std::env::var("MUNARIUM_DATASTORE_L1_HIGH_WATERMARK")
@@ -76,7 +76,8 @@ impl DatastoreParts {
         let budget = CacheBudget::new(high, low).map_err(|e| e.to_string())?;
         let cache = L1Cache::new(std::path::Path::new(&local_root).join("l1"), budget)
             .map_err(|e| e.to_string())?;
-        let stores = state.artifact_store_factory().map_err(|e| e.to_string())?;
+        let stores = crate::datastore_builds::artifact_store_factory(&config.source_store)
+            .map_err(|e| e.to_string())?;
         // An unknown mode is a refusal, not a silent `off`: an operator who
         // asked for fleet blocking must not get a replica that ignores blocks.
         let mode =
@@ -88,7 +89,7 @@ impl DatastoreParts {
         let single_replica = munarium_retrieval::damage::parse_replica_assurance(
             &std::env::var("MUNARIUM_ARTIFACT_DAMAGE_REPLICAS").unwrap_or_default(),
             &std::env::var("MUNARIUM_ARTIFACT_DAMAGE_SINGLE_INTERVAL_SECS").unwrap_or_default(),
-            state.config.replica_count,
+            config.replica_count,
         )
         .map_err(|e| e.to_string())?;
         // The verifier key: an unreadable or malformed file refuses to arm.
@@ -123,8 +124,8 @@ impl DatastoreParts {
         }
         let verifier = format!(
             "{}/{}",
-            state.deployment_environment_id(),
-            state.config.instance_id
+            crate::state::deployment_environment_id(),
+            config.instance_id
         );
         Ok(Self::from_parts(
             Arc::new(cache),
@@ -732,7 +733,7 @@ pub fn spawn_warmer(state: &Arc<AppState>, parts: Arc<DatastoreParts>) {
         .unwrap_or(120_000u64);
 
     let weak = Arc::downgrade(state);
-    tokio::spawn(async move {
+    state.workers.start(async move {
         let started = std::time::Instant::now();
         let mut alerted = false;
         let mut opened: HashSet<ArtifactCacheKey> = HashSet::new();

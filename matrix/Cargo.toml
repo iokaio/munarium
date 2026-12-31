@@ -78,10 +78,10 @@ httpdate = "=1.0.3"
 # rustls ONLY — openssl is banned by deny.toml, as in the server workspace.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "http2"] }
 # Operator identity (1.6.0): verifies the console operator's OIDC ID token.
-# ring backend only (default features off), the crate and version the Server
-# workspace already uses; 10.x pulls a second crypto backend or the `rsa`
-# advisories.
-jsonwebtoken = { version = "=9.3.1", default-features = false }
+# No backend feature: `operator::token_crypto` supplies the signature code from
+# ring, because `aws_lc_rs` is refused by scripts/boundaries.py and
+# `rust_crypto` brings `rsa` (RUSTSEC-2023-0071).
+jsonwebtoken = { version = "=10.4.0", default-features = false }
 
 # --- grpc (rustls only, the server's versions) ------------------------------
 tonic = { version = "0.12", features = ["tls", "tls-roots"] }

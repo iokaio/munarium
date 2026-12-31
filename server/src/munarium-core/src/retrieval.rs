@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The RetrievalBackend trait. Stage one is in-Postgres hybrid
-//! (munarium-retrieval-pg); a dedicated tier (OpenSearch) swaps in behind this
-//! trait post-GA, gated by the retrieval-quality tolerance fixtures.
+//! The vocabulary of retrieval: queries, results, provenance and policy.
+//!
+//! There is no backend trait. `munarium-retrieval` coordinates the two engines,
+//! PostgreSQL (`munarium-retrieval-pg`) and sealed artifacts
+//! (`munarium-datastore`), and names both. Another engine needs work there.
 
-use crate::Result;
-use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,12 +74,6 @@ pub struct IndexVersion {
     pub manifest: serde_json::Value,
     pub event_watermark: u64,
     pub active: bool,
-}
-
-#[async_trait]
-pub trait RetrievalBackend: Send + Sync {
-    async fn hybrid_search(&self, q: HybridQuery) -> Result<SearchResult>;
-    async fn index_version(&self, shape_ref: &str) -> Result<IndexVersion>;
 }
 
 // ---------------------------------------------------------------------------

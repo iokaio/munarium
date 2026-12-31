@@ -75,6 +75,18 @@ Calls are sent once. Writes, paid model calls and interrupted streams are never
 automatically replayed. GET requests use the configured request timeout; paid
 or streaming calls are bounded by explicit cancellation and server budgets.
 
+For an [original download](../../../server/docs/api/rest.md#download-an-original),
+use `download_original` in Python or Rust, `DownloadOriginalAsync` in .NET or
+`downloadOriginal` in Java. Pass `id`, `source_id` and `sha256` in the path
+map and `index_version` in the query. For a publication use the parent id
+and add `publication_id`. An optional `range` query such as `bytes=0-1023`
+selects part of the file. Consume the stream to completion before publishing
+the output. All four clients check length and SHA-256 over the returned bytes
+and compare complete files to the citation hash. Discard output on error or
+cancellation. A Server without the route returns an empty 404 or gRPC
+`UNIMPLEMENTED`. An explicit not-found problem can also mean insufficient
+collection clearance.
+
 `turn_stream` / `TurnStreamAsync` is a server-streaming RPC. Each result contains
 an incremental body fragment with the same SSE event framing as REST. Consumers
 must parse across fragment boundaries rather than assume one fragment is one
@@ -170,5 +182,5 @@ operation; this release does not create a new tenant-management feature.
 
 See [collection vocabularies](../../../server/docs/guides/collection-vocabularies.md)
 for generation defaults, sampling, per-collection controls, authorization and
-opaque citation references. Original files remain the ingesting application's
-responsibility; no SDK reference grants permission to download one.
+opaque citation references. Server authorizes each download separately.
+Applications that need older versions must archive them before replacement.

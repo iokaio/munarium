@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Check the capture middleware, both outbound clients and the real ops scrape.
+#[path = "../../../telemetry_profile.rs"]
+mod profile;
+
+use crate::test_support::{
+    certs::RunPki,
+    stubs::{self, Condition, Transport},
+};
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+    response::IntoResponse,
+    Json,
+};
+use munarium_core::inference::{InferenceEndpoint, RerankCall};
+use serde_json::{json, Value};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tower::ServiceExt;
+
+const ID: &str = "x-munarium-request-id";
+const UPSTREAM: &str = "req-profile-upstream";
+const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+const QUERY: &str = "fictional-query-3461";
+const DOC: &str = "fictional-document-7367";
+const KEY: &str = "fictional-credential-4017";
+const USER: &str = "profile-user-7851";
+
+#[tokio::test]
+async fn telemetry_profile_requests() {
+    let logs = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .map_event_format(crate::SqlxOptionLogFormat)
+        .with_writer(Arc::new(logs.reopen().unwrap()))
+        .finish();
+    // With only one dispatcher, a thread without this subscriber can cache
+    // the HTTP span as disabled when it reaches the callsite first.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let pki = RunPki::generate();
+    let matrix = stubs::matrix(&pki, Transport::Plaintext, Condition::Healthy).await;
+    matrix.set(
+        "GET",
+        "/version",
+        stubs::Reply::Json(
+            200,
+            serde_json::from_str(include_str!(
+                "../../../tests/fixtures/matrix-management/version.json"
+            ))
+            .unwrap(),
+        ),
+    );
+    let lens = stubs::inference(&pki, Transport::Plaintext, Condition::Healthy).await;
+    lens.set(
+        "POST",
+        "/v1/rerank",
+        stubs::Reply::Json(
+            200,
+            json!({"model":"r","results":[{"index":0,"relevance_score":0.8}]}),
+        ),
+    );
+    let mut config = crate::providers_api::usage_tests::test_config(
+        None,
+        crate::config::AuthMode::Static(vec![(
+            KEY.into(),
+            "profile-tenant".into(),
+            crate::config::StaticRole::Mgmt,
+        )]),
+        false,
+    );
+    config.matrix_base_url = Some(matrix.url());
+    let memory = crate::body_budget::Budget::new(None, None).unwrap();
+    let client = crate::matrix_mgmt::Client::from_config(&config, memory)
+        .unwrap()
+        .unwrap();
+    let url = lens.url();
+    let yaml = format!(
+        "apiVersion: munarium.ioka.io/v1
+kind: ProviderConfig
+metadata: {{name: lens}}
+spec:
+  provider: openai-compatible
+  endpoint: {url}/v1
+  models:
+    rerank: [r]
+  budgets: {{dailyTotalTokens: 1000}}
+"
+    );
+    let doc = munarium_providers::parse_provider_config(&yaml).unwrap();
+    let endpoint = munarium_providers::openai_compatible::OpenAiCompatibleEndpoint::new(
+        &doc.spec,
+        &config.outbound,
+    )
+    .unwrap();
+    let state = crate::state::AppState::new(config).await.unwrap();
+    let req = Request::post("/v1/providers/row-403/inference-probe")
+        .header("authorization", format!("Bearer {KEY}"))
+        .header("content-type", "application/json")
+        .header("x-munarium-uid", USER)
+        .header(ID, UPSTREAM)
+        .header("traceparent", PARENT)
+        .header("tracestate", "fixture=one")
+        .body(Body::from(
+            json!({"query":QUERY,"documents":[DOC]}).to_string(),
+        ))
+        .unwrap();
+    let tenant = crate::rest::auth_ctx(&state, req.headers()).unwrap();
+    // Emit an event inside the production request span and call the production
+    // clients there so the test also observes future automatic propagation.
+    let client = Arc::new(client);
+    let endpoint = Arc::new(endpoint);
+    let app = axum::Router::new()
+        .route(
+            "/v1/providers/{name}/inference-probe",
+            axum::routing::post(
+                move |axum::Extension(id): axum::Extension<crate::middleware::RequestId>,
+                      Json(body): Json<Value>| {
+                    let client = client.clone();
+                    let endpoint = endpoint.clone();
+                    async move {
+                        assert!(body["query"] == QUERY && body["documents"][0] == DOC);
+                        tracing::info!("profile request");
+                        client.version(&id.0).await.unwrap();
+                        endpoint
+                            .rerank(RerankCall {
+                                model: "r",
+                                query: QUERY,
+                                documents: &[DOC.into()],
+                                deadline: Instant::now() + Duration::from_secs(5),
+                            })
+                            .await
+                            .unwrap();
+                        StatusCode::OK
+                    }
+                },
+            ),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::middleware::capture,
+        ));
+    let response = app.oneshot(req).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let id = response.headers()[ID].to_str().unwrap();
+    let real = crate::rest::router(state.clone());
+    let get = |url| Request::get(url).body(Body::empty()).unwrap();
+    let health = real.clone().oneshot(get("/healthz")).await.unwrap();
+    assert_eq!(health.status(), 200);
+    let ordinary = real.oneshot(get("/v1/sessions/fixture")).await.unwrap();
+    let console = crate::console_audit::begin(
+        &state,
+        &tenant,
+        None,
+        crate::dashboard::SignInKind::Token,
+        None,
+        crate::console_audit::ServerAction::SignIn,
+    )
+    .await
+    .unwrap()
+    .finish_response(
+        &state,
+        crate::console_audit::Completion::Ok,
+        StatusCode::OK.into_response(),
+    )
+    .await;
+    let scrape = crate::ops::router(state)
+        .oneshot(get("/metrics"))
+        .await
+        .unwrap();
+    assert_eq!(scrape.status(), 200);
+    let prometheus = scrape.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/plain");
+    let metrics = String::from_utf8(
+        axum::body::to_bytes(scrape.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let log = std::fs::read_to_string(logs.path()).unwrap();
+    let event = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|v| v["fields"]["message"] == "profile request")
+        .unwrap();
+    profile::verify(
+        "server",
+        "safety",
+        &[
+            ("safety.markers", markers_absent(&log, &metrics)),
+            (
+                "safety.user",
+                !log.contains(USER) && !metrics.contains(USER),
+            ),
+        ],
+    );
+    let outbound = |calls: Vec<stubs::Seen>| {
+        assert_eq!(calls.len(), 1);
+        let has = |key: &str| {
+            calls[0]
+                .headers
+                .iter()
+                .any(|(k, v)| k == key && !v.is_empty() && (key != ID || v == id))
+        };
+        (has(ID), has("traceparent"), has("tracestate"))
+    };
+    let m = outbound(matrix.seen());
+    let l = outbound(lens.seen());
+    profile::verify(
+        "server",
+        "server_only",
+        &[
+            (
+                "console.legacy",
+                console.headers().contains_key("x-request-id"),
+            ),
+            ("console.standard", console.headers().contains_key(ID)),
+            ("matrix.request", m.0),
+            ("lens.request", l.0),
+            ("matrix.trace", m.1 && m.2),
+            ("lens.trace", l.1 && l.2),
+        ],
+    );
+    profile::verify(
+        "server",
+        "http",
+        &[
+            ("http.accept", id == UPSTREAM),
+            (
+                "http.return",
+                !id.is_empty() && ordinary.headers().contains_key(ID),
+            ),
+            (
+                "http.all",
+                health.headers().contains_key(ID) && console.headers().contains_key(ID),
+            ),
+            ("http.log", event["span"]["request_id"] == id),
+            ("http.parent", m.1 || l.1),
+            ("http.state", m.2 || l.2),
+            (
+                "http.trust",
+                include_str!("settings/catalog.rs").contains("TRACE_TRUST_INBOUND"),
+            ),
+        ],
+    );
+    check_metrics(&metrics, prometheus);
+}
+
+fn markers_absent(log: &str, metrics: &str) -> bool {
+    [QUERY, DOC, KEY]
+        .iter()
+        .all(|s| !log.contains(s) && !metrics.contains(s))
+}
+
+#[test]
+fn telemetry_profile_rejects_markers_in_either_stream() {
+    for marker in [QUERY, DOC, KEY] {
+        assert!(!markers_absent(&format!("event {marker}"), "sample 1"));
+        assert!(!markers_absent(
+            "event",
+            &format!(r#"sample{{label="{marker}"}} 1"#)
+        ));
+    }
+}
+
+fn check_metrics(text: &str, prometheus: bool) {
+    let route = "route=\"/v1/providers/{name}/inference-probe\"";
+    let counter = text
+        .lines()
+        .find(|l| l.starts_with("munarium_http_requests_total{") && l.contains(route))
+        .unwrap();
+    let buckets: Vec<_> = text
+        .lines()
+        .filter(|l| {
+            l.starts_with("munarium_http_request_duration_seconds_bucket{") && l.contains(route)
+        })
+        .map(|l| l.split("le=\"").nth(1).unwrap().split('"').next().unwrap())
+        .collect();
+    assert_eq!(buckets.last(), Some(&"+Inf"));
+    let profile: Value =
+        serde_json::from_str(include_str!("../../../telemetry-profile.json")).unwrap();
+    let expected: Vec<_> = profile["duration_seconds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_f64().unwrap().to_string())
+        .collect();
+    let build = text
+        .lines()
+        .find(|l| l.starts_with("munarium_build_info{"))
+        .unwrap();
+    assert!(build.contains("version=\""));
+    let bounded = counter.contains(
+        r#"plane="rest",route="/v1/providers/{name}/inference-probe",method="POST",status_class="2xx"} 1"#,
+    );
+    profile::verify(
+        "server",
+        "metrics",
+        &[
+            ("metrics.ops", prometheus),
+            ("metrics.names", counter.starts_with("munarium_")),
+            (
+                "metrics.seconds",
+                text.contains("munarium_http_request_duration_seconds_sum{"),
+            ),
+            (
+                "metrics.counters",
+                text.contains("# TYPE munarium_http_requests_total counter"),
+            ),
+            ("metrics.buckets", buckets[..buckets.len() - 1] == expected),
+            (
+                "metrics.labels",
+                bounded && !text.contains("row-403") && !text.contains("profile-tenant"),
+            ),
+            ("metrics.build", build.contains("revision=\"")),
+            (
+                "metrics.contract",
+                text.contains("munarium_server_matrix_calls_total{"),
+            ),
+        ],
+    );
+}

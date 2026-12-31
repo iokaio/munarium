@@ -1,0 +1,2305 @@
+{
+  "services": {
+    "backend_nonfinite": {
+      "embedding": "nonfinite",
+      "reranking": "nonfinite",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": false,
+      "capacity": "free"
+    },
+    "backend_panics": {
+      "embedding": "panics",
+      "reranking": "panics",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": false,
+      "capacity": "free"
+    },
+    "backend_unavailable": {
+      "embedding": "unavailable",
+      "reranking": "unavailable",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": false,
+      "capacity": "free"
+    },
+    "backend_wrong_count": {
+      "embedding": "wrong_count",
+      "reranking": "wrong_count",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": false,
+      "capacity": "free"
+    },
+    "backend_wrong_dimension": {
+      "embedding": "wrong_dimension",
+      "reranking": "reference",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": false,
+      "capacity": "free"
+    },
+    "disabled": {
+      "embedding": "disabled",
+      "reranking": "disabled",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": false,
+      "capacity": "free"
+    },
+    "failed": {
+      "embedding": "failed",
+      "reranking": "failed",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": false,
+      "capacity": "free"
+    },
+    "failed_bearer": {
+      "embedding": "failed",
+      "reranking": "failed",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": true,
+      "capacity": "free"
+    },
+    "one_stage_failed": {
+      "embedding": "reference",
+      "reranking": "failed",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": false,
+      "capacity": "free"
+    },
+    "queue_full": {
+      "embedding": "reference",
+      "reranking": "reference",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": false,
+      "capacity": "queue_full"
+    },
+    "queue_full_backend_unavailable": {
+      "embedding": "unavailable",
+      "reranking": "unavailable",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": false,
+      "capacity": "queue_full"
+    },
+    "queue_timeout": {
+      "embedding": "reference",
+      "reranking": "reference",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": false,
+      "capacity": "queue_timeout"
+    },
+    "small": {
+      "embedding": "reference",
+      "reranking": "reference",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": false,
+      "capacity": "free"
+    },
+    "small_bearer": {
+      "embedding": "reference",
+      "reranking": "reference",
+      "dimensions": 8,
+      "max_body_bytes": 256,
+      "max_items": 3,
+      "max_input_tokens": 4,
+      "max_batch_tokens": 6,
+      "bearer": true,
+      "capacity": "free"
+    }
+  },
+  "cases": [
+    {
+      "id": "readyz_service_auth_missing",
+      "service": "small_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/readyz",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "models_service_auth_missing",
+      "service": "small_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/v1/models",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "readyz_service_auth_wrong",
+      "service": "small_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/readyz",
+        "authorization": "wrong",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "models_service_auth_wrong",
+      "service": "small_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/v1/models",
+        "authorization": "wrong",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "readyz_service_auth_repeated",
+      "service": "small_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/readyz",
+        "authorization": "repeated",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "models_service_auth_repeated",
+      "service": "small_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/v1/models",
+        "authorization": "repeated",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "readyz_service_auth_other_scheme",
+      "service": "small_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/readyz",
+        "authorization": "other_scheme",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "models_service_auth_other_scheme",
+      "service": "small_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/v1/models",
+        "authorization": "other_scheme",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "readyz_service_auth_before_not_ready",
+      "service": "failed_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/readyz",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "embeddings_service_auth_missing",
+      "service": "small_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "embeddings_service_auth_wrong",
+      "service": "small_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "wrong",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "embeddings_service_auth_repeated",
+      "service": "small_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "repeated",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "embeddings_service_auth_other_scheme",
+      "service": "small_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "other_scheme",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "embeddings_service_auth_before_media_type_size_and_json",
+      "service": "small_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "text/plain"
+        },
+        "body": "{xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "embeddings_media_type_missing",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {},
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 415,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"unsupported_media_type\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_media_type_text",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "text/plain"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 415,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"unsupported_media_type\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_media_type_before_size",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "text/plain"
+        },
+        "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "response": {
+        "status": 415,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"unsupported_media_type\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_body_too_large",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"body_too_large\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_body_one_byte_over_limit",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"body_too_large\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_body_too_large_before_json",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"body_too_large\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_malformed_json",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{not json"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_empty_body",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_not_an_object",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "[]"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_empty_model",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_blank_model",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\" \",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_no_items",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_bare_string_items",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":\"a\"}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_item_of_another_type",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[1]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_missing_model",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_unknown_field_encoding_format",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"],\"encoding_format\":\"float\"}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_unknown_field_dimensions",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"],\"dimensions\":2}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_unknown_field_user",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"],\"user\":\"u\"}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_invalid_request_before_disabled_stage",
+      "service": "disabled",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_stage_disabled",
+      "service": "disabled",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_unavailable\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_stage_failed",
+      "service": "failed",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_unavailable\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_disabled_stage_before_model",
+      "service": "disabled",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"other\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_unavailable\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_backend_unavailable",
+      "service": "backend_unavailable",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_unavailable\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_unknown_model_before_backend_unavailable",
+      "service": "backend_unavailable",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"other\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"model_not_found\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_unknown_model",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"other\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"model_not_found\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_model_of_the_other_stage",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"model_not_found\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_unknown_model_before_item_count",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"other\",\"input\":[\"a\",\"b\",\"c\",\"d\"]}"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"model_not_found\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_too_many_items",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\",\"b\",\"c\",\"d\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"too_many_items\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_item_count_before_item_length",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\",\"b\",\"c\",\"a b c d e\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"too_many_items\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_input_too_long",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\",\"a b c d e\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"input_too_long\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_item_length_before_batch_size",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a b c d e\",\"a b c\",\"a b c\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"input_too_long\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_batch_too_large",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a b c\",\"a b c\",\"a\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"batch_too_large\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_batch_size_before_capacity",
+      "service": "queue_full",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a b c\",\"a b c\",\"a\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"batch_too_large\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_queue_full",
+      "service": "queue_full",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json",
+          "retry-after": "1"
+        },
+        "body": "{\"code\":\"overloaded\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_queue_timeout",
+      "service": "queue_timeout",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json",
+          "retry-after": "1"
+        },
+        "body": "{\"code\":\"overloaded\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_capacity_before_backend_unavailable",
+      "service": "queue_full_backend_unavailable",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json",
+          "retry-after": "1"
+        },
+        "body": "{\"code\":\"overloaded\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_backend_wrong_count",
+      "service": "backend_wrong_count",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 500,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_failed\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_backend_wrong_dimension",
+      "service": "backend_wrong_dimension",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 500,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_failed\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_backend_nonfinite",
+      "service": "backend_nonfinite",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 500,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_failed\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "embeddings_backend_panics",
+      "service": "backend_panics",
+      "request": {
+        "method": "POST",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}"
+      },
+      "response": {
+        "status": 500,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_failed\",\"stage\":\"embedding\"}"
+      }
+    },
+    {
+      "id": "rerank_service_auth_missing",
+      "service": "small_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "rerank_service_auth_wrong",
+      "service": "small_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "wrong",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "rerank_service_auth_repeated",
+      "service": "small_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "repeated",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "rerank_service_auth_other_scheme",
+      "service": "small_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "other_scheme",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "rerank_service_auth_before_media_type_size_and_json",
+      "service": "small_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "text/plain"
+        },
+        "body": "{xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "rerank_media_type_missing",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {},
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 415,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"unsupported_media_type\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_media_type_text",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "text/plain"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 415,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"unsupported_media_type\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_media_type_before_size",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "text/plain"
+        },
+        "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "response": {
+        "status": 415,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"unsupported_media_type\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_body_too_large",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"body_too_large\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_body_one_byte_over_limit",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"body_too_large\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_body_too_large_before_json",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"body_too_large\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_malformed_json",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{not json"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_empty_body",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_not_an_object",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "[]"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_empty_model",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_blank_model",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\" \",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_no_items",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_bare_string_items",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":\"a\"}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_item_of_another_type",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[1]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_missing_model",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_unknown_field_top_n",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"],\"top_n\":1}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_unknown_field_return_documents",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"],\"return_documents\":true}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_empty_query",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_missing_query",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_invalid_request_before_disabled_stage",
+      "service": "disabled",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"invalid_request\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_stage_disabled",
+      "service": "disabled",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_unavailable\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_stage_failed",
+      "service": "failed",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_unavailable\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_disabled_stage_before_model",
+      "service": "disabled",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"other\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_unavailable\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_backend_unavailable",
+      "service": "backend_unavailable",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_unavailable\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_unknown_model_before_backend_unavailable",
+      "service": "backend_unavailable",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"other\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"model_not_found\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_unknown_model",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"other\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"model_not_found\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_model_of_the_other_stage",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/embedding-v1-8d\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"model_not_found\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_unknown_model_before_item_count",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"other\",\"query\":\"q\",\"documents\":[\"a\",\"b\",\"c\",\"d\"]}"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"model_not_found\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_too_many_items",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\",\"b\",\"c\",\"d\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"too_many_items\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_item_count_before_item_length",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\",\"b\",\"c\",\"a b c d e\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"too_many_items\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_input_too_long",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\",\"a b c d e\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"input_too_long\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_item_length_before_batch_size",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a b c d e\",\"a b c\",\"a b c\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"input_too_long\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_batch_too_large",
+      "service": "small",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a b\",\"a b\",\"a\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"batch_too_large\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_batch_size_before_capacity",
+      "service": "queue_full",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a b\",\"a b\",\"a\"]}"
+      },
+      "response": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"batch_too_large\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_queue_full",
+      "service": "queue_full",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json",
+          "retry-after": "1"
+        },
+        "body": "{\"code\":\"overloaded\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_queue_timeout",
+      "service": "queue_timeout",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json",
+          "retry-after": "1"
+        },
+        "body": "{\"code\":\"overloaded\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_capacity_before_backend_unavailable",
+      "service": "queue_full_backend_unavailable",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json",
+          "retry-after": "1"
+        },
+        "body": "{\"code\":\"overloaded\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_backend_wrong_count",
+      "service": "backend_wrong_count",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 500,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_failed\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_backend_nonfinite",
+      "service": "backend_nonfinite",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 500,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_failed\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "rerank_backend_panics",
+      "service": "backend_panics",
+      "request": {
+        "method": "POST",
+        "path": "/v1/rerank",
+        "authorization": "none",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"q\",\"documents\":[\"a\"]}"
+      },
+      "response": {
+        "status": 500,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"inference_failed\",\"stage\":\"reranking\"}"
+      }
+    },
+    {
+      "id": "readyz_no_stage_configured",
+      "service": "disabled",
+      "request": {
+        "method": "GET",
+        "path": "/readyz",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"backend_not_ready\"}"
+      }
+    },
+    {
+      "id": "readyz_both_stages_failed",
+      "service": "failed",
+      "request": {
+        "method": "GET",
+        "path": "/readyz",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"backend_not_ready\"}"
+      }
+    },
+    {
+      "id": "readyz_one_stage_failed",
+      "service": "one_stage_failed",
+      "request": {
+        "method": "GET",
+        "path": "/readyz",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"backend_not_ready\"}"
+      }
+    },
+    {
+      "id": "unknown_route",
+      "service": "small",
+      "request": {
+        "method": "GET",
+        "path": "/v1/unknown",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 404,
+        "headers": {},
+        "body": ""
+      }
+    },
+    {
+      "id": "unknown_route_without_bearer",
+      "service": "small_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/v1/unknown",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 404,
+        "headers": {},
+        "body": ""
+      }
+    },
+    {
+      "id": "wrong_method",
+      "service": "small",
+      "request": {
+        "method": "GET",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 405,
+        "headers": {
+          "allow": "POST"
+        },
+        "body": ""
+      }
+    },
+    {
+      "id": "wrong_method_without_bearer",
+      "service": "small_bearer",
+      "request": {
+        "method": "GET",
+        "path": "/v1/embeddings",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "allow": "POST",
+          "cache-control": "no-store",
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": "{\"code\":\"service_auth_required\"}"
+      }
+    },
+    {
+      "id": "healthz_wrong_method_without_bearer",
+      "service": "small_bearer",
+      "request": {
+        "method": "POST",
+        "path": "/healthz",
+        "authorization": "none",
+        "headers": {},
+        "body": null
+      },
+      "response": {
+        "status": 405,
+        "headers": {
+          "allow": "GET,HEAD"
+        },
+        "body": ""
+      }
+    }
+  ]
+}

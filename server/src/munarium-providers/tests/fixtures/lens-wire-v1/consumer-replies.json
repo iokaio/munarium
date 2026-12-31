@@ -1,0 +1,714 @@
+{
+  "cases": [
+    {
+      "id": "embed_reversed_rows_restored",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"A a\",\"\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":1,\"embedding\":[0.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0]},{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":2,\"total_tokens\":2}}"
+      },
+      "accept": true,
+      "rule": "embedding rows may arrive in any order and must be restored to input order by validated index"
+    },
+    {
+      "id": "embed_omitted_model_and_usage",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"data\":[{\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]}]}"
+      },
+      "accept": true,
+      "rule": "embedding reply omitting optional model and usage still provides a valid indexed bijection"
+    },
+    {
+      "id": "embed_count_mismatch_missing_index",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"A a\",\"\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":2,\"total_tokens\":2}}"
+      },
+      "accept": false,
+      "rule": "embedding reply must include every input index with no missing index"
+    },
+    {
+      "id": "embed_duplicate_index",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"A a\",\"\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]},{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":2,\"total_tokens\":2}}"
+      },
+      "accept": false,
+      "rule": "embedding reply must form a bijection onto input indices with no duplicate index"
+    },
+    {
+      "id": "embed_index_out_of_range",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"A a\",\"\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]},{\"object\":\"embedding\",\"index\":2,\"embedding\":[0.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":2,\"total_tokens\":2}}"
+      },
+      "accept": false,
+      "rule": "every embedding row index must lie within 0..input.len()"
+    },
+    {
+      "id": "embed_negative_index",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"A a\",\"\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":-1,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]},{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":2,\"total_tokens\":2}}"
+      },
+      "accept": false,
+      "rule": "every embedding row index must be non-negative"
+    },
+    {
+      "id": "embed_dimension_mismatch",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,1.0]}],\"usage\":{\"prompt_tokens\":1,\"total_tokens\":1}}"
+      },
+      "accept": false,
+      "rule": "every embedding vector length must equal the declared dimension"
+    },
+    {
+      "id": "embed_overflow_f32_nonfinite",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[1e300,0.0,0.0,0.0,0.0,0.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":1,\"total_tokens\":1}}"
+      },
+      "accept": false,
+      "rule": "every embedding value must remain finite when narrowed to f32"
+    },
+    {
+      "id": "embed_non_numeric_value",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[\"NaN\",0.0,0.0,0.0,0.0,0.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":1,\"total_tokens\":1}}"
+      },
+      "accept": false,
+      "rule": "every embedding component must be a finite JSON number"
+    },
+    {
+      "id": "embed_model_mismatch",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-16d\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]}],\"usage\":{\"prompt_tokens\":1,\"total_tokens\":1}}"
+      },
+      "accept": false,
+      "rule": "when present, the reply model must match the requested model"
+    },
+    {
+      "id": "embed_missing_data",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"model\":\"lens-reference/embedding-v1-8d\"}"
+      },
+      "accept": false,
+      "rule": "embedding reply must contain a data array"
+    },
+    {
+      "id": "embed_missing_index",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"data\":[{\"embedding\":[0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]}]}"
+      },
+      "accept": false,
+      "rule": "every embedding row must state its input index"
+    },
+    {
+      "id": "embed_missing_embedding",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"data\":[{\"index\":0}]}"
+      },
+      "accept": false,
+      "rule": "every embedding row must hold an embedding array"
+    },
+    {
+      "id": "embed_malformed_json",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{not json"
+      },
+      "accept": false,
+      "rule": "successful HTTP 200 reply must be valid JSON"
+    },
+    {
+      "id": "embed_unknown_refusal_code_503",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"future_unrecognized_code\",\"stage\":\"embedding\"}"
+      },
+      "accept": false,
+      "rule": "a refusal whose code the consumer does not know; the status still says what happened"
+    },
+    {
+      "id": "embed_unknown_refusal_code_401",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"custom_auth_code\"}"
+      },
+      "accept": false,
+      "rule": "a 401 whose code the consumer does not know; the status still says what happened"
+    },
+    {
+      "id": "embed_non_lens_code_deadline_exceeded",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 504,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"deadline_exceeded\",\"stage\":\"embedding\"}"
+      },
+      "accept": false,
+      "rule": "a refusal Lens does not send: another endpoint reports that the caller's deadline passed"
+    },
+    {
+      "id": "embed_non_lens_code_unknown_profile",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"unknown_profile\",\"stage\":\"embedding\"}"
+      },
+      "accept": false,
+      "rule": "a refusal Lens does not send: another endpoint does not serve the requested model"
+    },
+    {
+      "id": "embed_non_lens_code_unknown_model",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"unknown_model\",\"stage\":\"embedding\"}"
+      },
+      "accept": false,
+      "rule": "a refusal Lens does not send: another endpoint does not serve the requested model"
+    },
+    {
+      "id": "embed_non_lens_code_unauthorized",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"unauthorized\"}"
+      },
+      "accept": false,
+      "rule": "a refusal Lens does not send: another endpoint does not accept the caller"
+    },
+    {
+      "id": "embed_non_lens_code_forbidden",
+      "operation": "embeddings",
+      "request": "{\"model\":\"lens-reference/embedding-v1-8d\",\"input\":[\"a\"]}",
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"forbidden\"}"
+      },
+      "accept": false,
+      "rule": "a refusal Lens does not send: another endpoint does not accept the caller"
+    },
+    {
+      "id": "rerank_scrambled_ties_and_ignored_document",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha beta\",\"documents\":[\"beta\",\"alpha beta\",\"alpha\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"results\":[{\"index\":2,\"relevance_score\":0.5,\"document\":\"altered two\"},{\"index\":0,\"relevance_score\":0.5,\"document\":\"altered zero\"},{\"index\":1,\"relevance_score\":1.0,\"document\":\"altered one\"}],\"usage\":{\"prompt_tokens\":10,\"total_tokens\":10}}"
+      },
+      "accept": true,
+      "rule": "rerank results sort descending by score with ties in original input order [1, 0, 2] and ignore returned document text"
+    },
+    {
+      "id": "rerank_negative_zero_tie",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"first\",\"second\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"results\":[{\"index\":0,\"relevance_score\":-0.0},{\"index\":1,\"relevance_score\":0.0}],\"usage\":{\"prompt_tokens\":4,\"total_tokens\":4}}"
+      },
+      "accept": true,
+      "rule": "endpoint profile specifies -0.0 ties 0.0 and preserves original input order [0, 1]"
+    },
+    {
+      "id": "rerank_count_mismatch_missing_index",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"first\",\"second\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"results\":[{\"index\":0,\"relevance_score\":0.5}],\"usage\":{\"prompt_tokens\":4,\"total_tokens\":4}}"
+      },
+      "accept": false,
+      "rule": "rerank reply must contain every document index with no missing index"
+    },
+    {
+      "id": "rerank_duplicate_index",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"first\",\"second\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"results\":[{\"index\":0,\"relevance_score\":0.5},{\"index\":0,\"relevance_score\":0.2}],\"usage\":{\"prompt_tokens\":4,\"total_tokens\":4}}"
+      },
+      "accept": false,
+      "rule": "rerank reply must not contain duplicate document indices"
+    },
+    {
+      "id": "rerank_index_out_of_range",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"first\",\"second\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"results\":[{\"index\":0,\"relevance_score\":0.5},{\"index\":2,\"relevance_score\":0.2}],\"usage\":{\"prompt_tokens\":4,\"total_tokens\":4}}"
+      },
+      "accept": false,
+      "rule": "every rerank result index must lie within 0..documents.len()"
+    },
+    {
+      "id": "rerank_negative_index",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"first\",\"second\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"results\":[{\"index\":-1,\"relevance_score\":0.5},{\"index\":0,\"relevance_score\":0.2}],\"usage\":{\"prompt_tokens\":4,\"total_tokens\":4}}"
+      },
+      "accept": false,
+      "rule": "every rerank result index must be non-negative"
+    },
+    {
+      "id": "rerank_non_numeric_score",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"first\",\"second\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\",\"results\":[{\"index\":0,\"relevance_score\":null},{\"index\":1,\"relevance_score\":0.2}],\"usage\":{\"prompt_tokens\":4,\"total_tokens\":4}}"
+      },
+      "accept": false,
+      "rule": "every rerank relevance_score must be a finite JSON number"
+    },
+    {
+      "id": "rerank_model_mismatch",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"first\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"other-rerank-model\",\"results\":[{\"index\":0,\"relevance_score\":1.0}],\"usage\":{\"prompt_tokens\":2,\"total_tokens\":2}}"
+      },
+      "accept": false,
+      "rule": "when present, the reply model must match the requested model"
+    },
+    {
+      "id": "rerank_missing_results",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"first\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"lens-reference/rerank-v1\"}"
+      },
+      "accept": false,
+      "rule": "rerank reply must contain a results array"
+    },
+    {
+      "id": "rerank_missing_index",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"first\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"results\":[{\"relevance_score\":0.5}]}"
+      },
+      "accept": false,
+      "rule": "every rerank result must state its document index"
+    },
+    {
+      "id": "rerank_reply_malformed_json",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"first\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{not json"
+      },
+      "accept": false,
+      "rule": "successful HTTP 200 reply must be valid JSON"
+    },
+    {
+      "id": "rerank_omitted_model_and_usage",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"first\"]}",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"results\":[{\"index\":0,\"relevance_score\":0.5}]}"
+      },
+      "accept": true,
+      "rule": "rerank reply omitting optional model and usage still provides a valid permutation"
+    },
+    {
+      "id": "rerank_unknown_refusal_code_429",
+      "operation": "rerank",
+      "request": "{\"model\":\"lens-reference/rerank-v1\",\"query\":\"alpha\",\"documents\":[\"first\"]}",
+      "response": {
+        "status": 429,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"vendor_rate_limit\",\"stage\":\"reranking\"}"
+      },
+      "accept": false,
+      "rule": "a 429, which Lens does not send, with a code the consumer does not know"
+    },
+    {
+      "id": "models_minimal_non_lens_entry",
+      "operation": "models",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"data\":[{\"id\":\"external-embed\"}]}"
+      },
+      "accept": true,
+      "rule": "discovery requires only data[].id; omitted Lens metadata fields remain valid for non-Lens endpoints"
+    },
+    {
+      "id": "models_retrieval_model_false",
+      "operation": "models",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"data\":[{\"id\":\"lens-reference/embedding-v1-8d\",\"object\":\"model\",\"owned_by\":\"munarium-lens\",\"stage\":\"embedding\",\"backend\":\"reference\",\"retrieval_model\":false,\"dimensions\":8}]}"
+      },
+      "accept": false,
+      "rule": "a probe requiring a retrieval model must reject a discovery entry with retrieval_model false"
+    },
+    {
+      "id": "models_wrong_stage",
+      "operation": "models",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"data\":[{\"id\":\"lens-reference/embedding-v1-8d\",\"object\":\"model\",\"owned_by\":\"munarium-lens\",\"stage\":\"reranking\",\"backend\":\"reference\",\"retrieval_model\":true,\"dimensions\":8}]}"
+      },
+      "accept": false,
+      "rule": "discovery entry stage must agree with the requested stage"
+    },
+    {
+      "id": "models_wrong_dimensions",
+      "operation": "models",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"data\":[{\"id\":\"lens-reference/embedding-v1-8d\",\"object\":\"model\",\"owned_by\":\"munarium-lens\",\"stage\":\"embedding\",\"backend\":\"reference\",\"retrieval_model\":true,\"dimensions\":16}]}"
+      },
+      "accept": false,
+      "rule": "discovery entry dimensions must agree with the configured embedding dimension"
+    },
+    {
+      "id": "models_missing_data",
+      "operation": "models",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\"}"
+      },
+      "accept": false,
+      "rule": "discovery reply must contain a data array"
+    },
+    {
+      "id": "models_missing_model_id",
+      "operation": "models",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"object\":\"list\",\"data\":[{\"stage\":\"embedding\"}]}"
+      },
+      "accept": false,
+      "rule": "every discovery entry must include a string id"
+    },
+    {
+      "id": "models_malformed_json",
+      "operation": "models",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{not json"
+      },
+      "accept": false,
+      "rule": "successful HTTP 200 reply must be valid JSON"
+    },
+    {
+      "id": "readyz_without_version_1_5_compat",
+      "operation": "readyz",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"status\":\"ready\",\"stages\":[{\"stage\":\"embedding\",\"model\":\"lens-reference/embedding-v1-8d\",\"backend\":\"reference\",\"retrieval_model\":false,\"dimensions\":8,\"manifest_sha256\":null,\"limits\":{\"max_body_bytes\":512,\"max_items\":3,\"max_input_tokens\":4,\"max_batch_tokens\":10}}]}"
+      },
+      "accept": true,
+      "rule": "readyz version field is additive from Lens 1.6.0; earlier replies omitting version remain valid"
+    },
+    {
+      "id": "readyz_not_offered_404",
+      "operation": "readyz",
+      "request": null,
+      "response": {
+        "status": 404,
+        "headers": {},
+        "body": ""
+      },
+      "accept": false,
+      "rule": "404 on /readyz indicates an endpoint that does not offer readiness"
+    },
+    {
+      "id": "readyz_503_other_body",
+      "operation": "readyz",
+      "request": null,
+      "response": {
+        "status": 503,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"code\":\"starting_up\"}"
+      },
+      "accept": false,
+      "rule": "only 503 with code backend_not_ready represents the documented not-ready refusal"
+    },
+    {
+      "id": "readyz_malformed_json",
+      "operation": "readyz",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{not json"
+      },
+      "accept": false,
+      "rule": "200 /readyz reply must be valid JSON"
+    },
+    {
+      "id": "readyz_200_non_ready_status",
+      "operation": "readyz",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"status\":\"degraded\",\"version\":\"0.0.0-fixture\",\"stages\":[]}"
+      },
+      "accept": false,
+      "rule": "endpoint profile specifies 200 /readyz reports status ready with at least one ready stage"
+    },
+    {
+      "id": "readyz_200_other_status_with_stage",
+      "operation": "readyz",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"status\":\"degraded\",\"version\":\"0.0.0-fixture\",\"stages\":[{\"stage\":\"embedding\",\"model\":\"lens-reference/embedding-v1-8d\",\"backend\":\"reference\",\"retrieval_model\":false,\"dimensions\":8,\"manifest_sha256\":null,\"limits\":{\"max_body_bytes\":512,\"max_items\":3,\"max_input_tokens\":4,\"max_batch_tokens\":10}}]}"
+      },
+      "accept": false,
+      "rule": "a listed stage does not make a reply with another status ready"
+    },
+    {
+      "id": "readyz_200_ready_without_stages",
+      "operation": "readyz",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"status\":\"ready\",\"version\":\"0.0.0-fixture\",\"stages\":[]}"
+      },
+      "accept": false,
+      "rule": "a ready reply lists at least one ready stage"
+    },
+    {
+      "id": "readyz_200_without_status",
+      "operation": "readyz",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"version\":\"0.0.0-fixture\",\"stages\":[{\"stage\":\"embedding\",\"model\":\"lens-reference/embedding-v1-8d\",\"backend\":\"reference\",\"retrieval_model\":false,\"dimensions\":8,\"manifest_sha256\":null,\"limits\":{\"max_body_bytes\":512,\"max_items\":3,\"max_input_tokens\":4,\"max_batch_tokens\":10}}]}"
+      },
+      "accept": false,
+      "rule": "a reply without status does not say that the endpoint is ready"
+    },
+    {
+      "id": "readyz_200_text_ok",
+      "operation": "readyz",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/plain"
+        },
+        "body": "ok"
+      },
+      "accept": false,
+      "rule": "plain text does not constitute a JSON readiness report"
+    },
+    {
+      "id": "readyz_200_empty_body",
+      "operation": "readyz",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {},
+        "body": ""
+      },
+      "accept": false,
+      "rule": "an endpoint other than Lens may answer 200 without a body, which shows only that it can be reached"
+    }
+  ]
+}

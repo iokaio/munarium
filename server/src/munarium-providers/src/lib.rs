@@ -72,6 +72,13 @@ pub struct ProviderSpec {
     pub endpoint: Option<String>,
     #[serde(default)]
     pub models: ProviderModels,
+    /// Total input and output window in tokens, keyed by exact model ID.
+    #[serde(
+        default,
+        rename = "contextWindows",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub context_windows: std::collections::BTreeMap<String, u32>,
     /// Optional only for Ollama. Existing providers require a secret reference.
     #[serde(
         rename = "credentialRef",
@@ -255,6 +262,7 @@ pub fn default_config_doc(provider: &str) -> Option<ProviderConfigDoc> {
             provider: provider.into(),
             endpoint: None,
             models: ProviderModels::default(),
+            context_windows: Default::default(),
             credential_ref: Some(CredentialRef::Env { env: env.into() }),
             openrouter_provider: None,
             openrouter_reasoning: Default::default(),
@@ -327,7 +335,7 @@ pub struct Budgets {
     /// Daily token ceilings per tier (UTC day, input + output combined),
     /// enforced against the shared store so every replica sees one ledger.
     /// Absent = unlimited, matching the house rule that an undecided policy
-    /// defaults to off.
+    /// defaults to off. See [`Budgets::check_tier_ceilings`] for the largest.
     #[serde(default, rename = "dailyTokens")]
     pub daily_tokens: DailyTokenCaps,
     /// ClearView I2: the part of `dailyTotalTokens` set aside for explicitly
@@ -350,6 +358,30 @@ impl Budgets {
     pub fn serving_daily_limit(&self) -> Option<u64> {
         self.daily_total_tokens
             .map(|total| total.saturating_sub(self.shadow_daily_tokens.unwrap_or(0)))
+    }
+
+    /// A tier ceiling above the largest storable amount cannot be enforced. A new
+    /// configuration with one is refused. This is separate from
+    /// [`parse_provider_config`] because a configuration that an earlier version
+    /// stored must still load: skipping it would remove the provider, or let the
+    /// default rule choose one without a ceiling. The ceiling then acts as
+    /// `munarium_core::budget::MAX_TOKEN_ALLOWANCE`.
+    pub fn check_tier_ceilings(&self) -> std::result::Result<(), String> {
+        for tier in ModelTier::ALL {
+            if let Some(limit) = self
+                .daily_tokens
+                .for_tier(tier)
+                .filter(|limit| *limit > munarium_core::budget::MAX_TOKEN_ALLOWANCE)
+            {
+                return Err(format!(
+                    "budgets.dailyTokens.{} must be at most {} tokens, got {limit}; \
+                     omit it for no ceiling",
+                    tier.as_str(),
+                    munarium_core::budget::MAX_TOKEN_ALLOWANCE
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -377,6 +409,14 @@ impl DailyTokenCaps {
 pub fn parse_provider_config(yaml: &str) -> std::result::Result<ProviderConfigDoc, String> {
     let doc: ProviderConfigDoc =
         serde_saphyr::from_str_with_options(yaml, serde_saphyr::options! { merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary, with_snippet: false }).map_err(|e| format!("provider config yaml: {e}"))?;
+    if doc
+        .spec
+        .context_windows
+        .iter()
+        .any(|(model, size)| model.trim().is_empty() || model.trim() != model || *size == 0)
+    {
+        return Err("contextWindows requires exact model names and positive token windows".into());
+    }
     if doc.kind != "ProviderConfig" {
         return Err(format!("kind must be ProviderConfig, got '{}'", doc.kind));
     }
@@ -1601,5 +1641,28 @@ mod anthropic_content_tests {
         // absent / unexpected content must not panic
         assert_eq!(anthropic_text(&json!({})), "");
         assert_eq!(anthropic_text(&json!({"content": "plain"})), "plain");
+    }
+}
+
+#[cfg(test)]
+mod context_windows {
+    use super::*;
+
+    #[test]
+    fn per_model_windows_survive_provider_config_parsing() {
+        let config = "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {name: fixture}\nspec:\n  provider: ollama\n  endpoint: http://127.0.0.1:11434\n  models: {complete: [fixed]}\n";
+        let yaml = format!("{config}  contextWindows: {{fixed: 32768}}\n");
+        let doc = parse_provider_config(&yaml).unwrap();
+        assert_eq!(
+            serde_json::to_value(&doc.spec).unwrap()["contextWindows"]["fixed"],
+            32768
+        );
+        assert!(parse_provider_config(&yaml.replace("32768", "0")).is_err());
+        assert!(parse_provider_config(&yaml.replace("fixed: 32768", "'' : 32768")).is_err());
+        let old = parse_provider_config(config).unwrap();
+        assert!(serde_json::to_value(&old.spec)
+            .unwrap()
+            .get("contextWindows")
+            .is_none());
     }
 }

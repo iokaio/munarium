@@ -30,6 +30,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** PUT /v1.2/collections/{id}/governance */
     public ApiResponse replaceCollectionGovernance(ApiRequest request) { return call("ReplaceCollectionGovernance", "PUT", "/v1.2/collections/{id}/governance", "application/json", request); }
     public CompletableFuture<ApiResponse> replaceCollectionGovernanceAsync(ApiRequest request) { return async(() -> replaceCollectionGovernance(request)); }
+    /** GET /v1.2/collections/{id}/originals/{source_id}/{sha256} */
+    public void downloadOriginal(ApiRequest request, Consumer<ApiResponse> onPart) { stream("DownloadOriginal", "GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}", "application/json", request, onPart); }
+    public CompletableFuture<Void> downloadOriginalAsync(ApiRequest request, Consumer<ApiResponse> onPart) { return async(() -> { downloadOriginal(request, onPart); return null; }); }
     /** GET /v1.2/collections/{id}/publications/{publication_id} */
     public ApiResponse authorizePublication(ApiRequest request) { return call("AuthorizePublication", "GET", "/v1.2/collections/{id}/publications/{publication_id}", "application/json", request); }
     public CompletableFuture<ApiResponse> authorizePublicationAsync(ApiRequest request) { return async(() -> authorizePublication(request)); }
@@ -69,6 +72,21 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/access-tokens/{jti}/revoke */
     public ApiResponse revokeToken(ApiRequest request) { return call("RevokeToken", "POST", "/v1/access-tokens/{jti}/revoke", "application/json", request); }
     public CompletableFuture<ApiResponse> revokeTokenAsync(ApiRequest request) { return async(() -> revokeToken(request)); }
+    /** GET /v1/answer-feedback */
+    public ApiResponse listAnswerFeedback(ApiRequest request) { return call("ListAnswerFeedback", "GET", "/v1/answer-feedback", "application/json", request); }
+    public CompletableFuture<ApiResponse> listAnswerFeedbackAsync(ApiRequest request) { return async(() -> listAnswerFeedback(request)); }
+    /** POST /v1/answer-feedback */
+    public ApiResponse createAnswerFeedback(ApiRequest request) { return call("CreateAnswerFeedback", "POST", "/v1/answer-feedback", "application/json", request); }
+    public CompletableFuture<ApiResponse> createAnswerFeedbackAsync(ApiRequest request) { return async(() -> createAnswerFeedback(request)); }
+    /** POST /v1/application-tokens */
+    public ApiResponse exchangeApplicationKey(ApiRequest request) { return call("ExchangeApplicationKey", "POST", "/v1/application-tokens", "application/json", request); }
+    public CompletableFuture<ApiResponse> exchangeApplicationKeyAsync(ApiRequest request) { return async(() -> exchangeApplicationKey(request)); }
+    /** POST /v1/applications */
+    public ApiResponse manageApplication(ApiRequest request) { return call("ManageApplication", "POST", "/v1/applications", "application/json", request); }
+    public CompletableFuture<ApiResponse> manageApplicationAsync(ApiRequest request) { return async(() -> manageApplication(request)); }
+    /** GET /v1/audit/sessions/{session_id}/turns/{ordinal} */
+    public ApiResponse traceAnswer(ApiRequest request) { return call("TraceAnswer", "GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}", "application/json", request); }
+    public CompletableFuture<ApiResponse> traceAnswerAsync(ApiRequest request) { return async(() -> traceAnswer(request)); }
     /** GET /v1/authoring/drafts */
     public ApiResponse listDrafts(ApiRequest request) { return call("ListDrafts", "GET", "/v1/authoring/drafts", "application/json", request); }
     public CompletableFuture<ApiResponse> listDraftsAsync(ApiRequest request) { return async(() -> listDrafts(request)); }
@@ -111,6 +129,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/budgets/{id}/evidence */
     public ApiResponse budgetEvidence(ApiRequest request) { return call("BudgetEvidence", "GET", "/v1/budgets/{id}/evidence", "application/json", request); }
     public CompletableFuture<ApiResponse> budgetEvidenceAsync(ApiRequest request) { return async(() -> budgetEvidence(request)); }
+    /** GET /v1/capabilities */
+    public ApiResponse getCapabilities(ApiRequest request) { return call("GetCapabilities", "GET", "/v1/capabilities", "application/json", request); }
+    public CompletableFuture<ApiResponse> getCapabilitiesAsync(ApiRequest request) { return async(() -> getCapabilities(request)); }
     /** POST /v1/chronology-rules */
     public ApiResponse applyRules(ApiRequest request) { return call("ApplyRules", "POST", "/v1/chronology-rules", "text/yaml", request); }
     public CompletableFuture<ApiResponse> applyRulesAsync(ApiRequest request) { return async(() -> applyRules(request)); }
@@ -240,6 +261,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/ingest/bulk/{bulk_id}/complete */
     public ApiResponse bulkComplete(ApiRequest request) { return call("BulkComplete", "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json", request); }
     public CompletableFuture<ApiResponse> bulkCompleteAsync(ApiRequest request) { return async(() -> bulkComplete(request)); }
+    /** GET /v1/limits */
+    public ApiResponse getLimits(ApiRequest request) { return call("GetLimits", "GET", "/v1/limits", "application/json", request); }
+    public CompletableFuture<ApiResponse> getLimitsAsync(ApiRequest request) { return async(() -> getLimits(request)); }
     /** GET /v1/max-tokens */
     public ApiResponse getMaxTokens(ApiRequest request) { return call("GetMaxTokens", "GET", "/v1/max-tokens", "application/json", request); }
     public CompletableFuture<ApiResponse> getMaxTokensAsync(ApiRequest request) { return async(() -> getMaxTokens(request)); }
@@ -342,6 +366,15 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/retrieval-rollout/{scope_kind}/{scope_id} */
     public ApiResponse rolloutGet(ApiRequest request) { return call("RolloutGet", "GET", "/v1/retrieval-rollout/{scope_kind}/{scope_id}", "application/json", request); }
     public CompletableFuture<ApiResponse> rolloutGetAsync(ApiRequest request) { return async(() -> rolloutGet(request)); }
+    /** GET /v1/reviews */
+    public ApiResponse listReviews(ApiRequest request) { return call("ListReviews", "GET", "/v1/reviews", "application/json", request); }
+    public CompletableFuture<ApiResponse> listReviewsAsync(ApiRequest request) { return async(() -> listReviews(request)); }
+    /** GET /v1/reviews/{id} */
+    public ApiResponse getReview(ApiRequest request) { return call("GetReview", "GET", "/v1/reviews/{id}", "application/json", request); }
+    public CompletableFuture<ApiResponse> getReviewAsync(ApiRequest request) { return async(() -> getReview(request)); }
+    /** POST /v1/reviews/{id} */
+    public ApiResponse changeReview(ApiRequest request) { return call("ChangeReview", "POST", "/v1/reviews/{id}", "application/json", request); }
+    public CompletableFuture<ApiResponse> changeReviewAsync(ApiRequest request) { return async(() -> changeReview(request)); }
     /** GET /v1/runbooks */
     public ApiResponse listRunbooks(ApiRequest request) { return call("ListRunbooks", "GET", "/v1/runbooks", "application/json", request); }
     public CompletableFuture<ApiResponse> listRunbooksAsync(ApiRequest request) { return async(() -> listRunbooks(request)); }
@@ -459,6 +492,12 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/versions/{version_id}/promises/{key}/fulfill */
     public ApiResponse fulfillPromise(ApiRequest request) { return call("FulfillPromise", "POST", "/v1/versions/{version_id}/promises/{key}/fulfill", "application/json", request); }
     public CompletableFuture<ApiResponse> fulfillPromiseAsync(ApiRequest request) { return async(() -> fulfillPromise(request)); }
+    /** GET /v1/vocabulary-proposals */
+    public ApiResponse listVocabularyProposals(ApiRequest request) { return call("ListVocabularyProposals", "GET", "/v1/vocabulary-proposals", "application/json", request); }
+    public CompletableFuture<ApiResponse> listVocabularyProposalsAsync(ApiRequest request) { return async(() -> listVocabularyProposals(request)); }
+    /** POST /v1/vocabulary-proposals */
+    public ApiResponse createVocabularyProposal(ApiRequest request) { return call("CreateVocabularyProposal", "POST", "/v1/vocabulary-proposals", "application/json", request); }
+    public CompletableFuture<ApiResponse> createVocabularyProposalAsync(ApiRequest request) { return async(() -> createVocabularyProposal(request)); }
     /** GET /version */
     public ApiResponse versionInfo(ApiRequest request) { return call("VersionInfo", "GET", "/version", "application/json", request); }
     public CompletableFuture<ApiResponse> versionInfoAsync(ApiRequest request) { return async(() -> versionInfo(request)); }

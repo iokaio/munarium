@@ -121,9 +121,18 @@ Errors are `MunariumError` variants keyed on the problem-slug registry;
 `HeadConflict` carries `expected`/`actual`, `PolicyRejection` carries the
 findings (+ truncation markers on gRPC), `RunLocked` is typed but NOT
 transient (a run lock lasts minutes — pace like `RateLimited`), and
-`RateLimited` carries `retry_after` when the server sends a `Retry-After`
-header (it does not today, so the hint is null in practice). `Unsupported`
-marks the documented gRPC gaps.
+`RateLimited` keeps its existing delay field. `Unsupported` marks the
+documented gRPC gaps.
+
+On REST and gRPC the client uses the Server delay to pace retries of
+`Overloaded`. You can still match `MunariumError::Overloaded { .. }` directly.
+The error does not expose the overload delay, so `retry_after()` returns
+`None` for it.
+
+`MunariumError::retry_after()` exposes the optional delay for `RateLimited`
+and `WithProblemDetails`. Only a daily cap, extraction deferral or exhausted
+MCP allowance uses `WithProblemDetails`. Use `slug()` for the reason and
+`problem()` for the underlying `Unexpected` error.
 
 Retry classes are decided by `MunariumError::is_transient` (reads) and
 `MunariumError::is_command_retry_safe` (commands): a command re-sends its
@@ -132,7 +141,9 @@ SAME idempotency key only for a `Transport` error with
 `Overloaded` (shed before executing). A gateway 502/504 (`Unexpected`) is
 transient for reads but never re-sent as a command, and on gRPC no
 transport failure is provably undelivered, so `rpc_command` re-sends only
-on `Overloaded`. Two documented gRPC facts: `ingest(...)` mirrors REST
+on `Overloaded`. A reply that ends before its body is complete is a
+`Transport` error with `may_have_reached_server: true`: reads repeat it, and
+commands return it. Two documented gRPC facts: `ingest(...)` mirrors REST
 `POST /v1/ingest` (a locally undecodable base64 body is `InvalidInput`; a
 server-side per-item error on that one file is `Unexpected` carrying the
 text — the wire has no slug), and an explicit `collections: []` /

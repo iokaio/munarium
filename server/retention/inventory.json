@@ -374,11 +374,11 @@
     },
     "vocabulary": {
       "retrieval_exclusion": {
-        "read": "Generated/authored terms are derived content. Regeneration replaces current JSON; backups/provider/client copies remain. Explicit source_retention denial gates supported data-plane reads and bound scopes; independently authorized management audit history remains retained.",
+        "read": "Generated/authored terms are derived content. Document changes clear prior phrase rows. Regeneration replaces current JSON and the derived index, while backups/provider/client copies remain. Explicit source_retention denial gates supported data-plane reads and bound scopes; independently authorized management audit history remains retained.",
         "cleanup": "No physical deletion implied.",
         "holds": "No general source hold API; pins and other collection owners can require content.",
         "restore": "Reconcile exclusions before serving an older restore; no general denial journal exists.",
-        "coverage": "v12_tests vocabulary_scenario covers authorization and revisions, not all-copy erasure."
+        "coverage": "v12_tests covers authorization and revisions. vocabulary_api/index_tests covers retirement and deletion of derived rows, not erasure of every copy."
       },
       "access_revocation": {
         "read": "Management controls term text; query clients receive revision stamps for cache invalidation without term text. Explicit source_retention denial gates supported data-plane reads and bound scopes; independently authorized management audit history remains retained.",
@@ -817,6 +817,43 @@
         "coverage": "Store and report tests cover isolation, paging and outcome updates."
       }
     },
+    "console_oidc_attempts": {
+      "retrieval_exclusion": {
+        "read": "Attempts contain no corpus content.",
+        "cleanup": "Collection exclusion has no effect.",
+        "holds": "No hold API for sign-in attempts. A hold grants no access.",
+        "restore": "Discard pending sign-ins before serving a restored database. A backup can predate consumption.",
+        "coverage": "The schema inventories the sign-in fields."
+      },
+      "access_revocation": {
+        "read": "A browser must match both the binding and the configured registration. Attempts expire after five minutes.",
+        "cleanup": "Redemption clears the nonce and PKCE verifier before contacting the provider.",
+        "holds": "No hold API for sign-in attempts. A hold grants no access.",
+        "restore": "Discard pending sign-ins before serving a restored database. A backup can predate consumption.",
+        "coverage": "PostgreSQL tests cover browser binding, expiry and simultaneous callbacks."
+      },
+      "logical_removal": {
+        "read": "A consumed, expired or evicted attempt cannot create a session.",
+        "cleanup": "A new attempt can evict the oldest even before expiry.",
+        "holds": "No hold API for sign-in attempts. A hold grants no access.",
+        "restore": "Discard pending sign-ins before serving a restored database. A backup can predate consumption.",
+        "coverage": "PostgreSQL tests cover one use across two replicas and oldest-first eviction."
+      },
+      "physical_erasure": {
+        "read": "Only Server reads pending attempts.",
+        "cleanup": "Each start removes up to 64 expired rows and evicts the oldest at capacity. Without new starts, expired rows can remain on disk.",
+        "holds": "No hold API for sign-in attempts. A hold grants no access.",
+        "restore": "Operators manage backups separately. Discard pending sign-ins before serving a restored database. A backup can predate consumption.",
+        "coverage": "PostgreSQL tests cover lazy cleanup. Backup erasure is untested."
+      },
+      "protected_retention": {
+        "read": "The table holds up to 20,000 recent attempts, including consumed entries.",
+        "cleanup": "Attempts have no guaranteed minimum retention. Server records sign-in outcomes separately.",
+        "holds": "No hold API for sign-in attempts. A hold grants no access.",
+        "restore": "Discard pending sign-ins before serving a restored database. A backup can predate consumption.",
+        "coverage": "The full-table test checks the cap and admission on two replicas."
+      }
+    },
     "console_proxy_session_watermarks": {
       "retrieval_exclusion": {
         "read": "Holds proxy identity, session end metadata and the current re-entry nonce.",
@@ -1001,6 +1038,43 @@
         "holds": "No legal-hold API.",
         "restore": "Preserve the marker and any retirement when restoring from backup.",
         "coverage": "PostgreSQL fixtures exercise retention of expired and retired records."
+      }
+    },
+    "audit_export": {
+      "retrieval_exclusion": {
+        "read": "This metadata index contains no source or answer copies for retrieval.",
+        "cleanup": "A completed response clears pending bytes. Sweep indexed rows after all registered cursors pass them, at 30 days or after 30 days without a configured destination. Retain counts, destination state and one pending batch per name.",
+        "holds": "No new hold API. Coordinate retention and external copies with the operator.",
+        "restore": "Reconcile the restored chain with the receiver before enabling export. A database backup can contain pending bytes.",
+        "coverage": "Audit export PostgreSQL tests cover deletion and replay. They cannot prove removal at a receiver."
+      },
+      "access_revocation": {
+        "read": "Deployment configuration controls delivery independently of user access. Stop sending by removing the configuration and restarting replicas.",
+        "cleanup": "A completed response clears pending bytes. Sweep indexed rows after all registered cursors pass them, at 30 days or after 30 days without a configured destination. Retain counts, destination state and one pending batch per name.",
+        "holds": "No new hold API. Coordinate retention and external copies with the operator.",
+        "restore": "Reconcile the restored chain with the receiver before enabling export. A database backup can contain pending bytes.",
+        "coverage": "Audit export PostgreSQL tests cover deletion and replay. They cannot prove removal at a receiver."
+      },
+      "logical_removal": {
+        "read": "Row deletion replaces metadata and the lookup key with a gap. Already stored batches retain their original bytes.",
+        "cleanup": "A completed response clears pending bytes. Sweep indexed rows after all registered cursors pass them, at 30 days or after 30 days without a configured destination. Retain counts, destination state and one pending batch per name.",
+        "holds": "No new hold API. Coordinate retention and external copies with the operator.",
+        "restore": "Reconcile the restored chain with the receiver before enabling export. A database backup can contain pending bytes.",
+        "coverage": "Audit export PostgreSQL tests cover deletion and replay. They cannot prove removal at a receiver."
+      },
+      "physical_erasure": {
+        "read": "Each replica periodically removes passed and expired index rows. The receiver owns delivered copies. Source tables and backups have separate policies.",
+        "cleanup": "A completed response clears pending bytes. Sweep indexed rows after all registered cursors pass them, at 30 days or after 30 days without a configured destination. Retain counts, destination state and one pending batch per name.",
+        "holds": "No new hold API. Coordinate retention and external copies with the operator.",
+        "restore": "Reconcile the restored chain with the receiver before enabling export. A database backup can contain pending bytes.",
+        "coverage": "Audit export PostgreSQL tests cover deletion and replay. They cannot prove removal at a receiver."
+      },
+      "protected_retention": {
+        "read": "The index begins at registration and has a 30-day limit. One unacknowledged batch per destination survives outages and restarts independently.",
+        "cleanup": "A completed response clears pending bytes. Sweep indexed rows after all registered cursors pass them, at 30 days or after 30 days without a configured destination. Retain counts, destination state and one pending batch per name.",
+        "holds": "No new hold API. Coordinate retention and external copies with the operator.",
+        "restore": "Reconcile the restored chain with the receiver before enabling export. A database backup can contain pending bytes.",
+        "coverage": "Audit export PostgreSQL tests cover deletion and replay. They cannot prove removal at a receiver."
       }
     }
   },
@@ -1334,9 +1408,10 @@
         "built_at": "timestamptz",
         "collection_id": "text",
         "activated_at": "timestamptz",
-        "deactivated_at": "timestamptz"
+        "deactivated_at": "timestamptz",
+        "filter_sources_sha256": "text"
       },
-      "content": "Manifest holds source set/build/provenance data; current pointer differs from immutable history.",
+      "content": "Manifest holds source set/build/provenance data; current pointer differs from immutable history. The optional digest identifies the filter metadata captured for this index version.",
       "json_content": {
         "manifest": "Source identities, build settings and provenance, including location_coverage_sources for exact-span indexes and retention_exclusions mapping each excluded journal source ID to its denied path."
       },
@@ -1346,7 +1421,8 @@
         "src/munarium-store-pg/migrations/0006_retrieval.sql",
         "src/munarium-store-pg/migrations/0011_collections.sql",
         "src/munarium-store-pg/migrations/0028_index_version_activation.sql",
-        "src/munarium-store-pg/migrations/0030_index_version_deactivation.sql"
+        "src/munarium-store-pg/migrations/0030_index_version_deactivation.sql",
+        "src/munarium-store-pg/migrations/0110_index_filter_sources.sql"
       ]
     },
     "index_chunks": {
@@ -1470,19 +1546,25 @@
         "compartments": "text[]",
         "scopes": "text[]",
         "runbook_refs": "text[]",
-        "mcp_sets": "text[]",
         "issued_by": "text",
         "issued_at": "timestamptz",
         "expires_at": "timestamptz",
-        "revoked_at": "timestamptz"
+        "revoked_at": "timestamptz",
+        "mcp_sets": "text[]",
+        "application_id": "text",
+        "application_revision": "bigint",
+        "application_key_id": "text",
+        "signing_id": "text",
+        "application_ttl": "bigint"
       },
-      "content": "Uid/jti, level/compartments/scopes/runbooks/mcp_sets, issuer, expiry/revocation; no JWT bytes. Issuance audit/deny-list persists.",
+      "content": "Uid/jti, level/compartments/scopes/runbooks/mcp_sets, issuer, expiry/revocation; no JWT bytes. Issuance audit/deny-list persists. Application, revision, key and signing identifiers and lifetime link each exchange to its registration.",
       "json_content": {},
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "interactions",
       "origins": [
         "src/munarium-store-pg/migrations/0010_identity_interactions.sql",
-        "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql"
+        "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql",
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
       ]
     },
     "interactions": {
@@ -1611,6 +1693,65 @@
         "src/munarium-store-pg/migrations/0013_sessions.sql"
       ]
     },
+    "review_actions": {
+      "columns": {
+        "tenant_id": "text",
+        "item": "text",
+        "head": "bigint",
+        "operation_key": "text",
+        "request_hash": "text",
+        "record": "jsonb"
+      },
+      "content": "Tenant review history and replay identity. Reasons are customer content.",
+      "json_content": {
+        "record": "Reviewer identity, assertion and separation status, timestamp, action, prior head, decision, optional reason and result reference."
+      },
+      "owner": "Tenant audit and data owners. Current subject access governs review history.",
+      "policy": "sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0118_review_queue.sql"
+      ]
+    },
+    "curation_records": {
+      "columns": {
+        "tenant_id": "text",
+        "id": "bigint",
+        "author": "text",
+        "kind": "text",
+        "session_id": "text",
+        "ordinal": "integer",
+        "collection_id": "text",
+        "record": "jsonb"
+      },
+      "content": "Feedback, pinned identities and vocabulary proposals with author text.",
+      "json_content": {
+        "record": "Customer note or reason, proposed groups, turn provenance, author and identity kind, time and optional link."
+      },
+      "owner": "Tenant audit and collection owners. Session and collection authority govern access.",
+      "policy": "sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0107_curation_records.sql"
+      ]
+    },
+    "audit_trace_reads": {
+      "columns": {
+        "tenant_id": "text",
+        "id": "bigint",
+        "uid": "text",
+        "token_jti": "text",
+        "session_id": "text",
+        "ordinal": "integer",
+        "admitted_at": "timestamptz"
+      },
+      "content": "Admission metadata for native answer trace reads. Includes the token identifier, never the token or turn text.",
+      "json_content": {},
+      "owner": "Tenant management and the database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0114_audit_trace.sql",
+        "src/munarium-server/src/audit.rs"
+      ]
+    },
     "session_turns": {
       "columns": {
         "tenant_id": "text",
@@ -1625,7 +1766,8 @@
         "interaction_id": "text",
         "created_at": "timestamptz",
         "hierarchy": "jsonb",
-        "skipped": "jsonb"
+        "skipped": "jsonb",
+        "mcp_invocation_id": "text"
       },
       "content": "Query, hits, envelopes, completion and hierarchy may copy source text/generated answers/sealed evidence.",
       "json_content": {
@@ -1640,7 +1782,8 @@
       "origins": [
         "src/munarium-store-pg/migrations/0013_sessions.sql",
         "src/munarium-store-pg/migrations/0024_turn_hierarchy.sql",
-        "src/munarium-store-pg/migrations/0097_session_turn_skipped.sql"
+        "src/munarium-store-pg/migrations/0097_session_turn_skipped.sql",
+        "src/munarium-store-pg/migrations/0114_audit_trace.sql"
       ]
     },
     "gate_findings": {
@@ -1653,7 +1796,8 @@
         "message": "text",
         "scope_path": "text",
         "detail": "jsonb",
-        "recorded_at": "timestamptz"
+        "recorded_at": "timestamptz",
+        "finding_id": "bigserial"
       },
       "content": "Rule/severity/message/scope/detail preserve blocked/disputed evidence and may repeat values.",
       "json_content": {
@@ -1662,7 +1806,8 @@
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "ledger",
       "origins": [
-        "src/munarium-store-pg/migrations/0017_gate_findings.sql"
+        "src/munarium-store-pg/migrations/0017_gate_findings.sql",
+        "src/munarium-store-pg/migrations/0118_review_queue.sql"
       ]
     },
     "chronology_rules": {
@@ -1823,14 +1968,16 @@
         "row_from": "bigint",
         "row_limit": "bigint",
         "outcome": "text",
-        "at": "timestamptz"
+        "at": "timestamptz",
+        "mcp_invocation_id": "text"
       },
-      "content": "Uid/artifact, row range/outcome/time; deliberately excludes sealed row contents.",
+      "content": "Uid/artifact, row range/outcome/time and optional MCP invocation id; deliberately excludes sealed row contents.",
       "json_content": {},
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "evidence",
       "origins": [
-        "src/munarium-store-pg/migrations/0023_evidence.sql"
+        "src/munarium-store-pg/migrations/0023_evidence.sql",
+        "src/munarium-store-pg/migrations/0105_evidence_read_measurement.sql"
       ]
     },
     "index_number_lexemes": {
@@ -2332,7 +2479,9 @@
         "revision": "bigint",
         "lease_id": "text",
         "lease_until": "timestamptz",
-        "attempted_at": "timestamptz"
+        "attempted_at": "timestamptz",
+        "indexed_revision": "bigint",
+        "indexed_lengths": "bigint"
       },
       "content": "Authored/generated term groups, generation inputs/revisions/policy/index/source stamps and leases; terms are derived content.",
       "json_content": {
@@ -2342,6 +2491,24 @@
       "policy": "vocabulary",
       "origins": [
         "src/munarium-store-pg/migrations/0033_collection_vocabularies.sql"
+      ]
+    },
+    "vocabulary_phrases": {
+      "columns": {
+        "tenant_id": "text",
+        "collection_id": "text",
+        "revision": "bigint",
+        "group_no": "integer",
+        "phrase_no": "integer",
+        "phrase": "text",
+        "word_key": "text"
+      },
+      "content": "Collection terms and their normalized word sequences in stored order. Rebuilt from the current JSON document.",
+      "json_content": {},
+      "owner": "Tenant data owner and collection administrator.",
+      "policy": "vocabulary",
+      "origins": [
+        "src/munarium-store-pg/migrations/0120_vocabulary_phrases.sql"
       ]
     },
     "collection_governance": {
@@ -2850,6 +3017,55 @@
         "src/munarium-server/src/console_sessions.rs"
       ]
     },
+    "console_oidc_actions": {
+      "columns": {
+        "tenant_id": "text",
+        "id": "uuid"
+      },
+      "content": "Direct sign-in marker for a tenant console action. Deleting the audit row deletes its marker by cascade.",
+      "json_content": {},
+      "owner": "Server console and database operators responsible for backups.",
+      "policy": "console_actions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0113_console_oidc.sql",
+        "src/munarium-server/src/console_audit.rs"
+      ]
+    },
+    "console_oidc_attempts": {
+      "columns": {
+        "state_hash": "text",
+        "browser_hash": "text",
+        "registration": "text",
+        "nonce": "text",
+        "verifier": "text",
+        "page": "text",
+        "expires_at": "timestamptz"
+      },
+      "content": "State, browser binding and registration digests, console path, expiry and the nonce and PKCE verifier needed until use.",
+      "json_content": {},
+      "owner": "Server console and database operators responsible for backups.",
+      "policy": "console_oidc_attempts",
+      "origins": [
+        "src/munarium-store-pg/migrations/0113_console_oidc.sql",
+        "src/munarium-server/src/console_oidc/direct.rs"
+      ]
+    },
+    "console_oidc_identities": {
+      "columns": {
+        "session_id": "text",
+        "mapping_inputs": "jsonb"
+      },
+      "content": "Direct identity linked to a revocable session. Session deletion cascades to these fields. No provider token is retained.",
+      "json_content": {
+        "mapping_inputs": "Issuer, client ID, subject, display name, object ID, roles, groups, group overage flag and issue time for checking the current operator map."
+      },
+      "owner": "Server console and database operators responsible for backups.",
+      "policy": "console_sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0113_console_oidc.sql",
+        "src/munarium-server/src/console_sessions.rs"
+      ]
+    },
     "console_proxy_session_watermarks": {
       "columns": {
         "tenant_id": "text",
@@ -3088,15 +3304,19 @@
         "outcome_at": "timestamptz",
         "tool_set": "text",
         "tool_set_version": "bigint",
-        "tool_set_source": "text"
+        "tool_set_source": "text",
+        "evidence_table_rows": "bigint",
+        "client_name": "text"
       },
-      "content": "The A6 durable admission of each MCP tool call: server invocation id, fixed tool name, tenant, uid, token id, request id, protocol revision, form, admitting replica, admission/dispatch/outcome times, outcome and status, tool set name/version/source, and the original invocation a duplicate or recovery read links to. Never credentials, arguments, retrieved text or evidence.",
+      "content": "The A6 durable admission of each MCP tool call: server invocation id, fixed tool name, tenant, uid, token id, request id, protocol revision, form, admitting replica, optional self-reported client name, admission/dispatch/outcome times, outcome and status, tool set name/version/source, optional verified CSV row count for pages within the final reply limit, and the original invocation a duplicate or recovery read links to. Never credentials, arguments, retrieved text or evidence.",
       "json_content": {},
       "owner": "Tenant operators (mgmt role) and the database operator, who controls retained copies.",
       "policy": "mcp",
       "origins": [
         "src/munarium-store-pg/migrations/0070_mcp_endpoint.sql",
         "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql",
+        "src/munarium-store-pg/migrations/0105_evidence_read_measurement.sql",
+        "src/munarium-store-pg/migrations/0114_audit_trace.sql",
         "src/munarium-server/src/mcp_store.rs"
       ]
     },
@@ -3300,11 +3520,12 @@
         "capabilities": "text[]",
         "mcp_generation_policy_sha256": "text",
         "mcp_tool_sets_file_sha256": "text",
+        "mcp_set_policy_sha256": "text",
         "started_at": "timestamptz",
         "last_seen_at": "timestamptz",
         "expires_at": "timestamptz"
       },
-      "content": "Process metadata only: deployment environment, replica and instance ids, build version, deployment plane, configured replica count, capability names, optional MCP generation policy and tool sets file digests and heartbeat times. No policy contents, credentials or corpus content.",
+      "content": "Process metadata only: deployment environment, replica and instance ids, build version, deployment plane, configured replica count, capability names, optional digests of the MCP generation policy, tool sets file and collection policy, and heartbeat times. No policy contents, credentials or corpus content.",
       "json_content": {},
       "owner": "Deployment/environment operator.",
       "policy": "replica_fleet",
@@ -3312,6 +3533,7 @@
         "src/munarium-store-pg/migrations/0087_replica_heartbeats_console_fleet.sql",
         "src/munarium-store-pg/migrations/0088_mcp_generation_policy_digest.sql",
         "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql",
+        "src/munarium-store-pg/migrations/0116_mcp_set_policy.sql",
         "src/munarium-server/src/replica_fleet.rs"
       ]
     },
@@ -3346,6 +3568,202 @@
       "origins": [
         "src/munarium-store-pg/migrations/0098_console_bootstrap.sql",
         "src/munarium-server/src/console_bootstrap.rs"
+      ]
+    },
+    "server_installation": {
+      "columns": {
+        "singleton": "boolean",
+        "installation_id": "uuid",
+        "recovery_epoch": "bigint"
+      },
+      "content": "Singleton installation UUID and recovery epoch. Compare the restored pair with the independent operator record and advance the epoch after recovery. The witness stays outside the backup.",
+      "json_content": {},
+      "owner": "Database operator responsible for installation identity, recovery and the independent witness.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0106_server_installation.sql"
+      ]
+    },
+    "original_reads": {
+      "columns": {
+        "id": "bigint",
+        "recorded_at": "timestamptz",
+        "tenant_id": "text",
+        "uid": "text",
+        "collection_id": "text",
+        "index_version": "text",
+        "source_id": "text",
+        "source_hash": "text",
+        "publication_id": "text",
+        "requested_range": "text",
+        "outcome": "text"
+      },
+      "content": "Original download audit by tenant, caller, collection, index, source and digest, with optional publication and range, time and outcome. Authorization does not prove delivery. Original cleanup does not erase this audit.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0108_original_reads.sql"
+      ]
+    },
+    "index_filter_sources": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "source_id": "text",
+        "source_path": "text",
+        "media_type": "text",
+        "source_hash": "text"
+      },
+      "content": "Source identity, path, media type and digest fixed for the selected index version. The rows follow the version and cascade on its deletion. They contain no original document bytes.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0110_index_filter_sources.sql"
+      ]
+    },
+    "application_registrations": {
+      "columns": {
+        "tenant_id": "text",
+        "application_id": "text",
+        "created_by": "text",
+        "revision": "bigint",
+        "state": "text",
+        "registration": "jsonb",
+        "expires_at": "timestamptz"
+      },
+      "content": "Tenant registration, accountable owner, current grant ceiling, state and revision.",
+      "json_content": {
+        "registration": "Name, owner, scopes, clearance, compartments, runbooks, lifetime and expiry."
+      },
+      "owner": "Tenant credential administrator and database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
+      ]
+    },
+    "application_keys": {
+      "columns": {
+        "tenant_id": "text",
+        "application_id": "text",
+        "key_id": "text",
+        "digest": "text",
+        "expires_at": "timestamptz",
+        "revoked_at": "timestamptz",
+        "last_used_at": "timestamptz"
+      },
+      "content": "Public key identifier, digest, expiration, last use and revocation. No key material.",
+      "json_content": {},
+      "owner": "Tenant credential administrator and database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
+      ]
+    },
+    "application_operations": {
+      "columns": {
+        "tenant_id": "text",
+        "actor": "text",
+        "operation_id": "text",
+        "fingerprint": "text",
+        "receipt": "jsonb"
+      },
+      "content": "Actor-scoped operation fingerprint and durable reconciliation receipt.",
+      "json_content": {
+        "receipt": "Operation result containing only identifiers, state, revision and timestamps. No credentials."
+      },
+      "owner": "Tenant credential administrator and database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
+      ]
+    },
+    "application_audit": {
+      "columns": {
+        "tenant_id": "text",
+        "application_id": "text",
+        "revision": "bigint",
+        "key_id": "text",
+        "jti": "text",
+        "signing_id": "text",
+        "actor": "text",
+        "event": "text",
+        "operation_id": "text",
+        "recorded_at": "timestamptz",
+        "refusal_window": "timestamptz",
+        "attempt_count": "bigint"
+      },
+      "content": "Restricted application history. Failed key proofs are counted per tenant, application and event in fixed five-minute windows. A key ID is a sample. Refused token uses are counted per tenant, token and event. Successful operations and refusals after a matching key each retain one row.",
+      "json_content": {},
+      "owner": "Tenant credential administrator and database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
+      ]
+    },
+    "audit_export_events": {
+      "columns": {
+        "writer": "bigint",
+        "serial": "bigint",
+        "source": "text",
+        "tenant_id": "text",
+        "row_key": "text",
+        "recorded_at": "timestamptz",
+        "indexed_at": "timestamptz",
+        "metadata": "jsonb",
+        "destination": "text"
+      },
+      "content": "Full transaction order, tenant, time, source lookup key and metadata or a retention gap. Capture loss rows identify a destination and either a count or a capture-off interval.",
+      "json_content": {
+        "metadata": "Fixed source projection of kinds, template, outcome, code, duration, loss count or capture-off start and end times. No interaction bodies or user identifiers."
+      },
+      "owner": "Database operator and deployment audit team.",
+      "policy": "audit_export",
+      "origins": [
+        "src/munarium-store-pg/migrations/0119_audit_export.sql"
+      ]
+    },
+    "audit_export_destinations": {
+      "columns": {
+        "name": "text",
+        "rejected": "bigint",
+        "writer": "bigint",
+        "serial": "bigint",
+        "number": "bigint",
+        "previous": "text",
+        "pending": "bytea",
+        "pending_hash": "text",
+        "oldest": "timestamptz",
+        "last_success": "timestamptz",
+        "failure": "text",
+        "attempts": "integer",
+        "retry_at": "timestamptz"
+      },
+      "content": "Name, rejection count, cursor, chain head, bounded pending metadata document, retry and acknowledgment state. No resolved credential.",
+      "json_content": {},
+      "owner": "Database operator and deployment audit team.",
+      "policy": "audit_export",
+      "origins": [
+        "src/munarium-store-pg/migrations/0119_audit_export.sql"
+      ]
+    },
+    "audit_export_registrations": {
+      "columns": {
+        "name": "text",
+        "definition": "text",
+        "first_serial": "bigint",
+        "tenants": "text[]",
+        "sources": "text[]",
+        "configured_at": "timestamptz",
+        "expired_count": "bigint"
+      },
+      "content": "Destination name, normalized definition digest, registration marker, tenant and source filters, last configuration refresh and number of expired events awaiting a gap. No address or credential.",
+      "json_content": {},
+      "owner": "Database operator and deployment audit team.",
+      "policy": "audit_export",
+      "origins": [
+        "src/munarium-store-pg/migrations/0119_audit_export.sql"
       ]
     }
   },

@@ -48,6 +48,7 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// sessions once the fleet mode is `enabled`: the build supports them and
 /// its `MUNARIUM_CONSOLE_SESSIONS=enabled` allows them.
 pub const CAP_CONSOLE_SESSIONS: &str = "console-sessions";
+const CAP_VOCABULARY: &str = "indexed-vocabulary";
 
 /// This process's place in the fleet.
 #[derive(Debug)]
@@ -114,6 +115,9 @@ pub struct LiveReplica {
     /// SHA-256 of the loaded MCP tool sets file, when configured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_tool_sets_file_sha256: Option<String>,
+    /// SHA-256 of the MCP collection policy bytes loaded at startup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_set_policy_sha256: Option<String>,
     /// Seconds since its last heartbeat, by the database clock.
     pub seconds_since_heartbeat: f64,
 }
@@ -134,7 +138,7 @@ fn plane() -> String {
 
 /// What this replica reports about itself.
 pub fn capabilities(state: &AppState) -> Vec<String> {
-    let mut caps = Vec::new();
+    let mut caps = vec![CAP_VOCABULARY.to_owned()];
     if state.console.settings.sessions() {
         caps.push(CAP_CONSOLE_SESSIONS.to_string());
     }
@@ -150,6 +154,12 @@ fn this_replica(state: &AppState) -> LiveReplica {
         replica_count: state.config.replica_count,
         capabilities: capabilities(state),
         mcp_generation_policy_sha256: state.mcp.settings.generation.digest().map(String::from),
+        mcp_set_policy_sha256: state
+            .mcp
+            .settings
+            .set_policy
+            .as_ref()
+            .map(|p| p.digest.clone()),
         mcp_tool_sets_file_sha256: state
             .mcp
             .settings
@@ -184,9 +194,9 @@ pub async fn beat(state: &AppState) -> Result<()> {
             "INSERT INTO server_replica_heartbeats
                  (environment_id, replica_id, instance_id, version, plane, replica_count,
                   capabilities, mcp_generation_policy_sha256, mcp_tool_sets_file_sha256,
-                  started_at, last_seen_at, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), now(),
-                     now() + make_interval(secs => $10::double precision))
+                  mcp_set_policy_sha256, started_at, last_seen_at, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), now(),
+                     now() + make_interval(secs => $11::double precision))
              ON CONFLICT (environment_id, replica_id) DO UPDATE SET
                  instance_id = EXCLUDED.instance_id,
                  version = EXCLUDED.version,
@@ -194,6 +204,7 @@ pub async fn beat(state: &AppState) -> Result<()> {
                  replica_count = EXCLUDED.replica_count,
                  capabilities = EXCLUDED.capabilities,
                  mcp_generation_policy_sha256 = EXCLUDED.mcp_generation_policy_sha256,
+                 mcp_set_policy_sha256 = EXCLUDED.mcp_set_policy_sha256,
                  mcp_tool_sets_file_sha256 = EXCLUDED.mcp_tool_sets_file_sha256,
                  last_seen_at = now(),
                  expires_at = EXCLUDED.expires_at",
@@ -207,6 +218,7 @@ pub async fn beat(state: &AppState) -> Result<()> {
         .bind(&me.capabilities)
         .bind(&me.mcp_generation_policy_sha256)
         .bind(&me.mcp_tool_sets_file_sha256)
+        .bind(&me.mcp_set_policy_sha256)
         .bind(HEARTBEAT_TTL_SECS as f64)
         .execute(pool),
     )
@@ -233,7 +245,7 @@ pub fn spawn_heartbeat(state: &Arc<AppState>) {
         return;
     }
     let weak = Arc::downgrade(state);
-    tokio::spawn(async move {
+    state.workers.start(async move {
         loop {
             let Some(state) = weak.upgrade() else { return };
             if let Err(e) = beat(&state).await {
@@ -255,6 +267,7 @@ type HeartbeatRow = (
     f64,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 /// The live replicas of `environment`: rows whose expiry is still ahead by
@@ -268,7 +281,7 @@ pub async fn read_live<'e, E: sqlx::PgExecutor<'e>>(
         sqlx::query_as(
             "SELECT replica_id, instance_id, version, plane, replica_count, capabilities,
                     GREATEST(EXTRACT(EPOCH FROM now() - last_seen_at), 0)::float8,
-                    mcp_generation_policy_sha256, mcp_tool_sets_file_sha256
+                    mcp_generation_policy_sha256, mcp_tool_sets_file_sha256, mcp_set_policy_sha256
                FROM server_replica_heartbeats
               WHERE environment_id = $1 AND expires_at > now()
               ORDER BY instance_id, replica_id",
@@ -289,8 +302,34 @@ pub async fn read_live<'e, E: sqlx::PgExecutor<'e>>(
             seconds_since_heartbeat: r.6,
             mcp_generation_policy_sha256: r.7,
             mcp_tool_sets_file_sha256: r.8,
+            mcp_set_policy_sha256: r.9,
         })
         .collect())
+}
+
+/// An older binary can have the same package version. Require positive
+/// support from every expected heartbeat, including this process.
+pub(crate) async fn large_vocabularies<'e>(
+    state: &AppState,
+    db: impl sqlx::PgExecutor<'e>,
+) -> Result<bool> {
+    // A second check after indexing must see expiries since BEGIN. PostgreSQL
+    // now() would keep the first check's transaction timestamp.
+    bounded(
+        "vocabulary replica check",
+        sqlx::query_scalar(
+            "SELECT count(*) = $2 AND COALESCE(bool_or(replica_id=$3), false)
+                AND bool_and(replica_count=$2 AND COALESCE($4=ANY(capabilities), false))
+             FROM server_replica_heartbeats
+             WHERE environment_id=$1 AND expires_at > statement_timestamp()",
+        )
+        .bind(state.fleet.environment())
+        .bind(i64::from(state.config.replica_count))
+        .bind(&state.fleet.replica_id)
+        .bind(CAP_VOCABULARY)
+        .fetch_one(db),
+    )
+    .await
 }
 
 /// The live replicas sharing this replica's database and environment. The
@@ -824,6 +863,7 @@ mod tests {
             },
             mcp_generation_policy_sha256: None,
             mcp_tool_sets_file_sha256: None,
+            mcp_set_policy_sha256: None,
             seconds_since_heartbeat: 1.0,
         }
     }
@@ -984,10 +1024,8 @@ mod pg_tests {
             .iter()
             .find(|r| r.replica_id == b.fleet.replica_id)
             .unwrap();
-        assert!(
-            theirs.capabilities.is_empty(),
-            "legacy setting: no capability"
-        );
+        assert!(!theirs.supports_console_sessions());
+        assert_eq!(theirs.capabilities, [CAP_VOCABULARY]);
         assert!(mine.seconds_since_heartbeat < HEARTBEAT_TTL_SECS as f64);
 
         // Expired: ignored before any prune...
@@ -1088,7 +1126,8 @@ mod pg_tests {
             .unwrap();
         let read = read_live(&pool, "env").await;
         assert!(read.is_err());
-        let m = crate::scale_diagnostics::membership_report("env".into(), 2, None, None, read);
+        let m =
+            crate::scale_diagnostics::membership_report("env".into(), 2, None, None, None, read);
         assert_eq!(m.status, "unavailable");
         assert_eq!(m.exceeds_configured, None);
         assert!(m.replicas.is_empty());

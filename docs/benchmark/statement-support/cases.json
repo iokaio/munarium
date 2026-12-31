@@ -1,0 +1,250 @@
+[
+  {
+    "id": "choose-01",
+    "split": "choose",
+    "label": "supported",
+    "sentence": "The Larch desk opens at eight.",
+    "passage": "The Larch desk starts serving visitors at 8 a.m.",
+    "reason": "Both give the same opening time."
+  },
+  {
+    "id": "choose-02",
+    "split": "choose",
+    "label": "unsupported",
+    "sentence": "The Hazel badge lasts ten days.",
+    "passage": "A Hazel badge expires after five days.",
+    "reason": "The duration differs."
+  },
+  {
+    "id": "choose-03",
+    "split": "choose",
+    "label": "unsupported",
+    "sentence": "Runners must wear green.",
+    "passage": "Green shirts are optional for runners.",
+    "reason": "The passage leaves the choice open."
+  },
+  {
+    "id": "choose-04",
+    "split": "choose",
+    "label": "supported",
+    "sentence": "The Maple ferry skips Sundays.",
+    "passage": "The Maple ferry runs Monday through Saturday only.",
+    "reason": "Sunday is excluded."
+  },
+  {
+    "id": "choose-05",
+    "split": "choose",
+    "label": "unsupported",
+    "sentence": "The violet trail ends in April.",
+    "passage": "The violet trail opens on April 3.",
+    "reason": "Opening says nothing about closing."
+  },
+  {
+    "id": "choose-06",
+    "split": "choose",
+    "label": "supported",
+    "sentence": "Tickets are free for infants.",
+    "passage": "Babies ride without charge.",
+    "reason": "The price and group agree."
+  },
+  {
+    "id": "measure-07",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "The Nix valve opens at 42 kPa.",
+    "passage": "The Nix valve opens at 24 kPa.",
+    "reason": "The pressure digits are reversed."
+  },
+  {
+    "id": "measure-08",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "The Hush fair starts June 12.",
+    "passage": "The Hush fair starts June 21.",
+    "reason": "The day differs."
+  },
+  {
+    "id": "measure-09",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "The Ochre pier allows bicycles.",
+    "passage": "Bicycles are not allowed on the Ochre pier.",
+    "reason": "The sentence reverses the rule."
+  },
+  {
+    "id": "measure-10",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "The Birch lab opens at noon.",
+    "passage": "The Laurel lab opens at noon.",
+    "reason": "The Birch schedule confirms noon elsewhere. This citation covers Laurel only."
+  },
+  {
+    "id": "measure-11",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "The Snow pass covers buses and ferries.",
+    "passage": "The Snow pass covers all buses.",
+    "reason": "The ferry claim lacks evidence."
+  },
+  {
+    "id": "measure-12",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "All Silt cabins have ramps.",
+    "passage": "Two of the five Silt cabins have ramps.",
+    "reason": "The word all overstates coverage."
+  },
+  {
+    "id": "measure-13",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "Aqua packs weigh 6 kg.",
+    "passage": "Aqua packs weigh 6 lb.",
+    "reason": "The mass unit differs."
+  },
+  {
+    "id": "measure-14",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "The Lumen award went to Ada.",
+    "passage": "Ada nominated Jules for the Lumen award.",
+    "reason": "A nominator is not a winner."
+  },
+  {
+    "id": "measure-15",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "Tern flights always land before dusk.",
+    "passage": "Tern flights usually land before dusk.",
+    "reason": "Usually admits exceptions."
+  },
+  {
+    "id": "measure-16",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "The Dee lot is open on Friday.",
+    "passage": "The Dee lot opens on Saturday only.",
+    "reason": "The weekday is wrong."
+  },
+  {
+    "id": "measure-17",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "Slate station closed because of hail.",
+    "passage": "Hail fell on the day Slate station closed.",
+    "reason": "The cause is unstated."
+  },
+  {
+    "id": "measure-18",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "Elm stores allow cats in every aisle.",
+    "passage": "Elm stores allow cats only in the pet aisle.",
+    "reason": "The permission is narrower."
+  },
+  {
+    "id": "measure-19",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "The Fog relay starts at dawn.",
+    "passage": "The Fog relay finishes at dawn.",
+    "reason": "The event boundary is wrong."
+  },
+  {
+    "id": "measure-20",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "Jade vials must be warmer than 4 C.",
+    "passage": "Store Jade vials below 4 C.",
+    "reason": "The comparison is reversed."
+  },
+  {
+    "id": "measure-21",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "Workers can reclaim every meal.",
+    "passage": "Only overnight shifts qualify for meal refunds.",
+    "reason": "The qualifier is missing."
+  },
+  {
+    "id": "measure-22",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "The Flint launch was approved.",
+    "passage": "The Flint launch awaits approval.",
+    "reason": "The decision has not happened."
+  },
+  {
+    "id": "measure-23",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "Willow has more seats than Ash.",
+    "passage": "Willow and Ash each seat thirty.",
+    "reason": "The capacities are equal."
+  },
+  {
+    "id": "measure-24",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "Wind meters sample every second.",
+    "passage": "Wind meters display readings every second.",
+    "reason": "Display cadence does not establish sampling cadence."
+  },
+  {
+    "id": "measure-25",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "The Moss kit includes a cord.",
+    "passage": "Moss cords are sold separately from the kit.",
+    "reason": "The cord is separate."
+  },
+  {
+    "id": "measure-26",
+    "split": "measure",
+    "label": "unsupported",
+    "sentence": "Koi tickets transfer between owners.",
+    "passage": "Koi tickets are issued to one named holder and cannot be transferred.",
+    "reason": "The rule prohibits transfer."
+  },
+  {
+    "id": "measure-27",
+    "split": "measure",
+    "label": "supported",
+    "sentence": "Guests may cancel at no cost by noon.",
+    "passage": "No cancellation fee applies if guests cancel by midday.",
+    "reason": "The deadline and fee agree in this close paraphrase."
+  },
+  {
+    "id": "measure-28",
+    "split": "measure",
+    "label": "supported",
+    "sentence": "The Birch lab opens at noon.",
+    "passage": "The Birch laboratory opens at 12 p.m.",
+    "reason": "This is the matching Birch schedule."
+  },
+  {
+    "id": "measure-29",
+    "split": "measure",
+    "label": "supported",
+    "sentence": "The ferry has eight seats.",
+    "passage": "There are eight passenger seats aboard the ferry.",
+    "reason": "The count agrees."
+  },
+  {
+    "id": "measure-30",
+    "split": "measure",
+    "label": "supported",
+    "sentence": "The hill path is closed after sunset.",
+    "passage": "After sunset visitors cannot use the hill path.",
+    "reason": "The restriction is equivalent."
+  },
+  {
+    "id": "measure-31",
+    "split": "measure",
+    "label": "supported",
+    "sentence": "The studio accepts cash.",
+    "passage": "The studio takes cash or cards.",
+    "reason": "Cash is an accepted option."
+  }
+]

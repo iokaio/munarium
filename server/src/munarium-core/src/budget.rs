@@ -30,6 +30,32 @@
 use crate::{KernelError, Result};
 use serde::{Deserialize, Serialize};
 
+/// The most tokens one stored amount can hold: PostgreSQL `BIGINT`. It is also the
+/// largest allowance that can be enforced, so a larger limit acts as this one. A sum
+/// of stored amounts can be larger and is kept in 128 bits.
+pub const MAX_TOKEN_ALLOWANCE: u64 = i64::MAX as u64;
+
+/// Whether `used` and the next `units` fit `limit`.
+pub fn tokens_fit(used: u128, units: u64, limit: u64) -> bool {
+    used.saturating_add(u128::from(units)) <= u128::from(limit)
+}
+
+/// What `limit` has left after `used`; 0 when `used` is above it.
+pub fn tokens_left(used: u128, limit: u64) -> u64 {
+    u64::try_from(used).map_or(0, |used| limit.saturating_sub(used))
+}
+
+/// A total for a report whose integer field is a required signed 64-bit number. A
+/// total that does not fit gives `i64::MAX`, which then means "at least", and the
+/// exact total as decimal text. The text is present only then, so a report never has
+/// a limited integer without the exact total beside it.
+pub fn reported_tokens(total: u128) -> (i64, Option<String>) {
+    match i64::try_from(total) {
+        Ok(total) => (total, None),
+        Err(_) => (i64::MAX, Some(total.to_string())),
+    }
+}
+
 /// One granted reservation — the handle `settle`/`release` act on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BudgetReservation {
@@ -59,16 +85,17 @@ pub enum BudgetOutcome {
     },
 }
 
-/// One (config, tier) row of today's ledger — operator-facing.
+/// One (config, tier) row of today's ledger — operator-facing. The totals are exact:
+/// they add up stored 64-bit amounts and can be larger than one of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BudgetLedgerRow {
     pub config: String,
     pub tier: String,
     pub day: String,
     /// Units still held (reserved, not yet settled or released).
-    pub held_units: u64,
+    pub held_units: u128,
     /// Units settled (actual where the caller reported them, else estimate).
-    pub settled_units: u64,
+    pub settled_units: u128,
     pub reservations: u64,
 }
 
@@ -161,6 +188,8 @@ pub trait BudgetStore: Send + Sync {
     /// short-circuits to [`BudgetOutcome::Unlimited`] with no write. The
     /// active sum (`held` + `settled`) plus `units` must stay at or under
     /// `limit` for a grant; the check and the insert are one atomic step.
+    /// A sum too large for one stored amount is exhausted, not an error, and a
+    /// `limit` above [`MAX_TOKEN_ALLOWANCE`] acts as that value.
     async fn reserve(
         &self,
         tenant: &str,

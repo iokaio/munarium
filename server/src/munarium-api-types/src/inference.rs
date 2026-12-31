@@ -177,6 +177,10 @@ pub struct InferenceUsageDto {
     pub purpose: String,
     pub attempts: u64,
     pub accounted_units: u64,
+    /// Exact decimal total when `accounted_units` is capped at the signed wire limit
+    /// and means "at least 9223372036854775807". Absent at the limit itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounted_units_exact: Option<String>,
     pub missing_usage: u64,
 }
 

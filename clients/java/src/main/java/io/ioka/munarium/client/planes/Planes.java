@@ -13,6 +13,7 @@ import io.ioka.munarium.client.model.Retrieval;
 import io.ioka.munarium.client.model.Runbooks;
 import io.ioka.munarium.client.model.SessionsApi;
 import io.ioka.munarium.client.model.Tokens;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -306,6 +307,70 @@ public final class Planes {
 
         /** A bounded, audited window over the sealed rows. */
         Evidence.EvidenceRows evidenceRows(String evidenceId, Params.EvidenceRowsQuery q);
+
+        /**
+         * {@link #allEvidenceRows(String, Integer)} with the default page size.
+         *
+         * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+         * error. During a rolling upgrade, one read can mix pages from old and new
+         * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+         * every replica.
+         */
+        default List<JsonNode> allEvidenceRows(String evidenceId) {
+            return allEvidenceRows(evidenceId, null);
+        }
+
+        /**
+         * Every row of the sealed table, in sealed order. Reads page by page
+         * and checks that the pages follow each other, that the total does not
+         * change and that the last page is marked final. Anything else throws
+         * {@code UnexpectedServerException}, and a refusal on any page throws
+         * as {@link #evidenceRows} does; no rows are returned either way. A
+         * verified empty table returns an empty list.
+         *
+         * <p>Complete means the whole SEALED table. Check the manifest's
+         * {@code completeness} for a result truncated before it was sealed.
+         *
+         * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+         * error. During a rolling upgrade, one read can mix pages from old and new
+         * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+         * every replica.
+         *
+         * @param pageSize rows per page, at least 1; null = 1,000
+         */
+        default List<JsonNode> allEvidenceRows(String evidenceId, Integer pageSize) {
+            List<JsonNode> rows = new ArrayList<>();
+            new EvidenceTableRead(evidenceId, pageSize, rows).run(this);
+            return rows;
+        }
+
+        /**
+         * {@link #countEvidenceRows(String, Integer)} with the default page size.
+         *
+         * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+         * error. During a rolling upgrade, one read can mix pages from old and new
+         * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+         * every replica.
+         */
+        default int countEvidenceRows(String evidenceId) {
+            return countEvidenceRows(evidenceId, null);
+        }
+
+        /**
+         * The number of rows in the sealed table, counted by reading every
+         * page under the same checks as {@link #allEvidenceRows(String, Integer)}
+         * without keeping the rows. A verified empty table counts as 0.
+         *
+         * <p>Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+         * error. During a rolling upgrade, one read can mix pages from old and new
+         * replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+         * every replica.
+         *
+         * @param pageSize rows per page, at least 1; null = 1,000
+         */
+        default int countEvidenceRows(String evidenceId, Integer pageSize) {
+            return new EvidenceTableRead(evidenceId, pageSize, null).run(this);
+        }
     }
 
     /**

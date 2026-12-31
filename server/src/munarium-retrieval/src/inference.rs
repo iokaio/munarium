@@ -197,6 +197,8 @@ pub trait InferenceRecorder: Send + Sync {
 /// The receipt of one configured stage on one read (R1 disclosure).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageReceipt {
+    /// Only the retrieval-stage query used a prefix. Documents stay whole.
+    pub query_shortened: bool,
     pub stage: Stage,
     pub policy: StagePolicy,
     pub policy_revision: u64,
@@ -316,6 +318,67 @@ fn query_inputs(prepared: &PreparedSearchQuery, instruction: &str) -> (Vec<Strin
     }
 }
 
+/// Return the largest common byte budget for all query variants. Preserve
+/// UTF-8, endpoint instructions, and whole documents. If even a nonempty
+/// prefix cannot fit, retain the endpoint's normal refusal.
+fn fit_inputs(
+    inputs: &mut [String],
+    instruction_bytes: usize,
+    limit: usize,
+    encoded_bytes: impl Fn(&[String]) -> usize,
+) -> bool {
+    if encoded_bytes(inputs) <= limit {
+        return false;
+    }
+    let mut high = inputs.iter().map(String::len).max().unwrap_or_default();
+    let mut low = instruction_bytes;
+    let mut best = None;
+    while high.saturating_sub(low) > 1 {
+        let mid = low + (high - low) / 2;
+        let trial: Vec<_> = inputs
+            .iter()
+            .map(|text| text[..text.floor_char_boundary(mid)].to_owned())
+            .collect();
+        if encoded_bytes(&trial) <= limit {
+            low = mid;
+            best = Some(trial);
+        } else {
+            high = mid;
+        }
+    }
+    if let Some(fit) = best.filter(|values| values.iter().all(|v| v.len() > instruction_bytes)) {
+        inputs.clone_from_slice(&fit);
+        true
+    } else {
+        false
+    }
+}
+
+fn stage_inputs(
+    stage: &EmbeddingStage,
+    prepared: &PreparedSearchQuery,
+) -> (Vec<String>, f32, bool) {
+    let (mut inputs, weight) = query_inputs(prepared, &stage.query_instruction);
+    let shortened = stage
+        .endpoint
+        .as_ref()
+        .ok()
+        .and_then(|e| e.query_request_bytes())
+        .is_some_and(|limit| {
+            fit_inputs(
+                &mut inputs,
+                stage.query_instruction.len(),
+                limit,
+                |values| {
+                    serde_json::json!({"model":stage.model,"input":values})
+                        .to_string()
+                        .len()
+                },
+            )
+        });
+    (inputs, weight, shortened)
+}
+
 /// Embed a query in a stage's space, normalized.
 pub async fn embed_query(
     stage: &EmbeddingStage,
@@ -324,7 +387,7 @@ pub async fn embed_query(
 ) -> std::result::Result<Vec<f32>, InferenceFailure> {
     check_deadline(deadline)?;
     let endpoint = stage.endpoint.as_ref().map_err(|f| *f)?;
-    let (inputs, weight) = query_inputs(prepared, &stage.query_instruction);
+    let (inputs, weight, _) = stage_inputs(stage, prepared);
     embed_inputs(endpoint.as_ref(), stage, &inputs, weight, deadline).await
 }
 
@@ -359,33 +422,66 @@ async fn embed_inputs(
     })
 }
 
-/// The order a reranker gives the head of `hits`, or why it could not.
+struct RerankOutcome {
+    order: std::result::Result<Vec<usize>, InferenceFailure>,
+    query_shortened: bool,
+}
+
+/// Keep the query receipt even when a preferred stage falls back.
 async fn rerank_order(
     stage: &RerankStage,
     query: &str,
     hits: &[SearchHit],
     deadline: Instant,
-) -> std::result::Result<Vec<usize>, InferenceFailure> {
-    check_deadline(deadline)?;
-    let endpoint = stage.endpoint.as_ref().map_err(|f| *f)?;
-    let n = hits.len().min(stage.max_candidates);
-    let documents: Vec<String> = hits[..n].iter().map(|h| h.text.clone()).collect();
-    if documents.iter().any(|d| d.len() > stage.max_document_bytes) {
-        return Err(failed(FailureKind::InputTooLarge, "document_bytes"));
+) -> RerankOutcome {
+    let mut query_shortened = false;
+    let order = async {
+        check_deadline(deadline)?;
+        let endpoint = stage.endpoint.as_ref().map_err(|f| *f)?;
+        let n = hits.len().min(stage.max_candidates);
+        let documents: Vec<String> = hits[..n].iter().map(|h| h.text.clone()).collect();
+        if documents.iter().any(|d| d.len() > stage.max_document_bytes) {
+            return Err(failed(FailureKind::InputTooLarge, "document_bytes"));
+        }
+        let mut text = rerank_query(stage.instruction.as_deref(), query);
+        let instruction = text.len() - query.len();
+        query_shortened = endpoint.query_request_bytes().is_some_and(|limit| {
+            // Documents are invariant through the prefix search. Encode them once.
+            let framing = serde_json::json!({"model":stage.model,"query":"","documents":documents})
+                .to_string()
+                .len()
+                - 2;
+            fit_inputs(
+                std::slice::from_mut(&mut text),
+                instruction,
+                limit,
+                |inputs| {
+                    framing
+                        + serde_json::Value::String(inputs[0].clone())
+                            .to_string()
+                            .len()
+                },
+            )
+        });
+        let query = text;
+        let reply = endpoint
+            .rerank(RerankCall {
+                model: &stage.model,
+                query: &query,
+                documents: &documents,
+                deadline,
+            })
+            .await?;
+        if reply.order.len() != n {
+            return Err(InferenceFailure::invalid("count_mismatch"));
+        }
+        Ok(reply.order)
     }
-    let query = rerank_query(stage.instruction.as_deref(), query);
-    let reply = endpoint
-        .rerank(RerankCall {
-            model: &stage.model,
-            query: &query,
-            documents: &documents,
-            deadline,
-        })
-        .await?;
-    if reply.order.len() != n {
-        return Err(InferenceFailure::invalid("count_mismatch"));
+    .await;
+    RerankOutcome {
+        order,
+        query_shortened,
     }
-    Ok(reply.order)
 }
 
 /// Reorder a result by a validated order and keep its envelope in step.
@@ -412,6 +508,7 @@ fn not_applicable(
     reason: &'static str,
 ) -> StageReceipt {
     StageReceipt {
+        query_shortened: false,
         stage,
         policy,
         policy_revision: revision,
@@ -430,7 +527,113 @@ fn fingerprint(query: &str) -> String {
     hex::encode(&sha2::Sha256::digest(query.as_bytes())[..16])
 }
 
+/// A validated request restriction. Publication identity is supplied only by
+/// the authorized governance snapshot, never by an untrusted source selector.
+#[derive(Clone, Default, Debug)]
+pub struct DocumentFilter {
+    pub prefixes: Vec<String>,
+    pub media_types: Vec<String>,
+    pub publication: Option<(String, String)>,
+}
+
 impl crate::Retrieval {
+    /// Resolve metadata once against the exact version used by every leg.
+    pub async fn search_documents(
+        &self,
+        collection: &str,
+        prepared: &PreparedSearchQuery,
+        pin: Option<&str>,
+        read: Option<&FanOutRead>,
+        filter: Option<&DocumentFilter>,
+    ) -> Result<(SearchResult, crate::SearchExecution)> {
+        let kind = if read.is_some() {
+            ReadKind::FanOut
+        } else {
+            ReadKind::Single
+        };
+        let Some(filter) = filter else {
+            return self
+                .search_governed(collection, prepared, pin, kind, read)
+                .await;
+        };
+        if pin.is_none() {
+            self.pg
+                .assert_scope_readable("collection", collection)
+                .await?;
+        }
+        let (version, _) = self.pg.resolve_index_version(collection, pin).await?;
+        let sources = self
+            .pg
+            .source_filter(
+                collection,
+                &version,
+                &filter.prefixes,
+                &filter.media_types,
+                filter
+                    .publication
+                    .as_ref()
+                    .map(|(id, hash)| (id.as_str(), hash.as_str())),
+            )
+            .await?;
+        self.search_scoped(
+            collection,
+            prepared,
+            Some(&version),
+            kind,
+            read,
+            Some(&sources),
+        )
+        .await
+    }
+
+    async fn dispatch_documents(
+        &self,
+        collection: &str,
+        prepared: &PreparedSearchQuery,
+        pin: Option<&str>,
+        sources: Option<&munarium_retrieval_pg::SourceFilter>,
+    ) -> Result<(SearchResult, crate::SearchExecution)> {
+        let (Some(version), Some(sources)) = (pin, sources) else {
+            return self
+                .search_collection_dispatch(collection, prepared, pin)
+                .await;
+        };
+        if self.mode == crate::RetrievalMode::Datastore {
+            let plane = self.serving.as_ref().ok_or_else(|| {
+                munarium_core::KernelError::DatastoreUnavailable(
+                    "no datastore serving plane".into(),
+                )
+            })?;
+            if plane.routes_to_datastore("collection", collection).await? {
+                let (_, watermark) = self
+                    .pg
+                    .resolve_index_version(collection, Some(version))
+                    .await?;
+                let sources = self
+                    .pg
+                    .matching_sources(collection, version, sources)
+                    .await?;
+                let prepared = Arc::new(prepared.clone());
+                return plane
+                    .search_in(
+                        &self.pg,
+                        ("collection", collection),
+                        version,
+                        watermark as u64,
+                        &prepared,
+                        Some(&sources),
+                    )
+                    .await
+                    .map(|(result, work)| (result, crate::SearchExecution::datastore(&work)));
+            }
+        }
+        let result = self
+            .pg
+            .search_restricted(collection, prepared, version, None, Some(sources))
+            .await?;
+        Ok((result, crate::SearchExecution::postgres(prepared)))
+    }
+
     /// Attach the governor that supplies enrolled collections' plans.
     pub fn with_inference(mut self, governor: Arc<dyn InferenceGovernor>) -> Self {
         self.governor = Some(governor);
@@ -453,6 +656,19 @@ impl crate::Retrieval {
         kind: ReadKind,
         read: Option<&FanOutRead>,
     ) -> Result<(SearchResult, crate::SearchExecution)> {
+        self.search_scoped(collection_id, prepared, index_version, kind, read, None)
+            .await
+    }
+
+    async fn search_scoped(
+        &self,
+        collection_id: &str,
+        prepared: &PreparedSearchQuery,
+        index_version: Option<&str>,
+        kind: ReadKind,
+        read: Option<&FanOutRead>,
+        sources: Option<&munarium_retrieval_pg::SourceFilter>,
+    ) -> Result<(SearchResult, crate::SearchExecution)> {
         let caller = self.caller.as_deref().unwrap_or("unattributed");
         // A fan-out member keeps the plan (and the deadline) its read
         // prepared, so the post-merge stage uses the same binding revision.
@@ -473,7 +689,7 @@ impl crate::Retrieval {
         };
         let Some(plan) = plan else {
             return self
-                .search_collection_dispatch(collection_id, prepared, index_version)
+                .dispatch_documents(collection_id, prepared, index_version, sources)
                 .await;
         };
         let revision = plan.policy_revision;
@@ -496,7 +712,7 @@ impl crate::Retrieval {
                         "hash_index",
                     ));
                 }
-                self.search_collection_dispatch(collection_id, prepared, Some(&index_id))
+                self.dispatch_documents(collection_id, prepared, Some(&index_id), sources)
                     .await?
             }
             Some((identity, dims)) => {
@@ -505,6 +721,7 @@ impl crate::Retrieval {
                     .as_ref()
                     .map(|s| s.policy)
                     .unwrap_or_default();
+                let mut query_shortened = false;
                 let embedded = match &plan.embedding {
                     _ if self.mode == crate::RetrievalMode::Datastore => {
                         Err(failed(FailureKind::Unconfigured, "engine_unsupported"))
@@ -521,12 +738,25 @@ impl crate::Retrieval {
                     Some(stage) => {
                         // A vector one shared call already produced for this
                         // member, this index and these exact inputs.
-                        let (inputs, weight) = query_inputs(prepared, &stage.query_instruction);
+                        let (inputs, weight, shortened) = stage_inputs(stage, prepared);
+                        query_shortened = shortened;
                         match read.and_then(|r| {
                             r.vector(collection_id, &index_id, &inputs_digest(&inputs, weight))
                         }) {
                             Some(shared) => shared,
-                            None => embed_query(stage, prepared, deadline).await,
+                            None => match &stage.endpoint {
+                                Ok(endpoint) => {
+                                    embed_inputs(
+                                        endpoint.as_ref(),
+                                        stage,
+                                        &inputs,
+                                        weight,
+                                        deadline,
+                                    )
+                                    .await
+                                }
+                                Err(failure) => Err(*failure),
+                            },
                         }
                     }
                 };
@@ -538,9 +768,16 @@ impl crate::Retrieval {
                         };
                         let result = self
                             .pg
-                            .search_collection_semantic(collection_id, prepared, &index_id, &query)
+                            .search_restricted(
+                                collection_id,
+                                prepared,
+                                &index_id,
+                                Some(&query),
+                                sources,
+                            )
                             .await?;
                         stages.push(StageReceipt {
+                            query_shortened,
                             stage: Stage::Embedding,
                             policy,
                             policy_revision: revision,
@@ -569,9 +806,10 @@ impl crate::Retrieval {
                         lexical.embedding = None;
                         let result = self
                             .pg
-                            .search_collection_prepared(collection_id, &lexical, Some(&index_id))
+                            .search_restricted(collection_id, &lexical, &index_id, None, sources)
                             .await?;
                         stages.push(StageReceipt {
+                            query_shortened,
                             stage: Stage::Embedding,
                             policy,
                             policy_revision: revision,
@@ -622,7 +860,11 @@ impl crate::Retrieval {
                     "too_few_candidates",
                 ));
             } else {
-                let outcome = match rerank_order(stage, query, &result.hits, deadline).await {
+                let RerankOutcome {
+                    order,
+                    query_shortened,
+                } = rerank_order(stage, query, &result.hits, deadline).await;
+                let outcome = match order {
                     Ok(order) if apply_order(&mut result, &order) => Ok(order.len()),
                     Ok(_) => Err(InferenceFailure::invalid("not_a_permutation")),
                     Err(f) => Err(f),
@@ -631,6 +873,7 @@ impl crate::Retrieval {
                     Ok(scored) => {
                         reranked = true;
                         stages.push(StageReceipt {
+                            query_shortened,
                             stage: Stage::Reranking,
                             policy: stage.policy,
                             policy_revision: revision,
@@ -653,6 +896,7 @@ impl crate::Retrieval {
                         )
                         .await?;
                         stages.push(StageReceipt {
+                            query_shortened,
                             stage: Stage::Reranking,
                             policy: stage.policy,
                             policy_revision: revision,
@@ -669,7 +913,10 @@ impl crate::Retrieval {
             }
         }
 
-        self.spawn_shadow(&plan, collection_id, prepared, &result, kind, reranked);
+        // Shadow requests cannot represent a source restriction.
+        if sources.is_none() {
+            self.spawn_shadow(&plan, collection_id, prepared, &result, kind, reranked);
+        }
         if let Some(read) = read {
             read.served(collection_id, &result.envelope.index_version);
             for receipt in &stages {
@@ -770,7 +1017,10 @@ impl crate::Retrieval {
                 let deadline = Instant::now() + timeout;
                 let k = served.hits.len().min(stage.max_candidates);
                 let mut record = base("rerank", None, k);
-                match rerank_order(&stage, &query, &served.hits, deadline).await {
+                match rerank_order(&stage, &query, &served.hits, deadline)
+                    .await
+                    .order
+                {
                     Ok(order) => {
                         record.outcome = "compared";
                         record.top1_agrees = Some(order.first() == Some(&0));
@@ -1276,7 +1526,7 @@ impl crate::Retrieval {
             if stage.space.identity != identity || stage.space.dimensions != dims {
                 continue;
             }
-            let (inputs, weight) = query_inputs(prepared, &stage.query_instruction);
+            let (inputs, weight, _) = stage_inputs(stage, prepared);
             let digest = inputs_digest(&inputs, weight);
             let key = format!(
                 "{}\u{0}{identity}\u{0}{dims}\u{0}{}\u{0}{digest}",
@@ -1407,8 +1657,7 @@ impl crate::Retrieval {
             }
             heads.push((head, reason));
         }
-        let mut outcomes: Vec<Option<std::result::Result<Vec<usize>, InferenceFailure>>> =
-            (0..groups.len()).map(|_| None).collect();
+        let mut outcomes: Vec<Option<RerankOutcome>> = (0..groups.len()).map(|_| None).collect();
         while let Some(joined) = calls.join_next().await {
             if let Ok((i, outcome)) = joined {
                 if let Some(slot) = outcomes.get_mut(i) {
@@ -1439,16 +1688,23 @@ impl crate::Retrieval {
                 }
                 continue;
             }
-            let outcome = match outcomes[i].take() {
-                Some(Ok(order)) if reorder_within(merged, head, &order) => Ok(()),
-                Some(Ok(_)) => Err(InferenceFailure::invalid("not_a_permutation")),
-                Some(Err(f)) => Err(f),
-                None => Err(failed(FailureKind::Unavailable, "task_failed")),
+            let RerankOutcome {
+                order,
+                query_shortened,
+            } = outcomes[i].take().unwrap_or_else(|| RerankOutcome {
+                order: Err(failed(FailureKind::Unavailable, "task_failed")),
+                query_shortened: false,
+            });
+            let outcome = match order {
+                Ok(order) if reorder_within(merged, head, &order) => Ok(()),
+                Ok(_) => Err(InferenceFailure::invalid("not_a_permutation")),
+                Err(f) => Err(f),
             };
             match outcome {
                 Ok(()) => {
                     for (cid, plan) in &group.members {
                         read.record(StageReceipt {
+                            query_shortened,
                             stage: Stage::Reranking,
                             policy: stage.policy,
                             policy_revision: plan.policy_revision,
@@ -1479,6 +1735,7 @@ impl crate::Retrieval {
                             })
                             .await;
                         read.record(StageReceipt {
+                            query_shortened,
                             stage: Stage::Reranking,
                             policy: stage.policy,
                             policy_revision: plan.policy_revision,
@@ -1574,7 +1831,7 @@ impl crate::Retrieval {
                         top1_agrees: None,
                         moved_positions: None,
                     };
-                    match &outcome {
+                    match &outcome.order {
                         Ok(order) => {
                             record.outcome = "compared";
                             record.top1_agrees = Some(order.first() == Some(&0));
@@ -1667,6 +1924,30 @@ mod tests {
             top_k: 10,
             rrf_k: 60.0,
         }
+    }
+
+    #[test]
+    fn long_query_variants_share_a_utf8_budget_including_json_framing() {
+        let bytes = |inputs: &[String]| {
+            serde_json::json!({"model":"fixture","input":inputs})
+                .to_string()
+                .len()
+        };
+        let mut regular = vec!["é".repeat(16_000); 2];
+        assert!(!fit_inputs(&mut regular, 0, 65536, bytes));
+        let mut quoted = vec![
+            format!("Q: {}", "\"".repeat(32_000)),
+            format!("Q: {}", "é".repeat(16_000)),
+        ];
+        assert!(bytes(&quoted) > 65536);
+        assert!(fit_inputs(&mut quoted, 3, 65536, bytes));
+        assert!(bytes(&quoted) <= 65536);
+        assert!(quoted.iter().all(|q| q.starts_with("Q: ")));
+        assert!(quoted[0].len().abs_diff(quoted[1].len()) <= 1);
+        let mut mixed = vec!["small".to_string(), "é".repeat(16_000)];
+        assert!(fit_inputs(&mut mixed, 0, 8192, bytes));
+        assert_eq!(mixed[0], "small");
+        assert!(bytes(&mixed) <= 8192);
     }
 
     #[test]

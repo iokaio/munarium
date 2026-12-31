@@ -264,7 +264,7 @@ impl Table {
         column: u32,
         value: &str,
         value_kind: CellValueKind,
-    ) -> Result<()> {
+    ) -> Check<()> {
         if value.trim().is_empty() {
             if value_kind == CellValueKind::CachedFormula {
                 self.mark_gap(CACHE);
@@ -272,13 +272,14 @@ impl Table {
             return Ok(());
         }
         // Bound the flattened representation, including metadata for tiny cells.
-        if self.spans.len() >= 1_000_000
-            || self.text.len().saturating_add(value.len()) > 64 * 1024 * 1024 - 1
-        {
-            return Err(extract_err(
-                "table",
-                "extracted text or cell count exceeds limits",
+        if self.spans.len() as u64 >= CELL_LIMIT {
+            return Err(workbook::Issue::Exceeded(
+                munarium_limits::Limit::WorkbookCells,
+                self.spans.len() as u64 + 1,
             ));
+        }
+        if self.text.len().saturating_add(value.len()) > 64 * 1024 * 1024 - 1 {
+            return Err(GRID_LIMIT);
         }
         if !self.text.is_empty() {
             self.text.push('\n');
@@ -305,12 +306,12 @@ impl Table {
         }
     }
 
-    fn mark_gap(&mut self, gap: &'static str) {
-        if matches!(gap, GRID_LIMIT | COORDINATE)
+    fn mark_gap(&mut self, gap: workbook::Issue) {
+        if matches!(gap, GRID_LIMIT | COORDINATE | workbook::Issue::Exceeded(..))
             || self.gap.is_none()
-            || (gap == WORKBOOK && self.gap == Some(FORMULA))
+            || (gap == WORKBOOK && self.gap == Some(FORMULA.code()))
         {
-            self.gap = Some(gap);
+            self.gap = Some(gap.code());
         }
     }
 
@@ -323,7 +324,6 @@ impl Table {
     ) -> Check<()> {
         let (row, column) = workbook::one_based(position)?;
         self.cell(sheet, row, column, value, kind)
-            .map_err(|_| GRID_LIMIT)
     }
 }
 
@@ -353,7 +353,7 @@ impl WorkbookFormat {
     }
 }
 
-pub(crate) fn parse_workbook(format: WorkbookFormat, bytes: &[u8]) -> Located {
+pub(crate) fn parse_workbook(format: WorkbookFormat, bytes: &[u8]) -> Check<Located> {
     guard_workbook(|| match format {
         WorkbookFormat::Xlsx => read_xlsx(bytes, CELL_LIMIT),
         WorkbookFormat::Xls => {
@@ -365,13 +365,14 @@ pub(crate) fn parse_workbook(format: WorkbookFormat, bytes: &[u8]) -> Located {
     })
 }
 
-fn guard_workbook(read: impl FnOnce() -> Check<Table> + std::panic::UnwindSafe) -> Located {
-    std::panic::catch_unwind(read)
-        .unwrap_or(Err(WORKBOOK))
-        .map_or_else(
-            |gap| workbook_failure(crate::FailureClass::ParserFailed, gap),
-            Table::finish,
-        )
+fn guard_workbook(read: impl FnOnce() -> Check<Table> + std::panic::UnwindSafe) -> Check<Located> {
+    match std::panic::catch_unwind(read).unwrap_or(Err(WORKBOOK)) {
+        Ok(table) => Ok(table.finish()),
+        Err(workbook::Issue::Gap(code)) => {
+            Ok(workbook_failure(crate::FailureClass::ParserFailed, code))
+        }
+        Err(issue) => Err(issue),
+    }
 }
 
 pub(crate) fn workbook_failure(class: crate::FailureClass, gap: &'static str) -> Located {
@@ -512,7 +513,10 @@ fn read_xlsx(bytes: &[u8], limit: u64) -> Check<Table> {
                 gap
             };
             table.mark_gap(failure);
-            if matches!(failure, GRID_LIMIT | COORDINATE) {
+            if matches!(
+                failure,
+                GRID_LIMIT | COORDINATE | workbook::Issue::Exceeded(..)
+            ) {
                 table.text.truncate(checkpoint.0);
                 table.spans.truncate(checkpoint.1);
             }
@@ -533,7 +537,7 @@ fn xlsx_value_tail(
     bounds: &mut Bounds,
     read: usize,
     limit: u64,
-) -> Check<Option<&'static str>> {
+) -> Check<Option<workbook::Issue>> {
     let Ok(mut reader) = book.worksheet_cells_reader(sheet) else {
         return Ok(Some(WORKBOOK));
     };
@@ -597,12 +601,21 @@ fn csv(bytes: &[u8]) -> Result<Table> {
                 value.push(ch);
             }
         }
-        table.cell(&sheet, row, column, &value, CellValueKind::Literal)?;
+        table
+            .cell(&sheet, row, column, &value, CellValueKind::Literal)
+            .map_err(|issue| match issue {
+                workbook::Issue::Exceeded(id, received) => {
+                    extract_err("table", id.refusal(id.max(), Some(received)))
+                }
+                workbook::Issue::Gap(_) => {
+                    extract_err("table", "extracted text or cell count exceeds limits")
+                }
+            })?;
         match chars.next() {
             Some(',') => {
                 column = column
                     .checked_add(1)
-                    .ok_or_else(|| extract_err("CSV", COORDINATE))?
+                    .ok_or_else(|| extract_err("CSV", COORDINATE.code()))?
             }
             Some(separator @ ('\r' | '\n')) => {
                 if separator == '\r' {
@@ -610,7 +623,7 @@ fn csv(bytes: &[u8]) -> Result<Table> {
                 }
                 row = row
                     .checked_add(1)
-                    .ok_or_else(|| extract_err("CSV", COORDINATE))?;
+                    .ok_or_else(|| extract_err("CSV", COORDINATE.code()))?;
                 column = 1;
             }
             None => break,
@@ -629,7 +642,9 @@ mod tests {
     fn extract(media: &str, path: &str, bytes: &[u8]) -> Located {
         if let Some(format) = WorkbookFormat::from_extension(path.rsplit('.').next().unwrap_or(""))
         {
-            return parse_workbook(format, bytes);
+            return parse_workbook(format, bytes).unwrap_or_else(|issue| {
+                workbook_failure(crate::FailureClass::ParserFailed, issue.code())
+            });
         }
         ExtractorRegistry::new().extract_located(media, path, bytes, &Cancellation::new())
     }
@@ -749,8 +764,8 @@ mod tests {
 
     #[test]
     fn workbook_panics_are_unreadable() {
-        let workbook = guard_workbook(|| panic!("fixture parser failure"));
-        assert_eq!(workbook.gap, Some(WORKBOOK));
+        let workbook = guard_workbook(|| panic!("fixture parser failure")).unwrap();
+        assert_eq!(workbook.gap, Some(WORKBOOK.code()));
         assert_eq!(
             workbook.extracted.failure,
             Some(crate::FailureClass::ParserFailed)
@@ -772,7 +787,7 @@ mod tests {
         let bytes = xlsx(
             r#"<worksheet><sheetData><row r="1"><c r="A1"><f t="shared" si="1"/><v>2</v></c></row></sheetData></worksheet>"#,
         );
-        let workbook = parse_workbook(WorkbookFormat::Xlsx, &bytes);
+        let workbook = parse_workbook(WorkbookFormat::Xlsx, &bytes).unwrap();
         let Coordinates::Cells(cells) = workbook.coordinates else {
             panic!("missing cells")
         };
@@ -814,7 +829,7 @@ mod tests {
         assert_eq!((cells[1].row, cells[1].column), (3, 4));
         assert_eq!(cells[1].value_kind, CellValueKind::CachedFormula);
         assert!(workbook.partial);
-        assert_eq!(workbook.gap, Some(CACHE));
+        assert_eq!(workbook.gap, Some(CACHE.code()));
     }
 
     #[test]
@@ -826,12 +841,37 @@ mod tests {
             );
             let bytes = xlsx(&sheet);
             let bounded = read_xlsx(&bytes, 5).unwrap().finish();
-            assert_eq!(bounded.gap, Some(GRID_LIMIT));
+            assert_eq!(bounded.gap, Some(GRID_LIMIT.code()));
             assert!(bounded.extracted.text.is_empty());
             let accepted = read_xlsx(&bytes, 6).unwrap();
             assert_eq!(accepted.text, "1\n3");
         }
         assert_eq!(absolute((u32::MAX, 0), 1, 0), Err(COORDINATE));
+    }
+
+    #[test]
+    fn eager_cells_keep_the_measured_refusal_at_the_first_excess_cell() {
+        let sheet: Arc<str> = "Harbor".into();
+        let mut table = Table::default();
+        for row in 0..1_000_000 {
+            table
+                .workbook_cell(&sheet, (row, 0), "1", CellValueKind::Literal)
+                .unwrap();
+        }
+        assert_eq!(table.spans.len(), 1_000_000);
+        // Empty fields never consume a slot.
+        table
+            .workbook_cell(&sheet, (1_000_000, 0), " ", CellValueKind::Literal)
+            .unwrap();
+        let issue = table
+            .workbook_cell(&sheet, (1_000_001, 0), "2", CellValueKind::Literal)
+            .unwrap_err();
+        assert_eq!(issue.code(), "spreadsheet_grid_limit");
+        assert_eq!(
+            issue,
+            workbook::Issue::Exceeded(munarium_limits::Limit::WorkbookCells, 1_000_001)
+        );
+        assert_eq!(table.spans.len(), 1_000_000);
     }
 
     #[test]
@@ -862,7 +902,7 @@ mod tests {
             r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared">3</f><v>3</v></c><c r="C1"><v>4</v></c></row><row r="2"><c r="B2"><v>5</v></c><c r="C2"><v>6</v></c></row></sheetData></worksheet>"#,
         );
         let workbook = extract("application/octet-stream", "harbor.xlsx", &bytes);
-        assert_eq!(workbook.gap, Some(FORMULA));
+        assert_eq!(workbook.gap, Some(FORMULA.code()));
         assert_eq!(workbook.extracted.text, "1\n4\n6");
         let Coordinates::Cells(cells) = workbook.coordinates else {
             panic!("missing cells")
@@ -879,7 +919,7 @@ mod tests {
         for formula in ["", formula] {
             let bytes = xlsx(&format!("{prefix}{formula}{incomplete}"));
             let workbook = extract("application/octet-stream", "harbor.xlsx", &bytes);
-            assert_eq!(workbook.gap, Some(WORKBOOK));
+            assert_eq!(workbook.gap, Some(WORKBOOK.code()));
             assert_eq!(workbook.extracted.text, "1");
         }
     }

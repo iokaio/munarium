@@ -5,7 +5,53 @@ import httpx
 import pytest
 
 from munarium_client import ApiRequest, AsyncServerApiClient, ClientOptions, ServerApiClient
-from munarium_client._errors import InvalidInputError, ProviderError
+from munarium_client._errors import InvalidInputError, NotFoundError, ProviderError, UnexpectedError
+
+
+def test_review_route_and_missing_subject_are_distinct():
+    def handler(request):
+        if request.method == "POST":
+            assert request.url.path == "/v1/reviews/flag-1"
+            assert request.headers["idempotency-key"] == "take"
+            assert json.loads(request.content) == {"action": "assign", "expected_head": 0}
+            return httpx.Response(404, json={"type": "https://munarium.ioka.io/problems/not-found"})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        client = ServerApiClient(ClientOptions("http://fixture.invalid"), http_client=http)
+        with pytest.raises(UnexpectedError, match="Server does not provide this route"):
+            client.list_reviews()
+        request = ApiRequest.json({"action": "assign", "expected_head": 0}, path={"id": "flag-1"})
+        request.idempotency_key = "take"
+        with pytest.raises(NotFoundError):
+            client.change_review(request)
+
+
+def test_missing_route_is_distinct_from_missing_target():
+    def handler(request):
+        if request.method == "POST":
+            assert request.headers["idempotency-key"] == "retry"
+            return httpx.Response(404, json={"type": "https://munarium.ioka.io/problems/not-found"})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        client = ServerApiClient(ClientOptions("http://fixture.invalid"), http_client=http)
+        with pytest.raises(UnexpectedError, match="Server does not provide this route"):
+            client.list_answer_feedback()
+        request = ApiRequest.json({"session_id": "s", "ordinal": 1, "category": "wrong"})
+        request.idempotency_key = "retry"
+        with pytest.raises(NotFoundError):
+            client.create_answer_feedback(request)
+
+
+@pytest.mark.asyncio
+async def test_async_missing_proposal_route():
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(404))
+    ) as http:
+        client = AsyncServerApiClient(ClientOptions("http://fixture.invalid"), http_client=http)
+        with pytest.raises(UnexpectedError, match="Server does not provide this route"):
+            await client.list_vocabulary_proposals()
 
 
 def test_complete_api_preserves_null_large_integers_and_encodes_path():

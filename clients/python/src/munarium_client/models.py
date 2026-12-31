@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 # Reject float/string/bool coercion before an already-rounded number can become
 # an apparently exact pin; Python's int retains the entire unsigned range.
 UInt64 = Annotated[int, Field(strict=True, ge=0, le=2**64 - 1)]
+UInt32 = Annotated[int, Field(strict=True, ge=0, le=2**32 - 1)]
 
 ClaimType = Literal["fact", "update", "correction"]
 
@@ -293,6 +294,8 @@ class SearchExecution(_Model):
 
 
 class SearchResult(_Model):
+    filter: dict[str, Any] | None = None
+    documents_without_metadata_left_out: bool | None = None
     hits: list[SearchHit]
     envelope: ProvenanceEnvelope
     #: ClearView R1: present only when the server disclosed execution
@@ -415,6 +418,8 @@ class TurnHit(_Model):
 
 
 class CollectionEnvelope(_Model):
+    filter: dict[str, Any] | None = None
+    documents_without_metadata_left_out: bool | None = None
     collection: str
     envelope: ProvenanceEnvelope
 
@@ -433,7 +438,80 @@ class TurnVerification(_Model):
     violations: list[str]
 
 
+class StatementLimits(_Model):
+    weak: float
+    supported: float
+
+
+class StatementResult(_Model):
+    """Half-open UTF-8 byte range of the original answer."""
+
+    start: int
+    end: int
+    result: str
+    passages: int
+    reason: str | None = None
+    model_revision: str | None = None
+    limits: StatementLimits | None = None
+
+
+class StatementSupport(_Model):
+    mode: str
+    refused: bool
+    supported: int
+    weak: int
+    unsupported: int
+    not_checked: int
+    not_statement: int
+    results: list[StatementResult]
+
+
+class CollectionCitation(_Model):
+    collection: str
+    chunk_id: str
+    index_version: str
+
+
+class AttributedStatement(_Model):
+    start: int
+    end: int
+    uncited: bool
+    citations: list[CollectionCitation]
+
+
+class ConflictSide(_Model):
+    collection: str
+    chunk_id: str
+    index_version: str
+    quote: str
+
+
+class CollectionConflict(_Model):
+    left: ConflictSide
+    right: ConflictSide
+
+
+class MultiCollection(_Model):
+    compared: list[str]
+    not_searched: list[str]
+    partial: bool
+    exhaustive: bool
+    unverified: int
+    statements: list[AttributedStatement]
+    conflicts: list[CollectionConflict]
+
+
+class ModelContext(_Model):
+    window: str
+    window_tokens: UInt32 | None = None
+    estimate: str | None = None
+    passages_sent: UInt32
+    passages_omitted: UInt32
+    reserved_output_tokens: UInt32
+
+
 class TurnCompletion(_Model):
+    model_context: ModelContext | None = None
     provider: str
     model: str
     #: Whether an API model override decided the provider/model.
@@ -445,6 +523,8 @@ class TurnCompletion(_Model):
     output_tokens: int
     #: Present when the runbook declares completion.verification.
     verification: TurnVerification | None = None
+    statement_support: StatementSupport | None = None
+    multi_collection: MultiCollection | None = None
 
 
 class LayerOutcome(_Model):
@@ -531,6 +611,9 @@ class ReadExecution(_Model):
 
 
 class TurnResult(_Model):
+    shortened_stages: list[str] | None = None
+    filter: dict[str, Any] | None = None
+    documents_without_metadata_left_out: bool | None = None
     session_id: str
     ordinal: int
     #: Collections actually searched (post access filtering).
@@ -668,6 +751,8 @@ class UsageRow(_Model):
     completion_input_tokens: int
     completion_output_tokens: int
     avg_latency_ms: float | None = None
+    completion_input_tokens_exact: str | None = None
+    completion_output_tokens_exact: str | None = None
 
 
 class UsageReport(_Model):
@@ -707,6 +792,8 @@ class CostRow(_Model):
     overridden_turns: int
     input_tokens: int
     output_tokens: int
+    input_tokens_exact: str | None = None
+    output_tokens_exact: str | None = None
 
 
 class CostReport(_Model):
@@ -1366,10 +1453,10 @@ class EvidenceRows(BaseModel):
     rather than pretending the rows are unavailable.
     """
 
-    evidence_id: str
-    from_: int = Field(0, alias="from")
-    rows: list[dict[str, Any]] = Field(default_factory=list)
-    total: int | None = None
-    has_more: bool = False
+    evidence_id: Annotated[str, Field(strict=True)]
+    from_: UInt64 = Field(alias="from")
+    rows: list[dict[str, Any]]
+    total: UInt64
+    has_more: Annotated[bool, Field(strict=True)]
 
     model_config = ConfigDict(populate_by_name=True)

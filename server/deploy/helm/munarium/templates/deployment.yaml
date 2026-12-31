@@ -1,14 +1,19 @@
+{{- $hasSetPolicy := ne (.Values.mcp | default dict).setPolicy nil -}}
 {{- $mcpPolicy := (.Values.mcp | default dict).generationPolicy -}}
 {{- $tls := include "munarium.tlsEnabled" . -}}
 {{- $console := .Values.console | default dict -}}
 {{- $auth := $console.auth | default "token" -}}
-{{- $proxy := eq $auth "proxy" -}}
-{{- $identity := $console.proxy | default dict -}}
-{{- if and (not $proxy) (ne $auth "token") -}}
-{{- fail "console.auth must be token or proxy" -}}
+{{- $direct := eq $auth "oidc" -}}
+{{- $federated := or (eq $auth "proxy") $direct -}}
+{{- $identity := index $console $auth | default dict -}}
+{{- if and (not $federated) (ne $auth "token") -}}
+{{- fail "console.auth must be token, proxy or oidc" -}}
 {{- end -}}
-{{- if and $proxy (ne ($console.sessions | default "legacy") "enabled") -}}
-{{- fail "console.auth=proxy requires console.sessions=enabled and the enabled fleet cutover" -}}
+{{- if and $federated (ne ($console.sessions | default "legacy") "enabled") -}}
+{{- fail (printf "console.auth=%s requires console.sessions=enabled and the enabled fleet cutover" $auth) -}}
+{{- end -}}
+{{- if and $direct (empty .Values.tls.publicUrl) -}}
+{{- fail "console.auth=oidc requires tls.publicUrl" -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -33,8 +38,11 @@ spec:
       # 2026-08-17). Annotation-based scraping covers the common in-cluster
       # setups; a ServiceMonitor is the operator's own choice.
       {{- end }}
-      {{- if or .Values.metrics.scrapeAnnotations $mcpPolicy }}
+      {{- if or .Values.metrics.scrapeAnnotations $hasSetPolicy $mcpPolicy }}
       annotations:
+        {{- if $hasSetPolicy }}
+        checksum/mcp-set-policy: {{ mustToJson .Values.mcp.setPolicy | sha256sum | quote }}
+        {{- end }}
         {{- with $mcpPolicy }}
         checksum/mcp-generation-policy: {{ mustToJson . | sha256sum | quote }}
         {{- end }}
@@ -80,14 +88,23 @@ spec:
             - { name: ops, containerPort: 9090 }
           env:
             {{- include "munarium.serverEnv" . | nindent 12 }}
-            {{- if $proxy }}
-            - { name: MUNARIUM_CONSOLE_AUTH, value: proxy }
-            - { name: MUNARIUM_CONSOLE_OIDC_ISSUER, value: {{ required "console.proxy.issuer is required" $identity.issuer | quote }} }
-            - { name: MUNARIUM_CONSOLE_OIDC_AUDIENCE, value: {{ required "console.proxy.audience is required" $identity.audience | quote }} }
+            {{- if $federated }}
+            - { name: MUNARIUM_CONSOLE_AUTH, value: {{ $auth }} }
+            - { name: MUNARIUM_CONSOLE_OIDC_ISSUER, value: {{ required (printf "console.%s.issuer is required" $auth) $identity.issuer | quote }} }
+            - { name: MUNARIUM_CONSOLE_OIDC_AUDIENCE, value: {{ required (printf "console.%s.audience is required" $auth) $identity.audience | quote }} }
             {{- with $identity.jwksUrl }}
             - { name: MUNARIUM_CONSOLE_OIDC_JWKS_URL, value: {{ . | quote }} }
             {{- end }}
+            {{- if not $direct }}
             - { name: MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER, value: {{ $identity.tokenHeader | quote }} }
+            {{- else if $identity.clientSecretName }}
+            - { name: MUNARIUM_CONSOLE_OIDC_CLIENT_SECRET_REF, value: CONSOLE_CLIENT_SECRET }
+            - name: CONSOLE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $identity.clientSecretName | quote }}
+                  key: client-secret
+            {{- end }}
             - { name: MUNARIUM_CONSOLE_TOKEN_SIGN_IN, value: {{ $identity.tokenSignIn | quote }} }
             - { name: MUNARIUM_CONSOLE_IDENTITY_MAP_FILE, value: /etc/munarium/operators/operators.yaml }
             {{- if $identity.caConfigMap }}
@@ -98,31 +115,39 @@ spec:
             httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
           readinessProbe:
             httpGet: { path: /readyz, port: 8080{{ include "munarium.probeScheme" . }} }
-          {{- if or $mcpPolicy $tls $proxy }}
+          {{- if or $hasSetPolicy $mcpPolicy $tls $federated }}
           volumeMounts:
+            {{- if $hasSetPolicy }}
+            - { name: mcp-set-policy, mountPath: /etc/munarium/mcp-sets, readOnly: true }
+            {{- end }}
             {{- if $mcpPolicy }}
             {{- include "munarium.mcpPolicyMount" . | nindent 12 }}
             {{- end }}
             {{- if $tls }}
             {{- include "munarium.tlsMount" . | nindent 12 }}
             {{- end }}
-            {{- if $proxy }}
+            {{- if $federated }}
             - { name: operator-mapping, mountPath: /etc/munarium/operators, readOnly: true }
             {{- if $identity.caConfigMap }}
             - { name: outbound-ca, mountPath: /etc/munarium/outbound-ca, readOnly: true }
             {{- end }}
             {{- end }}
       volumes:
+        {{- if $hasSetPolicy }}
+        - name: mcp-set-policy
+          configMap:
+            name: munarium-mcp-set-policy
+        {{- end }}
         {{- if $mcpPolicy }}
         {{- include "munarium.mcpPolicyVolume" . | nindent 8 }}
         {{- end }}
         {{- if $tls }}
         {{- include "munarium.tlsVolume" . | nindent 8 }}
         {{- end }}
-        {{- if $proxy }}
+        {{- if $federated }}
         - name: operator-mapping
           configMap:
-            name: {{ required "console.proxy.mappingConfigMap is required" $identity.mappingConfigMap | quote }}
+            name: {{ required (printf "console.%s.mappingConfigMap is required" $auth) $identity.mappingConfigMap | quote }}
         {{- with $identity.caConfigMap }}
         - name: outbound-ca
           configMap:

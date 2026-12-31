@@ -6,6 +6,8 @@ import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.rpc.ErrorInfo;
+import com.google.rpc.RetryInfo;
+import java.time.Duration;
 import io.grpc.ManagedChannel;
 import io.grpc.Channel;
 import io.grpc.ClientInterceptors;
@@ -169,6 +171,32 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
         return s;
     }
 
+    private static Duration retryAfter(com.google.rpc.Status status) {
+        for (Any any : status.getDetailsList()) {
+            if (!any.is(RetryInfo.class)) continue;
+            try {
+                var info = any.unpack(RetryInfo.class);
+                if (!info.hasRetryDelay()) continue;
+                var d = info.getRetryDelay();
+                if (d.getSeconds() >= 0 && d.getNanos() >= 0 && d.getNanos() < 1_000_000_000) {
+                    return Duration.ofSeconds(d.getSeconds(), d.getNanos());
+                }
+            } catch (InvalidProtocolBufferException ignored) {
+                // A malformed delay must not hide the reason.
+            }
+        }
+        return null;
+    }
+
+    private void backoff(int attempt, MunariumException error, Duration timeout) {
+        var deadline = io.grpc.Context.current().getDeadline();
+        if (deadline != null) {
+            var remaining = Duration.ofNanos(deadline.timeRemaining(TimeUnit.NANOSECONDS));
+            if (timeout == null || remaining.compareTo(timeout) < 0) timeout = remaining;
+        }
+        Wire.sleepBackoff(attempt, error, timeout);
+    }
+
     public static MunariumException decode(StatusRuntimeException e) {
         com.google.rpc.Status status = StatusProto.fromThrowable(e);
         String detail = e.getStatus().getDescription() == null ? "" : e.getStatus().getDescription();
@@ -178,7 +206,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                     try {
                         ErrorInfo info = any.unpack(ErrorInfo.class);
                         if ("mmp.ioka.io".equals(info.getDomain())) {
-                            return Problems.fromGrpcInfo(info.getReason(), detail, info.getMetadataMap());
+                            return Problems.fromGrpcInfo(info.getReason(), detail, info.getMetadataMap(), retryAfter(status));
                         }
                     } catch (InvalidProtocolBufferException ignored) {
                         // fall through to the code-based mapping
@@ -198,7 +226,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
             // UNAVAILABLE + both spellings of deadline expiry: transport
             // faults, and all may have reached the server.
             case UNAVAILABLE, CANCELLED, DEADLINE_EXCEEDED ->
-                    new MunariumTransportException(detail, true);
+                    new MunariumTransportException(ClientTls.wireDetail(e, detail), true);
             case INTERNAL -> new StorageException(detail);
             default -> new UnexpectedServerException(
                     e.getStatus().getCode() + ": " + detail, null);
@@ -230,7 +258,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                         ? e.isTransient()
                         : e instanceof io.ioka.munarium.client.errors.OverloadedException;
                 if (retryable && attempt <= options.readRetries()) {
-                    Wire.sleepBackoff(attempt);
+                    backoff(attempt, e, options.requestTimeout());
                     continue;
                 }
                 throw e;
@@ -760,7 +788,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                 return putSourceOnce(data, meta);
             } catch (MunariumException e) {
                 if (e.isTransient() && attempt <= options.readRetries()) {
-                    Wire.sleepBackoff(attempt);
+                    backoff(attempt, e, null);
                     continue;
                 }
                 throw e;
@@ -1027,7 +1055,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                                 jsonOpt(h.getMetadataJson())))
                         .toList(),
                 envelope(resp.getEnvelope()),
-                resp.hasExecution() ? execution(resp.getExecution()) : null);
+                resp.hasExecution() ? execution(resp.getExecution()) : null,
+                jsonOpt(resp.getFilterJson()), resp.getDocumentsWithoutMetadataLeftOut() ? true : null);
     }
 
     /** R1 disclosure. Unset optional leg fields stay null (not measured); the
@@ -1363,12 +1392,34 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
         // legacy document path — no presence wrapper needed.
         b.setResearchProfile(orEmpty(o.researchProfile()));
         // ClearView C1: "" is the v1.4 behavior (no policy).
+        b.setFilterJson(o.filter() == null ? "" : o.filter().toString());
         b.setCollectionAvailability(orEmpty(o.collectionAvailability()));
         var req = b.build();
         // Send-once, never auto-retried, and DEADLINE-EXEMPT like the REST
         // twin: aborting client-side does not stop the paid completion.
         var resp = once(() -> sessionSvc(false).turn(req));
         return turnResult(resp);
+    }
+
+    private static SessionsApi.ConflictSide conflictSide(Session.ConflictSide side) {
+        return new SessionsApi.ConflictSide(side.getCollection(), side.getChunkId(),
+                side.getIndexVersion(), side.getQuote());
+    }
+
+    private static SessionsApi.MultiCollection comparison(Session.MultiCollection report) {
+        return new SessionsApi.MultiCollection(report.getComparedList(), report.getNotSearchedList(),
+                report.getPartial(), report.getExhaustive(), report.getUnverified(),
+                report.getStatementsList().stream().map(row -> new SessionsApi.AttributedStatement(
+                        row.getStart(), row.getEnd(), row.getUncited(),
+                        row.getCitationsList().stream().map(hit -> new SessionsApi.CollectionCitation(
+                                hit.getCollection(), hit.getChunkId(), hit.getIndexVersion())).toList())).toList(),
+                report.getConflictsList().stream().map(pair -> {
+                    if (!pair.hasLeft() || !pair.hasRight()) {
+                        throw new UnexpectedServerException("Missing collection conflict side", null);
+                    }
+                    return new SessionsApi.CollectionConflict(
+                            conflictSide(pair.getLeft()), conflictSide(pair.getRight()));
+                }).toList());
     }
 
     static SessionsApi.TurnResult turnResult(Session.TurnResponse resp) {
@@ -1380,7 +1431,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                                 + "' without ProvenanceEnvelope", null);
             }
             envelopes.add(new SessionsApi.CollectionEnvelope(
-                    e.getCollection(), envelope(e.getEnvelope())));
+                    e.getCollection(), envelope(e.getEnvelope()), jsonOpt(e.getFilterJson()),
+                    e.getFilterJson().isEmpty() ? null : true));
         }
         SessionsApi.TurnCompletion completion = null;
         if (resp.hasCompletion()) {
@@ -1391,10 +1443,34 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                 verification = new SessionsApi.TurnVerification(v.getChecksList(),
                         v.getRetries(), v.getFirstPassViolationsList(), v.getViolationsList());
             }
+            SessionsApi.StatementSupport support = null;
+            if (c.hasStatementSupport()) {
+                var s = c.getStatementSupport();
+                support = new SessionsApi.StatementSupport(s.getMode(), s.getRefused(),
+                        s.getSupported(), s.getWeak(), s.getUnsupported(), s.getNotChecked(),
+                        s.getNotStatement(), s.getResultsList().stream()
+                                .map(r -> new SessionsApi.StatementResult(r.getStart(), r.getEnd(),
+                                        r.getResult(), r.getPassages(),
+                                        r.getReason().isEmpty() ? null : r.getReason(),
+                                        r.getModelRevision().isEmpty() ? null : r.getModelRevision(),
+                                        r.hasLimits() ? new SessionsApi.StatementLimits(
+                                                r.getLimits().getWeak(), r.getLimits().getSupported()) : null))
+                                .toList());
+            }
+            SessionsApi.ModelContext context = null;
+            if (c.hasModelContext()) {
+                var r = c.getModelContext();
+                context = new SessionsApi.ModelContext(r.getWindow(),
+                        r.hasWindowTokens() ? Integer.toUnsignedLong(r.getWindowTokens()) : null,
+                        r.hasEstimate() ? r.getEstimate() : null,
+                        Integer.toUnsignedLong(r.getPassagesSent()), Integer.toUnsignedLong(r.getPassagesOmitted()),
+                        Integer.toUnsignedLong(r.getReservedOutputTokens()));
+            }
             completion = new SessionsApi.TurnCompletion(c.getProvider(), c.getModel(),
                     c.getWasOverride(), c.getText(), unsigned("input_tokens", c.getInputTokens()),
                     unsigned("output_tokens", c.getOutputTokens()),
-                    verification);
+                    verification, support,
+                    c.hasMultiCollection() ? comparison(c.getMultiCollection()) : null, context);
         }
         // Present only when a research profile ran; a legacy turn leaves the
         // message unset and the record member null, matching REST.
@@ -1412,7 +1488,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                 resp.hasCoverage() ? coverage(resp.getCoverage()) : null,
                 // The typed gRPC TurnResponse carries no stage receipts
                 // (IR-3 is REST-first), so execution is always absent here.
-                null);
+                null, jsonOpt(resp.getFilterJson()), resp.getDocumentsWithoutMetadataLeftOut() ? true : null,
+                resp.getShortenedStagesCount() == 0 ? null : resp.getShortenedStagesList());
     }
 
     private static SessionsApi.TurnCoverage coverage(Session.TurnCoverage c) {

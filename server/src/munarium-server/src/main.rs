@@ -35,11 +35,21 @@ mod admission;
 #[cfg(test)]
 mod admission_tests;
 mod answers_api;
+#[cfg(test)]
+mod application_tests;
+mod applications;
 mod artifact_damage;
 #[cfg(test)]
 mod artifact_damage_tests;
+mod audit;
+mod audit_export;
 mod authoring_api;
+mod body_access;
+mod body_budget;
 mod budget_api;
+mod capabilities;
+#[cfg(test)]
+mod capability_tests;
 mod charts;
 mod chronology_api;
 mod collections_api;
@@ -52,6 +62,7 @@ mod console_oidc;
 mod console_sessions;
 #[cfg(test)]
 mod crash_recovery;
+mod curation;
 mod dashboard;
 mod datastore_builds;
 mod datastore_jobs;
@@ -63,6 +74,7 @@ mod evidence_api;
 mod evidence_csv;
 mod evidence_hierarchy;
 mod evidence_providers;
+mod evidence_reads;
 mod evidence_routes;
 mod governance_api;
 #[cfg(test)]
@@ -71,6 +83,7 @@ mod governance_baseline;
 mod governance_policy_tests;
 mod grpc;
 mod grpc_api;
+mod grpc_body;
 mod grpc_data;
 mod grpc_platform;
 mod inference;
@@ -80,20 +93,33 @@ mod ingest_api;
 mod interactions;
 #[cfg(test)]
 mod json_persistence_tests;
+mod lifecycle;
+#[cfg(test)]
+mod limits_inventory;
+#[cfg(test)]
+mod limits_tests;
 mod listener_tls;
 mod matrix_mgmt;
 mod max_tokens_api;
 mod mcp;
 mod mcp_generation;
+mod mcp_operator;
+mod mcp_set_policy;
 mod mcp_store;
 mod mcp_tool_sets;
 mod mcp_tools;
+mod metadata_filter;
 mod metrics;
 mod middleware;
+mod model_context;
 mod models;
 mod money_api;
+mod multi_collection;
 mod openapi;
 mod ops;
+mod original_api;
+#[cfg(test)]
+mod original_tests;
 #[cfg(test)]
 mod panic_policy;
 mod platform_activation;
@@ -103,6 +129,7 @@ mod platform_records;
 mod platform_tls;
 mod providers_api;
 mod query_api;
+mod recovery_epoch;
 mod replica_fleet;
 mod reports_api;
 mod rest;
@@ -115,8 +142,11 @@ mod settings;
 mod shadow_plane;
 mod source_retention_api;
 mod state;
+mod statement_support;
 mod storage_api;
 mod supervision;
+#[cfg(test)]
+mod telemetry_profile;
 #[cfg(test)]
 mod test_support;
 mod textdiff;
@@ -132,6 +162,7 @@ mod wire_compat_tests;
 use config::Config;
 use munarium_proto::mmp::v1 as pb;
 use state::AppState;
+use std::sync::Arc;
 
 fn main() {
     // The isolated PDF extraction child (R3/B4) is this same binary under a
@@ -233,6 +264,39 @@ async fn serve() {
         return;
     }
 
+    // The isolated recovery command needs only the PostgreSQL settings.
+    // Keep its machine-readable output separate from service startup logs.
+    if std::env::args().nth(1).as_deref() == Some("recovery-epoch") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(recovery_epoch::run(&args).await);
+    }
+
+    init_logging();
+    let (config, listeners) = configure();
+    if run_command(&config).await {
+        return;
+    }
+    let (grpc_socket, admission) = Listeners::validate(&config);
+    let export = audit_export::Export::load(
+        &config.outbound,
+        config.store == config::StoreKind::Postgres,
+    )
+    .await
+    .unwrap_or_else(|message| {
+        eprintln!("config error: {message}");
+        std::process::exit(2)
+    });
+    let state = AppState::new_with_admission(config, admission)
+        .await
+        .unwrap_or_else(|e| startup_failure(e));
+    match listeners.run(&state, grpc_socket, export).await {
+        Ok(false) => {}
+        Ok(true) => std::process::exit(1),
+        Err(e) => startup_failure(e),
+    }
+}
+
+fn init_logging() {
     // MUNARIUM_LOG_FORMAT=json switches to structured JSON lines (the README
     // row was documented ahead of the code until 2026-08-17); anything else
     // keeps the human-readable default. Like MUNARIUM_LOG, this is the one
@@ -248,7 +312,9 @@ async fn serve() {
     }
 
     settings::warn_unknown();
+}
 
+fn configure() -> (Config, Listeners) {
     // Listener TLS (1.6.0): validated first, and the certificate and key
     // opened and checked, before anything binds. TLS is the default; a missing file is a
     // configuration error, never a plaintext listener in its place. The
@@ -360,14 +426,26 @@ async fn serve() {
     }
     tracing::info!(?config.store, http = %config.http_addr, grpc = ?config.grpc_addr, instance = %config.instance_id, "starting");
 
+    (
+        config,
+        Listeners {
+            transport,
+            bootstrap,
+            listener_tls,
+            serves_tls,
+        },
+    )
+}
+
+async fn run_command(config: &Config) -> bool {
     if std::env::args().nth(1).as_deref() == Some("artifact-damage") {
         let args: Vec<String> = std::env::args().skip(2).collect();
-        std::process::exit(artifact_damage::run(&config, &args).await);
+        std::process::exit(artifact_damage::run(config, &args).await);
     }
 
     if std::env::args().nth(1).as_deref() == Some("console-fleet") {
         let args: Vec<String> = std::env::args().skip(2).collect();
-        std::process::exit(replica_fleet::run(&config, &args).await);
+        std::process::exit(replica_fleet::run(config, &args).await);
     }
 
     if std::env::args().nth(1).as_deref() == Some("platform-enroll") {
@@ -393,115 +471,167 @@ async fn serve() {
             startup_failure(e);
         }
         println!("Platform enrollment checkpoints created; no governing artifact activated.");
-        return;
+        return true;
     }
 
-    // Validate the gRPC address BEFORE any listener binds: a bad
-    // MUNARIUM_GRPC_ADDR used to panic only after the REST plane was already
-    // up and logged as listening — a half-started process.
-    let grpc_socket: Option<std::net::SocketAddr> = match config.grpc_addr.as_deref() {
-        Some(addr) => match addr.parse() {
-            Ok(s) => Some(s),
+    false
+}
+
+type Planes = tokio::task::JoinSet<supervision::PlaneExit>;
+
+struct Listeners {
+    transport: Option<listener_tls::Transport>,
+    bootstrap: bool,
+    listener_tls: Option<listener_tls::LoadedTls>,
+    serves_tls: bool,
+}
+
+impl Listeners {
+    fn validate(config: &Config) -> (Option<std::net::SocketAddr>, admission::AdmissionConfig) {
+        // Validate the gRPC address BEFORE any listener binds: a bad
+        // MUNARIUM_GRPC_ADDR used to panic only after the REST plane was already
+        // up and logged as listening — a half-started process.
+        let grpc_socket = match config.grpc_addr.as_deref() {
+            Some(addr) => match addr.parse() {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("config error: MUNARIUM_GRPC_ADDR '{addr}' does not parse: {e}");
+                    std::process::exit(2);
+                }
+            },
+            None => None,
+        };
+
+        // Admission by work class (R7/B3). Validated with the other settings,
+        // before any listener binds: a reserve that leaves no ordinary slot is a
+        // config error, not a server that sheds everything.
+        let admission = match admission::AdmissionConfig::from_env(config.max_concurrency) {
+            Ok(a) => a,
             Err(e) => {
-                eprintln!("config error: MUNARIUM_GRPC_ADDR '{addr}' does not parse: {e}");
+                eprintln!("config error: {e}");
                 std::process::exit(2);
             }
-        },
-        None => None,
-    };
-
-    // Admission by work class (R7/B3). Validated with the other settings,
-    // before any listener binds: a reserve that leaves no ordinary slot is a
-    // config error, not a server that sheds everything.
-    let admission = match admission::AdmissionConfig::from_env(config.max_concurrency) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("config error: {e}");
-            std::process::exit(2);
+        };
+        if admission != admission::AdmissionConfig::legacy(config.max_concurrency) {
+            tracing::info!(
+                ceiling = admission.ceiling,
+                control_reserve = admission.control_reserve,
+                heavy_limit = admission.heavy_limit,
+                "admission by work class enabled (per plane)"
+            );
         }
-    };
-    if admission != admission::AdmissionConfig::legacy(config.max_concurrency) {
-        tracing::info!(
-            ceiling = admission.ceiling,
-            control_reserve = admission.control_reserve,
-            heavy_limit = admission.heavy_limit,
-            "admission by work class enabled (per plane)"
-        );
+
+        (grpc_socket, admission)
     }
 
-    let state = match AppState::new_with_admission(config.clone(), admission).await {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("startup error: {e}");
-            std::process::exit(1);
-        }
-    };
-
-    if let Some(transport) = transport.as_ref() {
-        state
-            .console
-            .configure_deployment(transport.clone(), bootstrap)
-            .unwrap_or_else(|e| startup_failure(e));
-        if let Some(token) = console_bootstrap::initialize(&state)
-            .await
-            .unwrap_or_else(|e| startup_failure(e))
-        {
-            eprintln!("First-run console management token (valid for 24 hours): {token}");
+    async fn run(
+        &self,
+        state: &Arc<AppState>,
+        grpc_socket: Option<std::net::SocketAddr>,
+        export: Option<audit_export::Export>,
+    ) -> Result<bool, String> {
+        let mut tasks = Planes::new();
+        match self.start(state, &mut tasks, grpc_socket, export).await {
+            Ok(shutdown) => Ok(drain(state, tasks, shutdown).await),
+            Err(error) => {
+                // A required listener failed after earlier starts. Do not
+                // spend the normal serving grace period on a failed boot.
+                state.workers.shutdown();
+                tasks.shutdown().await;
+                Err(error)
+            }
         }
     }
 
-    // One signal listener for the whole process, installed before any
-    // listener binds: a platform that cannot deliver SIGTERM (or the Windows
-    // equivalent) is a startup failure, not a panic inside a serving task.
-    let shutdown = match Shutdown::install() {
-        Ok(s) => s,
-        Err(e) => startup_failure(format!("shutdown signal handler: {e}")),
-    };
-    let mut grpc_server = tonic::transport::Server::builder();
-    if let Some(settings) = &config.platform {
-        let tls = platform_tls::grpc_tls(settings)
-            .unwrap_or_else(|_| startup_failure("invalid platform gRPC TLS configuration"));
-        grpc_server = grpc_server
-            .tls_config(tls)
-            .unwrap_or_else(|_| startup_failure("invalid platform gRPC TLS configuration"));
-    } else if let Some(tls) = &listener_tls {
-        grpc_server = grpc_server
-            .tls_config(tls.grpc())
-            .unwrap_or_else(|e| startup_failure(format!("gRPC TLS configuration: {e}")));
-    }
-    let mut tasks = tokio::task::JoinSet::new();
-    tokio::spawn(vocabulary_api::worker(state.clone()));
-    // The replica heartbeat (ClearView SCALE-3 and LOGIN1): written now and
-    // every 15 s, so the scale report and the console cutover see this
-    // process. Never fatal.
-    replica_fleet::spawn_heartbeat(&state);
-
-    // Drain visibility: the moment a shutdown signal fires, both planes'
-    // /readyz flip to 503 "draining" so load balancers stop routing here
-    // while in-flight requests finish under the grace window.
-    tokio::spawn({
-        let state = state.clone();
-        let shutdown = shutdown.clone();
-        async move {
-            shutdown.wait().await;
+    async fn start(
+        &self,
+        state: &Arc<AppState>,
+        tasks: &mut Planes,
+        grpc_socket: Option<std::net::SocketAddr>,
+        export: Option<audit_export::Export>,
+    ) -> Result<Shutdown, String> {
+        let config = &state.config;
+        if let Some(transport) = self.transport.as_ref() {
             state
-                .draining
-                .store(true, std::sync::atomic::Ordering::Relaxed);
+                .console
+                .configure_deployment(transport.clone(), self.bootstrap)?;
+            if let Some(token) = console_bootstrap::initialize(state)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                eprintln!("First-run console management token (valid for 24 hours): {token}");
+            }
         }
-    });
 
-    // REST
-    {
+        // One signal listener for the whole process, installed before any
+        // listener binds: a platform that cannot deliver SIGTERM (or the Windows
+        // equivalent) is a startup failure, not a panic inside a serving task.
+        let shutdown = Shutdown::install(&state.workers)
+            .map_err(|e| format!("shutdown signal handler: {e}"))?;
+
+        let mut grpc_server = tonic::transport::Server::builder();
+        if let Some(settings) = &config.platform {
+            let tls = platform_tls::grpc_tls(settings)
+                .map_err(|_| "invalid platform gRPC TLS configuration")?;
+            grpc_server = grpc_server
+                .tls_config(tls)
+                .map_err(|_| "invalid platform gRPC TLS configuration")?;
+        } else if let Some(tls) = &self.listener_tls {
+            grpc_server = grpc_server
+                .tls_config(tls.grpc())
+                .map_err(|e| format!("gRPC TLS configuration: {e}"))?;
+        }
+        if let Some(pool) = state.pg_pool() {
+            state
+                .workers
+                .start(vocabulary_api::worker(Arc::downgrade(state), pool.clone()));
+            audit_export::spawn_cleanup(&state.workers, pool);
+        }
+        if let Some(export) = export {
+            export.start(state)?;
+        }
+        // The replica heartbeat (ClearView SCALE-3 and LOGIN1): written now and
+        // every 15 s, so the scale report and the console cutover see this
+        // process. Never fatal.
+        replica_fleet::spawn_heartbeat(state);
+
+        // Drain visibility: the moment a shutdown signal fires, both planes'
+        // /readyz flip to 503 "draining" so load balancers stop routing here
+        // while in-flight requests finish under the grace window.
+        state.workers.start({
+            let draining = state.draining.clone();
+            let shutdown = shutdown.clone();
+            async move {
+                shutdown.wait().await;
+                draining.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+
+        self.rest(state, tasks, &shutdown).await?;
+        if let Some(socket) = grpc_socket {
+            self.grpc(state, tasks, &shutdown, socket, grpc_server)
+                .await?;
+        }
+        Self::ops(state, tasks, &shutdown).await;
+        Ok(shutdown)
+    }
+
+    async fn rest(
+        &self,
+        state: &Arc<AppState>,
+        tasks: &mut Planes,
+        shutdown: &Shutdown,
+    ) -> Result<(), String> {
         let app = rest::router(state.clone());
-        let addr = config.http_addr.clone();
+        let addr = state.config.http_addr.clone();
         let listener = match tokio::net::TcpListener::bind(&addr).await {
             Ok(l) => l,
-            Err(e) => startup_failure(format!("bind {addr}: {e}")),
+            Err(e) => return Err(format!("bind {addr}: {e}")),
         };
         let shutdown = shutdown.clone();
-        if let Some(settings) = config.platform.clone() {
+        if let Some(settings) = state.config.platform.clone() {
             let listener = platform_tls::MtlsListener::new(listener, settings)
-                .unwrap_or_else(|_| startup_failure("invalid platform REST TLS configuration"));
+                .map_err(|_| "invalid platform REST TLS configuration")?;
             tracing::info!(%addr, "REST plane listening");
             tasks.spawn(async move {
                 let result = axum::serve(
@@ -512,7 +642,7 @@ async fn serve() {
                 .await;
                 ("REST", result.map_err(|e| e.to_string()))
             });
-        } else if let Some(tls) = &listener_tls {
+        } else if let Some(tls) = &self.listener_tls {
             let listener = tls.listener(listener);
             tracing::info!(%addr, tls = true, "REST plane listening");
             tasks.spawn(async move {
@@ -530,10 +660,17 @@ async fn serve() {
                 ("REST", result.map_err(|e| e.to_string()))
             });
         }
+        Ok(())
     }
 
-    // direct gRPC
-    if let Some(socket) = grpc_socket {
+    async fn grpc(
+        &self,
+        state: &Arc<AppState>,
+        tasks: &mut Planes,
+        shutdown: &Shutdown,
+        socket: std::net::SocketAddr,
+        grpc_server: tonic::transport::Server,
+    ) -> Result<(), String> {
         let (mut health_reporter, health_service) = tonic_health::server::health_reporter();
         health_reporter
             .set_serving::<pb::command_service_server::CommandServiceServer<grpc::CommandSvc>>()
@@ -544,7 +681,7 @@ async fn serve() {
             .build_v1()
         {
             Ok(r) => r,
-            Err(e) => startup_failure(format!("gRPC reflection service: {e}")),
+            Err(e) => return Err(format!("gRPC reflection service: {e}")),
         };
         let command = pb::command_service_server::CommandServiceServer::new(grpc::CommandSvc {
             state: state.clone(),
@@ -595,11 +732,11 @@ async fn serve() {
         // entry 4, closed).
         let listener = match tokio::net::TcpListener::bind(socket).await {
             Ok(l) => l,
-            Err(e) => startup_failure(format!("bind gRPC {socket}: {e}")),
+            Err(e) => return Err(format!("bind gRPC {socket}: {e}")),
         };
         tracing::info!(
             addr = %socket,
-            tls = serves_tls,
+            tls = self.serves_tls,
             "direct gRPC plane listening"
         );
         let capture_layer = middleware::GrpcCaptureLayer {
@@ -627,11 +764,11 @@ async fn serve() {
                 .await;
             ("gRPC", result.map_err(|e| e.to_string()))
         });
+        Ok(())
     }
 
-    // ops
-    {
-        let addr = config.ops_addr.clone();
+    async fn ops(state: &Arc<AppState>, tasks: &mut Planes, shutdown: &Shutdown) {
+        let addr = state.config.ops_addr.clone();
         let app = ops::router(state.clone());
         if let Ok(listener) = tokio::net::TcpListener::bind(&addr).await {
             tracing::info!(%addr, "ops listening");
@@ -646,29 +783,33 @@ async fn serve() {
             tracing::warn!(%addr, "ops port unavailable; continuing without it");
         }
     }
+}
 
+async fn drain(state: &Arc<AppState>, tasks: Planes, shutdown: Shutdown) -> bool {
     let grace = std::time::Duration::from_secs(state.config.shutdown_grace_secs);
     // SCALE-2: the builder loop, where enabled, stops claiming on the same
     // signal and finishes or releases its claim within the same grace window,
     // while the planes drain. A builder still working at the deadline is
     // aborted and its claim lapses as after a crash.
     let builder = {
-        let state = state.clone();
         let shutdown = shutdown.clone();
         async move {
-            if datastore_jobs::has_builder(&state) {
+            if datastore_jobs::has_builder(state) {
                 shutdown.wait().await;
-                datastore_jobs::drain_builder(&state, grace).await;
+                datastore_jobs::drain_builder(state, grace).await;
             }
         }
     };
-    let (failed, ()) = tokio::join!(
-        supervision::supervise(tasks, shutdown, &state.draining, grace),
-        builder
-    );
-    if failed {
-        std::process::exit(1);
-    }
+    let listeners = async {
+        let failed = supervision::supervise(tasks, shutdown, &state.draining, grace).await;
+        if state.pg_pool().is_some() {
+            state.interactions_tx.flush(&state.metrics).await;
+        }
+        failed
+    };
+    let (failed, ()) = tokio::join!(listeners, builder);
+    state.workers.shutdown();
+    failed
 }
 
 /// Report a startup failure the way `AppState::new` failures already are: one
@@ -695,14 +836,14 @@ struct Shutdown {
 }
 
 impl Shutdown {
-    fn install() -> std::io::Result<Self> {
+    fn install(workers: &lifecycle::Workers) -> std::io::Result<Self> {
         let (fired, rx) = tokio::sync::watch::channel(false);
         let sender = fired.clone();
         #[cfg(unix)]
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         #[cfg(windows)]
         let mut shut = tokio::signal::windows::ctrl_shutdown()?;
-        tokio::spawn(async move {
+        workers.start(async move {
             #[cfg(unix)]
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}

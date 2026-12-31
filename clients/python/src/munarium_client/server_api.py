@@ -99,6 +99,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def download_original(
+        self,
+        request: ApiRequest | None = None,
+    ) -> Iterator[ApiResponse]:
+        """GET /v1.2/collections/{id}/originals/{source_id}/{sha256}"""
+        return self._stream(
+            "DownloadOriginal",
+            "GET",
+            "/v1.2/collections/{id}/originals/{source_id}/{sha256}",
+            "application/json",
+            request,
+        )
+
     def authorize_publication(
         self,
         request: ApiRequest | None = None,
@@ -264,6 +277,71 @@ class ServerApiClient(BaseServerApi):
             "RevokeToken",
             "POST",
             "/v1/access-tokens/{jti}/revoke",
+            "application/json",
+            request,
+        )
+
+    def list_answer_feedback(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/answer-feedback"""
+        return self._call(
+            "ListAnswerFeedback",
+            "GET",
+            "/v1/answer-feedback",
+            "application/json",
+            request,
+        )
+
+    def create_answer_feedback(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/answer-feedback"""
+        return self._call(
+            "CreateAnswerFeedback",
+            "POST",
+            "/v1/answer-feedback",
+            "application/json",
+            request,
+        )
+
+    def exchange_application_key(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/application-tokens"""
+        return self._call(
+            "ExchangeApplicationKey",
+            "POST",
+            "/v1/application-tokens",
+            "application/json",
+            request,
+        )
+
+    def manage_application(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/applications"""
+        return self._call(
+            "ManageApplication",
+            "POST",
+            "/v1/applications",
+            "application/json",
+            request,
+        )
+
+    def trace_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/audit/sessions/{session_id}/turns/{ordinal}"""
+        return self._call(
+            "TraceAnswer",
+            "GET",
+            "/v1/audit/sessions/{session_id}/turns/{ordinal}",
             "application/json",
             request,
         )
@@ -446,6 +524,19 @@ class ServerApiClient(BaseServerApi):
             "BudgetEvidence",
             "GET",
             "/v1/budgets/{id}/evidence",
+            "application/json",
+            request,
+        )
+
+    def get_capabilities(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/capabilities"""
+        return self._call(
+            "GetCapabilities",
+            "GET",
+            "/v1/capabilities",
             "application/json",
             request,
         )
@@ -1009,6 +1100,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def get_limits(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/limits"""
+        return self._call(
+            "GetLimits",
+            "GET",
+            "/v1/limits",
+            "application/json",
+            request,
+        )
+
     def get_max_tokens(
         self,
         request: ApiRequest | None = None,
@@ -1447,6 +1551,45 @@ class ServerApiClient(BaseServerApi):
             "RolloutGet",
             "GET",
             "/v1/retrieval-rollout/{scope_kind}/{scope_id}",
+            "application/json",
+            request,
+        )
+
+    def list_reviews(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reviews"""
+        return self._call(
+            "ListReviews",
+            "GET",
+            "/v1/reviews",
+            "application/json",
+            request,
+        )
+
+    def get_review(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reviews/{id}"""
+        return self._call(
+            "GetReview",
+            "GET",
+            "/v1/reviews/{id}",
+            "application/json",
+            request,
+        )
+
+    def change_review(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/reviews/{id}"""
+        return self._call(
+            "ChangeReview",
+            "POST",
+            "/v1/reviews/{id}",
             "application/json",
             request,
         )
@@ -1958,6 +2101,32 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def list_vocabulary_proposals(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/vocabulary-proposals"""
+        return self._call(
+            "ListVocabularyProposals",
+            "GET",
+            "/v1/vocabulary-proposals",
+            "application/json",
+            request,
+        )
+
+    def create_vocabulary_proposal(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/vocabulary-proposals"""
+        return self._call(
+            "CreateVocabularyProposal",
+            "POST",
+            "/v1/vocabulary-proposals",
+            "application/json",
+            request,
+        )
+
     def version_info(
         self,
         request: ApiRequest | None = None,
@@ -2063,6 +2232,20 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "application/json",
             request,
         )
+
+    async def download_original(
+        self,
+        request: ApiRequest | None = None,
+    ) -> AsyncIterator[ApiResponse]:
+        """GET /v1.2/collections/{id}/originals/{source_id}/{sha256}"""
+        async for part in self._stream(
+            "DownloadOriginal",
+            "GET",
+            "/v1.2/collections/{id}/originals/{source_id}/{sha256}",
+            "application/json",
+            request,
+        ):
+            yield part
 
     async def authorize_publication(
         self,
@@ -2229,6 +2412,71 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "RevokeToken",
             "POST",
             "/v1/access-tokens/{jti}/revoke",
+            "application/json",
+            request,
+        )
+
+    async def list_answer_feedback(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/answer-feedback"""
+        return await self._call(
+            "ListAnswerFeedback",
+            "GET",
+            "/v1/answer-feedback",
+            "application/json",
+            request,
+        )
+
+    async def create_answer_feedback(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/answer-feedback"""
+        return await self._call(
+            "CreateAnswerFeedback",
+            "POST",
+            "/v1/answer-feedback",
+            "application/json",
+            request,
+        )
+
+    async def exchange_application_key(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/application-tokens"""
+        return await self._call(
+            "ExchangeApplicationKey",
+            "POST",
+            "/v1/application-tokens",
+            "application/json",
+            request,
+        )
+
+    async def manage_application(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/applications"""
+        return await self._call(
+            "ManageApplication",
+            "POST",
+            "/v1/applications",
+            "application/json",
+            request,
+        )
+
+    async def trace_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/audit/sessions/{session_id}/turns/{ordinal}"""
+        return await self._call(
+            "TraceAnswer",
+            "GET",
+            "/v1/audit/sessions/{session_id}/turns/{ordinal}",
             "application/json",
             request,
         )
@@ -2411,6 +2659,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "BudgetEvidence",
             "GET",
             "/v1/budgets/{id}/evidence",
+            "application/json",
+            request,
+        )
+
+    async def get_capabilities(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/capabilities"""
+        return await self._call(
+            "GetCapabilities",
+            "GET",
+            "/v1/capabilities",
             "application/json",
             request,
         )
@@ -2974,6 +3235,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             request,
         )
 
+    async def get_limits(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/limits"""
+        return await self._call(
+            "GetLimits",
+            "GET",
+            "/v1/limits",
+            "application/json",
+            request,
+        )
+
     async def get_max_tokens(
         self,
         request: ApiRequest | None = None,
@@ -3412,6 +3686,45 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "RolloutGet",
             "GET",
             "/v1/retrieval-rollout/{scope_kind}/{scope_id}",
+            "application/json",
+            request,
+        )
+
+    async def list_reviews(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reviews"""
+        return await self._call(
+            "ListReviews",
+            "GET",
+            "/v1/reviews",
+            "application/json",
+            request,
+        )
+
+    async def get_review(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reviews/{id}"""
+        return await self._call(
+            "GetReview",
+            "GET",
+            "/v1/reviews/{id}",
+            "application/json",
+            request,
+        )
+
+    async def change_review(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/reviews/{id}"""
+        return await self._call(
+            "ChangeReview",
+            "POST",
+            "/v1/reviews/{id}",
             "application/json",
             request,
         )
@@ -3920,6 +4233,32 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "FulfillPromise",
             "POST",
             "/v1/versions/{version_id}/promises/{key}/fulfill",
+            "application/json",
+            request,
+        )
+
+    async def list_vocabulary_proposals(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/vocabulary-proposals"""
+        return await self._call(
+            "ListVocabularyProposals",
+            "GET",
+            "/v1/vocabulary-proposals",
+            "application/json",
+            request,
+        )
+
+    async def create_vocabulary_proposal(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/vocabulary-proposals"""
+        return await self._call(
+            "CreateVocabularyProposal",
+            "POST",
+            "/v1/vocabulary-proposals",
             "application/json",
             request,
         )

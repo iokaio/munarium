@@ -27,6 +27,7 @@ fn test_config(max_concurrency: usize, auth: AuthMode) -> Config {
         platform: None,
         auth,
         shutdown_grace_secs: 1,
+        token_keys: Default::default(),
         token_secret: None,
         token_ttl_secs: 3600,
         require_uid: false,
@@ -495,7 +496,7 @@ async fn concurrent_admission_never_exceeds_the_plane_ceiling() {
 /// Calls `path` through the gRPC capture layer around a stub service that
 /// marks its response, so a reject and an admitted call are told apart.
 async fn grpc_call(state: &Arc<AppState>, path: &str, token: Option<&str>) -> Option<String> {
-    let stub = tower::service_fn(|_req: axum::http::Request<Body>| async {
+    let stub = tower::service_fn(|_req: axum::http::Request<tonic::body::BoxBody>| async {
         let mut resp = axum::http::Response::new(tonic::body::empty_body());
         resp.headers_mut()
             .insert("x-stub", axum::http::HeaderValue::from_static("reached"));
@@ -515,7 +516,7 @@ async fn grpc_call(state: &Arc<AppState>, path: &str, token: Option<&str>) -> Op
         .ready()
         .await
         .unwrap()
-        .call(req.body(Body::empty()).unwrap())
+        .call(req.body(tonic::body::empty_body()).unwrap())
         .await
         .unwrap();
     if resp.headers().contains_key("x-stub") {
@@ -825,3 +826,6 @@ fn every_classified_grpc_method_exists() {
         assert!(!path.starts_with("/mmp.v1.ServerApiService/"));
     }
 }
+
+#[path = "body_budget_tests.rs"]
+mod body_budget_tests;

@@ -70,14 +70,18 @@ class SearchHit(_message.Message):
     def __init__(self, chunk_id: _Optional[str] = ..., source_content_hash: _Optional[str] = ..., text: _Optional[str] = ..., score: _Optional[float] = ..., lexical_rank: _Optional[float] = ..., vector_rank: _Optional[float] = ..., metadata_json: _Optional[str] = ..., source_id: _Optional[str] = ..., source_path: _Optional[str] = ...) -> None: ...
 
 class HybridSearchResponse(_message.Message):
-    __slots__ = ("hits", "envelope", "execution")
+    __slots__ = ("hits", "envelope", "execution", "filter_json", "documents_without_metadata_left_out")
     HITS_FIELD_NUMBER: _ClassVar[int]
     ENVELOPE_FIELD_NUMBER: _ClassVar[int]
     EXECUTION_FIELD_NUMBER: _ClassVar[int]
+    FILTER_JSON_FIELD_NUMBER: _ClassVar[int]
+    DOCUMENTS_WITHOUT_METADATA_LEFT_OUT_FIELD_NUMBER: _ClassVar[int]
     hits: _containers.RepeatedCompositeFieldContainer[SearchHit]
     envelope: _common_pb2.ProvenanceEnvelope
     execution: SearchExecution
-    def __init__(self, hits: _Optional[_Iterable[_Union[SearchHit, _Mapping]]] = ..., envelope: _Optional[_Union[_common_pb2.ProvenanceEnvelope, _Mapping]] = ..., execution: _Optional[_Union[SearchExecution, _Mapping]] = ...) -> None: ...
+    filter_json: str
+    documents_without_metadata_left_out: bool
+    def __init__(self, hits: _Optional[_Iterable[_Union[SearchHit, _Mapping]]] = ..., envelope: _Optional[_Union[_common_pb2.ProvenanceEnvelope, _Mapping]] = ..., execution: _Optional[_Union[SearchExecution, _Mapping]] = ..., filter_json: _Optional[str] = ..., documents_without_metadata_left_out: _Optional[bool] = ...) -> None: ...
 
 class GetIndexVersionRequest(_message.Message):
     __slots__ = ("shape_ref",)

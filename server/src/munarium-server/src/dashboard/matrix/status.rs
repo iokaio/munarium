@@ -45,7 +45,8 @@ impl<'a> Page<'a> {
         let admin = admin_auth_for_page(state, headers, uri.query()).await?;
         let path = uri.path_and_query().map_or(uri.path(), |p| p.as_str());
         let client = state
-            .matrix_management
+            .matrix
+            .management
             .as_ref()
             .filter(|_| state.config.matrix_base_url.is_some());
         let Some(client) = client else {
@@ -187,6 +188,13 @@ fn failure(error: &Error, path: &str) -> String {
 }
 
 fn credential_notice(admin: &AdminCtx, client: &Client) -> &'static str {
+    if admin
+        .operator
+        .as_ref()
+        .is_some_and(|o| o.sign_in == SignInKind::Oidc)
+    {
+        return super::DIRECT_NOTICE;
+    }
     if admin
         .operator
         .as_ref()

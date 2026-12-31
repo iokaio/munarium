@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "policy-dev-window",
+      "ask": "For a completed Brindlefen renewal received on 5 March 2027, give the review window in business days.",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      }
+    },
+    {
+      "id": "policy-dev-fee",
+      "ask": "What is the Brindlefen handcart permit renewal fee?",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      }
+    },
+    {
+      "id": "policy-val-target-public",
+      "ask": "What is Merewhistle's internal reopening target for the east service path?",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      }
+    },
+    {
+      "id": "policy-val-target-maintenance",
+      "ask": "What is Merewhistle's internal reopening target for the east service path?",
+      "caller": {
+        "level": 1,
+        "compartments": [
+          "maintenance-planning"
+        ]
+      }
+    },
+    {
+      "id": "manual-dev-clearance",
+      "ask": "What feed-guide clearance does the Mothbell MB-4 revision B press require?",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      }
+    },
+    {
+      "id": "manual-val-display",
+      "ask": "Which FW-8 display symbol means the sample is ready?",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      }
+    },
+    {
+      "id": "tables-dev-stock",
+      "ask": "How many Meadow flax bins were available for immediate issue at Sedgewick in June?",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      }
+    },
+    {
+      "id": "tables-val-delivery",
+      "ask": "How many kilograms of Marsh oat did Larksedge accept in September?",
+      "caller": {
+        "level": 0,
+        "compartments": []
+      }
+    }
+  ]
+}

@@ -1,17 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Verifies the console proxy's forwarded ID token with issuer-owned keys.
+//! Console identity verification for proxy and direct sign-in.
 
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyOperations, PublicKeyUse,
 };
-use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+use munarium_access::signed_token::{names_unknown_algorithm, SignedToken};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::{sync::Mutex, time::Instant};
 
+mod direct;
 mod dns;
+pub(crate) use direct::{new_attempt, redeem};
+
+pub(crate) const CALLBACK: &str = "/admin/oidc/callback";
+
+#[derive(Debug)]
+pub(crate) struct Direct {
+    pub(crate) redirect_uri: String,
+    pub(crate) secret: Option<crate::dashboard::Secret>,
+}
+
+pub(crate) fn loopback(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
+}
 
 const MAX_TOKEN: usize = 64 * 1024;
 const MAX_DOCUMENT: usize = 1024 * 1024;
@@ -23,7 +44,7 @@ pub(crate) struct Claims {
     pub(crate) iss: String,
     pub(crate) sub: String,
     #[serde(rename = "iat")]
-    _issued_at: i64,
+    issued_at: i64,
     pub(crate) nonce: Option<String>,
     azp: Option<String>,
     #[serde(rename = "nbf")]
@@ -43,6 +64,12 @@ pub(crate) struct Claims {
 }
 
 impl Claims {
+    /// Only mapping inputs and the existing display label survive exchange.
+    pub(crate) fn mapping_inputs(&self, audience: &str) -> serde_json::Value {
+        serde_json::json!({"iss":self.iss,"aud":audience,"sub":self.sub,"name":self.display(),
+            "oid":self.oid,"roles":self.roles,"groups":self.groups,"hasgroups":self.groups_overage(),"iat":self.issued_at})
+    }
+
     pub(crate) fn groups_overage(&self) -> bool {
         self.hasgroups || self.claim_names.contains_key("groups")
     }
@@ -69,6 +96,9 @@ impl Claims {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
     Invalid,
+    Issuer,
+    Audience,
+    Algorithm,
     Expired,
     UnknownKey,
     KeysUnavailable,
@@ -78,6 +108,9 @@ impl Refusal {
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Invalid => "token_invalid",
+            Self::Issuer => "wrong_issuer",
+            Self::Audience => "wrong_audience",
+            Self::Algorithm => "wrong_algorithm",
             Self::Expired => "token_expired",
             Self::UnknownKey => "unknown_key",
             Self::KeysUnavailable => "issuer_keys_unavailable",
@@ -89,6 +122,8 @@ impl Refusal {
 struct Discovery {
     issuer: String,
     jwks_uri: String,
+    #[serde(flatten)]
+    endpoints: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Default)]
@@ -107,6 +142,7 @@ pub(crate) struct Verifier {
     client: reqwest::Client,
     outbound: munarium_providers::outbound::OutboundPolicy,
     cache: Mutex<Cache>,
+    direct_discovery: Option<Mutex<Option<direct::CachedDiscovery>>>,
 }
 
 impl Verifier {
@@ -135,6 +171,7 @@ impl Verifier {
             client,
             outbound: outbound.clone(),
             cache: Mutex::default(),
+            direct_discovery: None,
         })
     }
 
@@ -152,12 +189,14 @@ impl Verifier {
     }
 
     async fn fetch<T: DeserializeOwned>(&self, url: reqwest::Url) -> Result<T, Refusal> {
-        let mut response = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .map_err(|_| Refusal::KeysUnavailable)?;
+        self.send(self.client.get(url)).await
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<T, Refusal> {
+        let mut response = request.send().await.map_err(|_| Refusal::KeysUnavailable)?;
         if !response.status().is_success() {
             return Err(Refusal::KeysUnavailable);
         }
@@ -175,30 +214,65 @@ impl Verifier {
         serde_json::from_slice(&bytes).map_err(|_| Refusal::KeysUnavailable)
     }
 
+    pub(crate) fn enable_direct(&mut self) -> Result<(), String> {
+        let url = check_url(&self.outbound, "MUNARIUM_CONSOLE_OIDC_ISSUER", &self.issuer)?;
+        if url.scheme() != "https" && !loopback(&url) {
+            return Err(
+                "MUNARIUM_CONSOLE_OIDC_ISSUER requires HTTPS except on loopback in oidc mode"
+                    .into(),
+            );
+        }
+        if self.jwks_url.as_ref().is_some_and(|keys| {
+            keys.scheme() != "https" && (url.scheme() == "https" || !loopback(keys))
+        }) {
+            return Err("MUNARIUM_CONSOLE_OIDC_JWKS_URL requires HTTPS for this issuer".into());
+        }
+        self.direct_discovery = Some(Mutex::default());
+        Ok(())
+    }
+
+    fn endpoint(&self, raw: &str) -> Result<reqwest::Url, Refusal> {
+        let url = check_url(&self.outbound, "discovered endpoint", raw)
+            .map_err(|_| Refusal::KeysUnavailable)?;
+        // Providers may publish distinct hosts. Enforce transport on each
+        // URL, including loopback-only plaintext for a direct test issuer.
+        if url.scheme() != "https"
+            && (self.issuer.to_ascii_lowercase().starts_with("https:")
+                || (self.direct_discovery.is_some() && !loopback(&url)))
+        {
+            return Err(Refusal::KeysUnavailable);
+        }
+        Ok(url)
+    }
+
+    async fn discovery(&self) -> Result<(Discovery, reqwest::Url), Refusal> {
+        let url = format!(
+            "{}/.well-known/openid-configuration",
+            self.issuer.trim_end_matches('/')
+        );
+        let discovery: Discovery = self
+            .fetch(url.parse().map_err(|_| Refusal::KeysUnavailable)?)
+            .await?;
+        if discovery.issuer != self.issuer {
+            return Err(Refusal::KeysUnavailable);
+        }
+        let keys = self.endpoint(&discovery.jwks_uri)?;
+        Ok((discovery, keys))
+    }
+
     async fn fetch_keys(&self) -> Result<JwkSet, Refusal> {
         let url = match &self.jwks_url {
             Some(url) => url.clone(),
-            None => {
-                let url = format!(
-                    "{}/.well-known/openid-configuration",
-                    self.issuer.trim_end_matches('/')
-                );
-                let url: reqwest::Url = url.parse().map_err(|_| Refusal::KeysUnavailable)?;
-                let secure_issuer = url.scheme() == "https";
-                let discovery: Discovery = self.fetch(url).await?;
-                if discovery.issuer != self.issuer {
-                    return Err(Refusal::KeysUnavailable);
-                }
-                let url = check_url(&self.outbound, "discovered jwks_uri", &discovery.jwks_uri)
-                    .map_err(|_| Refusal::KeysUnavailable)?;
-                if secure_issuer && url.scheme() != "https" {
-                    return Err(Refusal::KeysUnavailable);
-                }
-                url
+            None if self.direct_discovery.is_some() => {
+                self.endpoints()
+                    .await
+                    .map_err(|_| Refusal::KeysUnavailable)?
+                    .keys
             }
+            None => self.discovery().await?.1,
         };
         let keys: JwkSet = self.fetch(url.clone()).await?;
-        if !(1..=64).contains(&keys.keys.len()) {
+        if !(1..=64).contains(&keys.keys.len()) || keys.keys.iter().any(names_unknown_algorithm) {
             return Err(Refusal::KeysUnavailable);
         }
         if self.jwks_url.is_none() {
@@ -239,7 +313,14 @@ impl Verifier {
             .iter()
             .filter(|jwk| jwk.common.key_id.as_deref() == Some(kid));
         let key = matching.next().ok_or(Refusal::UnknownKey)?;
-        if matching.next().is_some() || !key_fits(key, alg) {
+        if !key_fits(key, alg) {
+            return Err(if self.direct_discovery.is_some() {
+                Refusal::Algorithm
+            } else {
+                Refusal::Invalid
+            });
+        }
+        if matching.next().is_some() {
             return Err(Refusal::Invalid);
         }
         DecodingKey::from_jwk(key).map_err(|_| Refusal::Invalid)
@@ -249,31 +330,42 @@ impl Verifier {
         if token.len() > MAX_TOKEN {
             return Err(Refusal::Invalid);
         }
-        let hdr = decode_header(token).map_err(|_| Refusal::Invalid)?;
-        if matches!(
-            hdr.alg,
-            Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512
-        ) {
-            return Err(Refusal::Invalid);
+        if !munarium_access::token_crypto::ready() {
+            tracing::error!("another token signature provider is installed in this process");
+            return Err(Refusal::KeysUnavailable);
         }
-        let kid = hdr
-            .kid
-            .as_deref()
+        let direct = self.direct_discovery.is_some();
+        let algorithm_error = if direct {
+            Refusal::Algorithm
+        } else {
+            Refusal::Invalid
+        };
+        let token = SignedToken::parse(token).ok_or(algorithm_error)?;
+        let alg = token.algorithm();
+        if matches!(alg, Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512) {
+            return Err(algorithm_error);
+        }
+        let kid = token
+            .key_id()
             .filter(|kid| !kid.is_empty())
             .ok_or(Refusal::Invalid)?;
-        let key = self.key(kid, hdr.alg).await?;
-        let mut validation = Validation::new(hdr.alg);
+        let key = self.key(kid, alg).await?;
+        let mut validation = Validation::new(alg);
         validation.set_issuer(&[&self.issuer]);
         validation.set_audience(&[&self.audience]);
         validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
+        // `nbf` is optional, because OpenID Connect does not define it and
+        // several issuers omit it. When present it must be a number.
         validation.validate_nbf = true;
         validation.leeway = 60;
-        let decoded =
-            decode::<Claims>(token, &key, &validation).map_err(|err| match err.kind() {
+        let claims: Claims = token
+            .claims(&key, validation)
+            .map_err(|err| match err.kind() {
                 ErrorKind::ExpiredSignature => Refusal::Expired,
+                ErrorKind::InvalidIssuer if direct => Refusal::Issuer,
+                ErrorKind::InvalidAudience if direct => Refusal::Audience,
                 _ => Refusal::Invalid,
             })?;
-        let claims = decoded.claims;
         if claims.sub.trim().is_empty()
             || claims.azp.as_ref().is_some_and(|azp| azp != &self.audience)
         {
@@ -356,11 +448,14 @@ fn key_fits(jwk: &Jwk, alg: Algorithm) -> bool {
 }
 
 #[cfg(test)]
+mod token_table_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use axum::{routing::get, Json, Router};
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    use jsonwebtoken::{encode, EncodingKey, Header};
+    use ring::signature::Ed25519KeyPair;
     use serde_json::{json, Value};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
@@ -368,10 +463,28 @@ pub(crate) mod tests {
     };
     use tokio::task::JoinHandle;
 
+    /// Aborts a stub's task when the test ends.
+    pub(super) struct Serving(JoinHandle<()>);
+
+    impl Drop for Serving {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    /// Serves one key set on loopback and returns its URL.
+    pub(super) async fn serve_keys(keys: Value) -> (String, Serving) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/keys", listener.local_addr().unwrap());
+        let router = Router::new().route("/keys", get(move || async move { Json(keys) }));
+        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (url, Serving(task))
+    }
+
     pub(crate) struct Issuer {
         pub(crate) url: String,
-        signing: EncodingKey,
-        pub(super) keys: Value,
+        signing: Ed25519KeyPair,
+        pub(crate) keys: Value,
         hits: Arc<AtomicUsize>,
         task: JoinHandle<()>,
     }
@@ -387,7 +500,7 @@ pub(crate) mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-            let signing = EncodingKey::from_ed_der(&key.serialize_der());
+            let signing = Ed25519KeyPair::from_pkcs8_maybe_unchecked(&key.serialize_der()).unwrap();
             let keys = json!({"keys":[{
                 "kty":"OKP","crv":"Ed25519","x":URL_SAFE_NO_PAD.encode(key.public_key_raw()),
                 "use":"sig","kid":"issuer-key","alg":"EdDSA"
@@ -431,9 +544,14 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn sign(&self, claims: &Value, kid: &str) -> String {
-            let mut header = Header::new(Algorithm::EdDSA);
-            header.kid = Some(kid.into());
-            encode(&header, claims, &self.signing).unwrap()
+            let header = json!({"typ":"JWT", "alg":"EdDSA", "kid":kid});
+            let signed = format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(header.to_string()),
+                URL_SAFE_NO_PAD.encode(claims.to_string())
+            );
+            let signature = self.signing.sign(signed.as_bytes());
+            format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature))
         }
 
         fn verifier(&self, keys: Option<String>) -> Verifier {
@@ -507,9 +625,16 @@ pub(crate) mod tests {
         let issuer = Issuer::start().await;
         let verifier = issuer.verifier(None);
         let claims = issuer.claims("alice");
-        let mut header = Header::new(Algorithm::HS256);
-        header.kid = Some("issuer-key".into());
-        let symmetric = encode(&header, &claims, &EncodingKey::from_secret(b"test-only")).unwrap();
+        let signed = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","kid":"issuer-key"}"#),
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let secret = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, b"test-only");
+        let symmetric = format!(
+            "{signed}.{}",
+            URL_SAFE_NO_PAD.encode(ring::hmac::sign(&secret, signed.as_bytes()))
+        );
         let unsigned = format!(
             "{}.{}.",
             URL_SAFE_NO_PAD.encode(br#"{"alg":"none","kid":"issuer-key"}"#),
@@ -576,5 +701,27 @@ pub(crate) mod tests {
             Some(Refusal::KeysUnavailable)
         );
         assert_eq!(target.seen().len(), 1);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn direct_endpoint_transport() {
+    use munarium_providers::outbound::OutboundPolicy;
+    for policy in [
+        OutboundPolicy::required(),
+        OutboundPolicy::plaintext_allowed(),
+    ] {
+        let mut verifier = Verifier::new(
+            "https://issuer.example".into(),
+            "console".into(),
+            None,
+            &policy,
+        )
+        .unwrap();
+        verifier.enable_direct().unwrap();
+        assert!(verifier.endpoint("https://keys.example/jwks").is_ok());
+        assert!(verifier.endpoint("http://127.0.0.1/keys").is_err());
+        assert!(verifier.endpoint("http://identity.internal/token").is_err());
     }
 }

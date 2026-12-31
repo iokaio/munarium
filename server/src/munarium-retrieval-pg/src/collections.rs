@@ -20,6 +20,30 @@ use pgvector::Vector;
 use sqlx::Row;
 use std::collections::HashSet;
 
+/// PostgreSQL ignores words of 2,047 bytes or more. Preserve subsequent
+/// words and whitespace, and never split a UTF-8 character. Apply only to
+/// lexical SQL inputs, never to stored questions, prompts or embeddings.
+pub fn lexical_text(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let mut result = String::new();
+    let mut copied = 0;
+    let mut start = 0;
+    for part in text.split_inclusive(char::is_whitespace) {
+        let word = part.trim_end();
+        if word.len() > 2046 {
+            result.push_str(&text[copied..start + word.floor_char_boundary(2046)]);
+            copied = start + word.len();
+        }
+        start += part.len();
+    }
+    if copied == 0 {
+        Cow::Borrowed(text)
+    } else {
+        result.push_str(&text[copied..]);
+        Cow::Owned(result)
+    }
+}
+
 /// Build the "at least two of these lexemes" tsquery: the OR of every pair
 /// ANDed, over the normalized lexemes of a query (as `plainto_tsquery`
 /// prints them, quotes included). With fewer than two lexemes there is no
@@ -198,13 +222,8 @@ pub fn candidate_tsquery(
 /// domain terms in the engine. Triggers are case-insensitive whole tokens;
 /// additions retain their configured spelling and are de-duplicated.
 pub fn expand_query(query: &str, rules: &[QueryExpansionRule]) -> String {
-    let query_words: Vec<String> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    let query_tokens: HashSet<String> = query_words.iter().cloned().collect();
-    let mut seen = query_tokens.clone();
+    let query_words = word_tokens(query);
+    let mut seen: HashSet<_> = query_words.iter().cloned().collect();
     let mut additions = Vec::new();
 
     for rule in rules {
@@ -370,7 +389,8 @@ fn is_stopword(token: &str) -> bool {
     STOPWORDS.contains(&token)
 }
 
-fn word_tokens(text: &str) -> Vec<String> {
+/// The query and every indexed trigger must use the same Unicode word rule.
+pub fn word_tokens(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|token| !token.is_empty())
         .map(str::to_lowercase)
@@ -948,7 +968,17 @@ impl PgRetrieval {
             identity.push_str("|retention-exclusions:");
             identity.push_str(&manifest["retention_exclusions"].to_string());
         }
-        let (index_id, exists) = self.resolve_recipe_version(&identity).await?;
+        let snapshot: Vec<_> = sources
+            .iter()
+            .map(|s| {
+                [
+                    s.get::<&str, _>("source_id"),
+                    s.get("filename"),
+                    s.get("media_type"),
+                    s.get("content_hash"),
+                ]
+            })
+            .collect();
         if self.exact_max_chars.is_some() {
             manifest["location_coverage_sources"] = serde_json::json!(sources.len());
         }
@@ -956,27 +986,48 @@ impl PgRetrieval {
             object.insert("semantic".into(), space.manifest());
         }
 
-        let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
+        // Preserve the recipe ID unless its immutable snapshot differs. A
+        // racing insert may also have skipped deferred documents, so resolve
+        // again after a conflict instead of assuming it is a usable version.
+        let (index_id, exists, mut tx) = loop {
+            let (id, exists) = self.resolve_recipe_version(&identity).await?;
+            let mut tx = self.pool.begin().await.map_err(storage_err)?;
+            if !exists {
+                timer.phase(IndexBuildPhase::Write);
+                let inserted = sqlx::query(
+                    "INSERT INTO index_versions
+                        (tenant_id, id, shape_ref, collection_id, manifest, watermark_seq, active)
+                     VALUES ($1, $2, $3, $4, $5, $6, false)
+                     ON CONFLICT (tenant_id, id) DO NOTHING",
+                )
+                .bind(&self.tenant_id)
+                .bind(&id)
+                .bind(&info.shape_ref)
+                .bind(collection_id)
+                .bind(&manifest)
+                .bind(watermark_seq)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage_err)?;
+                if inserted.rows_affected() == 0 {
+                    continue;
+                }
+            }
+            if self
+                .record_filter_sources(&mut tx, collection_id, &id, &snapshot)
+                .await?
+            {
+                break (id, exists, tx);
+            }
+            identity = format!("{identity}|after-metadata:{id}");
+        };
         if exists {
+            self.assert_build_retention(&mut tx, collection_id, &exclusions)
+                .await?;
+            tx.commit().await.map_err(storage_err)?;
             timer.reuse_sources();
         } else {
-            timer.phase(IndexBuildPhase::Write);
-            let mut tx = self.pool.begin().await.map_err(storage_err)?;
-            sqlx::query(
-                "INSERT INTO index_versions
-                    (tenant_id, id, shape_ref, collection_id, manifest, watermark_seq, active)
-                 VALUES ($1, $2, $3, $4, $5, $6, false)",
-            )
-            .bind(&self.tenant_id)
-            .bind(&index_id)
-            .bind(&info.shape_ref)
-            .bind(collection_id)
-            .bind(&manifest)
-            .bind(watermark_seq)
-            .execute(&mut *tx)
-            .await
-            .map_err(storage_err)?;
-
+            let mut deferred = crate::DeferredDocuments::new(self.extractors.isolated_policy());
             let mut batch = ChunkBatch::default();
             for row in &sources {
                 timer.begin_source();
@@ -1454,7 +1505,7 @@ impl PgRetrieval {
         prepared: &PreparedSearchQuery,
         index_version: Option<&str>,
     ) -> Result<SearchResult> {
-        self.search_collection_leg(collection_id, prepared, index_version, None)
+        self.search_collection_leg(collection_id, prepared, index_version, None, None)
             .await
     }
 
@@ -1468,6 +1519,7 @@ impl PgRetrieval {
         prepared: &PreparedSearchQuery,
         index_version: Option<&str>,
         semantic: Option<&crate::semantic::SemanticQuery>,
+        sources: Option<&crate::SourceFilter>,
     ) -> Result<SearchResult> {
         // A prepared query with no lexical plan still has to name the text it
         // came from; an empty plan is the caller asking for the vector leg
@@ -1573,18 +1625,20 @@ impl PgRetrieval {
                         ), 1.0::double precision))::real AS rank
                    FROM collection_chunks c, q
                   WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
+                    AND ($10::jsonb IS NULL OR c.source_id IN (SELECT matching_index_sources($1,$2,$3,$10)))
                     AND c.ts @@ q.candidates
                   ORDER BY rank DESC, c.chunk_id LIMIT $7",
         )
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(&index_id)
-        .bind(query)
-        .bind(expanded_query)
+        .bind(lexical_text(query).as_ref())
+        .bind(lexical_text(expanded_query).as_ref())
         .bind(expansion_weight)
         .bind(prepared.lexical_candidates)
         .bind(&demotions_json)
         .bind(&candidates)
+        .bind(sources.map(|filter| &filter.0))
         .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
@@ -1627,13 +1681,14 @@ impl PgRetrieval {
                     semantic,
                     prepared.vector_candidates,
                     &demotions_json,
+                    sources,
                 )
                 .await?
             }
             (None, None) => Vec::new(),
             (None, Some(qvec)) => {
                 let mut tx = self.pool.begin().await.map_err(storage_err)?;
-                let order = if exact_hash {
+                let order = if exact_hash || sources.is_some() {
                     // The expression prevents use of the partition-wide HNSW
                     // graph. Break ties before LIMIT so replay selects the same
                     // candidate set even when adjacent versions change.
@@ -1687,6 +1742,7 @@ impl PgRetrieval {
                               FROM collection_chunks
                              WHERE tenant_id = $1 AND collection_id = $2
                                AND index_version_id = $3
+                               AND ($7::jsonb IS NULL OR source_id IN (SELECT matching_index_sources($1,$2,$3,$7)))
                              ORDER BY {order}
                              LIMIT $5
                        ) AS candidates
@@ -1699,6 +1755,7 @@ impl PgRetrieval {
                     .bind(&qvec)
                     .bind(prepared.vector_candidates)
                     .bind(&demotions_json)
+                    .bind(sources.map(|filter| &filter.0))
                     .fetch_all(&mut *tx)
                     .await
                     .map_err(storage_err)?;
@@ -1748,7 +1805,7 @@ impl PgRetrieval {
             return Ok(Vec::new());
         }
         let printed: String = sqlx::query_scalar("SELECT plainto_tsquery('english', $1)::text")
-            .bind(text)
+            .bind(lexical_text(text).as_ref())
             .fetch_one(&self.pool)
             .await
             .map_err(storage_err)?;
@@ -2427,6 +2484,18 @@ mod tests {
             .unwrap();
         let expected = 0.5 / 61.0 + 1.0 / 80.0;
         assert!((narrative_top - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn long_words_are_shortened_only_in_lexical_text() {
+        let full = "orchid nebula   ".repeat(2_000);
+        assert_eq!(lexical_text(&full), full);
+        assert_eq!(lexical_text(&"a".repeat(2047)), "a".repeat(2046));
+        let text = format!("first  {}\nlast", "é".repeat(15_990));
+        assert_eq!(
+            lexical_text(&text),
+            format!("first  {}\nlast", "é".repeat(1023))
+        );
     }
 
     #[test]

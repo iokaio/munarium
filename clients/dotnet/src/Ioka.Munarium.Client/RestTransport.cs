@@ -29,6 +29,7 @@ internal sealed partial class RestTransport : ITransport
 {
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    private readonly CertificateRefusals? _refusals;
 
     /// <summary>The underlying client (tests pin the Timeout contract).</summary>
     internal HttpClient Http => _http;
@@ -54,7 +55,8 @@ internal sealed partial class RestTransport : ITransport
         _ownsHttp = httpClient is null;
         if (httpClient is null)
         {
-            var handler = ClientTls.CreateHandler(options);
+            _refusals = new CertificateRefusals();
+            var handler = ClientTls.CreateHandler(options, refusals: _refusals);
             // Periodically retire connections so a DNS cutover takes effect.
             handler.PooledConnectionLifetime = TimeSpan.FromMinutes(5);
             _http = new HttpClient(handler)
@@ -103,7 +105,7 @@ internal sealed partial class RestTransport : ITransport
         return parts.Length == 0 ? "" : "?" + string.Join('&', parts);
     }
 
-    private static TimeSpan? RetryAfter(HttpResponseMessage resp)
+    internal static TimeSpan? RetryAfter(HttpResponseMessage resp)
     {
         var ra = resp.Headers.RetryAfter;
         if (ra is null) return null;
@@ -132,7 +134,8 @@ internal sealed partial class RestTransport : ITransport
     /// for the send phase, where a connect-phase failure proves the request
     /// never left; a failure while reading a body always may have reached.</summary>
     private static async Task<T> TransportGuardAsync<T>(
-        Func<Task<T>> op, CancellationToken ct, bool classifyReach)
+        Func<Task<T>> op, CancellationToken ct, bool classifyReach,
+        CertificateRefusal? refusal = null)
     {
         try
         {
@@ -146,7 +149,7 @@ internal sealed partial class RestTransport : ITransport
             when (e is HttpRequestException or OperationCanceledException or IOException)
         {
             throw new MunariumTransportException(
-                e.Message, !classifyReach || MayHaveReached(e));
+                CertificateFailure.WireDetail(e, refusal), !classifyReach || MayHaveReached(e));
         }
     }
 
@@ -175,11 +178,14 @@ internal sealed partial class RestTransport : ITransport
     /// so a deadline expiry types as a transport failure while caller
     /// cancellation escapes untouched. Connect-phase failures are flagged
     /// as provably undelivered.</summary>
-    private Task<HttpResponseMessage> SendRawAsync(
-        HttpRequestMessage request, CancellationToken token, CancellationToken ct) =>
-        TransportGuardAsync(
+    private async Task<HttpResponseMessage> SendRawAsync(
+        HttpRequestMessage request, CancellationToken token, CancellationToken ct)
+    {
+        var refusal = _refusals?.Begin();
+        return await TransportGuardAsync(
             () => _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token),
-            ct, classifyReach: true);
+            ct, classifyReach: true, refusal).ConfigureAwait(false);
+    }
 
     /// <summary>THE non-success decoder: read the (small) problem+json body
     /// and map it through the error registry, Retry-After included.</summary>
@@ -244,7 +250,7 @@ internal sealed partial class RestTransport : ITransport
             return await TransportGuardAsync(
                 () => decode(resp, attempt.Token), ct, classifyReach: false)
                 .ConfigureAwait(false);
-        }, ct);
+        }, ct, deadline ? _requestTimeout : null);
 
     private Task<T> SendAsync<T>(
         HttpMethod method, string pathAndQuery, Func<HttpContent>? content,

@@ -196,7 +196,7 @@ enable. A build without the feature has no exporter code at all.
 
 ### 5. The telemetry profile
 
-A versioned document, `docs/reference/telemetry-profile.md` in this
+A versioned document, [telemetry profile v1](../reference/telemetry-profile.md) in this
 repository, states:
 - the settings;
 - the log fields;

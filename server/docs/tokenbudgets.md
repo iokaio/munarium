@@ -15,6 +15,51 @@ can be set, the API that replaces them, and the client calls. The daily
 `/v1/reports/budgets`) are a different thing — a limit on a day's spend, not
 a per-call ceiling — and are documented with the provider configs.
 
+## Model context windows
+
+A provider administrator can record the total input and output window for
+a model under `spec.contextWindows` in its `ProviderConfig`. For example,
+add this mapping alongside `models`, using the exact resolved model name
+and a positive token capacity confirmed by the provider.
+
+```yaml
+contextWindows:
+  example-model: 32768
+```
+
+For session completions, `/v1.2/query` and `/v1.2/answers`, Server first
+estimates the cost of the whole question with the required instructions,
+template, response schema where used and reserved output. If these alone
+exceed the known window, the request fails before paid retrieval or a model
+reservation. Server fits whole evidence entries in order, removing entries
+from the end. The estimate includes everything rendered into the prompt,
+including any history present. A session does not automatically replay
+previous turns. A reporting turn reserves room for a partial-read warning before
+retrieval. If a list of unavailable collections would overflow the window,
+the model receives the warning without names. The coverage response still
+lists the missing members. A corrective call must also fit.
+
+Server checks every completion on a model with a declared window, including
+calls outside the answer routes. The `utf8_bytes_plus_32` rule allows one
+token per rendered UTF-8 byte plus 32 for message framing, then adds the
+output reservation. This is much stricter than ordinary text requires.
+English often takes about four bytes per token, so declaring a window can
+leave out many passages that would fit. Tokenizers and provider framing
+differ. Use provider usage for actual counts and billing.
+
+Read `model_context` on an answer or inside a turn's `completion`. For
+example, this response means the model received three passages.
+
+```json
+{"window":"known","window_tokens":32768,"estimate":"utf8_bytes_plus_32","passages_sent":3,"passages_omitted":2,"reserved_output_tokens":1024}
+```
+
+With no matching entry, `window` is `unknown`. Server omits the window
+size and estimate, and uses the existing budgets and passage selection.
+The receipt describes the final composition step. Retrieved hits may still
+include passages omitted from the prompt. Raising context limits does not
+increase the output budget or guarantee that a model will accept a request.
+
 ## The eight budgets
 
 | Field | Which call | Built-in | Runbook knob that overrides it |
@@ -275,6 +320,28 @@ rows. Restarting an older binary is a separate compatibility question: its embed
 migrator does not know migration 0038. Retain the schema and use a binary that
 recognizes it; never remove migration history or evidence to make rollback start.
 Prefer a roll-forward fix when these accounting methods or estimator are required.
+
+## Large totals
+
+One stored amount holds at most 9223372036854775807 tokens, so this is also the
+largest ceiling. `dailyTotalTokens` and each `dailyTokens` tier above it are refused
+when you apply a provider configuration. Omit a setting for no ceiling. A
+configuration that an earlier version stored with a larger tier value keeps working.
+Its ceiling acts as 9223372036854775807, the report shows that number, and Server
+logs a warning that names the setting. A stored configuration with a larger
+`dailyTotalTokens` is still not loaded, and Server now logs why.
+
+A day's amounts can add up to more. The budget is then exhausted: calls get
+`daily-cap-reached` until midnight UTC, and `remaining` is 0.
+`GET /v1/reports/budgets` stays readable. `held_tokens` and `settled_tokens` are
+signed 64-bit integers and cannot hold such a total. The integer is then
+9223372036854775807 and means "at least this many", and `held_tokens_exact` or
+`settled_tokens_exact` has the exact total as decimal text. Show the text whenever it
+is present. The integer stays so that existing typed clients can still decode the
+report. Reports without such a total are unchanged. MCP receipts
+[report spend the same way](ops/mcp.md#interrupted-calls-and-operation-keys-53).
+
+A budget that cannot be read is still `storage-error`.
 
 ## Dispatch accounting inventory
 

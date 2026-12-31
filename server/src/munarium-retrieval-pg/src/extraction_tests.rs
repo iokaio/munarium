@@ -30,7 +30,7 @@ struct Counting {
     calls: AtomicUsize,
 }
 
-#[async_trait]
+#[async_trait::async_trait]
 impl DocumentIntelligence for Counting {
     fn supports(&self, media_type: &str) -> bool {
         media_type == "application/pdf"

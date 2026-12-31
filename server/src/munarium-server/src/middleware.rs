@@ -4,11 +4,10 @@
 //! REST: one axum middleware buffers request/response bodies (capped for
 //! capture; pass-through unchanged), enforces X-Munarium-Uid on /v1, stamps a
 //! request id, opens the tracing span, and records the interaction.
-//! Streaming responses (`text/event-stream`, 2026-08-23) are the one
-//! exception to response buffering: the body passes through frame by frame
-//! and the interaction row is recorded at END of stream by a body wrapper
-//! (the same shape the gRPC plane uses for trailers), with the handler's
-//! [`StreamOutcome`] slot supplying the attribution meta and the real
+//! Event streams and successful original downloads pass through frame by
+//! frame. A body wrapper records the interaction at the end of the stream,
+//! without retaining file bytes. Event handlers use the
+//! [`StreamOutcome`] slot to supply the attribution meta and the real
 //! terminal status the stream carried inside its last event.
 //!
 //! gRPC: a tower layer over the tonic routes enforces munarium-uid metadata on
@@ -156,37 +155,124 @@ pub async fn capture(
         return response;
     }
 
-    // Load shed BEFORE any auth or buffering work: at the concurrency
-    // ceiling, refuse immediately with 503 `overloaded` + Retry-After
-    // rather than queueing into a latency collapse. The permit is held for
-    // the rest of this function (request lifetime).
-    //
-    // Admission by work class (R7/B3, admission.rs): an ordinary slot is
-    // tried first for every route, before any authentication, exactly as in
-    // v1.4. Only an allowlisted control route that finds none, on a plane
-    // with an opt-in reserve, authenticates here and takes a reserved slot
-    // when the caller passes that route's own role check. Heavy routes also
-    // need a heavy token when that bound is configured.
-    //
+    // Bodyless operations preserve existing admission precedence. A missing
+    // length is never evidence that the body is empty.
+    let declared = crate::body_budget::declared(req.headers(), req.body());
+    let has_body = !http_body::Body::is_end_stream(req.body()) || !matches!(declared, Ok(Some(0)));
+    let (limit, body_cap) = if path.starts_with("/v1/platform/") {
+        (
+            munarium_limits::Limit::RequestBytes,
+            match route.as_str() {
+                "/v1/platform/{tenant}/records" => 16 * 1024 * 1024 + 131072,
+                "/v1/platform/{tenant}/activation" => 131072,
+                _ => crate::rest::DEFAULT_BODY_LIMIT,
+            },
+        )
+    } else {
+        let id = crate::rest::body_limit_for_route(&route);
+        (id, id.max() as usize)
+    };
+    let exchange = matches!(
+        crate::body_access::rule(&http_method, &route),
+        Some(crate::body_access::Rule::Exchange)
+    );
+    let mut req = req;
+    let early = |r: axum::response::Response| {
+        record_http_metrics(
+            &state,
+            &route,
+            &http_method,
+            r.status().as_u16(),
+            started.elapsed().as_secs_f64(),
+        );
+        r
+    };
+    if has_body && route != UNMATCHED_ROUTE {
+        use axum::{
+            extract::{Path, Query},
+            RequestPartsExt,
+        };
+        let (mut parts, body) = req.into_parts();
+        if path.starts_with("/v1/platform/") {
+            let tenant = match parts.extract::<Path<String>>().await {
+                Ok(Path(tenant)) => tenant,
+                Err(e) => return early(e.into_response()),
+            };
+            if let Err(e) = crate::body_access::platform(
+                &state,
+                parts.extensions.get(),
+                &tenant,
+                &route,
+                &http_method,
+            ) {
+                return early(e.into_response());
+            }
+        } else if !exchange {
+            let uid = match crate::body_access::uid(&state, &parts.headers, "x-munarium-uid") {
+                Ok(u) => u,
+                Err(e) => return early(e.into_response()),
+            };
+            if let Err(e) =
+                crate::body_access::route(&state, &parts.headers, &uid, &http_method, &route).await
+            {
+                return early(e.into_response());
+            }
+            if route == "/v1/evidence/{evidence_id}/bytes" {
+                let id = match parts.extract::<Path<String>>().await {
+                    Ok(Path(id)) => id,
+                    Err(e) => return early(e.into_response()),
+                };
+                let query =
+                    match Query::<crate::evidence_routes::GrantParams>::try_from_uri(&parts.uri) {
+                        Ok(Query(q)) => q,
+                        Err(e) => return early(e.into_response()),
+                    };
+                let access = match crate::evidence_api::evidence_access(
+                    &state,
+                    &parts.headers,
+                    &uid,
+                )
+                .await
+                {
+                    Ok(a) => a,
+                    Err(e) => return early(e.into_response()),
+                };
+                if let Err(e) =
+                    crate::evidence_api::preflight_upload(&state, &access, &id, &query.grant).await
+                {
+                    return early(e.into_response());
+                }
+            }
+        }
+        req = axum::extract::Request::from_parts(parts, body);
+    }
+    let received = match declared {
+        Ok(n) => n,
+        Err(e) => return early(ApiError::Custom(e).into_response()),
+    };
+    if let Err(e) = crate::body_budget::check_length(received, limit, body_cap) {
+        return early(ApiError::Custom(e).into_response());
+    }
+
     // An in-process dispatch from an admitted MCP tool call (`McpInner`, set
     // only by crate::mcp_tools, never from the wire) already holds its R7
     // slot, and its heavy token when the route is heavy, and is recorded once
     // on the `mcp` plane: it is neither admitted nor recorded again here.
     let mcp_inner = req.extensions().get::<crate::mcp::McpInner>().is_some();
     let class = crate::admission::rest_class(&http_method, &route);
-    let _permit = if mcp_inner {
+    let bridge = req
+        .extensions()
+        .get::<crate::grpc_api::BridgeAdmission>()
+        .is_some();
+    let _permit = if mcp_inner || bridge {
         None
     } else {
         match state.admission.rest.admit(&state.metrics, class, |need| {
             crate::admission::authorized(&state, crate::rest::bearer(req.headers()), need)
         }) {
-            Some(p) => Some(p),
-            None => {
-                let mut r = ApiError::Custom(CustomError::overloaded()).into_response();
-                r.headers_mut().insert(
-                    axum::http::header::RETRY_AFTER,
-                    axum::http::HeaderValue::from_static("1"),
-                );
+            Ok(p) => Some(p),
+            Err(error) => {
+                let r = ApiError::Custom(error).into_response();
                 record_http_metrics(
                     &state,
                     &route,
@@ -199,9 +285,32 @@ pub async fn capture(
         }
     };
 
+    // The bridge moves its already charged, contiguous Vec into Body.
+    // Its frame reservation lives through the response.
+    let read = |body| async {
+        if bridge || mcp_inner {
+            // MCP arguments have already passed the public MCP input limit.
+            // Internal dispatch occurs after the durable invocation record.
+            axum::body::to_bytes(body, body_cap).await.map_err(|_| {
+                crate::body_budget::too_large(limit.refusal(body_cap as u64, received))
+            })
+        } else {
+            crate::body_budget::collect(&state.memory, body, received, limit, body_cap).await
+        }
+    };
     if path.starts_with("/v1/platform/") {
         // mTLS admission supplies identity; signed authority receipts retain attribution.
         // Preserve the normal concurrency ceiling without capturing signed assertions.
+        let (parts, body) = req.into_parts();
+        let bytes = match read(body).await {
+            Ok(bytes) => bytes,
+            Err(e) => return early(crate::body_budget::response(e)),
+        };
+        let _decoded = match state.memory.reserve(bytes.len()) {
+            Ok(guard) => guard,
+            Err(e) => return early(crate::body_budget::response(e)),
+        };
+        let req = axum::extract::Request::from_parts(parts, Body::from(bytes));
         let response = next.run(req).await;
         record_http_metrics(
             &state,
@@ -210,7 +319,11 @@ pub async fn capture(
             response.status().as_u16(),
             started.elapsed().as_secs_f64(),
         );
-        return response;
+        let (parts, body) = response.into_parts();
+        return axum::response::Response::from_parts(
+            parts,
+            Body::from(crate::body_budget::finished(&state.memory, body).await),
+        );
     }
 
     // Attribution sniff (authorization itself stays in the handlers) + the
@@ -224,6 +337,7 @@ pub async fn capture(
         // uid — use it so the require_uid=false rollout bridge works on the
         // JWT path (a missing header there is not ambiguous). Otherwise fall
         // back per policy.
+        None if exchange => "application-exchange".into(),
         None => match (&principal, authenticated) {
             (Some(Principal::Access(a)), _) => a.uid.clone(),
             // A bearer that FAILED authentication (expired, invalid) with no
@@ -232,7 +346,7 @@ pub async fn capture(
             // and only then learn the token is dead. Every /v1 handler
             // rejects this case anyway; this just says so first.
             (_, Err(e)) if bearer.is_some() => {
-                let r = ApiError::from(e).into_response();
+                let r = crate::rest::promote_auth_error(e).into_response();
                 record_http_metrics(
                     &state,
                     &route,
@@ -278,37 +392,31 @@ pub async fn capture(
         .and_then(|p| p.token_jti())
         .map(String::from);
 
-    // Buffer the request body (the handler re-reads the same Bytes; no copy).
-    //
-    // The ceiling is the ROUTE's, not the largest route's. Only the six
-    // document-carrying routes declare the 256 MiB `DefaultBodyLimit`; every
-    // other /v1 route is bounded by axum's 2 MiB default at its extractor —
-    // but that limit is applied AFTER this buffering, and authentication
-    // lives in the handlers, so buffering everything at 256 MiB here let an
-    // unauthenticated client hold 256 MiB per in-flight request, up to the
-    // concurrency ceiling, with no credential. An unmatched path (a 404)
-    // gets the small ceiling too.
-    let body_cap = crate::rest::body_limit_for_route(&route);
     let (mut parts, body) = req.into_parts();
-    let req_bytes = match axum::body::to_bytes(body, body_cap).await {
+    let req_bytes = match read(body).await {
         Ok(b) => b,
-        Err(_) => {
-            let r = ApiError::Custom(CustomError {
-                slug: "invalid-input",
-                status: axum::http::StatusCode::PAYLOAD_TOO_LARGE,
-                code: tonic::Code::InvalidArgument,
-                title: "request body too large",
-                detail: format!("request body exceeds the {body_cap} byte limit"),
-            })
-            .into_response();
-            record_http_metrics(
-                &state,
-                &route,
-                &http_method,
-                r.status().as_u16(),
-                started.elapsed().as_secs_f64(),
-            );
-            return r;
+        Err(e) => return early(crate::body_budget::response(e)),
+    };
+    // JSON uploads retain the parsed object, a decoded file and the
+    // storage copy. A base64 file decodes to at most 3/4 of the body.
+    // Raw uploads charge the storage copy in the handler.
+    let size = req_bytes.len();
+    let extra = match route.as_str() {
+        "/v1/sources" | "/v1/evidence/{evidence_id}/bytes" => 0,
+        p if p.starts_with("/v1/ingest") || p == "/v1/evidence" => size + 2 * size.div_ceil(4) * 3,
+        _ => size,
+    };
+    let extra = if size <= crate::body_budget::SMALL {
+        0
+    } else {
+        extra
+    };
+    let _decoded = if mcp_inner {
+        state.memory.reply(extra)
+    } else {
+        match state.memory.reserve(extra) {
+            Ok(reservation) => reservation,
+            Err(e) => return early(crate::body_budget::response(e)),
         }
     };
 
@@ -324,7 +432,7 @@ pub async fn capture(
     let response = next.run(req).instrument(span).await;
     let cap = state.config.interaction_body_max;
 
-    // Streaming responses (SSE) are never buffered: a `to_bytes` here would
+    // SSE and verified originals are never buffered: a `to_bytes` here would
     // hold every event until the handler finished and hand the client the
     // whole sequence in one burst — which is exactly what happened between
     // the streaming turn route landing and this branch (dev-guide §13
@@ -332,7 +440,9 @@ pub async fn capture(
     // the body is wrapped so the interaction row and the RED metrics are
     // recorded at END of stream with the handler's StreamOutcome (real
     // status + attribution) — the gRPC plane's trailer-capture shape.
-    if is_event_stream(&response) {
+    if is_event_stream(&response)
+        || (route == crate::original_api::ROUTE && response.status().is_success())
+    {
         let slot = response.extensions().get::<StreamOutcomeSlot>().cloned();
         let (mut res_parts, res_body) = response.into_parts();
         res_parts.headers.insert(
@@ -356,7 +466,13 @@ pub async fn capture(
             status: Some(res_parts.status.as_u16() as i32),
             latency_ms: 0, // measured at stream end by the wrapper
         });
-        let wrapped = Body::new(SseCapture {
+        let wrapped = Body::new(StreamCapture {
+            media_type: res_parts
+                .headers
+                .get("content-type")
+                .and_then(|h| h.to_str().ok())
+                .unwrap_or_default()
+                .to_owned(),
             inner: res_body,
             state: state.clone(),
             record,
@@ -378,33 +494,28 @@ pub async fn capture(
         .cloned()
         .unwrap_or_default();
     let (mut res_parts, res_body) = response.into_parts();
-    let res_bytes = axum::body::to_bytes(res_body, usize::MAX)
-        .await
-        .unwrap_or_default();
     res_parts.headers.insert(
         "x-munarium-request-id",
         axum::http::HeaderValue::from_str(&request_id)
             .unwrap_or(axum::http::HeaderValue::from_static("req-invalid")),
     );
 
-    let response_json = if meta.redact_response {
-        Some(interactions::redacted())
-    } else {
-        interactions::body_json(&res_bytes, cap)
-    };
-    record_http_metrics(
-        &state,
-        &route,
-        &http_method,
-        res_parts.status.as_u16(),
-        started.elapsed().as_secs_f64(),
+    let credentials = matches!(
+        route.as_str(),
+        "/v1/applications" | "/v1/application-tokens"
     );
-    if mcp_inner {
-        return axum::response::Response::from_parts(res_parts, Body::from(res_bytes));
-    }
-    interactions::record(
-        &state,
-        InteractionRecord {
+    // These bodies contain tenant-authored text, including on failed requests.
+    // Keep attribution, route, outcome and latency without a second content copy.
+    let private = matches!(
+        route.as_str(),
+        "/v1/answer-feedback" | "/v1/vocabulary-proposals" | "/v1/reviews" | "/v1/reviews/{id}"
+    );
+    let redact = private || credentials || meta.redact_response;
+    // Arm the interaction before the first await after dispatch, so a
+    // cancelled response read still records the completed operation.
+    let mut audit = CompletedInteraction {
+        state: &state,
+        record: (!mcp_inner).then(|| InteractionRecord {
             tenant_id,
             uid,
             session_id: meta.session_id,
@@ -415,14 +526,53 @@ pub async fn capture(
             runbook_ref: meta.runbook_ref,
             collection_ids: meta.collection_ids,
             token_jti,
-            request: interactions::body_json(&req_bytes, cap),
-            response: response_json,
+            request: if credentials {
+                None
+            } else if private {
+                Some(interactions::redacted())
+            } else {
+                interactions::body_json(&req_bytes, cap)
+            },
+            response: None,
             status: Some(res_parts.status.as_u16() as i32),
             latency_ms,
-        },
-    );
+        }),
+    };
 
+    let res_bytes = crate::body_budget::finished(&state.memory, res_body).await;
+    if let Some(record) = &mut audit.record {
+        record.response = if res_parts
+            .extensions
+            .get::<crate::capabilities::OmitReportBody>()
+            .is_some()
+        {
+            None
+        } else if redact {
+            Some(interactions::redacted())
+        } else {
+            interactions::body_json(&res_bytes, cap)
+        };
+    }
+    record_http_metrics(
+        &state,
+        &route,
+        &http_method,
+        res_parts.status.as_u16(),
+        started.elapsed().as_secs_f64(),
+    );
     axum::response::Response::from_parts(res_parts, Body::from(res_bytes))
+}
+
+struct CompletedInteraction<'a> {
+    state: &'a AppState,
+    record: Option<InteractionRecord>,
+}
+impl Drop for CompletedInteraction<'_> {
+    fn drop(&mut self) {
+        if let Some(record) = self.record.take() {
+            interactions::record(self.state, record);
+        }
+    }
 }
 
 /// The interaction row's route template: `METHOD /v1/path/{param}` for a
@@ -454,7 +604,8 @@ fn is_event_stream(response: &axum::response::Response) -> bool {
 /// recorded with the real elapsed time, the byte count of what was sent,
 /// and, when the handler filled its [`StreamOutcome`] slot, the terminal
 /// status and session/runbook attribution the stream actually carried.
-struct SseCapture {
+struct StreamCapture {
+    media_type: String,
     inner: Body,
     state: Arc<AppState>,
     record: Option<InteractionRecord>,
@@ -471,7 +622,7 @@ struct SseCapture {
     _permit: Option<crate::admission::AdmissionPermit>,
 }
 
-impl http_body::Body for SseCapture {
+impl http_body::Body for StreamCapture {
     type Data = bytes::Bytes;
     type Error = axum::Error;
 
@@ -500,7 +651,7 @@ impl http_body::Body for SseCapture {
     }
 }
 
-impl Drop for SseCapture {
+impl Drop for StreamCapture {
     fn drop(&mut self) {
         let Some(mut record) = self.record.take() else {
             return;
@@ -523,7 +674,7 @@ impl Drop for SseCapture {
         }
         record.response = Some(serde_json::json!({
             "streamed": true,
-            "content_type": "text/event-stream",
+            "content_type": self.media_type,
             "bytes_len": self.bytes_len,
         }));
         let status = record.status.unwrap_or(0).max(0) as u16;
@@ -570,16 +721,15 @@ fn grpc_reject(custom: CustomError) -> axum::http::Response<tonic::body::BoxBody
     custom.to_status().into_http()
 }
 
-impl<S, ReqB> tower::Service<axum::http::Request<ReqB>> for GrpcCapture<S>
+impl<S> tower::Service<axum::http::Request<tonic::body::BoxBody>> for GrpcCapture<S>
 where
     S: tower::Service<
-            axum::http::Request<ReqB>,
+            axum::http::Request<tonic::body::BoxBody>,
             Response = axum::http::Response<tonic::body::BoxBody>,
         > + Clone
         + Send
         + 'static,
     S::Future: Send + 'static,
-    ReqB: Send + 'static,
 {
     type Response = S::Response;
     type Error = S::Error;
@@ -593,7 +743,7 @@ where
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, req: axum::http::Request<ReqB>) -> Self::Future {
+    fn call(&mut self, req: axum::http::Request<tonic::body::BoxBody>) -> Self::Future {
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
         let state = self.state.clone();
@@ -611,12 +761,43 @@ where
             });
         }
 
-        // Only mmp services carry the uid contract; health/reflection pass.
-        // The complete API service dispatches through capture in-process. It
-        // must not double-charge permits or write a second interaction record.
-        // Its fixed handlers still enforce uid, authentication and load shedding.
-        if !path.starts_with("/mmp.v1.") || path.starts_with("/mmp.v1.ServerApiService/") {
-            return Box::pin(async move { inner.call(req).await });
+        // These legacy stubs have no operation or credential. Preserve
+        // their unimplemented status without decoding an unused request.
+        let stub = match path.as_str() {
+            "/mmp.v1.AdminService/CreateTenant" | "/mmp.v1.AdminService/ListTenants" => {
+                Some(crate::grpc_platform::TENANT_LIFECYCLE)
+            }
+            "/mmp.v1.AdminService/Usage" => Some(crate::grpc_platform::TENANT_USAGE),
+            _ => None,
+        };
+        if let Some(reason) = stub {
+            return Box::pin(async move { Ok(tonic::Status::unimplemented(reason).into_http()) });
+        }
+        if !path.starts_with("/mmp.v1.") {
+            return Box::pin(async move {
+                let declared = match crate::grpc_body::length(&req) {
+                    Ok(n) => n,
+                    Err(e) => return Ok(e.into_http()),
+                };
+                let (req, hold) =
+                    match crate::grpc_body::guard(&state, req, declared, bytes::Bytes::new()) {
+                        Ok(pair) => pair,
+                        Err(e) => return Ok(e.into_http()),
+                    };
+                let response = inner.call(req).await?;
+                Ok(response.map(|body| crate::grpc_body::retain(body, hold, None)))
+            });
+        }
+        if let Some((method, template)) = crate::grpc_api::route(&path) {
+            return Box::pin(async move {
+                let (req, hold, permit) =
+                    match crate::grpc_body::bridge(&state, req, method, template).await {
+                        Ok(checked) => checked,
+                        Err(e) => return Ok(e.into_http()),
+                    };
+                let response = inner.call(req).await?;
+                Ok(response.map(|body| crate::grpc_body::retain(body, hold, permit)))
+            });
         }
 
         let uid = req
@@ -629,18 +810,29 @@ where
         let bearer = crate::rest::bearer(req.headers()).map(String::from);
 
         Box::pin(async move {
-            // Load shed at the same ceiling as REST (its own permit pool).
-            // Health/reflection passed through above and never shed. The
-            // work classes match REST (admission.rs): ordinary first, the
-            // reserve only for an allowlisted control method whose caller
-            // passes that method's own role check.
+            if !http_body::Body::is_end_stream(req.body())
+                || req.headers().contains_key("content-length")
+            {
+                if let Err(e) = crate::grpc_body::typed(&state, req.headers(), &path).await {
+                    return Ok(e.into_status().into_http());
+                }
+            }
+            let declared = match crate::grpc_body::length(&req) {
+                Ok(n) => n,
+                Err(e) => return Ok(e.into_http()),
+            };
             let class = crate::admission::grpc_class(&path);
             let _permit = match state.admission.grpc.admit(&state.metrics, class, |need| {
                 crate::admission::authorized(&state, bearer.as_deref(), need)
             }) {
-                Some(p) => p,
-                None => return Ok(grpc_reject(CustomError::overloaded())),
+                Ok(p) => p,
+                Err(error) => return Ok(grpc_reject(error)),
             };
+            let (req, hold) =
+                match crate::grpc_body::guard(&state, req, declared, bytes::Bytes::new()) {
+                    Ok(pair) => pair,
+                    Err(e) => return Ok(e.into_http()),
+                };
             let principal = state.authenticate_principal(bearer.as_deref()).ok();
             let uid = match uid {
                 Some(u) => u,
@@ -706,7 +898,9 @@ where
                 runbook_ref: meta.runbook_ref,
                 collection_ids: meta.collection_ids,
                 token_jti,
-                request: None,
+                request: meta
+                    .filter
+                    .map(|filter| serde_json::json!({"filter":filter})),
                 response: None,
                 status: header_status,
                 latency_ms: 0, // measured at stream end by the wrapper
@@ -719,6 +913,7 @@ where
                     route: path,
                     started,
                     trailer_status: None,
+                    _hold: hold,
                 })
             }))
         })
@@ -732,6 +927,7 @@ where
 /// end-of-stream, transport error, and a peer that vanishes mid-stream
 /// (recorded with whatever status was seen by then).
 struct GrpcStatusCapture {
+    _hold: crate::grpc_body::Hold,
     inner: tonic::body::BoxBody,
     state: Arc<AppState>,
     record: Option<InteractionRecord>,
@@ -761,7 +957,13 @@ impl http_body::Body for GrpcStatusCapture {
                     .or(Some(0));
             }
         }
-        poll
+        poll.map(|frame| {
+            frame.map(|result| {
+                result.map(|frame| {
+                    frame.map_data(|bytes| crate::body_budget::delivered(&this.state.memory, bytes))
+                })
+            })
+        })
     }
 
     // Both MUST delegate: a trailers-only error response (grpc-status in
@@ -871,6 +1073,7 @@ mod tests {
             platform: None,
             auth: AuthMode::Disabled,
             shutdown_grace_secs: 1,
+            token_keys: Default::default(),
             token_secret: None,
             token_ttl_secs: 3600,
             require_uid: false,

@@ -103,19 +103,12 @@ give each source its own service account key reference.
 
 ## Direct sign-in for the console
 
-**1.6 today.** Operators sign in through an identity-aware proxy
-(OpenID Connect (OIDC) through oauth2-proxy), or with the emergency
-break-glass token. Server verifies the proxy's ID token and maps it to an
-operator, tenant and role.
-
-**Proposal (M).**
-- OIDC sign-in built into Server, using the authorization code flow with
-  Proof Key for Code Exchange (PKCE), so a deployment needs no separate
-  proxy. The proxy route stays supported.
-- Organizations that use Security Assertion Markup Language (SAML) 2.0
-  connect through their identity provider's OIDC support, for example
-  Microsoft Entra ID, Okta or Keycloak, rather than through SAML built into
-  Server.
+Server supports [direct OpenID Connect sign-in](../../server/docs/guides/console-oidc.md)
+with authorization code flow and Proof Key for Code Exchange (PKCE).
+Operators can also use the [identity-aware proxy](../../server/docs/guides/console-proxy-sign-on.md)
+or a management token. Both OIDC paths use the same identity map and
+revocable console sessions. Organizations using SAML connect through
+their identity provider's OIDC support.
 
 ## Directory provisioning
 

@@ -10,6 +10,23 @@ use std::sync::Arc;
 pub trait AttemptObserver: Send + Sync {
     async fn begin(&self, route: &str) -> Result<String>;
     async fn finish(&self, attempt: &str, usage: MoneyUsage) -> Result<()>;
+    /// Usage and fixed notes on the reply, delivered together at completion.
+    /// The default calls `finish`, so existing observers are unchanged.
+    async fn finish_with_notes(
+        &self,
+        attempt: &str,
+        usage: MoneyUsage,
+        _notes: &[ReplyNote],
+    ) -> Result<()> {
+        self.finish(attempt, usage).await
+    }
+    /// The model named in the reply, reported after `finish_with_notes`. The
+    /// value is untrusted provider text: observers must not log or store it
+    /// without comparing it against an expected model identifier. The default
+    /// ignores it, so existing observers are unchanged.
+    async fn reply_model(&self, _attempt: &str, _model: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub struct Context {
@@ -75,31 +92,355 @@ pub(crate) async fn finish(provider: &str, value: &Value, embedding: bool) -> Re
         return Ok(());
     };
     if let Some(id) = id {
-        observer
-            .finish(&id, usage(provider, value, embedding))
-            .await?;
+        let (usage, notes) = analyze(provider, value, embedding);
+        observer.finish_with_notes(&id, usage, &notes).await?;
+        if let Some(model) = value["model"].as_str() {
+            observer.reply_model(&id, model).await?;
+        }
     }
     Ok(())
+}
+
+/// Why a reply cannot be billed at the standard rate, or is not an answer.
+/// Each note is a fixed label, so it never carries provider text or JSON keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReplyNote {
+    ErrorObject,
+    Refusal,
+    UsageMissing,
+    UnlistedUsageField,
+    ServiceTierNotStated,
+    ServiceTierNotStandard,
+    ServiceTierMalformed,
+    GeographyNotStated,
+    GeographyNotStandard,
+    GeographyMalformed,
+    SpeedNotStandard,
+    SpeedMalformed,
+    ServerToolUse,
+    OneHourCacheWrite,
+    CacheCreationDetail,
+    CacheWrite,
+    InputDetail,
+    InputDetailNull,
+    OutputDetail,
+    OutputDetailNull,
+    TotalTokens,
+    TotalTokensNull,
+    ToolUse,
+    InputCount,
+    OutputCount,
+    InputDetailNotStated,
+    OutputDetailNotStated,
+    TextDetail,
+}
+
+impl ReplyNote {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ErrorObject => "error_object",
+            Self::Refusal => "refusal",
+            Self::UsageMissing => "usage_missing",
+            Self::UnlistedUsageField => "unlisted_usage_field",
+            Self::ServiceTierNotStated => "service_tier_not_stated",
+            Self::ServiceTierNotStandard => "service_tier_not_standard",
+            Self::ServiceTierMalformed => "service_tier_malformed",
+            Self::GeographyNotStated => "geography_not_stated",
+            Self::GeographyNotStandard => "geography_not_standard",
+            Self::GeographyMalformed => "geography_malformed",
+            Self::SpeedNotStandard => "speed_not_standard",
+            Self::SpeedMalformed => "speed_malformed",
+            Self::ServerToolUse => "server_tool_use",
+            Self::OneHourCacheWrite => "one_hour_cache_write",
+            Self::CacheCreationDetail => "cache_creation_detail",
+            Self::CacheWrite => "cache_write",
+            Self::InputDetail => "input_detail",
+            Self::InputDetailNull => "input_detail_null",
+            Self::OutputDetail => "output_detail",
+            Self::OutputDetailNull => "output_detail_null",
+            Self::TotalTokens => "total_tokens",
+            Self::TotalTokensNull => "total_tokens_null",
+            Self::ToolUse => "tool_use",
+            Self::InputCount => "input_count",
+            Self::OutputCount => "output_count",
+            Self::InputDetailNotStated => "input_detail_not_stated",
+            Self::OutputDetailNotStated => "output_detail_not_stated",
+            Self::TextDetail => "text_detail",
+        }
+    }
+
+    /// Whether this note prevents automatic pricing against a standard tariff.
+    pub fn makes_cost_unknown(self) -> bool {
+        match self {
+            Self::ErrorObject
+            | Self::Refusal
+            | Self::ToolUse
+            | Self::UsageMissing
+            | Self::InputCount
+            | Self::OutputCount
+            | Self::InputDetailNotStated
+            | Self::OutputDetailNotStated
+            | Self::ServiceTierNotStated
+            | Self::GeographyNotStated => false,
+            Self::UnlistedUsageField
+            | Self::ServiceTierNotStandard
+            | Self::ServiceTierMalformed
+            | Self::GeographyNotStandard
+            | Self::GeographyMalformed
+            | Self::SpeedNotStandard
+            | Self::SpeedMalformed
+            | Self::ServerToolUse
+            | Self::OneHourCacheWrite
+            | Self::CacheCreationDetail
+            | Self::CacheWrite
+            | Self::InputDetail
+            | Self::InputDetailNull
+            | Self::OutputDetail
+            | Self::OutputDetailNull
+            | Self::TextDetail
+            | Self::TotalTokens
+            | Self::TotalTokensNull => true,
+        }
+    }
+
+    /// Whether this note means the reported token counts cannot be trusted to
+    /// reduce a token-budget reservation below its pre-send estimate.
+    pub fn makes_counts_unreliable(self) -> bool {
+        match self {
+            Self::ErrorObject
+            | Self::Refusal
+            | Self::ToolUse
+            | Self::ServiceTierNotStated
+            | Self::ServiceTierNotStandard
+            | Self::GeographyNotStated
+            | Self::GeographyNotStandard
+            | Self::SpeedNotStandard
+            | Self::OneHourCacheWrite
+            | Self::CacheWrite
+            | Self::InputDetailNull
+            | Self::OutputDetailNull
+            | Self::InputDetailNotStated
+            | Self::OutputDetailNotStated
+            | Self::TotalTokensNull => false,
+            Self::UsageMissing
+            | Self::InputCount
+            | Self::OutputCount
+            | Self::UnlistedUsageField
+            | Self::ServiceTierMalformed
+            | Self::GeographyMalformed
+            | Self::SpeedMalformed
+            | Self::ServerToolUse
+            | Self::CacheCreationDetail
+            | Self::InputDetail
+            | Self::OutputDetail
+            | Self::TextDetail
+            | Self::TotalTokens => true,
+        }
+    }
+}
+
+/// Whether the reported input and output token counts are complete, fit in
+/// `u64`, and carry no note marking the counts unreliable. Unknown categories
+/// without a justifying cost-unknown note stay unreliable (conservative for
+/// observers that only receive `MoneyUsage`).
+pub fn counts_reliable(usage: &MoneyUsage, notes: &[ReplyNote]) -> bool {
+    let complete = usage
+        .input
+        .zip(usage.output)
+        .and_then(|(i, o)| i.checked_add(o))
+        .is_some();
+    if !complete {
+        return false;
+    }
+    if usage.unknown_categories && !notes.iter().any(|n| n.makes_cost_unknown()) {
+        return false;
+    }
+    !notes.iter().any(|n| n.makes_counts_unreliable())
+}
+
+fn push_note(notes: &mut Vec<ReplyNote>, note: ReplyNote) {
+    if !notes.contains(&note) {
+        notes.push(note);
+    }
+}
+
+/// Notes on one decoded reply, each at most once.
+pub fn reply_notes(provider: &str, value: &Value, embedding: bool) -> Vec<ReplyNote> {
+    analyze(provider, value, embedding).1
 }
 
 /// Keep only numeric accounting evidence. Never persist response content,
 /// provider error text, prompts, credential references or arbitrary JSON.
 pub fn usage(provider: &str, value: &Value, embedding: bool) -> MoneyUsage {
-    if provider == "ollama" {
-        return MoneyUsage {
-            input: value["prompt_eval_count"].as_u64(),
-            output: if embedding {
-                Some(0)
-            } else {
-                value["eval_count"].as_u64()
-            },
-            ..Default::default()
-        };
-    }
-    let Some(u) = value["usage"].as_object() else {
-        return MoneyUsage::default();
+    analyze(provider, value, embedding).0
+}
+
+/// Note counts that contradict each other. The reported numbers stay as they are.
+/// OpenAI cache counts are parts of the input. Anthropic cache counts are added
+/// to it, so there only the sum can fail. Reasoning is part of the output in both.
+fn check_parts(
+    anthropic: bool,
+    reported: &serde_json::Map<String, Value>,
+    usage: &MoneyUsage,
+    notes: &mut Vec<ReplyNote>,
+) {
+    let cache = usage
+        .cache_read
+        .unwrap_or(0)
+        .checked_add(usage.cache_write.unwrap_or(0));
+    let input_agrees = if anthropic {
+        let own = reported.get("input_tokens").and_then(Value::as_u64);
+        usage.cache_read.is_some()
+            && usage.cache_write.is_some()
+            && cache.is_some_and(|cache| cache.checked_add(own.unwrap_or(0)).is_some())
+    } else {
+        cache.is_some_and(|cache| usage.input.is_none_or(|input| cache <= input))
     };
+    if !input_agrees {
+        push_note(notes, ReplyNote::InputDetail);
+    }
+    if usage
+        .reasoning
+        .zip(usage.output)
+        .is_some_and(|(reasoning, output)| reasoning > output)
+    {
+        push_note(notes, ReplyNote::OutputDetail);
+    }
+    if usage
+        .input
+        .zip(usage.output)
+        .is_some_and(|(input, output)| input.checked_add(output).is_none())
+    {
+        push_note(notes, ReplyNote::TotalTokens);
+    }
+}
+
+fn analyze(provider: &str, value: &Value, embedding: bool) -> (MoneyUsage, Vec<ReplyNote>) {
+    if provider == "ollama" {
+        return (
+            MoneyUsage {
+                input: value["prompt_eval_count"].as_u64(),
+                output: if embedding {
+                    Some(0)
+                } else {
+                    value["eval_count"].as_u64()
+                },
+                ..Default::default()
+            },
+            Vec::new(),
+        );
+    }
     let anthropic = provider == "anthropic";
+    let mut notes = Vec::new();
+    if anthropic {
+        if value.get("type").and_then(Value::as_str) == Some("error")
+            || value.get("error").is_some_and(|e| !e.is_null())
+        {
+            push_note(&mut notes, ReplyNote::ErrorObject);
+        }
+        if matches!(
+            value.get("stop_reason").and_then(Value::as_str),
+            Some("refusal" | "content_filter")
+        ) || value.get("stop_details").is_some_and(|d| !d.is_null())
+        {
+            push_note(&mut notes, ReplyNote::Refusal);
+        }
+        let has_tool_use = value.get("stop_reason").and_then(Value::as_str) == Some("tool_use")
+            || value
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|blocks| {
+                    blocks.iter().any(|b| {
+                        matches!(
+                            b.get("type").and_then(Value::as_str),
+                            Some("tool_use" | "server_tool_use" | "mcp_tool_use")
+                        )
+                    })
+                });
+        if has_tool_use {
+            push_note(&mut notes, ReplyNote::ToolUse);
+        }
+    } else {
+        if value.get("error").is_some_and(|e| !e.is_null()) {
+            push_note(&mut notes, ReplyNote::ErrorObject);
+        }
+        let choices = value.get("choices").and_then(Value::as_array);
+        let has_refusal = choices.is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                matches!(
+                    choice.get("finish_reason").and_then(Value::as_str),
+                    Some("content_filter" | "refusal")
+                ) || choice
+                    .get("message")
+                    .and_then(|m| m.get("refusal"))
+                    .is_some_and(|r| !r.is_null())
+                    || choice
+                        .get("message")
+                        .and_then(|m| m.get("content"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|parts| {
+                            parts
+                                .iter()
+                                .any(|p| p.get("type").and_then(Value::as_str) == Some("refusal"))
+                        })
+            })
+        });
+        if has_refusal {
+            push_note(&mut notes, ReplyNote::Refusal);
+        }
+        let has_tool_use = choices.is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                matches!(
+                    choice.get("finish_reason").and_then(Value::as_str),
+                    Some("tool_calls" | "function_call")
+                ) || choice
+                    .get("message")
+                    .and_then(|m| m.get("tool_calls"))
+                    .is_some_and(|t| match t {
+                        Value::Null => false,
+                        Value::Array(a) => !a.is_empty(),
+                        _ => true,
+                    })
+                    || choice
+                        .get("message")
+                        .and_then(|m| m.get("function_call"))
+                        .is_some_and(|f| !f.is_null())
+            })
+        });
+        if has_tool_use {
+            push_note(&mut notes, ReplyNote::ToolUse);
+        }
+        match value.get("service_tier") {
+            None | Some(Value::Null) => {
+                if !embedding {
+                    push_note(&mut notes, ReplyNote::ServiceTierNotStated);
+                }
+            }
+            Some(v) => match v.as_str() {
+                Some("default") => {}
+                Some(s) if !s.is_empty() => {
+                    push_note(&mut notes, ReplyNote::ServiceTierNotStandard)
+                }
+                _ => push_note(&mut notes, ReplyNote::ServiceTierMalformed),
+            },
+        }
+    }
+    let Some(u) = value.get("usage").and_then(Value::as_object) else {
+        push_note(&mut notes, ReplyNote::UsageMissing);
+        if anthropic && !embedding {
+            push_note(&mut notes, ReplyNote::ServiceTierNotStated);
+            push_note(&mut notes, ReplyNote::GeographyNotStated);
+        }
+        let unknown_categories = notes.iter().any(|n| n.makes_cost_unknown());
+        return (
+            MoneyUsage {
+                unknown_categories,
+                ..Default::default()
+            },
+            notes,
+        );
+    };
     let mut result = MoneyUsage {
         input: u
             .get(if anthropic {
@@ -123,6 +464,12 @@ pub fn usage(provider: &str, value: &Value, embedding: bool) -> MoneyUsage {
     if embedding && !anthropic {
         result.input = u.get("prompt_tokens").and_then(Value::as_u64);
     }
+    if result.input.is_none() {
+        push_note(&mut notes, ReplyNote::InputCount);
+    }
+    if !embedding && result.output.is_none() {
+        push_note(&mut notes, ReplyNote::OutputCount);
+    }
     if anthropic {
         // These optional counts are additional to Anthropic's input_tokens.
         let optional = |key: &str| match u.get(key) {
@@ -137,9 +484,23 @@ pub fn usage(provider: &str, value: &Value, embedding: bool) -> MoneyUsage {
             .zip(result.cache_write)
             .and_then(|((i, r), w)| i.checked_add(r)?.checked_add(w));
     } else {
-        result.cache_read = value["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64();
-        result.reasoning = value["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64();
-        result.cache_write = Some(0);
+        let details = u.get("prompt_tokens_details");
+        result.cache_read = details
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64);
+        result.cache_write = match details {
+            // Details that cannot be read say nothing about cache writes.
+            Some(d) if !d.is_object() => None,
+            _ => match details.and_then(|d| d.get("cache_write_tokens")) {
+                None => Some(0),
+                Some(v) => v.as_u64(),
+            },
+        };
+        result.reasoning = u
+            .get("completion_tokens_details")
+            .and_then(Value::as_object)
+            .and_then(|d| d.get("reasoning_tokens"))
+            .and_then(Value::as_u64);
     }
     // Unknown categories never silently become free. Details with a nonzero
     // unrecognized category require explicit reconciliation and a suitable tariff.
@@ -149,6 +510,12 @@ pub fn usage(provider: &str, value: &Value, embedding: bool) -> MoneyUsage {
             "output_tokens",
             "cache_read_input_tokens",
             "cache_creation_input_tokens",
+            "cache_creation",
+            "output_tokens_details",
+            "server_tool_use",
+            "service_tier",
+            "inference_geo",
+            "speed",
         ][..]
     } else {
         &[
@@ -159,23 +526,175 @@ pub fn usage(provider: &str, value: &Value, embedding: bool) -> MoneyUsage {
             "completion_tokens_details",
         ][..]
     };
-    result.unknown_categories = u.keys().any(|k| !known.contains(&k.as_str()));
-    for (key, allowed) in [
-        ("prompt_tokens_details", "cached_tokens"),
-        ("completion_tokens_details", "reasoning_tokens"),
-    ] {
-        if let Some(details) = u.get(key) {
-            match details.as_object() {
-                Some(details) => {
-                    result.unknown_categories |= details
-                        .iter()
-                        .any(|(k, v)| k != allowed && v.as_u64() != Some(0))
+    if u.keys().any(|k| !known.contains(&k.as_str())) {
+        push_note(&mut notes, ReplyNote::UnlistedUsageField);
+    }
+    if anthropic {
+        match u.get("service_tier") {
+            None => {
+                if !embedding {
+                    push_note(&mut notes, ReplyNote::ServiceTierNotStated);
                 }
-                None => result.unknown_categories = true,
+            }
+            Some(v) => match v.as_str() {
+                Some("standard") => {}
+                Some(s) if !s.is_empty() => {
+                    push_note(&mut notes, ReplyNote::ServiceTierNotStandard)
+                }
+                _ => push_note(&mut notes, ReplyNote::ServiceTierMalformed),
+            },
+        }
+        match u.get("inference_geo") {
+            None => {
+                if !embedding {
+                    push_note(&mut notes, ReplyNote::GeographyNotStated);
+                }
+            }
+            Some(v) => match v.as_str() {
+                Some("global" | "not_available") => {}
+                Some(s) if !s.is_empty() => push_note(&mut notes, ReplyNote::GeographyNotStandard),
+                _ => push_note(&mut notes, ReplyNote::GeographyMalformed),
+            },
+        }
+        if let Some(speed) = u.get("speed") {
+            match speed.as_str() {
+                Some("standard") => {}
+                Some(s) if !s.is_empty() => push_note(&mut notes, ReplyNote::SpeedNotStandard),
+                _ => push_note(&mut notes, ReplyNote::SpeedMalformed),
             }
         }
+        if let Some(tools) = u.get("server_tool_use") {
+            let zero_tools = tools.as_object().is_some_and(|obj| {
+                obj.len() == 2
+                    && obj.get("web_search_requests").and_then(Value::as_u64) == Some(0)
+                    && obj.get("web_fetch_requests").and_then(Value::as_u64) == Some(0)
+            });
+            if !zero_tools {
+                push_note(&mut notes, ReplyNote::ServerToolUse);
+            }
+        }
+        if let Some(cc) = u.get("cache_creation") {
+            let parsed = cc.as_object().filter(|obj| obj.len() == 2).and_then(|obj| {
+                let five_m = obj.get("ephemeral_5m_input_tokens")?.as_u64()?;
+                let one_h = obj.get("ephemeral_1h_input_tokens")?.as_u64()?;
+                let total = five_m.checked_add(one_h)?;
+                (Some(total) == result.cache_write).then_some(one_h)
+            });
+            match parsed {
+                Some(0) => {}
+                Some(_) => push_note(&mut notes, ReplyNote::OneHourCacheWrite),
+                None => push_note(&mut notes, ReplyNote::CacheCreationDetail),
+            }
+        }
+        if let Some(details) = u.get("output_tokens_details") {
+            match details
+                .as_object()
+                .filter(|obj| obj.len() == 1)
+                .and_then(|obj| obj.get("thinking_tokens"))
+                .and_then(Value::as_u64)
+            {
+                Some(thinking) => result.reasoning = Some(thinking),
+                None => push_note(&mut notes, ReplyNote::OutputDetail),
+            }
+        }
+    } else {
+        if let Some(total) = u.get("total_tokens") {
+            if total.is_null() {
+                push_note(&mut notes, ReplyNote::TotalTokensNull);
+            } else {
+                match total.as_u64() {
+                    None => push_note(&mut notes, ReplyNote::TotalTokens),
+                    Some(t) => {
+                        if let (Some(i), Some(o)) = (result.input, result.output) {
+                            if i.checked_add(o) != Some(t) {
+                                push_note(&mut notes, ReplyNote::TotalTokens);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        match u.get("prompt_tokens_details") {
+            None => {
+                if !embedding {
+                    push_note(&mut notes, ReplyNote::InputDetailNotStated);
+                }
+            }
+            Some(details) => match details.as_object() {
+                Some(obj) => {
+                    if !embedding && !obj.contains_key("cached_tokens") {
+                        push_note(&mut notes, ReplyNote::InputDetailNotStated);
+                    }
+                    for (k, v) in obj {
+                        match k.as_str() {
+                            "cached_tokens" => {
+                                if v.is_null() {
+                                    push_note(&mut notes, ReplyNote::InputDetailNull);
+                                } else if v.as_u64().is_none() {
+                                    push_note(&mut notes, ReplyNote::InputDetail);
+                                }
+                            }
+                            "cache_write_tokens" => match v.as_u64() {
+                                Some(0) => {}
+                                Some(_) => push_note(&mut notes, ReplyNote::CacheWrite),
+                                None => push_note(&mut notes, ReplyNote::InputDetail),
+                            },
+                            "text_tokens" => match v.as_u64() {
+                                Some(0) => {}
+                                Some(_) => push_note(&mut notes, ReplyNote::TextDetail),
+                                None => push_note(&mut notes, ReplyNote::InputDetail),
+                            },
+                            _ => {
+                                if v.as_u64() != Some(0) {
+                                    push_note(&mut notes, ReplyNote::InputDetail);
+                                }
+                            }
+                        }
+                    }
+                }
+                None => push_note(&mut notes, ReplyNote::InputDetail),
+            },
+        }
+        match u.get("completion_tokens_details") {
+            None => {
+                if !embedding {
+                    push_note(&mut notes, ReplyNote::OutputDetailNotStated);
+                }
+            }
+            Some(details) => match details.as_object() {
+                Some(obj) => {
+                    if !embedding && !obj.contains_key("reasoning_tokens") {
+                        push_note(&mut notes, ReplyNote::OutputDetailNotStated);
+                    }
+                    for (k, v) in obj {
+                        match k.as_str() {
+                            "reasoning_tokens" => {
+                                if v.is_null() {
+                                    push_note(&mut notes, ReplyNote::OutputDetailNull);
+                                } else if v.as_u64().is_none() {
+                                    push_note(&mut notes, ReplyNote::OutputDetail);
+                                }
+                            }
+                            "text_tokens" => match v.as_u64() {
+                                Some(0) => {}
+                                Some(_) => push_note(&mut notes, ReplyNote::TextDetail),
+                                None => push_note(&mut notes, ReplyNote::OutputDetail),
+                            },
+                            _ => {
+                                if v.as_u64() != Some(0) {
+                                    push_note(&mut notes, ReplyNote::OutputDetail);
+                                }
+                            }
+                        }
+                    }
+                }
+                None => push_note(&mut notes, ReplyNote::OutputDetail),
+            },
+        }
     }
-    result
+    check_parts(anthropic, u, &result, &mut notes);
+    result.unknown_categories = notes.iter().any(|note| note.makes_cost_unknown());
+    (result, notes)
 }
 
 #[cfg(test)]

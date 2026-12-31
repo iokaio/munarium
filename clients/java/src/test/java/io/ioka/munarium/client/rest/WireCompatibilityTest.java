@@ -14,6 +14,7 @@ import io.ioka.munarium.client.model.Evidence;
 import io.ioka.munarium.client.model.Json;
 import io.ioka.munarium.client.model.Ledger;
 import io.ioka.munarium.client.model.Providers;
+import io.ioka.munarium.client.model.Reports;
 import io.ioka.munarium.client.planes.Params;
 import java.lang.reflect.InvocationTargetException;
 import java.net.InetSocketAddress;
@@ -24,6 +25,22 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class WireCompatibilityTest {
+    @Test
+    void exactTokenTotals() throws Exception {
+        var cost = Json.MAPPER.readValue("""
+                {"provider":"p","model":"m","turns":2,"overridden_turns":0,"output_tokens":1,"input_tokens":9223372036854775807,"input_tokens_exact":"9223372036854775808"}
+                """, Reports.CostRow.class);
+        assertEquals(Long.MAX_VALUE, cost.inputTokens());
+        assertEquals("9223372036854775808", cost.inputTokensExact());
+        assertNull(cost.outputTokensExact());
+        var usage = Json.MAPPER.readValue("""
+                {"key":"k","interactions":1,"turns":3,"completion_input_tokens":1,"completion_output_tokens":9223372036854775807,
+                 "completion_output_tokens_exact":"18446744073709551616"}
+                """, Reports.UsageRow.class);
+        assertEquals("18446744073709551616", usage.completionOutputTokensExact());
+        assertNull(usage.completionInputTokensExact());
+    }
+
     @ParameterizedTest
     @ValueSource(longs = {0, 9007199254740991L, 9007199254740992L,
             9007199254740993L, Long.MAX_VALUE})

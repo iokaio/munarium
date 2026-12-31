@@ -21,6 +21,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 |---|---|---|---|---|---|
 | `MUNARIUM_STORE` | choice | memory | no | yes | Selects the PostgreSQL or in-memory ledger store. |
 | `MUNARIUM_DATABASE_URL` | connection string | unset | yes | yes | Connection URI for the PostgreSQL store. |
+| `MUNARIUM_RECOVERY_WITNESS` | text | unset | yes | yes | Independent installation UUID and last recovery epoch, separated by a colon. Missing or mismatched values leave continuity unknown. |
 | `MUNARIUM_DB_MAX_CONNS` | unsigned integer | 10 | no | yes | Connection pool limit per Server process. |
 | `MUNARIUM_PG_INDEX_BUILD_METRICS` | boolean | false | no | yes | Enables PostgreSQL index-build phase metrics. |
 
@@ -50,7 +51,9 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_AUTH_MODE` | choice | static | no | yes | Selects static credential authentication or disables authentication. |
 | `MUNARIUM_REQUIRE_UID` | boolean | true | no | yes | Requires an asserted user ID on authenticated data-plane requests. |
 | `MUNARIUM_TOKEN_TTL_SECS` | seconds | 3600 | no | yes | Default lifetime of a newly issued capability token. |
-| `MUNARIUM_TOKEN_REVOCATION_CHECK` | boolean | false | no | yes | Checks token revocation on every capability token verification. |
+| `MUNARIUM_TOKEN_REVOCATION_CHECK` | boolean | true | no | yes | Checks HS256 revocation in PostgreSQL. Ed25519 checks are mandatory. |
+| `MUNARIUM_TOKEN_ED25519` | credential | unset | yes | yes | JSON capability signing and verification keys. See the application credential guide. |
+| `MUNARIUM_TOKEN_ED25519_FILE` | file path | unset | no | yes | File containing the Ed25519 key bundle when the inline setting is absent. |
 | `MUNARIUM_STATIC_TOKENS` | token list | unset | yes | yes | Comma-separated static credentials in token:tenant:role form. |
 | `MUNARIUM_STATIC_TOKEN_FILE` | file path | unset | file contents | yes | File containing static credentials when the inline setting is absent. |
 | `MUNARIUM_TOKEN_SECRET` | credential | unset | yes | yes | Signing key for data-plane capability tokens. |
@@ -65,14 +68,15 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_CONSOLE_SESSION_MAX_SECS` | seconds | 28800 | no | yes | Absolute lifetime of a revocable console session. |
 | `MUNARIUM_CONSOLE_COOKIE_SECURE` | boolean | false on plaintext, always secure over TLS | no | yes | Marks the console cookie Secure even on a plaintext browser path. |
 | `MUNARIUM_CONSOLE_PUBLIC_URL` | URL | unset | no | yes | Public browser address of the Server console. |
-| `MUNARIUM_CONSOLE_AUTH` | choice | token | no | yes | Selects static-token sign-in or sign-in through an OIDC proxy. |
-| `MUNARIUM_CONSOLE_OIDC_ISSUER` | URL | unset | no | yes | Expected issuer for ID tokens presented by the sign-in proxy. |
-| `MUNARIUM_CONSOLE_OIDC_AUDIENCE` | text | unset | no | yes | Expected audience for ID tokens presented by the sign-in proxy. |
-| `MUNARIUM_CONSOLE_OIDC_JWKS_URL` | URL | OIDC discovery in proxy mode | no | yes | Overrides key discovery for the sign-in proxy issuer. |
+| `MUNARIUM_CONSOLE_AUTH` | choice | token | no | yes | Selects token, proxy or direct oidc sign-in. Both identity-provider modes require revocable sessions and an enabled fleet. |
+| `MUNARIUM_CONSOLE_OIDC_ISSUER` | URL | unset | no | yes | Expected issuer for proxy or direct OIDC sign-in. |
+| `MUNARIUM_CONSOLE_OIDC_AUDIENCE` | text | unset | no | yes | OIDC client ID and expected ID token audience for proxy or direct sign-in. |
+| `MUNARIUM_CONSOLE_OIDC_JWKS_URL` | URL | OIDC discovery | no | yes | Overrides key discovery for the configured issuer. |
+| `MUNARIUM_CONSOLE_OIDC_CLIENT_SECRET_REF` | credential reference | unset | yes | yes | Optional environment variable name or file reference for a confidential client in oidc mode. |
 | `MUNARIUM_CONSOLE_PROXY_TOKEN_HEADER` | text | authorization | no | yes | Request header that carries the sign-in proxy ID token. |
 | `MUNARIUM_CONSOLE_PROXY_SIGN_OUT_URL` | URL | unset | no | yes | Identity-provider endpoint used to end the proxy sign-in session. |
-| `MUNARIUM_CONSOLE_IDENTITY_MAP_FILE` | file path | unset | no | yes | Mapping from verified proxy identities to console roles and tenants. |
-| `MUNARIUM_CONSOLE_TOKEN_SIGN_IN` | choice | enabled | no | yes | Controls static bearer and token sign-in access to the console in proxy mode. |
+| `MUNARIUM_CONSOLE_IDENTITY_MAP_FILE` | file path | unset | no | yes | Mapping from verified OIDC identities to console roles and tenants. |
+| `MUNARIUM_CONSOLE_TOKEN_SIGN_IN` | choice | enabled in token and proxy modes, disabled in oidc mode | no | yes | Controls emergency static bearer and token sign-in access to the console in proxy or oidc mode. |
 | `MUNARIUM_CONSOLE_MATRIX_SHARED` | choice | enabled | no | yes | Controls shared Matrix credentials on the console. |
 
 ## Matrix connection
@@ -88,9 +92,20 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 
 | Setting | Type | Default | Secret | Restart | Description |
 |---|---|---|---|---|---|
+| `MUNARIUM_METADATA_FILTER_MAX_VALUES` | unsigned integer | 16 | no | yes | Maximum entries per metadata filter list. |
+| `MUNARIUM_METADATA_FILTER_MAX_VALUE_BYTES` | bytes | 1024 | no | yes | Maximum UTF-8 bytes per metadata filter value. |
+| `MUNARIUM_REQUEST_MEMORY_BYTES` | bytes | half the container memory limit, minimum 1 GiB | no | yes | Large buffers shared by REST and gRPC. Defaults to 1 GiB without a container limit. |
 | `MUNARIUM_MAX_CONCURRENCY` | unsigned integer | 512 | no | yes | Total in-flight request slots per Server plane. |
 | `MUNARIUM_CONTROL_RESERVE` | unsigned integer | 0 | no | yes | Request slots reserved within each plane for designated control operations. |
 | `MUNARIUM_HEAVY_CONCURRENCY` | unsigned integer | 0 | no | yes | Maximum in-flight heavy requests within each plane's ordinary slots. |
+| `MUNARIUM_ANSWER_MAX_SOURCES` | unsigned integer | 32 | no | yes | Maximum supplied passages for a checked answer. |
+| `MUNARIUM_ANSWER_MAX_SOURCE_BYTES` | bytes | 100000 | no | yes | Maximum combined UTF-8 bytes of supplied passage text. |
+| `MUNARIUM_ANSWER_MAX_CITATIONS` | unsigned integer | 4 | no | yes | Maximum citations requested and checked per stateless answer. |
+| `MUNARIUM_ANSWER_MAX_BYTES` | bytes | 16000 | no | yes | Maximum UTF-8 bytes of checked answer text. |
+| `MUNARIUM_CURATION_MAX_RECORDS` | unsigned integer | 1000 | no | yes | Maximum retained feedback and vocabulary proposals combined per tenant and author. |
+| `MUNARIUM_CURATION_MAX_TEXT_BYTES` | bytes | 2048 | no | yes | Maximum UTF-8 bytes in one feedback note or proposal reason. |
+| `MUNARIUM_CURATION_MAX_RECORD_BYTES` | bytes | 32768 | no | yes | Maximum encoded bytes per submission and per stored record, including provenance. |
+| `MUNARIUM_AUDIT_EXPORT_FILE` | file path | unset | no | yes | Versioned destination file for PostgreSQL audit export. Unset disables delivery. |
 | `MUNARIUM_INTERACTION_BODY_MAX` | bytes | 32768 | no | yes | Maximum interaction body stored verbatim before Server stores a summary. |
 | `MUNARIUM_IDEMPOTENCY_TTL_SECS` | seconds | 86400 | no | yes | Retention period for idempotency records. Zero keeps them indefinitely. |
 | `MUNARIUM_REGISTRY_TTL_SECS` | seconds | 15 | no | yes | Refresh interval for shared registries. Zero loads them once. |
@@ -212,6 +227,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | Setting | Type | Default | Secret | Restart | Description |
 |---|---|---|---|---|---|
 | `MUNARIUM_INFERENCE` | choice | disabled | no | yes | Allows calls to configured inference endpoints for enrolled collections. |
+| `MUNARIUM_STATEMENT_SUPPORT_LIMITS` | text | unset | no | yes | JSON with model_revision, weak and supported minima for statement support. No default thresholds. |
 | `MUNARIUM_INFERENCE_CONCURRENCY` | unsigned integer | 8 | no | yes | Maximum concurrent outbound inference requests per process. |
 | `MUNARIUM_MANAGED_PROVIDER_DIAGNOSTICS` | boolean | false | no | yes | Limits paid provider diagnostics to management callers and applied provider definitions. |
 | `MUNARIUM_SECRET_ANTHROPIC` | credential | unset | yes | yes | Default Anthropic provider credential. |
@@ -234,7 +250,9 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_MCP_AUDIT_DEADLINE_MS` | milliseconds | 2000 | no | yes | Deadline for recording durable MCP admission. |
 | `MUNARIUM_MCP_CALL_DEADLINE_SECS` | seconds | 300 | no | yes | Deadline for an admitted MCP tool call. |
 | `MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS` | seconds | 86400 | no | yes | Maximum lifetime of an MCP operation key. |
+| `MUNARIUM_MCP_SET_POLICY` | file path | unset | no | yes | Path to the MCP tool set collection policy. |
 | `MUNARIUM_MCP_GENERATION_POLICY` | file path | unset | no | yes | Path to the MCP generation budget policy. |
+| `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS` | seconds | 15 | no | yes | Time limit of the exact whole-table read totals query on the console. |
 
 ## Platform and logging
 

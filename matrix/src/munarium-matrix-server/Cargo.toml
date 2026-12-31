@@ -63,6 +63,7 @@ zeroize = { workspace = true, features = ["serde"] }
 reqwest = { workspace = true }
 hickory-resolver = { version = "=0.26.4", default-features = false, features = ["tokio", "system-config"] }
 jsonwebtoken = { workspace = true }
+base64 = { workspace = true }
 serde_saphyr = { workspace = true }
 # Transport security: the REST and gRPC listeners terminate TLS themselves,
 # on rustls with the ring provider (no aws-lc-rs, no OpenSSL).
@@ -72,7 +73,6 @@ rustls-pki-types = { workspace = true }
 
 [dev-dependencies]
 tower = { workspace = true, features = ["util"] }
-base64 = { workspace = true }
 # Certificates generated per test run for the transport tests; never committed.
 # ring backend only: the default features pull aws-lc-rs.
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }

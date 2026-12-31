@@ -17,13 +17,14 @@
 //! - The transaction COMMITS before the outcome is reported — an uncommitted
 //!   grant is invisible to the next caller, which is the race the lock exists
 //!   to close.
-//! - `sum(bigint)` is NUMERIC in Postgres; the explicit `::bigint` cast is
-//!   load-bearing on the refusal path that happy-path tests never reach.
+//! - `sum(bigint)` is NUMERIC in Postgres and can be larger than `BIGINT`, so a
+//!   `::bigint` cast fails with 22003 exactly when the budget is most overspent.
+//!   Sums are read as text into 128 bits instead ([`token_total`]).
 
 use async_trait::async_trait;
 use munarium_core::budget::{
-    BudgetAdjustment, BudgetCorrection, BudgetEvidence, BudgetLedgerRow, BudgetOutcome,
-    BudgetReservation, BudgetStore,
+    tokens_fit, tokens_left, BudgetAdjustment, BudgetCorrection, BudgetEvidence, BudgetLedgerRow,
+    BudgetOutcome, BudgetReservation, BudgetStore, MAX_TOKEN_ALLOWANCE,
 };
 use munarium_core::Result;
 use sqlx::{PgPool, Row};
@@ -60,10 +61,19 @@ impl PgBudgetStore {
     }
 }
 
+/// Parse a `sum(bigint)` that was selected as `::text`. Every sum PostgreSQL can form
+/// from stored amounts fits, so an error here means that the value is not a sum.
+pub fn token_total(sum: &str) -> Result<u128> {
+    let total: i128 = sum.parse().map_err(|_| {
+        munarium_core::KernelError::Storage("a stored token sum is not an integer".into())
+    })?;
+    Ok(total.max(0) as u128)
+}
+
 /// Active (non-released) units for a scope's current UTC day. Every reader
 /// and the enforcer share this one expression for the window, so the report
 /// can never disagree with the ceiling about which day it is.
-const ACTIVE_SUM: &str = "SELECT COALESCE(SUM(units), 0)::bigint FROM token_budget_reservations
+const ACTIVE_SUM: &str = "SELECT COALESCE(SUM(units), 0)::text FROM token_budget_reservations
      WHERE tenant_id = $1 AND config_name = $2 AND tier = $3
        AND day = (now() AT TIME ZONE 'utc')::date
        AND state <> 'released'";
@@ -103,6 +113,7 @@ impl BudgetStore for PgBudgetStore {
         let Some(limit) = limit else {
             return Ok(BudgetOutcome::Unlimited);
         };
+        let limit = limit.min(MAX_TOKEN_ALLOWANCE);
         let stored_units = i64::try_from(units).map_err(|_| {
             munarium_core::KernelError::Storage("budget units exceed PostgreSQL BIGINT".into())
         })?;
@@ -118,20 +129,20 @@ impl BudgetStore for PgBudgetStore {
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
-        let active: i64 = sqlx::query_scalar(ACTIVE_SUM)
+        let active: String = sqlx::query_scalar(ACTIVE_SUM)
             .bind(tenant)
             .bind(config)
             .bind(tier)
             .fetch_one(&mut *tx)
             .await
             .map_err(storage_err)?;
-        let active = active.max(0) as u64;
-        if active.checked_add(units).is_none_or(|total| total > limit) {
+        let active = token_total(&active)?;
+        if !tokens_fit(active, units, limit) {
             // Nothing was written; commit only ends the lock's transaction.
             tx.commit().await.map_err(storage_err)?;
             return Ok(BudgetOutcome::Exhausted {
                 requested: units,
-                remaining: limit.saturating_sub(active),
+                remaining: tokens_left(active, limit),
                 limit,
             });
         }
@@ -323,8 +334,8 @@ impl BudgetStore for PgBudgetStore {
     async fn ledger(&self, tenant: &str) -> Result<Vec<BudgetLedgerRow>> {
         let rows = sqlx::query(
             "SELECT config_name, tier, day::text AS day,
-                    COALESCE(SUM(units) FILTER (WHERE state = 'held'), 0)::bigint AS held_units,
-                    COALESCE(SUM(units) FILTER (WHERE state = 'settled'), 0)::bigint AS settled_units,
+                    COALESCE(SUM(units) FILTER (WHERE state = 'held'), 0)::text AS held_units,
+                    COALESCE(SUM(units) FILTER (WHERE state = 'settled'), 0)::text AS settled_units,
                     COUNT(*)::bigint AS reservations
              FROM token_budget_reservations
              WHERE tenant_id = $1
@@ -337,16 +348,17 @@ impl BudgetStore for PgBudgetStore {
         .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
-        Ok(rows
-            .iter()
-            .map(|r| BudgetLedgerRow {
-                config: r.get("config_name"),
-                tier: r.get("tier"),
-                day: r.get("day"),
-                held_units: r.get::<i64, _>("held_units").max(0) as u64,
-                settled_units: r.get::<i64, _>("settled_units").max(0) as u64,
-                reservations: r.get::<i64, _>("reservations").max(0) as u64,
+        rows.iter()
+            .map(|r| {
+                Ok(BudgetLedgerRow {
+                    config: r.get("config_name"),
+                    tier: r.get("tier"),
+                    day: r.get("day"),
+                    held_units: token_total(r.get::<&str, _>("held_units"))?,
+                    settled_units: token_total(r.get::<&str, _>("settled_units"))?,
+                    reservations: r.get::<i64, _>("reservations").max(0) as u64,
+                })
             })
-            .collect())
+            .collect()
     }
 }

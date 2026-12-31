@@ -4,7 +4,8 @@
 //!
 //! Access model: a session pins the runbook name@version and snapshots the
 //! caller's access level + compartments at creation (a mid-session token or
-//! runbook change never alters an ongoing conversation). Every turn filters
+//! runbook change never widens an ongoing conversation). An application must
+//! still cover the snapshot on every read, close and turn. Every turn filters
 //! the runbook's collections through the snapshot (`permits`) and merges
 //! per-collection hybrid results by RRF score; each collection keeps its own
 //! ProvenanceEnvelope.
@@ -29,7 +30,7 @@ type ApiResult<T> = std::result::Result<T, ApiError>;
 /// Default context budget for the completion prompt (chars of merged hits)
 /// when the runbook declares no `completion.contextCharBudget`. About ten
 /// 1,500-char chunks — a `topK: 20` runbook should size its own.
-const CONTEXT_CHAR_BUDGET: usize = 16_000;
+const CONTEXT_CHAR_BUDGET: usize = munarium_limits::Limit::ContextChars.default_value() as usize;
 
 struct CompletedTurnAnswer {
     response: dto::CompleteResponse,
@@ -207,6 +208,21 @@ fn completion_prompt(template: &str, context: &str, query: &str) -> String {
     rendered
 }
 
+fn expansion_text(
+    query: &str,
+    max_terms: usize,
+    window: crate::model_context::Window,
+) -> Result<&str> {
+    let Some(room) = window.prefix_room(&model_expansion_prompt("", max_terms))? else {
+        return Ok(query);
+    };
+    let text = &query[..query.floor_char_boundary(room)];
+    if text.trim().is_empty() {
+        window.check("", &model_expansion_prompt(query, max_terms), None)?;
+    }
+    Ok(text)
+}
+
 fn model_expansion_prompt(query: &str, max_terms: usize) -> String {
     format!(
         "Generate up to {max_terms} generic lexical variants that may occur in documents \
@@ -263,6 +279,7 @@ fn parse_model_expansion(text: &str, query: &str, max_terms: usize) -> Result<Ve
 /// provider/model/token facts the turn reports on its `expansion` progress
 /// event (a paid step must be visible to the caller, not only to the log).
 struct ModelExpansion {
+    shortened: bool,
     terms: Vec<String>,
     provider: String,
     model: String,
@@ -314,13 +331,27 @@ async fn expand_query_with_model(
                 .query_expansion
         }
     };
+    let entry = state
+        .providers
+        .resolve(state, tenant, &resolved.provider_name, None)
+        .await?;
+    let tier = resolved
+        .tier
+        .as_deref()
+        .map(munarium_providers::ModelTier::parse)
+        .transpose()
+        .map_err(KernelError::InvalidInput)?;
+    let model =
+        munarium_providers::resolve_complete_model(&entry.doc.spec, resolved.model.clone(), tier)?;
+    let window = crate::model_context::Window::for_model(&entry.doc.spec, &model, budget);
+    let question = expansion_text(&req.query, spec.max_terms, window)?;
     let response = crate::providers_api::op_complete(
         state,
         tenant,
         store.as_ref(),
         &resolved.provider_name,
         dto::CompleteRequest {
-            prompt: Some(model_expansion_prompt(&req.query, spec.max_terms)),
+            prompt: Some(model_expansion_prompt(question, spec.max_terms)),
             system: None,
             model: resolved.model,
             tier: resolved.tier,
@@ -339,6 +370,7 @@ async fn expand_query_with_model(
         "runbook model query expansion completed"
     );
     Ok(ModelExpansion {
+        shortened: question.len() != req.query.len(),
         terms,
         provider: response.provider,
         model: response.model,
@@ -683,6 +715,11 @@ pub(crate) fn coverage(
     }
 }
 
+// A reporting turn may discover a partial read after paid retrieval.
+// Reserve the mandatory warning in the initial fit, even if there will
+// be no room to list member names alongside it.
+const PARTIAL_NOTICE: &str = "\n[coverage notice] Partial read. Do not claim absence or exhaustive coverage. Say the answer is partial.\n";
+
 /// The coverage notice appended to a completion's context when a member is
 /// unavailable. It names only members the session can see, carries no
 /// content, and states the claims the answer must not make.
@@ -713,6 +750,7 @@ async fn search_collections_bounded(
     read: &munarium_retrieval::inference::FanOutRead,
     infos: &[munarium_core::retrieval::CollectionInfo],
     prepared: &munarium_core::retrieval::PreparedSearchQuery,
+    filter: Option<&munarium_retrieval::inference::DocumentFilter>,
     params_for: &(dyn Fn(&munarium_core::retrieval::CollectionInfo) -> SearchParams + Sync),
     concurrency: usize,
     mut on_done: impl FnMut(&munarium_core::retrieval::CollectionInfo, &Result<SearchResult>) + Send,
@@ -734,6 +772,7 @@ async fn search_collections_bounded(
     for ((index, info), prepared) in infos.iter().enumerate().zip(scoped) {
         let retrieval = retrieval.clone();
         let read = read.clone();
+        let filter = filter.cloned();
         let collection_id = info.id.clone();
         let semaphore = semaphore.clone();
         tasks.spawn(async move {
@@ -742,7 +781,13 @@ async fn search_collections_bounded(
             // reference's real latency rather than a fan-out average.
             let started = std::time::Instant::now();
             let result = retrieval
-                .search_fan_out(&read, &collection_id, &prepared, None)
+                .search_documents(
+                    &collection_id,
+                    &prepared,
+                    None,
+                    Some(&read),
+                    filter.as_ref(),
+                )
                 .await
                 .map(|(result, _)| result);
             (index, result, started.elapsed())
@@ -778,6 +823,7 @@ async fn search_collections_bounded(
 /// in their original order.
 #[derive(Default)]
 pub(crate) struct DocumentRetrieval {
+    pub shortened_stages: Vec<String>,
     pub merged: Vec<(String, munarium_core::retrieval::SearchHit)>,
     pub hits: Vec<dto::TurnHitDto>,
     pub envelopes: Vec<dto::CollectionEnvelopeDto>,
@@ -791,6 +837,24 @@ pub(crate) struct DocumentRetrieval {
     pub stages: Vec<dto::SearchStageDto>,
 }
 
+// In the pair predicate each operand appears n-1 times. PostgreSQL limits
+// the operand strings to less than 1 MiB. Replace two enclosing quotes
+// with one terminator, counting any escapes conservatively. Ranking still
+// sees all the lexical input.
+fn fit_candidate_pairs(params: &mut SearchParams) -> bool {
+    if params.minimum_should_match >= 2 {
+        let mut bytes = 0;
+        for (i, term) in params.query_lexemes.iter().enumerate() {
+            bytes += term.len().saturating_sub(1);
+            if bytes * i >= 1 << 20 {
+                params.query_lexemes.truncate(i);
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(crate) async fn retrieve_documents(
     state: &AppState,
     tenant: &str,
@@ -800,6 +864,10 @@ pub(crate) async fn retrieve_documents(
     progress: &Option<TurnProgressTx>,
     caller: &str,
 ) -> ApiResult<DocumentRetrieval> {
+    let filter = crate::metadata_filter::parse(
+        req.filter.as_ref(),
+        crate::metadata_filter::Scope::Documents,
+    )?;
     let retrieval_spec = doc.spec.retrieval.clone().unwrap_or_default();
     let permitted = route_collections(&req.query, &retrieval_spec.collection_routes, permitted);
     // C1. `None` is the v1.4 path, and every C1 branch below is conditional
@@ -814,6 +882,8 @@ pub(crate) async fn retrieve_documents(
             .assert_scope_readable("collection", &info.id)
             .await?;
     }
+    let mut expansion_shortened = false;
+    let mut pairs_shortened = false;
     let final_top_k = req
         .top_k
         .map(|value| value as usize)
@@ -867,9 +937,10 @@ pub(crate) async fn retrieve_documents(
     };
     // Only permitted collections contribute vocabulary. Both the selection
     // probe and deep search use this formulation, on either retrieval engine.
+    let mut expansion = crate::vocabulary_api::Expansion::new(&effective_query);
     let mut vocabulary_rules = Vec::new();
     for collection in &permitted {
-        vocabulary_rules.extend(crate::vocabulary_api::rules(state, tenant, &collection.id).await?);
+        vocabulary_rules.extend(expansion.rules(state, tenant, &collection.id).await?.1);
     }
     let effective_query = munarium_retrieval::expand_query(&effective_query, &vocabulary_rules);
     let mut skipped = Vec::new();
@@ -899,6 +970,7 @@ pub(crate) async fn retrieve_documents(
         // probe; each collection derives its own candidate predicate from it.
         probe_params.query_lexemes = retrieval.query_lexemes(&effective_query).await?;
         probe_params.minimum_should_match = retrieval_spec.minimum_should_match;
+        pairs_shortened |= fit_candidate_pairs(&mut probe_params);
         probe_params.stop_term_fraction = retrieval_spec.stop_term_fraction;
         // Bounded fan-out; a `probe` event streams per collection as it
         // completes so the response carries bytes from the first result.
@@ -912,6 +984,7 @@ pub(crate) async fn retrieve_documents(
             &read,
             &permitted,
             &probe_prepared,
+            filter.documents.as_ref(),
             &|info| scoped_params(&probe_params, &retrieval_spec, &info.name),
             retrieval_spec.search_concurrency,
             |info, result| {
@@ -1032,6 +1105,7 @@ pub(crate) async fn retrieve_documents(
     if let Some(expansion) = &retrieval_spec.model_query_expansion {
         match expand_query_with_model(state, tenant, doc, req, expansion).await {
             Ok(result) => {
+                expansion_shortened = result.shortened;
                 emit(
                     progress,
                     dto::TurnProgressEvent::Expansion {
@@ -1070,13 +1144,11 @@ pub(crate) async fn retrieve_documents(
     // The deep search normalizes the EXPANDED query so the generated variants
     // count toward the two-term requirement; each selected collection then
     // drops its own stop terms and builds its candidate predicate.
-    params.query_lexemes = retrieval
-        .query_lexemes(&munarium_retrieval::expand_query(
-            &effective_query,
-            &params.query_expansions,
-        ))
-        .await?;
+    let lexical_query =
+        munarium_retrieval::expand_query(&effective_query, &params.query_expansions);
+    params.query_lexemes = retrieval.query_lexemes(&lexical_query).await?;
     params.minimum_should_match = retrieval_spec.minimum_should_match;
+    pairs_shortened |= fit_candidate_pairs(&mut params);
     params.stop_term_fraction = retrieval_spec.stop_term_fraction;
 
     // Full per-collection search; collections without an active index are
@@ -1090,6 +1162,7 @@ pub(crate) async fn retrieve_documents(
         &read,
         &selected,
         &deep_prepared,
+        filter.documents.as_ref(),
         &|info| scoped_params(&params, &retrieval_spec, &info.name),
         retrieval_spec.search_concurrency,
         |info, result| {
@@ -1122,7 +1195,7 @@ pub(crate) async fn retrieve_documents(
                 // costs one branch. The candidate gets the SAME per-collection
                 // prepared variant the reference searched with, rebuilt
                 // through the one shared `scoped_prepared`.
-                if let Some(plane) = state.shadow_plane() {
+                if let Some(plane) = state.shadow_plane().filter(|_| req.filter.is_none()) {
                     if let Some(pool) = state.pg_pool() {
                         let scoped = std::sync::Arc::new(scoped_prepared(
                             &deep_prepared,
@@ -1256,6 +1329,8 @@ pub(crate) async fn retrieve_documents(
     let envelopes: Vec<dto::CollectionEnvelopeDto> = results
         .iter()
         .map(|r| dto::CollectionEnvelopeDto {
+            filter: req.filter.clone(),
+            documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
             collection: r.collection_name.clone(),
             envelope: r.result.envelope.clone().convert(),
         })
@@ -1268,8 +1343,18 @@ pub(crate) async fn retrieve_documents(
         .iter()
         .filter_map(|name| members.remove(name))
         .collect();
-    let stages = read
-        .receipts()
+    let receipts = read.receipts();
+    let mut shortened_stages = crate::model_context::shortened_stages(
+        crate::model_context::lexical_shortened(&lexical_query),
+        &receipts,
+    );
+    if expansion_shortened {
+        shortened_stages.push("query_expansion".into());
+    }
+    if pairs_shortened {
+        shortened_stages.push("lexical_pairs".into());
+    }
+    let stages = receipts
         .iter()
         .map(|receipt| {
             let mut stage = crate::rest::stage_dto(receipt);
@@ -1284,6 +1369,7 @@ pub(crate) async fn retrieve_documents(
         })
         .collect();
     Ok(DocumentRetrieval {
+        shortened_stages,
         merged,
         hits,
         envelopes,
@@ -1310,6 +1396,26 @@ pub async fn op_turn(
         .map(|(response, meta)| (response.turn, meta))
 }
 
+/// An application session's snapshot may be narrower than its current grant,
+/// never wider. The data-plane guard has already checked the presented grant
+/// against the current registration on this replica's database connection.
+pub(crate) fn require_snapshot(
+    access: &AccessCtx,
+    level: i32,
+    compartments: &[String],
+    runbook: &str,
+) -> Result<()> {
+    if access.jti.starts_with("app-")
+        && (!access.permits(level, compartments)
+            || !access.permits_runbook(runbook.split('@').next().unwrap_or_default()))
+    {
+        return Err(KernelError::Forbidden(
+            "session exceeds current application clearance".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The turn with its C1 coverage. `coverage` is `None` unless the request
 /// selected a `collection_availability` policy.
 pub async fn op_turn_covered(
@@ -1326,6 +1432,12 @@ pub async fn op_turn_covered(
             "session belongs to a different uid".into(),
         )));
     }
+    require_snapshot(
+        access,
+        session.access_level,
+        &session.compartments,
+        &session.runbook_ref,
+    )?;
     if session.state != "open" {
         // Typed refusal (2026-08-17): clients read the slug + state
         // extension, never the message text (errors.md discipline).
@@ -1339,6 +1451,17 @@ pub async fn op_turn_covered(
         )));
     }
     let doc = session_runbook(state, tenant, &session.runbook_ref).await?;
+    let multi = doc
+        .spec
+        .completion
+        .as_ref()
+        .is_some_and(|c| c.multi_collection);
+    if multi
+        && (!access.permits(session.access_level, &session.compartments)
+            || !access.permits_runbook(&doc.metadata.name))
+    {
+        return Err(crate::multi_collection::denied().into());
+    }
     munarium_store_pg::source_retention::assert_session(
         crate::runbooks_api::pool(state)?,
         tenant,
@@ -1370,18 +1493,132 @@ pub async fn op_turn_covered(
     )
     .await?;
 
+    if multi && permitted.is_empty() {
+        return Err(crate::multi_collection::denied().into());
+    }
     for info in &permitted {
         state
             .retrieval_for(tenant)?
             .assert_scope_readable("collection", &info.id)
             .await?;
     }
+    let support_mode = doc
+        .spec
+        .completion
+        .as_ref()
+        .and_then(|c| c.statement_support)
+        .unwrap_or_default();
+    let checked_collections = if req.complete.unwrap_or(false)
+        && (multi || support_mode != munarium_runbooks::StatementSupport::Off)
+    {
+        if !access.permits(session.access_level, &session.compartments)
+            || !access.permits_runbook(&doc.metadata.name)
+        {
+            return Err(KernelError::Forbidden("session access required".into()).into());
+        }
+        Some(
+            permitted
+                .iter()
+                .map(|c| (c.name.clone(), c.id.clone()))
+                .collect(),
+        )
+    } else {
+        None
+    };
     // The branch. A turn with no profile — no `research_profile` on
     // the request and no `defaultResearchProfile` on the runbook — takes the
     // identical call it always took, so its retrieval, its response bytes and
     // its SSE sequence are unchanged by construction rather than by testing.
     let profile =
         crate::evidence_hierarchy::resolve_profile(&doc, req.research_profile.as_deref())?;
+    if let Some(profile) = profile.filter(|_| req.filter.is_some()) {
+        // Validate before resolving intent, which may invoke a model.
+        crate::metadata_filter::parse(
+            req.filter.as_ref(),
+            crate::metadata_filter::Scope::Documents,
+        )?;
+        if profile
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.sources)
+            .any(|name| name.starts_with("matrix:") || name.starts_with("facts:"))
+        {
+            return Err(KernelError::InvalidInput(
+                "filter cannot restrict non-document research layers".into(),
+            )
+            .into());
+        }
+    }
+
+    // Include the comparison instructions in the same prompt at preflight,
+    // when choosing a coverage notice and when fitting whole passages.
+    let render = |template: &str, context: &str| {
+        let mut prompt = completion_prompt(template, context, &req.query);
+        if multi {
+            prompt.push_str(crate::multi_collection::INSTRUCTIONS);
+        }
+        prompt
+    };
+    // Resolve and check the empty-evidence prompt before model expansion,
+    // intent classification, or any paid retrieval or completion attempt.
+    let completion = if req.complete.unwrap_or(false) {
+        let template = doc
+            .spec
+            .completion
+            .as_ref()
+            .map(|c| c.prompt_template.clone())
+            .ok_or_else(|| {
+                KernelError::InvalidInput(
+                    "this runbook declares no completion step (spec.completion)".into(),
+                )
+            })?;
+        let resolved = resolve_turn_model(&doc, "completion", &req)?;
+        let base_budget = match doc.spec.completion.as_ref().and_then(|c| c.max_tokens) {
+            Some(declared) => declared,
+            // The tenant's replacement over the process defaults
+            // (`/v1/max-tokens`, max_tokens_api.rs).
+            None => {
+                state
+                    .max_tokens
+                    .effective(state, tenant)
+                    .await?
+                    .turn_completion
+            }
+        };
+        let entry = state
+            .providers
+            .resolve(state, tenant, &resolved.provider_name, None)
+            .await?;
+        let tier = resolved
+            .tier
+            .as_deref()
+            .map(munarium_providers::ModelTier::parse)
+            .transpose()
+            .map_err(KernelError::InvalidInput)?;
+        let model = munarium_providers::resolve_complete_model(
+            &entry.doc.spec,
+            resolved.model.clone(),
+            tier,
+        )?;
+        let window = crate::model_context::Window::for_model(&entry.doc.spec, &model, base_budget);
+        if window.tokens.is_some() {
+            window.check(
+                munarium_core::model_evidence::INSTRUCTIONS,
+                &render(
+                    &template,
+                    if req.collection_availability == Some(dto::CollectionAvailabilityDto::Report) {
+                        PARTIAL_NOTICE
+                    } else {
+                        ""
+                    },
+                ),
+                None,
+            )?;
+        }
+        Some((template, resolved, window))
+    } else {
+        None
+    };
 
     let (
         merged,
@@ -1391,12 +1628,14 @@ pub async fn op_turn_covered(
         skipped,
         members,
         stages,
+        shortened_stages,
         hierarchy_dto,
         hierarchy_context,
         hierarchy_blocks,
     ) = match profile {
         None => {
             let DocumentRetrieval {
+                shortened_stages,
                 merged,
                 hits,
                 envelopes,
@@ -1426,7 +1665,17 @@ pub async fn op_turn_covered(
                 ));
             }
             (
-                merged, hits, envelopes, searched, skipped, members, stages, None, None, None,
+                merged,
+                hits,
+                envelopes,
+                searched,
+                skipped,
+                members,
+                stages,
+                shortened_stages,
+                None,
+                None,
+                None,
             )
         }
         Some(profile) => {
@@ -1518,6 +1767,7 @@ pub async fn op_turn_covered(
                 docs.skipped,
                 docs.members,
                 docs.stages,
+                docs.shortened_stages,
                 Some(crate::evidence_hierarchy::decision_to_dto(
                     &outcome.decision,
                 )),
@@ -1534,18 +1784,9 @@ pub async fn op_turn_covered(
     // Optional RAG completion through the shared model resolver.
     let mut completion_dto = None;
     let mut completion_audit = None;
-    if req.complete.unwrap_or(false) {
-        let template = doc
-            .spec
-            .completion
-            .as_ref()
-            .map(|c| c.prompt_template.clone())
-            .ok_or_else(|| {
-                KernelError::InvalidInput(
-                    "this runbook declares no completion step (spec.completion)".into(),
-                )
-            })?;
-        let resolved = resolve_turn_model(&doc, "completion", &req)?;
+    let mut support_refusal = None;
+    if let Some((template, resolved, window)) = completion {
+        let base_budget = window.output;
         emit(
             &progress,
             dto::TurnProgressEvent::Model {
@@ -1581,13 +1822,43 @@ pub async fn op_turn_covered(
                 context.push_str(&entry);
             }
         }
-        // C1: a partial read tells the model what it cannot claim. Appended
-        // only when a member is unavailable, so a complete or v1.4 turn's
-        // prompt is unchanged.
-        if let Some(notice) = coverage.as_ref().and_then(coverage_notice) {
-            context.push_str(&notice);
+        // Each document or non-document evidence envelope occupies one
+        // complete JSON line. Keep the coverage warning outside the ranking.
+        let notice = coverage
+            .as_ref()
+            .and_then(coverage_notice)
+            .unwrap_or_default();
+        let notice = if !notice.is_empty()
+            && window.tokens.is_some()
+            && window
+                .check(
+                    munarium_core::model_evidence::INSTRUCTIONS,
+                    &render(&template, &notice),
+                    None,
+                )
+                .is_err()
+        {
+            PARTIAL_NOTICE
+        } else {
+            &notice
+        };
+        let mut ends = vec![0];
+        if template.contains("{context}") {
+            ends.extend(context.match_indices('\n').map(|(offset, _)| offset + 1));
+            if !context.ends_with('\n') && !context.is_empty() {
+                ends.push(context.len());
+            }
         }
-        let prompt = completion_prompt(&template, &context, &req.query);
+        let (prompt, mut receipt) = window.fit(
+            munarium_core::model_evidence::INSTRUCTIONS,
+            None,
+            ends.len() - 1,
+            |n| render(&template, &format!("{}{notice}", &context[..ends[n]])),
+        )?;
+        context.truncate(ends[receipt.passages_sent as usize]);
+        if hierarchy_context.is_none() {
+            receipt.passages_omitted = (merged.len() as u32).saturating_sub(receipt.passages_sent);
+        }
         let store = state.store_for(tenant).await?;
         let complete = |p: String, budget: u32| {
             let store = store.clone();
@@ -1595,6 +1866,16 @@ pub async fn op_turn_covered(
             let model = resolved.model.clone();
             let tier = resolved.tier.clone();
             async move {
+                if budget > base_budget
+                    && (crate::model_context::Window {
+                        output: budget,
+                        ..window
+                    })
+                    .check(munarium_core::model_evidence::INSTRUCTIONS, &p, None)
+                    .is_err()
+                {
+                    return Err(KernelError::Provider("completion exhausted its output budget and the retry would exceed the model window".into()));
+                }
                 crate::providers_api::op_complete(
                     state,
                     tenant,
@@ -1614,28 +1895,18 @@ pub async fn op_turn_covered(
                 .await
             }
         };
-        // Runbook override first (`completion.maxTokens`, 2026-09-01 — added
-        // when z-ai/glm-5.3's always-on reasoning exhausted the default AND
-        // its 4x retry on a hard question, returning empty text), engine
-        // default second. The retry below stays 4x whichever won.
-        let base_budget = match doc.spec.completion.as_ref().and_then(|c| c.max_tokens) {
-            Some(declared) => declared,
-            // The tenant's replacement over the process defaults
-            // (`/v1/max-tokens`, max_tokens_api.rs).
-            None => {
-                state
-                    .max_tokens
-                    .effective(state, tenant)
-                    .await?
-                    .turn_completion
-            }
-        };
         let completed = complete_turn_answer(&complete, &prompt, base_budget, &progress).await?;
         let budget = completed.budget;
+        receipt.reserved_output_tokens = budget;
         let mut completion_attempt = completed.attempt;
         let mut total_in = completed.input_tokens;
         let mut total_out = completed.output_tokens;
         let mut resp = completed.response;
+        let mut proposals = if multi {
+            crate::multi_collection::extract(&mut resp.text)?
+        } else {
+            Vec::new()
+        };
 
         // Deterministic verification + corrective retries (the measured
         // conformance_retry shape — dev-guide §13 entry 10). Pure
@@ -1650,33 +1921,56 @@ pub async fn op_turn_covered(
             .as_ref()
             .and_then(|c| c.verification.clone());
         if let Some(vspec) = vspec.filter(|v| v.quotes || v.citations) {
-            let served_texts: Vec<&str> = merged.iter().map(|(_, h)| h.text.as_str()).collect();
-            let mut served_labels: Vec<String> = merged
-                .iter()
+            // Preserve existing verification on an unknown window. When
+            // fitting a known window, omitted evidence cannot support a reply.
+            let sent = window.tokens.map(|_| {
+                context
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .filter_map(|v| v["citation_id"].as_str().map(str::to_owned))
+                    .collect::<std::collections::HashSet<_>>()
+            });
+            let served = merged.iter().filter(|(collection, hit)| {
+                sent.as_ref()
+                    .is_none_or(|ids| ids.contains(&format!("{collection}/{}", hit.chunk_id)))
+            });
+            let served_texts: Vec<&str> = served.clone().map(|(_, h)| h.text.as_str()).collect();
+            let mut served_labels: Vec<String> = served
+                .clone()
                 .map(|(collection, h)| format!("{}/{}", collection, h.chunk_id))
                 .collect();
-            served_labels.extend(merged.iter().map(|(_, h)| h.source_path.clone()));
+            served_labels.extend(served.map(|(_, h)| h.source_path.clone()));
             let label_refs: Vec<&str> = served_labels.iter().map(String::as_str).collect();
             // The sealed rows this turn served, so an
             // `[evidence/<id>#<row>]` citation and a typed assertion can both
             // be checked against what the model actually saw. Empty on a
             // legacy turn, where every check below is a no-op.
-            let served_evidence = hierarchy_blocks
+            let mut served_evidence = hierarchy_blocks
                 .as_ref()
                 .map(|b| crate::evidence_hierarchy::served_evidence(b))
                 .unwrap_or_default();
+            if let Some(ids) = sent {
+                served_evidence.retain(|e| ids.contains(&e.evidence_id));
+            }
             let run_checks = |text: &str| -> Vec<String> {
                 let mut v = Vec::new();
+                let (prose, assertions) = match crate::verification::extract_assertions(text) {
+                    Ok(parts) => parts,
+                    Err(e) => {
+                        v.push(format!("assertion: {e}"));
+                        (text.into(), Vec::new())
+                    }
+                };
                 if vspec.quotes {
                     v.extend(
-                        crate::verification::check_quotes(text, &served_texts)
+                        crate::verification::check_quotes(&prose, &served_texts)
                             .into_iter()
                             .map(|q| format!("quote: {q}")),
                     );
                 }
                 if vspec.citations {
                     v.extend(
-                        crate::verification::check_citations(text, &label_refs)
+                        crate::verification::check_citations(&prose, &label_refs)
                             .into_iter()
                             .map(|c| format!("citation: {c}")),
                     );
@@ -1685,24 +1979,16 @@ pub async fn op_turn_covered(
                     // costs, for a class of error the one corrective re-ask
                     // already covers.
                     v.extend(
-                        crate::verification::check_evidence_citations(text, &served_evidence)
+                        crate::verification::check_evidence_citations(&prose, &served_evidence)
                             .into_iter()
                             .map(|c| format!("citation: {c}")),
                     );
                 }
-                match crate::verification::extract_assertions(text) {
-                    Ok(assertions) if !assertions.is_empty() => {
-                        v.extend(
-                            crate::verification::check_assertions(&assertions, &served_evidence)
-                                .into_iter()
-                                .map(|a| format!("assertion: {a}")),
-                        );
-                    }
-                    Ok(_) => {}
-                    // A block that does not parse is a violation in its own
-                    // right, so the corrective retry fires on it.
-                    Err(e) => v.push(format!("assertion: {e}")),
-                }
+                v.extend(
+                    crate::verification::check_assertions(&assertions, &served_evidence)
+                        .into_iter()
+                        .map(|a| format!("assertion: {a}")),
+                );
                 v
             };
             let checks_ran: Vec<String> = [
@@ -1730,7 +2016,6 @@ pub async fn op_turn_covered(
             let mut violations = first_pass.clone();
             let mut retries = 0u32;
             while !violations.is_empty() && retries < vspec.max_retries.clamp(0, 2) {
-                retries += 1;
                 let quotes: Vec<String> = violations
                     .iter()
                     .filter_map(|v| v.strip_prefix("quote: ").map(String::from))
@@ -1742,11 +2027,23 @@ pub async fn op_turn_covered(
                 // Corrective retries ride the current budget — raised when
                 // the truncation retry fired, so a reasoning model gets the
                 // same headroom for its repaired answer.
-                let mut retry = complete(
-                    crate::verification::corrective_prompt(&prompt, &resp.text, &quotes, &cites),
-                    budget,
+                let correction =
+                    crate::verification::corrective_prompt(&prompt, &resp.text, &quotes, &cites);
+                if (crate::model_context::Window {
+                    output: budget,
+                    ..window
+                })
+                .check(
+                    munarium_core::model_evidence::INSTRUCTIONS,
+                    &correction,
+                    None,
                 )
-                .await?;
+                .is_err()
+                {
+                    break;
+                }
+                retries += 1;
+                let mut retry = complete(correction, budget).await?;
                 completion_attempt += 1;
                 total_in += retry.input_tokens;
                 total_out += retry.output_tokens;
@@ -1767,6 +2064,9 @@ pub async fn op_turn_covered(
                     .into());
                 }
                 retry.text = crate::verification::narrative_answer(&retry.text)?;
+                if multi {
+                    proposals = crate::multi_collection::extract(&mut retry.text)?;
+                }
                 resp = retry;
                 violations = run_checks(&resp.text);
                 emit(
@@ -1789,7 +2089,54 @@ pub async fn op_turn_covered(
             });
         }
 
-        completion_audit = Some(serde_json::json!({
+        let statement_support = if let Some(collections) = checked_collections
+            .as_ref()
+            .filter(|_| support_mode != munarium_runbooks::StatementSupport::Off)
+        {
+            let receipt = crate::statement_support::Check::new(
+                state,
+                access,
+                collections,
+                &context,
+                &hits,
+                state.statement_support.as_ref(),
+            )
+            .run(support_mode, &resp.text)
+            .await;
+            if receipt.refused {
+                // Both the answer and either verification pass may contain refused prose.
+                support_refusal = Some(crate::statement_support::refusal(&receipt));
+                resp.text.clear();
+                verification_dto = None;
+            }
+            Some(receipt)
+        } else {
+            None
+        };
+        let multi_collection = if let Some(visible) = checked_collections
+            .as_ref()
+            .filter(|_| multi && support_refusal.is_none())
+        {
+            crate::multi_collection::check_current(state, access, visible, &envelopes, &hits)
+                .await?;
+            let evidence = crate::multi_collection::Evidence {
+                context: if template.contains("{context}") {
+                    &context
+                } else {
+                    ""
+                },
+                hits: &hits,
+                envelopes: &envelopes,
+                visible,
+                searched: &searched,
+                partial: coverage.as_ref().is_some_and(|c| !c.complete),
+            };
+            Some(evidence.report(&resp.text, &proposals))
+        } else {
+            None
+        };
+        let mut audit = serde_json::json!({
+            "model_context": receipt,
             "resolved": resolved.audit_json(),
             "provider": resp.provider,
             "model": resp.model,
@@ -1798,8 +2145,22 @@ pub async fn op_turn_covered(
             "output_tokens": total_out,
             "text": resp.text,
             "verification": verification_dto.clone(),
-        }));
+        });
+        if !shortened_stages.is_empty() {
+            audit["shortened_stages"] = serde_json::json!(shortened_stages);
+        }
+        if let Some(receipt) = &statement_support {
+            audit["statement_support"] = crate::error::to_json(receipt, "statement support")?;
+        }
+        if let Some(filter) = &req.filter {
+            audit["filter"] = filter.clone();
+        }
+        if let Some(report) = &multi_collection {
+            audit["multi_collection"] = crate::error::to_json(report, "multi-collection report")?;
+        }
+        completion_audit = Some(audit);
         completion_dto = Some(dto::TurnCompletionDto {
+            model_context: Some(receipt),
             provider: resp.provider,
             model: resp.model,
             was_override: resolved.was_override,
@@ -1807,6 +2168,8 @@ pub async fn op_turn_covered(
             input_tokens: total_in,
             output_tokens: total_out,
             verification: verification_dto,
+            statement_support,
+            multi_collection,
         });
     }
 
@@ -1828,15 +2191,16 @@ pub async fn op_turn_covered(
     // with no active index version (`KernelError::NotFound` above).
     let skipped_json = crate::error::to_json(&skipped_records(&skipped), "turn skipped")?;
     let mut ordinal: i32 = 0;
-    for attempt in 0..3 {
+    let attempts = munarium_limits::Limit::RegateAttempts.max();
+    for attempt in 0..attempts {
         let inserted: std::result::Result<i32, sqlx::Error> = sqlx::query_scalar(
             "INSERT INTO session_turns
                 (tenant_id, session_id, ordinal, uid, query, collections_searched,
-                 hits, envelope, completion, hierarchy, skipped)
+                 hits, envelope, completion, hierarchy, skipped, mcp_invocation_id)
              VALUES ($1,$2,
                      (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM session_turns
                        WHERE tenant_id = $1 AND session_id = $2),
-                     $3,$4,$5,$6,$7,$8,$9,$10)
+                     $3,$4,$5,$6,$7,$8,$9,$10,$11)
              RETURNING ordinal",
         )
         .bind(tenant)
@@ -1851,6 +2215,7 @@ pub async fn op_turn_covered(
         // hierarchy ran and decided nothing.
         .bind(&hierarchy_json)
         .bind(&skipped_json)
+        .bind(crate::mcp_generation::current().map(|ctx| ctx.invocation_id.clone()))
         .fetch_one(crate::runbooks_api::pool(state)?)
         .await;
         match inserted {
@@ -1864,8 +2229,11 @@ pub async fn op_turn_covered(
                     .and_then(|d| d.code())
                     .map(|c| c == "23505")
                     .unwrap_or(false);
-                if unique_violation && attempt < 2 {
-                    continue;
+                if unique_violation {
+                    if attempt + 1 < attempts {
+                        continue;
+                    }
+                    munarium_limits::Limit::RegateAttempts.record();
                 }
                 return Err(ApiError::Mesh(KernelError::Storage(e.to_string())));
             }
@@ -1878,9 +2246,13 @@ pub async fn op_turn_covered(
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
 
+    if let Some(problem) = support_refusal {
+        return Err(ApiError::Custom(problem));
+    }
     // Names, not ids: session_turns.collections_searched uses names, so the
     // collection-grouped usage report keys stay consistent across both tables.
     let meta = InteractionMeta {
+        filter: req.filter.clone(),
         session_id: Some(session_id.to_string()),
         runbook_ref: Some(session.runbook_ref.clone()),
         // Identical to the old `results.iter().map(collection_name)`: that IS
@@ -1894,7 +2266,10 @@ pub async fn op_turn_covered(
         .await?;
     Ok((
         dto::CoveredTurnResponse {
+            documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
+            filter: req.filter,
             turn: dto::TurnResponse {
+                shortened_stages,
                 session_id: session_id.to_string(),
                 ordinal: ordinal as u32,
                 collections_searched: searched,
@@ -1927,6 +2302,31 @@ pub(crate) fn skipped_records(skipped: &[String]) -> Vec<dto::SkippedCollectionD
             reason: SKIPPED_NO_ACTIVE_INDEX.into(),
         })
         .collect()
+}
+
+/// Only load history after the transport has verified the live grant.
+pub(crate) async fn authorized_history(
+    state: &AppState,
+    tenant: &str,
+    id: &str,
+    access: Option<&AccessCtx>,
+) -> Result<dto::SessionResponse> {
+    let response = op_get_session(state, tenant, id).await?;
+    if let Some(access) = access {
+        crate::statement_support::check_history(state, access, &response).await?;
+        if access.uid != response.uid {
+            return Err(KernelError::Forbidden(
+                "session belongs to a different uid".into(),
+            ));
+        }
+        require_snapshot(
+            access,
+            response.access_level,
+            &response.compartments,
+            &response.runbook_ref,
+        )?;
+    }
+    Ok(response)
 }
 
 #[allow(clippy::type_complexity)]
@@ -2144,6 +2544,7 @@ pub async fn create_session(
     request_body = dto::TurnRequest,
     responses(
         (status = 200, description = "access-filtered multi-collection retrieval (+ optional completion)", body = dto::CoveredTurnResponse),
+        (status = 424, description = "required evidence unavailable or statement support refused"),
         (status = 403, description = "uid/session mismatch, scope missing, or override-not-allowed"),
         (status = 410, description = "runbook removed")
     ),
@@ -2304,7 +2705,6 @@ pub async fn close_session(
         .authenticate_principal(crate::rest::bearer(&headers))
         .map_err(crate::rest::promote_auth_error)?;
     let tenant = principal.tenant_id().to_string();
-    let current = op_get_session(&state, &tenant, &id).await?;
     match &principal {
         crate::state::Principal::Static(ctx) if ctx.role == crate::config::ServerRole::Ro => {
             return Err(ApiError::Mesh(KernelError::Forbidden(
@@ -2312,18 +2712,16 @@ pub async fn close_session(
             )));
         }
         crate::state::Principal::Access(_) => {
-            // Same guard chain as a turn (scope + revocation), then own-uid.
-            let uid = uid_of(uid.as_ref());
-            let access = auth_query(&state, &headers, &uid).await?;
-            if access.uid != current.uid {
-                return Err(ApiError::Mesh(KernelError::Forbidden(
-                    "session belongs to a different uid".into(),
-                )));
-            }
+            let access = auth_query(&state, &headers, &uid_of(uid.as_ref())).await?;
+            authorized_history(&state, &tenant, &id, Some(&access)).await?;
         }
         _ => {}
     }
-    Ok(Json(op_close_session(&state, &tenant, &id).await?))
+    let closed = op_close_session(&state, &tenant, &id).await?;
+    if let crate::state::Principal::Access(access) = &principal {
+        crate::statement_support::check_history(&state, access, &closed).await?;
+    }
+    Ok(Json(closed))
 }
 
 /// The close write itself, shared by both planes (the guard chains differ
@@ -2373,18 +2771,12 @@ pub async fn get_session(
         .authenticate_principal(crate::rest::bearer(&headers))
         .map_err(crate::rest::promote_auth_error)?;
     let tenant = principal.tenant_id().to_string();
-    let resp = op_get_session(&state, &tenant, &id).await?;
-    if let crate::state::Principal::Access(_) = &principal {
-        // Go through the same guard as turns (scope + revocation), then the
-        // own-uid check.
-        let uid = uid_of(uid.as_ref());
-        let access = auth_query(&state, &headers, &uid).await?;
-        if access.uid != resp.uid {
-            return Err(ApiError::Mesh(KernelError::Forbidden(
-                "session belongs to a different uid".into(),
-            )));
-        }
-    }
+    let access = if let crate::state::Principal::Access(_) = principal {
+        Some(auth_query(&state, &headers, &uid_of(uid.as_ref())).await?)
+    } else {
+        None
+    };
+    let resp = authorized_history(&state, &tenant, &id, access.as_ref()).await?;
     munarium_store_pg::source_retention::assert_session(
         crate::runbooks_api::pool(&state)?,
         &tenant,

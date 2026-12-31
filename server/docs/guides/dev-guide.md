@@ -374,7 +374,7 @@ both wires and call it proof rather than testing.
 **A kernel that owns the rules.** The governance semantics, including the
 ledger, supersession, gates, pins, composer, promises, and counters, live in one crate
 (`munarium-core`) that is forbidden by CI from depending on the web framework,
-the database driver, or any HTTP client. Storage, retrieval, model providers,
+the database driver, or any HTTP client. Storage, model providers,
 and document stores plug in behind traits. This is why the same kernel
 semantics run in-process in tests and against Postgres in production.
 
@@ -951,10 +951,11 @@ munarium-core v0.1.2 (…\munarium\server\src\munarium-core)
 └── uuid v1.24.0
 ```
 
-There are nine direct dependencies, and none is a framework. This design
+That release had nine direct dependencies, and none is a framework. The
+[crate table](../concepts/architecture.md#3-rust-workspace) has the current list. This design
 supports the testing model. The kernel sees the outside world only through
-its trait seams. These include the `storage`, `retrieval`, `provider`,
-`sources`, and `docintel` modules among the fifteen declared by `lib.rs`.
+its trait seams. These include the `storage`, `provider`,
+`sources`, and `docintel` modules declared by `lib.rs`.
 The same semantics can run in-process against `munarium-store-mem` in a unit
 test or against Postgres in production. This design also made them portable
 from Python.
@@ -988,12 +989,11 @@ tree already tried the alternative. Documents found only through `ls` and
 folklore might as well not exist. Treat the index row as
 part of the definition of done for any new doc.
 
-Two entries in that index are **generated**:
-[api/openapi.json](../api/openapi.json) (from
-`cargo run -p munarium-server -- openapi`) and
-[api/grpc-reference.md](../api/grpc-reference.md) (from `gen-grpc-docs`). They
-are never hand-edited. CI checks both against your checkout for drift, so a
-hand edit does not survive the first pipeline run.
+The [API regeneration command](validation.md#regenerate-the-server-api-files)
+updates [openapi.json](../api/openapi.json), [grpc-reference.md](../api/grpc-reference.md),
+the [settings reference](../reference/settings.md) and the generated Server
+and client code. Never edit those files by hand. CI checks the API documents
+against the Server and its compiled proto descriptors.
 
 For a new platform developer, the following reading order works. Each
 document answers a different kind of question. Reading them out of order can
@@ -2198,7 +2198,7 @@ not an accident:
 
 - **`munarium-proto`** depends only on prost, prost-types, and tonic. It is
   the wire, and the wire is not allowed to know the domain.
-- **`munarium-access`** depends only on `jsonwebtoken`, serde, and thiserror
+- **`munarium-access`** depends only on `jsonwebtoken`, `ring`, `base64`, serde, and thiserror
   because token mechanics are pure logic. They are testable with nothing else in the
   room.
 - **`munarium-runbooks`** depends only on serde, serde_json, and
@@ -2258,12 +2258,13 @@ gate-finding vectors by design, because a policy rejection is payload, not
 an anomaly.
 
 The second group contains the trait seams: `storage`
-(`StorageBackend`), `sources` (`SourceStore`), `retrieval`
-(`RetrievalBackend`), `provider` (`ModelProvider`), `docintel`
-(`DocumentIntelligence`). Every adapter crate in the layers above
+(`StorageBackend`), `sources` (`SourceStore`), `provider`
+(`ModelProvider`), `docintel` (`DocumentIntelligence`). `retrieval` holds
+query and result types, not a seam: `munarium-retrieval` coordinates the two
+engines by name. Every adapter crate in the layers above
 implements exactly one of these, which is why the Cargo description can
-end the way it does: "Pure: storage and retrieval live behind traits; no
-HTTP, no SQL, no provider calls."
+end the way it does: "Pure: storage lives behind a trait; no HTTP, no SQL,
+no provider calls."
 
 You touch this crate to change what the mesh *means*. Examples include a
 gate's behavior, supersession semantics, composer degradation order, or
@@ -2408,8 +2409,7 @@ Three crates take a document from raw bytes to ranked, citable evidence.
 Two of them exist because of a specific, named failure that their headers
 refuse to forget.
 
-**`munarium-retrieval-pg`** implements the kernel's `RetrievalBackend` as
-in-Postgres hybrid retrieval: tsvector lexical plus pgvector HNSW,
+**`munarium-retrieval-pg`** is the in-Postgres hybrid retrieval engine: tsvector lexical plus pgvector HNSW,
 reciprocal-rank fused (k configurable per shape, default 60). Its header
 is a dense statement of retrieval's identity rules. Three of them do the
 most work. A source is identified by its *logical path*. The content hash
@@ -2497,8 +2497,8 @@ one posture: secrets are resolved at the moment of use, never stored.
 **`munarium-access`** is deliberately small, and its header leads with what
 it is not: "munarium-server is NOT the identity provider." The platform
 API-management layer authenticates humans and exchanges its `mgmt` token
-for "a short-lived, least-privilege JWT minted here." It uses HS256 with
-one server-held secret and is verified locally, with "no JWKS, no OIDC,
+for "a short-lived, least-privilege JWT minted here." It uses Ed25519 or HS256
+and is verified locally, with "no JWKS, no OIDC,
 no introspection." The one authorization primitive is level plus
 compartments, described as "Bell-LaPadula 'simple security' with
 categories." It also uses scopes (`query`, `ingest`) and a hard TTL
@@ -2672,6 +2672,7 @@ violation.
 | `munarium-providers` never depends on a storage crate | this chapter; architecture.md | **CI**: inverted grep — no `munarium-store-*`/`munarium-retrieval-*` in its tree (since 2026-08-17) |
 | `munarium-api-types` depends on no server crate but `munarium-proto` (it ships in the public contract bundle) | api-types header; api-conv header | **CI**: inverted grep over its `--all-features` tree — the only `munarium-*` allowed are itself and `munarium-proto` (since 2026-09-02) |
 | `munarium-datastore` depends on no `munarium-core`, transport or database crate, and stays usable outside this workspace | datastore header; [embedded-support.md](../embedded-support.md) | **CI**: tree grep over its workspace graph, plus the `embedded-datastore` job, which checks a standalone consumer's closure, `serde_json` features and minimum compiler in four feature sets (since P15) |
+| Every crate matches its row in the crate table: direct workspace dependencies, and no forbidden crate anywhere in its graph | [architecture.md](../concepts/architecture.md#3-rust-workspace) | **CI**: the crate boundary check compares the table with `cargo metadata` over all features and targets |
 | Recorded source URIs never carry credentials; Azure URIs stay byte-identical | store-objects header | crate tests |
 | Production code never uses `unwrap` / `expect` / `panic!` / `unreachable!` / `todo!` / `unimplemented!` outside tests (two reasoned `#[expect]` exemptions) | every crate root; [panic-boundaries.md](../panic-boundaries.md) | **CI**: the existing clippy steps deny them per crate, and `panic_policy` fails `cargo test` if a crate root lacks the attribute (since P15) |
 
@@ -3363,9 +3364,9 @@ artifacts, and the tests that pin its behavior.
 
 This chapter uses two conventions. Line anchors refer to v0.1.2, as stated in
 the Preface. The symbol names beside them remain useful when lines move.
-Where a step produces output, the output shown is real. This applies to the
-two regeneration commands, the migration listing, and the conformance
-wrapper. The output was captured from this tree on 2026-08-11.
+The migration listing and conformance wrapper output were captured on
+2026-08-11. For current generator prerequisites and the output inventory,
+see [validation](validation.md#regenerate-the-server-api-files).
 
 ### Recipe 1: Add a REST endpoint
 
@@ -3444,23 +3445,11 @@ with a documented error response. Read both before writing anything.
    `UidHeaderAddon` modifiers (openapi.rs:14-68) apply bearer auth and
    the required `X-Munarium-Uid` parameter to every `/v1` path once,
    across all routes. Meta routes opt out with `security(())`.
-6. **Regenerate the committed OpenAPI document.** From `server/`:
-
-   ```
-   cargo run -q -p munarium-server -- openapi > docs/api/openapi.json
-   ```
-
-   The following output proves the parsed-JSON comparison that CI runs
-   (server-ci.yml:131-139), executed here on a clean checkout:
-
-   ```
-   drift: NONE
-   paths: 93 schemas: 179
-   ```
-
-   On a clean tree the regeneration is a no-op, which is the property the
-   whole scheme rests on: the file is *generated, never hand-edited*
-   (§12), so after your change it differs by exactly your endpoint.
+6. **Regenerate the API files.** From `server/`, run
+   `python tools/gate_catalog.py regenerate`. Review the diff, including
+   the generated proto and all four clients. A clean checkout should have
+   no differences after `python tools/gate_catalog.py regenerate --check`.
+   The existing CI check also compares parsed OpenAPI JSON.
 7. **Update the registries in the same change:** the route map in
    [docs/api/rest.md](../api/rest.md) (its "Route map" table), and, if
    the endpoint mints a new error slug, recipe 4's registry,
@@ -3542,21 +3531,11 @@ handler's twin down to the service call.
    encoded proto and mirrors REST's serialized-DTO hash.
 5. **Register the service in `main.rs`** if you added a whole new
    service; a new rpc on an existing service needs nothing there.
-6. **Regenerate the gRPC reference.** No external `protoc-gen-doc`: the
-   generator decodes the descriptor set already embedded in munarium-proto
-   (with source comments) and emits byte-stable markdown:
-
-   ```
-   cargo run -q -p munarium-proto --bin gen-grpc-docs -- docs/api/grpc-reference.md
-   ```
-
-   Proven on this tree (generated to scratch, then diffed against the
-   committed file, exactly as CI does at server-ci.yml:140-144):
-
-   ```
-   GRPC-DOCS DRIFT: NONE
-   ```
-
+6. **Regenerate the gRPC reference and stubs.** From `server/`, run
+   `python tools/gate_catalog.py regenerate`. The reference generator
+   reads the descriptor set embedded in `munarium-proto`, including
+   source comments. It needs no external `protoc-gen-doc`. CI compares
+   the reference byte for byte.
 7. **Update the parity ledger.** The "Plane parity notes" section of
    [docs/api/grpc.md](../api/grpc.md) records which REST surfaces have
    gRPC twins and which don't. If your change closes or opens a gap, the
@@ -3723,7 +3702,7 @@ free. The slug rides as the problem `type` suffix on REST and as the
 
 4. **New extension members go on `Problem` in munarium-api-types.** The
    DTO is shared with clients and the OpenAPI schema, so this triggers
-   recipe 1's regeneration step (captured output there; same command).
+   recipe 1's regeneration step.
 5. **Register the row in [docs/api/errors.md](../api/errors.md).** Include the
    slug, HTTP status, gRPC code, meaning, and extensions. The registry is
    the client-facing contract. An unregistered slug is folklore.
@@ -4171,11 +4150,16 @@ fail-closed message naming the way out.
    `resolve_secret` (env-name or `file:` reference, config.rs:443-459)
    and never sit in a config field as inline material. Config errors
    exit 2, before any listener binds (§5's startup order).
-2. **README table row** ("Configuration (env vars)", README.md:93
+2. **Update the settings registry** in `src/munarium-server/src/settings/catalog.rs`.
+   From `server/`, run `python tools/gate_catalog.py regenerate --only settings`.
+   Review the [settings reference](../reference/settings.md) for the type,
+   default and secret handling. The `docs_coverage` tests compare it with
+   the registry.
+3. **README table row** ("Configuration (env vars)", README.md:93
    onward): name, default, one-line meaning including what it fails
    closed against.
-3. **Appendix B quick-ref row** in this guide.
-4. **Add a config unit test.** Existing config.rs tests set and clear variables
+4. **Appendix B quick-ref row** in this guide.
+5. **Add a config unit test.** Existing config.rs tests set and clear variables
    around each case. Follow them. They are also why config parsing is
    testable without booting anything).
 
@@ -4227,10 +4211,9 @@ one change, and §9 for everything this summary compressed.
 Look back across all eleven recipes. The same closing points appear in each
 one. This is the real lesson of the chapter:
 
-1. **Regenerate what is generated.** openapi.json and grpc-reference.md
-   are outputs, never inputs. On a clean tree, regeneration is a no-op
-   (both proven above: `drift: NONE`, `GRPC-DOCS DRIFT: NONE`). After
-   your change, the output differs by exactly your change.
+1. **Regenerate the API files.** Run `python tools/gate_catalog.py regenerate`
+   from `server/` and review the changed paths. A second run should leave
+   every file unchanged.
 2. **Update the registry the same hour you update the code.** The route
    map, the slug table, the tier table, the env table, the parity
    ledger, the schema's vocabulary comment, and deny.toml's exceptions.
@@ -5563,8 +5546,8 @@ in three comments, each sitting on the dependency it governs:
 > `# grpc (rustls only; zero openssl anywhere in the workspace)` (:35, on
 > tonic)
 >
-> `# capability tokens (rustls-compatible; pulls ring, never
-> openssl)` (:53, on jsonwebtoken)
+> `# capability tokens (M7) and forwarded ID tokens. No backend feature:
+> munarium-access supplies the signature code from ring` (on jsonwebtoken)
 >
 > `# http client (rustls only)` (:66, on reqwest)
 
@@ -5754,7 +5737,9 @@ PS> Get-Content Cargo.lock | Select-String '^name = "(ring|aws-lc-rs|aws-lc-sys)
 
 One crypto backend serves everything. Tonic's TLS, sqlx's `tls-rustls`, both
 reqwest lines, and jsonwebtoken's signatures all resolve to that single
-`ring 0.17.14`.
+`ring 0.17.14`. `jsonwebtoken` 10 carries no signature code of its own, so
+`munarium-access` installs a small provider built on `ring`
+(`token_crypto.rs`) before any token is signed or verified.
 
 ### deny.toml, section by section
 
@@ -6138,7 +6123,7 @@ F; that every problem slug the crate can emit appears in
 to a file that exists. The audit that motivated it found thirteen
 datastore-plane routes and one slug undocumented while both documents read
 as complete, and twenty-one broken relative links. `docs/route-index.py`
-regenerates Appendix F's table.
+suggests route rows for Appendix F. Review the chapter links before editing.
 
 **4. The `vector-diskann` feature.** Clippy and the tests of
 `munarium-datastore`, `munarium-retrieval` and `munarium-server` with the
@@ -6245,8 +6230,10 @@ documented boundaries (§4's boundary table, server-ci.yml:207-235):
 crates (sqlx, axum, tonic, reqwest, utoipa); `munarium-providers` must carry
 no storage crate; and `munarium-api-types`, which ships in the public
 contract bundle, may depend on nothing of the workspace but
-`munarium-proto`. Purity is a build-time property here, not a review
-convention.
+`munarium-proto`. The same step compares every row of the crate table in
+[architecture.md](../concepts/architecture.md#3-rust-workspace) with
+`cargo metadata`, over all features and targets. Purity is a build-time
+property here, not a review convention.
 
 **17. Retrieval boundary check.** Cargo has no notion of "a dependency only
 the composition root may name", so this one is a source-level grep
@@ -7844,8 +7831,8 @@ both sets of versions and tests the check with deliberately inconsistent inputs.
 `build.ps1 -Image -ImageTag 1.3.0` supplies the workspace version and source
 revision as image labels, adding `-dirty` for tracked or untracked changes under
 `server/`; client-only edits and ignored scratch files do not affect that label.
-Regenerate OpenAPI with the built Server
-and run `scripts/generate_server_api.py`; refresh the Server, Rust client and
+Run `python tools/gate_catalog.py regenerate` from `server/` to refresh the
+API files. Refresh the Server, Rust client and
 isolated embedded-consumer lockfiles without upgrading third-party dependencies.
 The [1.3 checklist](server-1.3.md#build-and-release-checklist) separates local
 validation from multi-platform image qualification and publication.
@@ -8821,15 +8808,15 @@ curl -s http://127.0.0.1:18080/v1/access-tokens \
   "expires_at": "2026-08-12T03:48:21Z" }
 ```
 
-Three fields have three jobs. `token` is the credential itself. It is an
-HS256 JWT that is never stored server-side. The manager forwards it as the
+Three fields have three jobs. `token` is the credential itself. It is a
+capability JWT that is never stored server-side. The manager forwards it as the
 bearer on the user's calls.
 
 `jti` is the token's identity for everything *about* it. This includes the
 issuance audit row in the `access_tokens` table, which records who minted
 it, for whom, and with what claims. It also supports per-request attribution
-in interaction capture and serves as the revocation key if you enable the
-deny-list. `expires_at` defines the token's full lifecycle. There is no
+in interaction capture and serves as the revocation key.
+`expires_at` defines the token's full lifecycle. There is no
 refresh. The manager mints a new token when its own session rules say the
 user is still present.
 
@@ -8883,8 +8870,7 @@ clamped (the cap is hard-coded in the server; the default when you send no
 ```
 
 Short lifetimes are the primary bound on a stolen token. Revocation is
-optional (one deny-list lookup per verify, off by default), so `exp` is the
-mechanism your threat model should lean on. Match the TTL to your manager's
+checked by default with one indexed PostgreSQL lookup per use. Match the TTL to your manager's
 session length, and prefer shorter.
 
 **Step 2: the token at work, and the uid it carries.** For the token to
@@ -9020,8 +9006,8 @@ If the mesh grew a second login system, you would
 have two sources of identity truth to keep synchronized, two credential
 stores to defend, and an audit trail that is ambiguous about who decided
 what. So the server refuses the job: no login, no user store, no JWKS, no
-federation, and no token introspection. Verification is a local HS256 check
-against one server-held secret. The manager *asserts* identity (the uid,
+federation, and no token introspection. Signature verification uses a local
+HS256 secret or Ed25519 public key. The manager *asserts* identity (the uid,
 and the level/compartments it bakes into the mint request); the mesh
 *enforces data governance* for that asserted identity and records the
 evidence.
@@ -11995,7 +11981,7 @@ the alternate ports (18080/19090, per the Introduction's two-world rule)
 over the compose Postgres, with a **fresh tenant** so the reports start
 empty. The boot is §14's two-role rig. It uses an `rw` token for the operator
 plane, a `mgmt` token for the manager plane, and a token secret to arm
-minting, with one planned omission you will notice later:
+minting. This example opts out of the HS256 revocation check to reproduce the historical transcript.
 
 ```powershell
 $env:MUNARIUM_HTTP_ADDR = '127.0.0.1:18080'
@@ -12007,7 +11993,7 @@ $env:MUNARIUM_SOURCE_STORE = 'pg'
 $env:MUNARIUM_AUTH_MODE = 'static'
 $env:MUNARIUM_STATIC_TOKENS = 'ops20:ch20-tenant:rw,mgmt20:ch20-tenant:mgmt'
 $env:MUNARIUM_TOKEN_SECRET = 'dev-guide-ch20-secret-32-bytes-min!!'
-# MUNARIUM_TOKEN_REVOCATION_CHECK deliberately left at its default (false) — act one below.
+$env:MUNARIUM_TOKEN_REVOCATION_CHECK = 'false'  # HS256 compatibility exercise only
 cargo run -p munarium-server
 ```
 
@@ -12040,9 +12026,8 @@ HS256 signature and an audit insert. A token per session or even per hour
 costs little. Short TTLs are the main limit on a stolen token, not just a
 useful default. They make the next trade-off acceptable.
 
-**The revocation trade-off, demonstrated.** Revocation is *optional* on
-this platform, and that surprises security reviewers, so run the experiment
-before the meeting. Mint a token for alice, then revoke it by `jti` using the
+**The revocation trade-off, demonstrated.** This HS256 example explicitly opts out of the default revocation check.
+Ed25519 tokens always use the check in PostgreSQL. Mint a token for alice, then revoke it by `jti` using the
 mgmt-plane kill switch:
 
 ```bash
@@ -12058,7 +12043,7 @@ curl -s -X POST http://127.0.0.1:18080/v1/access-tokens/$JTI/revoke \
 
 Read the third field carefully: the deny-list entry was written, and the
 response is telling you the server is **not checking it**. On this boot
-(the planned omission above), the revoked token keeps working. Here it is
+(the explicit HS256 opt-out above), the revoked token keeps working. Here it is
 opening a session against `advisor-desk`, the one-collection demo runbook
 the next section's activity publishes:
 
@@ -12080,20 +12065,19 @@ call:
   "detail": "the access token has been revoked" }
 ```
 
-That is the whole trade-off. With the check off, which is the default, JWT
+That is the whole trade-off. With the check off, HS256
 verification uses only CPU and has no hot-path database dependency. A
 revoked token dies only at its `exp`, and the deny-list serves as an audit
 record.
 
-With the check on, each verification adds one indexed primary-key lookup
-against `access_tokens` (`state.rs:434`, `check_revocation`). Revocation then
-takes effect at once. The lookup is cheap. The real question is your
-security posture.
+With the default check on, each verification adds an indexed lookup
+against `access_tokens` (`check_revocation` in `state.rs`). Revocation then
+takes effect at the next use.
 
 If your compliance rules require a clear kill switch for events such as a
-terminated employee or incident response, turn the check on. Use the
+terminated employee or incident response, keep the check on. Use the
 transcript above as evidence. If your TTLs are short and your threat model
-accepts "a stolen token dies within the hour," the default keeps
+accepts "a stolen token dies within the hour," the HS256 opt-out keeps
 verification self-contained. Record the choice for each environment. The
 deployment checklist in
 [security-posture.md](../security-posture.md) has a line item for exactly
@@ -12102,16 +12086,16 @@ same way as `token-expired` either way: both are 401s whose remedy is
 "mint a new token" (the client libraries already map both to their
 re-authenticate error kind).
 
-**Key rotation.** The signing secret (`MUNARIUM_TOKEN_SECRET` /
+**HS256 key rotation.** The signing secret (`MUNARIUM_TOKEN_SECRET` /
 `MUNARIUM_TOKEN_SECRET_FILE`, ≥ 32 bytes) is the one credential the mesh
 holds for this scheme. In deployments, it comes from a vault and never a
 compose file. Rotating it invalidates every active token at once. Short TTLs
 limit the effect because every user will mint again within the hour at
 worst.
 
-A dual-secret rotation window, where the old key verifies and the new key
-signs, is the M16 hardening item **[gap]**. Until it lands, rotate during a
-window that can handle a burst of new token requests.
+HS256 supports one secret at a time. Rotate during a window that can
+handle a burst of new token requests. For overlapping verification keys,
+follow the [Ed25519 rotation procedure](application-credentials.md#prepare-the-replicas).
 
 ### Auditability as a feature
 
@@ -12546,6 +12530,7 @@ gateway's rate limits.
 **Daily caps.** A provider config declares `spec.budgets.dailyTokens`
 per tier — `{ fast, capable, frontier }`, input + output combined, UTC day;
 absent = unlimited, the house rule that an undecided policy defaults to off.
+The largest cap is 9223372036854775807.
 Enforcement is in `op_complete`, the single completion funnel, as a
 **reserve → work → settle-or-release** ledger ported from Matrix
 (`munarium-core::budget`, memory and Postgres stores, migration 0029,
@@ -14279,13 +14264,13 @@ Platform activation: `POST /v1/platform/{tenant}/activation` requires an enrolle
 peer and current signed coordinator/reader policy. Its apply, lookup and head
 operations are described in [Stage 2](../reference/platform-stage2.md).
 
-Every path the server serves, from the served OpenAPI document, with the
-chapter that teaches it. **Generated** by `docs/route-index.py` (2026-09-02)
-and **enforced**: the server crate's `docs_coverage` tests fail `cargo test`
-when a served route is missing here or from [rest.md](../api/rest.md), or a
-problem slug from [errors.md](../api/errors.md). Regenerate the table after
-a route change; the chapter column is the script's prefix table, so a new
-route family needs one rule there.
+After regenerating the API files, review the routes against the OpenAPI
+document. From `server/`, `python -X utf8 docs/route-index.py` prints a
+suggested table. Preserve the curated chapter links when adding rows and
+update the script's prefix rules for new route families. The Server's
+`docs_coverage` tests check that served routes appear here and in
+[rest.md](../api/rest.md) and that [errors.md](../api/errors.md) covers
+the problem slugs.
 
 
 | Route | Methods | OpenAPI tag | Where this book teaches it |
@@ -14299,6 +14284,7 @@ route family needs one rule there.
 | `/readyz` | GET | meta | §5, §8A (datastore readiness), §11 |
 | `/v1.2/answers` | POST | answers | rest.md |
 | `/v1.2/collections/{id}/governance` | GET · PUT | governance | rest.md |
+| `/v1.2/collections/{id}/originals/{source_id}/{sha256}` | GET | answers | rest.md |
 | `/v1.2/collections/{id}/publications/{publication_id}` | GET | answers | rest.md |
 | `/v1.2/collections/{id}/vocabulary` | GET · PUT · PATCH | vocabulary | rest.md |
 | `/v1.2/collections/{id}/vocabulary/refresh` | POST | vocabulary | rest.md |
@@ -14306,8 +14292,13 @@ route family needs one rule there.
 | `/v1.2/query` | POST | answers | rest.md |
 | `/v1.2/search` | POST | retrieval | rest.md |
 | `/v1.2/vocabulary-settings` | GET · PUT | vocabulary | rest.md |
+| `/v1/applications` | POST | access-tokens | [Application credentials](application-credentials.md) |
+| `/v1/application-tokens` | POST | access-tokens | [Application credentials](application-credentials.md) |
 | `/v1/access-tokens` | GET · POST | access-tokens | §20 |
 | `/v1/access-tokens/{jti}/revoke` | POST | access-tokens | §20 |
+| `/v1/reviews` | GET | review | rest.md |
+| `/v1/reviews/{id}` | GET · POST | review | rest.md |
+| `/v1/answer-feedback` | GET · POST | curation | rest.md |
 | `/v1/authoring/drafts` | GET · POST | authoring | §21B |
 | `/v1/authoring/drafts/{draft_id}` | GET · DELETE | authoring | §21B |
 | `/v1/authoring/drafts/{draft_id}/answers` | PUT | authoring | §21B |
@@ -14317,6 +14308,7 @@ route family needs one rule there.
 | `/v1/authoring/drafts/{draft_id}/validate` | POST | authoring | §21B |
 | `/v1/authoring/patterns` | GET | authoring | §21B |
 | `/v1/authoring/patterns/{id}` | GET | authoring | §21B |
+| `/v1/capabilities` | GET | capabilities | rest.md |
 | `/v1/chronology-rules` | POST | command | §18 |
 | `/v1/chronology-rules/{name}` | GET | query | §18 |
 | `/v1/claims/{claim_id}` | GET | query | §18 |
@@ -14353,6 +14345,7 @@ route family needs one rule there.
 | `/v1/ingest/bulk/{bulk_id}` | GET | ingest | §15, §21 |
 | `/v1/ingest/bulk/{bulk_id}/chunk` | POST | ingest | §15, §21 |
 | `/v1/ingest/bulk/{bulk_id}/complete` | POST | ingest | §15, §21 |
+| `/v1/limits` | GET | settings | rest.md |
 | `/v1/max-tokens` | GET · POST | providers | §20 (spend governance); docs/tokenbudgets.md |
 | `/v1/providers` | GET · POST | providers | §11 (BYOK diagnostic), §17 |
 | `/v1/providers/{name}/complete` | POST | providers | §11 (BYOK diagnostic), §17 |
@@ -14361,6 +14354,7 @@ route family needs one rule there.
 | `/v1/providers/{name}/inference-status` | GET | providers | [live inference status](inference-endpoints.md#live-status-and-reporting) |
 | `/v1/providers/{name}/health` | GET | providers | §11 (BYOK diagnostic), §17 |
 | `/v1/providers/{name}/diagnostics` | GET | providers | Management-only alias/readiness disclosure; [operator diagnostics](../tokenbudgets.md#operator-diagnostics) |
+| `/v1/audit/sessions/{session_id}/turns/{ordinal}` | GET | reports | [Answer trace](../api/rest.md#answer-trace) |
 | `/v1/reports/audit` | GET | reports | §20; rest.md Reports rows |
 | `/v1/reports/budgets` | GET | reports | §20 (spend governance) |
 | `/v1/reports/budget-usage` | GET | reports | [Token evidence quality](../tokenbudgets.md#late-token-evidence-and-accounting-quality) |
@@ -14413,4 +14407,5 @@ route family needs one rule there.
 | `/v1/versions/{version_id}/lineage` | GET | query | §5, §6 (recipes), §18 |
 | `/v1/versions/{version_id}/promises` | GET · POST | command, query | §5, §6 (recipes), §18 |
 | `/v1/versions/{version_id}/promises/{key}/fulfill` | POST | command | §5, §6 (recipes), §18 |
+| `/v1/vocabulary-proposals` | GET · POST | curation | rest.md |
 | `/version` | GET | meta | §5 |

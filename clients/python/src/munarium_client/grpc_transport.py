@@ -56,7 +56,7 @@ from ._proto.mmp.v1 import (
     session_pb2,
     session_pb2_grpc,
 )
-from ._tls import grpc_roots
+from ._tls import grpc_roots, wire_detail
 
 _BUILD_INDEX_UNSUPPORTED = (
     "index builds have no gRPC RPC today — use the REST client (POST /v1/indexes/{shape_ref}/build)"
@@ -189,11 +189,13 @@ class _Core:
                 else:
                     again = False
                 if again and attempt <= self.retries:
-                    _retry.sleep_sync(attempt)
-                    continue
+                    if _retry.sleep_sync(
+                        attempt, err.retry_after, None if exempt_deadline else self.timeout
+                    ):
+                        continue
                 raise err from None
             except Exception as e:  # noqa: BLE001 - channel-level failures
-                raise TransportError(str(e)) from None
+                raise TransportError(wire_detail(e)) from None
 
 
 def _parse_claim_outcome(resp: Any) -> m.ClaimOutcome:
@@ -218,6 +220,8 @@ def _parse_search(resp: Any) -> m.SearchResult:
     if not resp.HasField("envelope"):
         raise UnexpectedError("HybridSearchResponse without ProvenanceEnvelope")
     return m.SearchResult(
+        filter=json.loads(resp.filter_json) if resp.filter_json else None,
+        documents_without_metadata_left_out=resp.documents_without_metadata_left_out or None,
         hits=[gc.parse_search_hit(h) for h in resp.hits],
         envelope=gc.parse_envelope(resp.envelope),
         execution=gc.parse_search_execution(resp.execution) if resp.HasField("execution") else None,
@@ -585,8 +589,8 @@ class SyncGrpcIngest:
             except grpc.RpcError as e:
                 err = gc.decode_error(e)
                 if err.transient and attempt <= self._c.retries:
-                    _retry.sleep_sync(attempt)
-                    continue
+                    if _retry.sleep_sync(attempt, err.retry_after):
+                        continue
                 raise err from None
             return m.PutSourceResult(
                 source_id=resp.source_id,
@@ -1002,6 +1006,7 @@ class SyncGrpcSessions:
         model_override: m.ModelOverride | dict[str, Any] | None = None,
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
+        filter: dict[str, Any] | None = None,
     ) -> m.TurnResult:
         gc.reject_zero("top_k", top_k)
         override = None
@@ -1022,6 +1027,7 @@ class SyncGrpcSessions:
             research_profile=research_profile or "",
             # ClearView C1: "" is the v1.4 behavior (no policy selected).
             collection_availability=collection_availability or "",
+            filter_json=json.dumps(filter) if filter is not None else "",
         )
         # A turn spends provider tokens — send once, never auto-retried,
         # and DEADLINE-EXEMPT like the REST twin: aborting client-side does
@@ -1039,6 +1045,7 @@ class SyncGrpcSessions:
         model_override: m.ModelOverride | dict[str, Any] | None = None,
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
+        filter: dict[str, Any] | None = None,
     ) -> Iterator[m.TurnStreamEvent]:
         raise UnsupportedError(
             "streaming turns have no gRPC RPC today — use the REST client "
@@ -1253,4 +1260,10 @@ class SyncGrpcEvidence:
         from_: int | None = None,
         limit: int | None = None,
     ) -> m.EvidenceRows:
+        raise _evidence_unsupported("GET /v1/evidence/{id}/rows")
+
+    def all_rows(self, evidence_id: str, *, page_size: int | None = None) -> list[dict[str, Any]]:
+        raise _evidence_unsupported("GET /v1/evidence/{id}/rows")
+
+    def count_rows(self, evidence_id: str, *, page_size: int | None = None) -> int:
         raise _evidence_unsupported("GET /v1/evidence/{id}/rows")

@@ -68,6 +68,19 @@ class ClearViewFieldsTest {
             + "\"stages\":[{\"stage\":\"reranking\",\"policy\":\"prefer\",\"policy_revision\":4,"
             + "\"applied\":false,\"state\":\"unavailable\",\"fallback\":\"fused_order\"}]}}";
 
+    @Test
+    void turnPreservesDocumentFilter() throws Exception {
+        var filter = Json.MAPPER.readTree("{\"source_path_prefixes\":[\"notes/\"]}");
+        String reply = LEGACY_TURN.substring(0, LEGACY_TURN.length() - 1)
+                + ",\"filter\":" + filter + ",\"documents_without_metadata_left_out\":true}";
+        try (var server = new Recorder(reply); var transport = transport(server)) {
+            var result = transport.turn("s-1", Params.TurnOptions.of("q").withFilter(filter));
+            assertEquals(filter, Json.MAPPER.readTree(server.body()).get("filter"));
+            assertEquals(filter, result.filter());
+            assertTrue(result.documentsWithoutMetadataLeftOut());
+        }
+    }
+
     // -- C1: the request option ----------------------------------------------
 
     @Test
@@ -334,6 +347,43 @@ class ClearViewFieldsTest {
         var bare = Problems.fromGrpcInfo("invalid-input", "bad", Map.of());
         assertNull(bare.retryable());
         assertNull(bare.retryAction());
+    }
+
+    @Test
+    void serverDelayDoesNotAuthorizeMoreRequests() throws IOException {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                calls.incrementAndGet();
+                var body = "{\"type\":\"overloaded\"}".getBytes(UTF_8);
+                exchange.getResponseHeaders().add("Retry-After", "1");
+                exchange.sendResponseHeaders(503, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        var options = MunariumClientOptions.of("http://127.0.0.1:" + server.getAddress().getPort())
+                .withReadRetries(1);
+        try (var client = new RestTransport(options);
+                var bounded = new RestTransport(options.withRequestTimeout(Duration.ofMillis(800)))) {
+            var shed = io.ioka.munarium.client.errors.OverloadedException.class;
+            var error = org.junit.jupiter.api.Assertions.assertThrows(shed,
+                    () -> bounded.createVersion(null, null, "k"));
+            assertEquals(Duration.ofSeconds(1), error.retryAfter().orElseThrow());
+            assertEquals(1, calls.getAndSet(0));
+            org.junit.jupiter.api.Assertions.assertThrows(shed, () -> client.createVersion(null, null, "k"));
+            assertEquals(2, calls.getAndSet(0));
+            org.junit.jupiter.api.Assertions.assertThrows(shed, () -> client.head("v"));
+            assertEquals(2, calls.getAndSet(0));
+            org.junit.jupiter.api.Assertions.assertThrows(shed, () -> client.turn("s", Params.TurnOptions.of("q")));
+            assertEquals(1, calls.getAndSet(0));
+            org.junit.jupiter.api.Assertions.assertThrows(shed, () -> client.complete("p", Params.CompleteOptions.of("q")));
+            assertEquals(1, calls.get());
+        } finally {
+            server.stop(0);
+        }
     }
 
     // -- fixtures ------------------------------------------------------------

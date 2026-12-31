@@ -41,7 +41,13 @@ public final class Retrieval {
      * null re-serializes without the key.
      */
     public record SearchResult(
-            List<SearchHit> hits, ProvenanceEnvelope envelope, SearchExecution execution) {
+            List<SearchHit> hits, ProvenanceEnvelope envelope, SearchExecution execution,
+            JsonNode filter, Boolean documentsWithoutMetadataLeftOut) {
+        public SearchResult(
+                List<SearchHit> hits, ProvenanceEnvelope envelope, SearchExecution execution) {
+            this(hits, envelope, execution, null, null);
+        }
+
         /** The 1.4 component list: no execution disclosure. */
         public SearchResult(List<SearchHit> hits, ProvenanceEnvelope envelope) {
             this(hits, envelope, null);

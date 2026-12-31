@@ -15,6 +15,8 @@ class MunariumError(Exception):
     """Root of every error this client raises."""
 
     slug: str | None = None
+    #: Server delay in seconds, independent of whether the call may repeat.
+    retry_after: float | None = None
     #: Retrying the SAME request (same idempotency key) is safe and may
     #: succeed. Head conflicts are retryable too but need a REBUILT request.
     transient: bool = False
@@ -191,7 +193,13 @@ def error_from_parts(
 ) -> MunariumError:
     """Build the typed error for a problem slug + extension members. The
     member NAMES are identical on both transports (errors.md)."""
+    # Midnight UTC is the longest window the Server advertises.
+    if retry_after is not None and not 0 <= retry_after <= 86_400:
+        retry_after = None
     err = _error_for_slug(slug, detail, ext, status, retry_after)
+    err.retry_after = retry_after
+    if slug and err.slug is None:
+        err.slug = slug
     err.retryable, err.retry_action = _retry_guidance(ext)
     return err
 
@@ -273,7 +281,9 @@ def error_from_problem(status: int, body: Any, retry_after: float | None = None)
 ERROR_DOMAIN = "mmp.ioka.io"
 
 
-def error_from_grpc(code_name: str, detail: str, error_info: Any | None) -> MunariumError:
+def error_from_grpc(
+    code_name: str, detail: str, error_info: Any | None, retry_after: float | None = None
+) -> MunariumError:
     """Decode a gRPC status. ``error_info`` is a google.rpc.ErrorInfo message
     (or None when no structured details rode the trailer)."""
     if error_info is not None and getattr(error_info, "domain", "") == ERROR_DOMAIN:
@@ -286,7 +296,7 @@ def error_from_grpc(code_name: str, detail: str, error_info: Any | None) -> Muna
                 ext["gate_findings"] = json.loads(md["gate_findings"])
             except ValueError:
                 ext["gate_findings"] = []
-        return error_from_parts(error_info.reason, detail, ext)
+        return error_from_parts(error_info.reason, detail, ext, retry_after=retry_after)
 
     # Code-based fallback (intermediary-minted statuses without details).
     match code_name:

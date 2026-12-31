@@ -39,12 +39,13 @@ from collections.abc import Iterable
 from typing import Any
 
 import grpc
+from google.protobuf.message import DecodeError  # type: ignore[import-untyped]
 from google.rpc import error_details_pb2, status_pb2
 
 from . import models as m
 from ._errors import InvalidInputError, MunariumError, UnexpectedError, error_from_grpc
 from ._proto.mmp.v1 import command_pb2, common_pb2, ingest_pb2, ledger_pb2
-from ._tls import normalize_endpoint
+from ._tls import grpc_detail, normalize_endpoint
 
 _GRPC_DETAILS_KEY = "grpc-status-details-bin"
 
@@ -76,6 +77,7 @@ def decode_error(e: grpc.RpcError) -> MunariumError:
     code = e.code().name if e.code() is not None else "UNKNOWN"
     detail = e.details() or ""
     error_info = None
+    retry_after = None
     trailing = e.trailing_metadata() or ()
     for key, value in trailing:
         if key == _GRPC_DETAILS_KEY:
@@ -84,14 +86,24 @@ def decode_error(e: grpc.RpcError) -> MunariumError:
                 raw = value if isinstance(value, bytes) else value.encode("utf-8")
                 status.MergeFromString(raw)
                 for any_detail in status.details:
-                    info = error_details_pb2.ErrorInfo()
-                    if any_detail.Unpack(info):
-                        error_info = info
-                        break
-            except Exception:  # noqa: BLE001 - fall back to code mapping
-                error_info = None
+                    try:
+                        info = error_details_pb2.ErrorInfo()
+                        hint = error_details_pb2.RetryInfo()
+                        if error_info is None and any_detail.Unpack(info):
+                            error_info = info
+                        elif any_detail.Unpack(hint) and hint.HasField("retry_delay"):
+                            d = hint.retry_delay
+                            if d.seconds >= 0 and 0 <= d.nanos < 1_000_000_000:
+                                retry_after = d.seconds + d.nanos / 1_000_000_000
+                    except DecodeError:
+                        # A malformed hint must not erase a valid reason.
+                        continue
+            except (DecodeError, ValueError, TypeError):
+                pass
             break
-    return error_from_grpc(code, detail, error_info)
+    if code == "UNAVAILABLE" and error_info is None:
+        detail = grpc_detail(detail)
+    return error_from_grpc(code, detail, error_info, retry_after)
 
 
 def reject_zero(name: str, value: int | None) -> None:
@@ -527,6 +539,39 @@ def parse_coverage(c: Any) -> m.TurnCoverage:
     )
 
 
+def _multi_collection(report: Any) -> m.MultiCollection:
+    for pair in report.conflicts:
+        if not pair.HasField("left") or not pair.HasField("right"):
+            raise UnexpectedError("Missing collection conflict side")
+    return m.MultiCollection.model_validate(report, from_attributes=True)
+
+
+def _statement_support(s: Any) -> m.StatementSupport:
+    return m.StatementSupport(
+        mode=s.mode,
+        refused=s.refused,
+        supported=s.supported,
+        weak=s.weak,
+        unsupported=s.unsupported,
+        not_checked=s.not_checked,
+        not_statement=s.not_statement,
+        results=[
+            m.StatementResult(
+                start=r.start,
+                end=r.end,
+                result=r.result,
+                passages=r.passages,
+                reason=r.reason or None,
+                model_revision=r.model_revision or None,
+                limits=m.StatementLimits(weak=r.limits.weak, supported=r.limits.supported)
+                if r.HasField("limits")
+                else None,
+            )
+            for r in s.results
+        ],
+    )
+
+
 def parse_turn_response(resp: Any) -> m.TurnResult:
     completion = None
     if resp.HasField("completion"):
@@ -540,7 +585,22 @@ def parse_turn_response(resp: Any) -> m.TurnResult:
                 first_pass_violations=list(v.first_pass_violations),
                 violations=list(v.violations),
             )
+        context = c.model_context
         completion = m.TurnCompletion(
+            model_context=(
+                m.ModelContext(
+                    window=context.window,
+                    window_tokens=context.window_tokens
+                    if context.HasField("window_tokens")
+                    else None,
+                    estimate=context.estimate if context.HasField("estimate") else None,
+                    passages_sent=context.passages_sent,
+                    passages_omitted=context.passages_omitted,
+                    reserved_output_tokens=context.reserved_output_tokens,
+                )
+                if c.HasField("model_context")
+                else None
+            ),
             provider=c.provider,
             model=c.model,
             was_override=c.was_override,
@@ -548,15 +608,29 @@ def parse_turn_response(resp: Any) -> m.TurnResult:
             input_tokens=c.input_tokens,
             output_tokens=c.output_tokens,
             verification=verification,
+            multi_collection=(
+                _multi_collection(c.multi_collection) if c.HasField("multi_collection") else None
+            ),
+            statement_support=(
+                _statement_support(c.statement_support) if c.HasField("statement_support") else None
+            ),
         )
     return m.TurnResult(
+        shortened_stages=list(resp.shortened_stages) or None,
+        filter=_json_opt(resp.filter_json),
+        documents_without_metadata_left_out=resp.documents_without_metadata_left_out or None,
         session_id=resp.session_id,
         ordinal=resp.ordinal,
         collections_searched=list(resp.collections_searched),
         skipped=list(resp.skipped),
         hits=[m.TurnHit(collection=h.collection, **_hit_fields(h)) for h in resp.hits],
         envelopes=[
-            m.CollectionEnvelope(collection=e.collection, envelope=parse_envelope(e.envelope))
+            m.CollectionEnvelope(
+                collection=e.collection,
+                envelope=parse_envelope(e.envelope),
+                filter=_json_opt(e.filter_json),
+                documents_without_metadata_left_out=True if e.filter_json else None,
+            )
             for e in resp.envelopes
         ],
         completion=completion,

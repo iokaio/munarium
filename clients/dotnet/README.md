@@ -152,8 +152,8 @@ deadline-exempt like the REST file/bulk sends.
 Exceptions mirror the problem-slug registry (`HeadConflictException` with
 Expected/Actual, `PolicyRejectionException` with findings + truncation
 markers, `RunLockedException` — typed but `Transient = false`, pace it like
-a rate limit — `RateLimitedException.RetryAfter` — populated only if the
-server sends a `Retry-After` header, which it does not today).
+a rate limit — `RateLimitedException.RetryAfter`). All Server exceptions expose
+`RetryAfter` from REST `Retry-After` or gRPC `RetryInfo` when available.
 `UnsupportedTransportException` marks the documented gRPC gaps.
 
 Command retry is deliberately narrow: on REST a command re-sends its SAME
@@ -163,7 +163,9 @@ name-resolution, TLS, or proxy-tunnel errors: the request never left) or the
 typed `OverloadedException` (shed before executing). A gateway 502/504 is
 transient for reads but never re-sent as a command — it may still be
 executing upstream. On gRPC commands re-send only on `OverloadedException`,
-never on a transport failure. Without the `ErrorInfo` detail an `ABORTED`
+never on a transport failure. A reply that ends before its body is complete is
+a `MunariumTransportException` with `MayHaveReachedServer == true`: reads
+repeat it, and commands throw it. Without the `ErrorInfo` detail an `ABORTED`
 status decodes as `HeadConflictException(0, 0)`, so a run-lock rejection is
 then indistinguishable from a head conflict (shared by all four clients).
 

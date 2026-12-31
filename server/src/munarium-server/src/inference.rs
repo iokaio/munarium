@@ -93,8 +93,8 @@ pub fn refuse_ungoverned(doc: &ProviderConfigDoc) -> Result<()> {
 
 /// Defaults for a binding.
 const DEFAULT_TIMEOUT_MS: u64 = 5_000;
-const DEFAULT_MAX_CANDIDATES: u64 = 20;
-const DEFAULT_MAX_DOCUMENT_BYTES: u64 = 8_192;
+const DEFAULT_MAX_CANDIDATES: u64 = munarium_limits::Limit::RerankCandidates.default_value();
+const DEFAULT_MAX_DOCUMENT_BYTES: u64 = munarium_limits::Limit::RerankBytes.default_value();
 /// The deadline of one build batch and of a probe.
 const BUILD_BATCH_TIMEOUT: Duration = Duration::from_secs(60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -116,7 +116,7 @@ impl Default for InferenceSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            concurrency: 8,
+            concurrency: munarium_limits::Limit::InferenceCalls.default_value() as usize,
         }
     }
 }
@@ -140,9 +140,16 @@ impl InferenceSettings {
             Some(_) => return Err("MUNARIUM_INFERENCE must be enabled or disabled".into()),
         };
         let concurrency = match concurrency.map(str::trim) {
-            None | Some("") => 8,
+            None | Some("") => munarium_limits::Limit::InferenceCalls.default_value() as usize,
             Some(raw) => match raw.parse::<usize>() {
-                Ok(n) if (1..=1024).contains(&n) => n,
+                Ok(n) => {
+                    munarium_limits::Limit::InferenceCalls
+                        .check(n as u64)
+                        .map_err(|e| {
+                            format!("MUNARIUM_INFERENCE_CONCURRENCY must be 1-1024: {e}")
+                        })?;
+                    n
+                }
                 _ => return Err("MUNARIUM_INFERENCE_CONCURRENCY must be 1-1024".into()),
             },
         };
@@ -189,6 +196,11 @@ impl InferenceRuntime {
 
     pub fn enabled(&self) -> bool {
         self.enabled.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_permits(&self) -> Arc<Semaphore> {
+        self.permits.clone()
     }
 
     /// Tests switch the deployment capability without process environment.
@@ -339,6 +351,7 @@ impl InferenceRuntime {
             config: config.doc.metadata.name.clone(),
             budgets: config.doc.spec.budgets.clone(),
             max_attempts: profile.max_attempts(),
+            request_bytes: profile.max_request_bytes(),
             purpose,
             caller: caller.to_string(),
             collection_ids: collection_id
@@ -562,6 +575,7 @@ struct Metered {
     config: String,
     budgets: munarium_providers::Budgets,
     max_attempts: u32,
+    request_bytes: usize,
     purpose: Purpose,
     caller: String,
     collection_ids: Vec<String>,
@@ -720,7 +734,8 @@ impl Metered {
     ) -> std::result::Result<T, InferenceFailure>
     where
         F: Fn() -> Fut,
-        Fut: std::future::Future<Output = std::result::Result<T, InferenceFailure>>,
+        Fut:
+            std::future::Future<Output = std::result::Result<T, openai_compatible::AttemptFailure>>,
     {
         if !self.runtime.enabled() {
             return Err(InferenceFailure::new(
@@ -767,14 +782,28 @@ impl Metered {
                 &id,
                 estimate,
                 reservation,
-                result.as_ref().map(usage_of).map_err(|f| *f),
+                result.as_ref().map(usage_of).map_err(|error| error.failure),
                 latency_ms,
             )
             .await;
             match result {
                 Ok(v) => return Ok(v),
-                Err(f) if f.retryable() && attempt < self.max_attempts => continue,
-                Err(f) => return Err(f),
+                Err(error) => {
+                    let Some(at) = error
+                        .retry_before(deadline)
+                        .filter(|_| attempt < self.max_attempts)
+                    else {
+                        return Err(error.failure);
+                    };
+                    // Reconciliation can consume part or all of the wait.
+                    // Never hold a permit or a reservation while sleeping.
+                    if at > Instant::now() {
+                        tokio::time::sleep_until(at.into()).await;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(error.failure);
+                    }
+                }
             }
         }
     }
@@ -786,6 +815,10 @@ fn estimate_units(bytes: usize) -> u64 {
 
 #[async_trait::async_trait]
 impl InferenceEndpoint for Metered {
+    fn query_request_bytes(&self) -> Option<usize> {
+        Some(self.request_bytes)
+    }
+
     async fn embed(
         &self,
         call: EmbedCall<'_>,
@@ -800,7 +833,7 @@ impl InferenceEndpoint for Metered {
             estimate,
             call.deadline,
             |r: &EmbedReply| r.usage,
-            || self.inner.embed(call),
+            || self.inner.embed_attempt(call),
         )
         .await
     }
@@ -820,7 +853,7 @@ impl InferenceEndpoint for Metered {
             estimate,
             call.deadline,
             |r: &RerankReply| r.usage,
-            || self.inner.rerank(call),
+            || self.inner.rerank_attempt(call),
         )
         .await
     }
@@ -835,6 +868,7 @@ impl InferenceEndpoint for Metered {
             config: self.config.clone(),
             budgets: self.budgets.clone(),
             max_attempts: self.max_attempts,
+            request_bytes: self.request_bytes,
             purpose: self.purpose,
             caller: self.caller.clone(),
             collection_ids: collections.to_vec(),
@@ -1309,6 +1343,7 @@ async fn collection_id(state: &AppState, tenant: &str, id_or_name: &str) -> Resu
 pub(crate) enum StatusState {
     Ready,
     NotReady,
+    Unverified,
     NotOffered,
     Refused,
     Unreachable,
@@ -1366,6 +1401,10 @@ pub(crate) struct ReadyStage {
 
 #[derive(serde::Deserialize, serde::Serialize, utoipa::ToSchema)]
 pub(crate) struct Readiness {
+    // The response already exposes the interpreted state in StatusCheck.
+    #[serde(skip_serializing)]
+    #[schema(ignore)]
+    status: Option<String>,
     pub version: Option<String>,
     #[serde(default)]
     pub stages: Vec<ReadyStage>,
@@ -1465,6 +1504,9 @@ async fn status_get<T: serde::de::DeserializeOwned>(
             StatusCheck::failed(StatusState::Error, "endpoint_status")
         };
     }
+    if readiness && body.is_empty() {
+        return StatusCheck::failed(StatusState::Unverified, "readiness_not_reported");
+    }
     match serde_json::from_slice(&body) {
         Ok(data) => StatusCheck {
             state: StatusState::Ready,
@@ -1548,7 +1590,13 @@ async fn check_endpoint_status(
                     })?;
                 let ready_url = format!("{root}/readyz");
                 let models_url = format!("{base}/models");
-                let readiness = status_get(&http, &ready_url, credential.as_deref(), true).await;
+                let mut readiness =
+                    status_get::<Readiness>(&http, &ready_url, credential.as_deref(), true).await;
+                if readiness.data.as_ref().is_some_and(|report| {
+                    report.status.as_deref() != Some("ready") || report.stages.is_empty()
+                }) {
+                    readiness = StatusCheck::failed(StatusState::NotReady, "not_ready");
+                }
                 let models = status_get(&http, &models_url, credential.as_deref(), false).await;
                 (readiness, models)
             }
@@ -1876,11 +1924,12 @@ pub async fn op_bind(
         }
         let candidates = r.max_candidates.unwrap_or(DEFAULT_MAX_CANDIDATES);
         let bytes = r.max_document_bytes.unwrap_or(DEFAULT_MAX_DOCUMENT_BYTES);
-        if !(2..=100).contains(&candidates) || !(256..=1_048_576).contains(&bytes) {
-            return Err(KernelError::InvalidInput(
-                "rerank.max_candidates must be 2-100 and max_document_bytes 256-1048576".into(),
-            ));
-        }
+        munarium_limits::Limit::RerankCandidates
+            .check(candidates)
+            .map_err(KernelError::InvalidInput)?;
+        munarium_limits::Limit::RerankBytes
+            .check(bytes)
+            .map_err(KernelError::InvalidInput)?;
         if let Some(i) = &r.instruction {
             // The instruction sits inside the card's query template: one
             // line, so it can never forge the `<Query>:` label.
@@ -2242,7 +2291,7 @@ pub async fn describe(
     };
     let usage = sqlx::query(
         "SELECT purpose, count(*)::bigint AS attempts,
-                COALESCE(sum(accounted_units), 0)::bigint AS units,
+                COALESCE(sum(accounted_units), 0)::text AS units,
                 count(*) FILTER (WHERE usage_source = 'missing')::bigint AS missing
            FROM inference_attempts
           WHERE tenant_id = $1 AND $2 = ANY(collection_ids)
@@ -2255,13 +2304,18 @@ pub async fn describe(
     .await
     .map_err(storage)?
     .into_iter()
-    .map(|r| dto::InferenceUsageDto {
-        purpose: r.get("purpose"),
-        attempts: r.get::<i64, _>("attempts").max(0) as u64,
-        accounted_units: r.get::<i64, _>("units").max(0) as u64,
-        missing_usage: r.get::<i64, _>("missing").max(0) as u64,
+    .map(|r| {
+        let total = munarium_store_pg::budget::token_total(r.get("units"))?;
+        let (units, accounted_units_exact) = munarium_core::budget::reported_tokens(total);
+        Ok(dto::InferenceUsageDto {
+            purpose: r.get("purpose"),
+            attempts: r.get::<i64, _>("attempts").max(0) as u64,
+            accounted_units: units as u64,
+            accounted_units_exact,
+            missing_usage: r.get::<i64, _>("missing").max(0) as u64,
+        })
     })
-    .collect();
+    .collect::<Result<Vec<_>>>()?;
     Ok(dto::CollectionInferenceDto {
         collection_id: collection.to_string(),
         state: b.state.clone(),
@@ -2767,6 +2821,192 @@ mod tests {
         task.abort();
     }
 
+    mod lens_wire_cases {
+        include!("../../munarium-providers/tests/lens_wire_cases/mod.rs");
+    }
+
+    /// Every `/readyz` and `/v1/models` case of the vendored Lens wire fixtures,
+    /// and what the status check reports for it: case, state and reason.
+    const STATUS_CASES: &[(&str, &str, Option<&str>)] = &[
+        // routes.json
+        ("readyz_both_stages", "ready", None),
+        ("readyz_authenticated", "ready", None),
+        ("readyz_embedding_only", "ready", None),
+        ("models_both_stages", "ready", None),
+        ("models_authenticated", "ready", None),
+        ("models_embedding_only", "ready", None),
+        ("models_empty_when_none_ready", "ready", None),
+        // refusals.json
+        ("readyz_service_auth_missing", "refused", AUTH),
+        ("readyz_service_auth_wrong", "refused", AUTH),
+        ("readyz_service_auth_repeated", "refused", AUTH),
+        ("readyz_service_auth_other_scheme", "refused", AUTH),
+        ("readyz_service_auth_before_not_ready", "refused", AUTH),
+        ("models_service_auth_missing", "refused", AUTH),
+        ("models_service_auth_wrong", "refused", AUTH),
+        ("models_service_auth_repeated", "refused", AUTH),
+        ("models_service_auth_other_scheme", "refused", AUTH),
+        ("readyz_no_stage_configured", "not_ready", NOT_READY),
+        ("readyz_both_stages_failed", "not_ready", NOT_READY),
+        ("readyz_one_stage_failed", "not_ready", NOT_READY),
+        // consumer-replies.json: discovery. The status check shows the list as
+        // sent and compares it with the configuration separately.
+        ("models_minimal_non_lens_entry", "ready", None),
+        ("models_retrieval_model_false", "ready", None),
+        ("models_wrong_stage", "ready", None),
+        ("models_wrong_dimensions", "ready", None),
+        ("models_missing_data", "error", INVALID),
+        ("models_missing_model_id", "error", INVALID),
+        ("models_malformed_json", "error", INVALID),
+        // consumer-replies.json: readiness
+        ("readyz_without_version_1_5_compat", "ready", None),
+        (
+            "readyz_not_offered_404",
+            "not_offered",
+            Some("readyz_not_offered"),
+        ),
+        ("readyz_503_other_body", "error", Some("endpoint_status")),
+        ("readyz_malformed_json", "error", INVALID),
+        (
+            "readyz_200_non_ready_status",
+            "not_ready",
+            Some("not_ready"),
+        ),
+        (
+            "readyz_200_other_status_with_stage",
+            "not_ready",
+            Some("not_ready"),
+        ),
+        (
+            "readyz_200_ready_without_stages",
+            "not_ready",
+            Some("not_ready"),
+        ),
+        ("readyz_200_without_status", "not_ready", Some("not_ready")),
+        ("readyz_200_text_ok", "error", INVALID),
+        (
+            "readyz_200_empty_body",
+            "unverified",
+            Some("readiness_not_reported"),
+        ),
+    ];
+    const AUTH: Option<&str> = Some("service_auth_required");
+    const NOT_READY: Option<&str> = Some("backend_not_ready");
+    const INVALID: Option<&str> = Some("invalid_reply");
+
+    /// The live status check reads `/readyz` and `/v1/models` replies as the
+    /// vendored Lens wire fixtures define them. The provider crate's
+    /// `lens_wire_fixtures` test checks the copy against its lock and covers
+    /// the inference routes.
+    #[tokio::test]
+    async fn status_reads_the_vendored_lens_wire_fixtures() {
+        use axum::http::{HeaderName, HeaderValue, StatusCode, Uri};
+        use axum::response::IntoResponse;
+        use serde_json::Value;
+
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../munarium-providers/tests/fixtures/lens-wire-v1");
+        lens_wire_cases::assert_exact(&fixtures);
+        let dir = tempfile::Builder::new().prefix("lens-").tempdir().unwrap();
+        let credential = dir.path().join("bearer");
+        std::fs::write(&credential, "fixture-bearer").unwrap();
+        let mut replayed = Vec::new();
+        for file in ["routes.json", "refusals.json", "consumer-replies.json"] {
+            let text = std::fs::read_to_string(fixtures.join(file)).unwrap();
+            let document: Value = serde_json::from_str(&text).unwrap();
+            for case in document["cases"].as_array().unwrap() {
+                let id = case["id"].as_str().unwrap();
+                let path = match (case["request"]["path"].as_str(), case["operation"].as_str()) {
+                    (Some("/readyz"), _) | (_, Some("readyz")) => "/readyz",
+                    (Some("/v1/models"), _) | (_, Some("models")) => "/v1/models",
+                    _ => continue,
+                };
+                let (_, state, reason) = STATUS_CASES
+                    .iter()
+                    .find(|(listed, ..)| *listed == id)
+                    .unwrap_or_else(|| panic!("decide what the status check reports for {id}"));
+                let reply = &case["response"];
+                let status =
+                    StatusCode::from_u16(reply["status"].as_u64().unwrap() as u16).unwrap();
+                let recorded: HeaderMap = reply["headers"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(name, value)| {
+                        (
+                            HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                            HeaderValue::from_str(value.as_str().unwrap()).unwrap(),
+                        )
+                    })
+                    .collect();
+                let body = reply["body"].as_str().unwrap().to_owned();
+                let sent = body.clone();
+                let bearers = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let seen = bearers.clone();
+                let app =
+                    axum::Router::new().fallback(move |uri: Uri, headers: HeaderMap| async move {
+                        seen.lock()
+                            .unwrap()
+                            .push(headers.get("authorization").cloned());
+                        if uri.path() == path {
+                            (status, recorded, sent).into_response()
+                        } else {
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    });
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let task = tokio::spawn(async move { axum::serve(listener, app).await });
+                let doc = status_doc(&format!("http://{addr}/v1"), &credential);
+                let policy = OutboundPolicy::plaintext_allowed();
+                let value = check_endpoint_status(&policy, &doc, true).await.unwrap();
+                task.abort();
+                let expected = HeaderValue::from_static("Bearer fixture-bearer");
+                assert_eq!(
+                    *bearers.lock().unwrap(),
+                    vec![Some(expected.clone()), Some(expected)],
+                    "{id}: both requests carry the configured bearer"
+                );
+                let value = serde_json::to_value(value).unwrap();
+                let check = if path == "/readyz" {
+                    &value["readiness"]
+                } else {
+                    &value["models"]
+                };
+                assert_eq!(check["state"], *state, "{id}: {check}");
+                assert_eq!(check["reason"].as_str(), *reason, "{id}: {check}");
+                if *state != "ready" {
+                    assert!(check.get("data").is_none(), "{id}: {check}");
+                } else {
+                    // Every member Server shows is the one the endpoint sent.
+                    let lens: Value = serde_json::from_str(&body).unwrap();
+                    for (member, shown) in check["data"].as_object().unwrap() {
+                        if member == "version" {
+                            assert_eq!(shown, &lens["version"], "{id}");
+                            continue;
+                        }
+                        let sent = lens[member].as_array().unwrap();
+                        let shown = shown.as_array().unwrap();
+                        assert_eq!(shown.len(), sent.len(), "{id}: {member}");
+                        for (shown, sent) in shown.iter().zip(sent) {
+                            for (name, value) in shown.as_object().unwrap() {
+                                assert_eq!(value, &sent[name], "{id}: {member}.{name}");
+                            }
+                        }
+                    }
+                }
+                replayed.push(id.to_owned());
+            }
+        }
+        let mut listed: Vec<_> = STATUS_CASES.iter().map(|(id, ..)| id.to_string()).collect();
+        listed.sort();
+        replayed.sort();
+        assert_eq!(
+            replayed, listed,
+            "the status cases differ from STATUS_CASES"
+        );
+    }
+
     #[tokio::test]
     async fn status_reports_certificate_failures_before_sending_credentials() {
         use std::sync::atomic::AtomicUsize;
@@ -2834,6 +3074,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pg_overload_retries_respect_the_header_and_the_call_deadline() {
+        use crate::config::AuthMode;
+        use crate::providers_api::usage_tests::test_config;
+        use axum::http::{header::RETRY_AFTER, StatusCode};
+        use axum::response::IntoResponse;
+        use std::sync::Mutex;
+
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("inference retry test needs MUNARIUM_TEST_DATABASE_URL");
+            return;
+        };
+        let tenant = format!("retry-{}", uuid::Uuid::new_v4());
+        let mut config = test_config(Some(url), AuthMode::Disabled, false);
+        config.outbound = OutboundPolicy::plaintext_allowed();
+        let state = AppState::new(config).await.unwrap();
+        let runtime = &state.inference;
+        runtime.set_enabled(true);
+        for (header, attempts, expected) in [
+            (Some("1"), 2, 2),
+            (Some("600"), 2, 1),
+            (Some("later"), 2, 1),
+            (Some("0"), 2, 2),
+            (None, 2, 2),
+            (Some("1"), 1, 1),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let seen = calls.clone();
+            let app = axum::Router::new().fallback(move || async move {
+                seen.lock().unwrap().push(Instant::now());
+                let mut reply =
+                    (StatusCode::SERVICE_UNAVAILABLE, r#"{"code":"overloaded"}"#).into_response();
+                if let Some(value) = header {
+                    reply
+                        .headers_mut()
+                        .insert(RETRY_AFTER, value.parse().unwrap());
+                }
+                reply
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move { axum::serve(listener, app).await });
+            let mut cfg = lens_config(&format!("http://{addr}"));
+            cfg.hash = addr.to_string();
+            cfg.doc.spec.inference.as_mut().unwrap().max_attempts = Some(attempts);
+            let client = runtime.client(&tenant, &cfg).unwrap();
+            let caller = uuid::Uuid::new_v4().to_string();
+            let endpoint =
+                runtime.metered(&tenant, &cfg, client, Purpose::Probe, &caller, None, None);
+            let failure = endpoint
+                .embed(EmbedCall {
+                    model: "e",
+                    inputs: &["one".into()],
+                    dimensions: 4,
+                    deadline: Instant::now() + Duration::from_secs(5),
+                })
+                .await
+                .unwrap_err();
+            task.abort();
+            assert_eq!(failure.reason, "overloaded");
+            {
+                let times = calls.lock().unwrap();
+                assert_eq!(times.len(), expected, "{header:?}");
+                if header == Some("1") && expected == 2 {
+                    assert!(
+                        times[1] - times[0] >= Duration::from_secs(1),
+                        "retried before Retry-After elapsed"
+                    );
+                }
+            }
+            let recorded: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM inference_attempts WHERE tenant_id = $1 AND caller = $2
+                 AND reason = 'overloaded' AND outcome = 'failed' AND accounted_units > 0",
+            )
+            .bind(&tenant)
+            .bind(&caller)
+            .fetch_one(runtime.pool().unwrap())
+            .await
+            .unwrap();
+            assert_eq!(recorded, expected as i64);
+        }
+    }
+
+    #[tokio::test]
     async fn pg_status_requires_management_and_does_not_meter() {
         use crate::config::AuthMode;
         use crate::providers_api::usage_tests::test_config;
@@ -2866,7 +3189,7 @@ mod tests {
             .route(
                 "/readyz",
                 axum::routing::get(|| async {
-                    Json(json!({"status":"ready","version":"fixture","stages":[]}))
+                    Json(crate::test_support::stubs::ready_report("fixture"))
                 }),
             )
             .route(

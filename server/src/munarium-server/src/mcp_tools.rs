@@ -50,6 +50,8 @@ const EVIDENCE_ROWS: Route = ("GET", "/v1/evidence/{evidence_id}/rows");
 
 #[derive(Debug, Clone, Copy)]
 enum Action {
+    Audit(&'static str),
+    Operator(&'static str),
     ListCollections,
     ListRunbooks,
     Search,
@@ -77,6 +79,7 @@ impl Action {
 
     fn audit_name(self) -> &'static str {
         match self {
+            Self::Audit(name) | Self::Operator(name) => name,
             Self::ListCollections => "collections",
             Self::ListRunbooks => "runbooks",
             Self::Search => "search",
@@ -122,7 +125,41 @@ impl ToolSpec {
 const Q: &str = munarium_access::SCOPE_QUERY;
 const E: &str = munarium_access::SCOPE_EVIDENCE_READ;
 
-/// The v1.5 catalog, in its fixed listing order.
+const fn audit_tool(
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+) -> ToolSpec {
+    ToolSpec {
+        name,
+        title,
+        description,
+        scopes: &[munarium_access::SCOPE_AUDIT_READ],
+        keyed: false,
+        paid: false,
+        read_only: true,
+        destructive: false,
+    }
+}
+
+const fn operator_tool(
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+) -> ToolSpec {
+    ToolSpec {
+        name,
+        title,
+        description,
+        scopes: &[munarium_access::SCOPE_OPS_READ],
+        keyed: false,
+        paid: false,
+        read_only: true,
+        destructive: false,
+    }
+}
+
+/// The compiled catalog, in fixed listing order.
 pub const CATALOG: &[ToolSpec] = &[
     ToolSpec {
         name: "list",
@@ -174,6 +211,16 @@ pub const CATALOG: &[ToolSpec] = &[
         read_only: false,
         destructive: true,
     },
+    operator_tool("status","Read readiness","Check Server readiness, live replicas, inference endpoints and the Matrix circuit. Unreadable sources are unknown."),
+    operator_tool("attention","Check tenant operations","Read tenant attention counts and unknown checks. No operator actions are available."),
+    operator_tool("list_work","List work","Page runs, builds or unresolved operations by time and state. Repeat kind with the returned cursor."),
+    operator_tool("report","Read an operational report","Page traffic, endpoint, inference or evidence layer statistics for a window. Repeat kind and window with the cursor."),
+    operator_tool("explain_problem","Explain a problem","Look up a problem slug in the Server error registry."),
+    audit_tool("audit_search","Search the interaction audit","Page tenant activity by user, time and status. Bodies are withheld. Use the same filters with next_cursor."),
+    audit_tool("usage_report","Read usage, cost or budgets","Page usage by uid, session, runbook or collection, token cost by model, or today's provider budgets."),
+    audit_tool("mcp_activity","Read MCP activity","Page admitted calls with their tool set, outcome and recorded links."),
+    audit_tool("list_tokens","List issued credentials","Page users, scopes, set grants, expiry and revocation. No credential values."),
+    audit_tool("trace_answer","Trace an answer","Read one recorded turn by session_id and ordinal. Text depends on clearance and retention."),
     ToolSpec {
         name: "get_evidence",
         title: "Read sealed evidence",
@@ -251,6 +298,61 @@ fn integer(min: u64, max: u64) -> Value {
 /// (property, schema, required) for a tool's execution arguments.
 fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
     match name {
+        "status" | "attention" => vec![],
+        "explain_problem" => vec![("slug", string(128), true)],
+        "list_work" | "report" => {
+            let kinds = crate::mcp_operator::kinds(name);
+            let mut fields = vec![
+                ("kind", json!({"type":"string","enum":kinds}), true),
+                ("limit", integer(1, MAX_PAGE as u64), false),
+                ("cursor", string(1024), false),
+            ];
+            if name == "report" {
+                fields.push((
+                    "window",
+                    json!({"type":"string","enum":crate::mcp_operator::WINDOWS,"default":"24h"}),
+                    false,
+                ));
+            }
+            fields
+        }
+        "trace_answer" => vec![
+            ("session_id", string(256), true),
+            ("ordinal", integer(1, i32::MAX as u64), true),
+        ],
+        "audit_search" | "usage_report" | "mcp_activity" | "list_tokens" => {
+            let mut fields = vec![
+                ("cursor", string(1024), false),
+                ("limit", integer(1, MAX_PAGE as u64), false),
+            ];
+            if matches!(name, "audit_search" | "usage_report") {
+                for key in ["from", "to"] {
+                    fields.push((
+                        key,
+                        json!({"type":"string","format":"date-time","maxLength":64}),
+                        false,
+                    ));
+                }
+            }
+            if name == "usage_report" {
+                fields.push((
+                    "report",
+                    json!({"type":"string","enum":["usage","cost","budgets"]}),
+                    true,
+                ));
+                fields.push((
+                    "group_by",
+                    json!({"type":"string","enum":["uid","session","runbook","collection"]}),
+                    false,
+                ));
+            } else {
+                fields.push(("uid", string(256), false));
+            }
+            if name == "audit_search" {
+                fields.push(("status", integer(0, 599), false));
+            }
+            fields
+        }
         "list" => vec![
             (
                 "kind",
@@ -261,13 +363,23 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
             ("limit", integer(1, MAX_PAGE as u64), false),
         ],
         "search" => vec![
-            ("query", string(8000), true),
+            ("filter", json!({"type":"object"}), false),
+            (
+                "query",
+                string(munarium_limits::Limit::QuestionBytes.max() as _),
+                true,
+            ),
             ("collection", string(256), true),
             ("top_k", integer(1, 50), false),
             ("index_version", string(256), false),
         ],
         "ask" => vec![
-            ("question", string(8000), false),
+            ("filter", json!({"type":"object"}), false),
+            (
+                "question",
+                string(munarium_limits::Limit::QuestionBytes.max() as _),
+                false,
+            ),
             (
                 "collections",
                 json!({"type": "array", "minItems": 1, "maxItems": MAX_COLLECTIONS, "items": string(256)}),
@@ -280,7 +392,11 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
             ),
             ("runbook", string(256), false),
             ("session_id", string(256), false),
-            ("query", string(8000), false),
+            (
+                "query",
+                string(munarium_limits::Limit::QuestionBytes.max() as _),
+                false,
+            ),
             ("top_k", integer(1, 50), false),
             ("complete", json!({"type": "boolean"}), false),
             ("research_profile", string(256), false),
@@ -311,11 +427,11 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
     }
 }
 
-pub const MAX_PAGE: usize = 100;
-pub const DEFAULT_PAGE: usize = 25;
-pub const MAX_TURNS: usize = 10;
+pub const MAX_PAGE: usize = munarium_limits::Limit::McpList.max() as usize;
+pub const DEFAULT_PAGE: usize = munarium_limits::Limit::McpList.default_value() as usize;
+pub const MAX_TURNS: usize = munarium_limits::Limit::McpTurns.max() as usize;
 pub const MAX_ROWS: usize = munarium_core::evidence::MAX_ROW_LIMIT;
-pub const MAX_COLLECTIONS: usize = 16;
+pub const MAX_COLLECTIONS: usize = munarium_limits::Limit::McpCollections.max() as usize;
 
 fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
     let mut properties = Map::new();
@@ -343,11 +459,11 @@ fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
             {"maxProperties": 1},
             {
                 "required": ["collections", "question"],
-                "propertyNames": {"enum": ["operation_key", "collections", "question", "effective_on"]}
+                "propertyNames": {"enum": ["operation_key", "collections", "question", "effective_on", "filter"]}
             },
             {
                 "required": ["runbook", "query"],
-                "propertyNames": {"enum": ["operation_key", "runbook", "query", "session_id", "top_k", "complete", "research_profile"]}
+                "propertyNames": {"enum": ["operation_key", "runbook", "query", "filter", "session_id", "top_k", "complete", "research_profile"]}
             }
         ]);
         schema["description"] = json!(
@@ -367,6 +483,13 @@ fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
         schema["description"] = json!(
             "Recovery only on this deployment: operation_key alone reads the call's receipt."
         );
+    }
+    if spec.name == "usage_report" {
+        schema["oneOf"] = json!([
+        {"properties":{"report":{"const":"usage"}}},
+        {"properties":{"report":{"const":"cost"}},"not":{"required":["group_by"]}},
+        {"properties":{"report":{"const":"budgets"}},"propertyNames":{"enum":["report","limit","cursor"]}}
+        ]);
     }
     schema
 }
@@ -410,6 +533,21 @@ fn bad(msg: impl Into<String>) -> CustomError {
         title: "invalid input",
         detail: msg.into(),
     }
+}
+
+fn question(a: &Args, key: &str) -> Result<Option<String>, CustomError> {
+    let limit = munarium_limits::Limit::QuestionBytes;
+    if let Some(Value::String(text)) = a.get(key) {
+        limit.check(text.len() as u64).map_err(bad)?;
+    }
+    get_str(a, key, limit.max() as usize, true)
+}
+
+fn page_limit(a: &Args, limit: munarium_limits::Limit) -> Result<Option<u64>, CustomError> {
+    if let Some(n) = a.get("limit").and_then(Value::as_u64) {
+        limit.check(n).map_err(bad)?;
+    }
+    get_u64(a, "limit", limit.definition().minimum, limit.max())
 }
 
 fn get_str(a: &Args, k: &str, max: usize, required: bool) -> Result<Option<String>, CustomError> {
@@ -462,6 +600,9 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
         .chain(spec.keyed.then_some("operation_key"))
         .collect();
     if let Some(k) = a.keys().find(|k| !allowed.contains(&k.as_str())) {
+        if crate::mcp_tool_sets::OPERATOR_TOOLS.contains(&spec.name) {
+            return Err(bad("unexpected operations argument"));
+        }
         return Err(bad(format!("{} does not take '{k}'", spec.name)));
     }
     let mut canonical = a.clone();
@@ -471,9 +612,63 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
     let mut body = None;
     let mut resources = json!({});
     let action = match spec.name {
+        "status" | "attention" => Action::Operator(spec.name),
+        "explain_problem" => {
+            get_str(a, "slug", 128, true)?;
+            Action::Operator(spec.name)
+        }
+        "list_work" | "report" => {
+            let kind = get_str(a, "kind", 32, true)?.unwrap_or_default();
+            if !crate::mcp_operator::kinds(spec.name).contains(&kind.as_str()) {
+                return Err(bad("unknown kind"));
+            }
+            if let Some(window) = get_str(a, "window", 8, false)? {
+                if !crate::mcp_operator::WINDOWS.contains(&window.as_str()) {
+                    return Err(bad("unknown window"));
+                }
+            }
+            get_str(a, "cursor", 1024, false)?;
+            page_limit(a, munarium_limits::Limit::McpList)?;
+            Action::Operator(spec.name)
+        }
+        "trace_answer" => {
+            get_str(a, "session_id", 256, true)?;
+            get_u64(a, "ordinal", 1, i32::MAX as u64)?.ok_or_else(|| bad("ordinal is required"))?;
+            Action::Audit(spec.name)
+        }
+        "audit_search" | "usage_report" | "mcp_activity" | "list_tokens" => {
+            get_str(a, "cursor", 1024, false)?;
+            get_u64(a, "limit", 1, MAX_PAGE as u64)?;
+            get_str(a, "uid", 256, false)?;
+            get_u64(a, "status", 0, 599)?;
+            for key in ["from", "to"] {
+                if let Some(v) = get_str(a, key, 64, false)? {
+                    chrono::DateTime::parse_from_rfc3339(&v)
+                        .map_err(|_| bad("expected an RFC 3339 timestamp"))?;
+                }
+            }
+            if spec.name == "usage_report" {
+                match a.get("report").and_then(Value::as_str) {
+                    Some("usage") => {
+                        if let Some(group) = a.get("group_by") {
+                            if !matches!(
+                                group.as_str(),
+                                Some("uid" | "session" | "runbook" | "collection")
+                            ) {
+                                return Err(bad("unknown group_by"));
+                            }
+                        }
+                    }
+                    Some("cost") => reject_fields(a, &["group_by"])?,
+                    Some("budgets") => reject_fields(a, &["group_by", "from", "to"])?,
+                    _ => return Err(bad("report must be usage, cost or budgets")),
+                }
+            }
+            Action::Audit(spec.name)
+        }
         "list" => {
             get_str(a, "cursor", 512, false)?;
-            get_u64(a, "limit", 1, MAX_PAGE as u64)?;
+            page_limit(a, munarium_limits::Limit::McpList)?;
             match a.get("kind").and_then(Value::as_str) {
                 Some("collections") => Action::ListCollections,
                 Some("runbooks") => Action::ListRunbooks,
@@ -481,7 +676,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
             }
         }
         "search" => {
-            let search = get_str(a, "query", 8000, true)?;
+            let search = question(a, "query")?;
             let collection = get_str(a, "collection", 256, true)?;
             let mut request = json!({"query": search, "collection": collection});
             if let Some(k) = get_u64(a, "top_k", 1, 50)? {
@@ -508,16 +703,14 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
                     "research_profile",
                 ],
             )?;
-            let question = get_str(a, "question", 8000, true)?;
+            let question = question(a, "question")?;
             let list = a
                 .get("collections")
                 .and_then(Value::as_array)
-                .filter(|l| !l.is_empty() && l.len() <= MAX_COLLECTIONS)
-                .ok_or_else(|| {
-                    bad(format!(
-                        "collections must list 1 to {MAX_COLLECTIONS} collections"
-                    ))
-                })?;
+                .ok_or_else(|| bad("collections must be an array"))?;
+            munarium_limits::Limit::McpCollections
+                .check(list.len() as u64)
+                .map_err(bad)?;
             let mut names = Vec::new();
             for c in list {
                 match c.as_str() {
@@ -537,7 +730,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
             reject_fields(a, &["question", "effective_on"])?;
             let runbook = get_str(a, "runbook", 256, true)?.unwrap_or_default();
             let id = get_str(a, "session_id", 256, false)?;
-            let turn = get_str(a, "query", 8000, true)?;
+            let turn = question(a, "query")?;
             let mut request = json!({"query": turn, "collection_availability": "require"});
             if let Some(k) = get_u64(a, "top_k", 1, 50)? {
                 request["top_k"] = json!(k);
@@ -565,7 +758,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
             get_str(a, "session_id", 256, true)?;
             let ordinal = get_u64(a, "ordinal", 0, u32::MAX as u64)?;
             let after = get_u64(a, "after_ordinal", 0, u32::MAX as u64)?;
-            let limit = get_u64(a, "limit", 1, MAX_TURNS as u64)?;
+            let limit = page_limit(a, munarium_limits::Limit::McpTurns)?;
             if ordinal.is_some() && (after.is_some() || limit.is_some()) {
                 return Err(bad("pass ordinal alone, or after_ordinal and limit"));
             }
@@ -590,7 +783,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
                 if let Some(cursor) = get_u64(rows, "cursor", 0, u32::MAX as u64)? {
                     query.push(("from", cursor.to_string()));
                 }
-                let limit = get_u64(rows, "limit", 1, MAX_ROWS as u64)?
+                let limit = page_limit(rows, munarium_limits::Limit::EvidenceRows)?
                     .unwrap_or(munarium_core::evidence::DEFAULT_ROW_LIMIT as u64);
                 query.push(("limit", limit.to_string()));
                 Action::EvidenceRows
@@ -600,6 +793,15 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
         }
         _ => return Err(bad("unknown tool")),
     };
+    if let (Some(filter), Some(request)) = (a.get("filter"), &mut body) {
+        let scope = if matches!(action, Action::AskCollections) {
+            crate::metadata_filter::Scope::Governed
+        } else {
+            crate::metadata_filter::Scope::Documents
+        };
+        crate::metadata_filter::parse(Some(filter), scope).map_err(|e| bad(e.to_string()))?;
+        request["filter"] = filter.clone();
+    }
     Ok(Plan {
         action,
         path,
@@ -629,6 +831,45 @@ fn evidence_mcp_plan_accepts_the_larger_explicit_row_limit() {
     assert!(plan(spec, invalid.as_object().unwrap()).is_err());
 }
 
+/// Dispatch and finish `get_evidence` in memory under a chosen invocation id
+/// and return the recorded outcome and final reply. Durable admission needs the
+/// PostgreSQL tests.
+#[cfg(test)]
+pub(crate) async fn evidence_dispatch_for_test(
+    state: Arc<AppState>,
+    headers: &axum::http::HeaderMap,
+    invocation_id: &str,
+    input: Value,
+    revision: Revision,
+    rpc_id: &Value,
+) -> (crate::mcp_store::Outcome, crate::mcp::FinalizedRpc) {
+    let caller = crate::mcp::entry(&state, headers).await.unwrap();
+    let service = McpService {
+        inner: crate::rest::router_without_mcp(state.clone()),
+        state: state.clone(),
+    };
+    let args = input.as_object().unwrap();
+    let spec = find("get_evidence").unwrap();
+    let plan = plan(spec, args).unwrap();
+    let mut session = None;
+    let outcome =
+        dispatch_action(&service, &caller, invocation_id, &plan, args, &mut session).await;
+    let rec = Record {
+        state: &state,
+        caller: &caller,
+        tool: spec.name,
+        action: plan.action.audit_name(),
+        request_id: "request",
+        revision,
+        rpc_id,
+        started: std::time::Instant::now(),
+    };
+    let result = finish_execution(&state, spec, invocation_id, false, session, outcome, &rec).await;
+    let recorded = state.mcp.faults.last_outcome.lock().unwrap().take();
+    let reply = crate::mcp::finalize_rpc_response(&state, revision, "tools/call", rpc_id, result);
+    (recorded.expect("get_evidence recorded no outcome"), reply)
+}
+
 /// Exercise the MCP evidence route and projection in memory. Durable
 /// admission is covered separately by the PostgreSQL tests.
 #[cfg(test)]
@@ -648,7 +889,7 @@ pub(crate) async fn evidence_projection_for_test(
     let plan = plan(find("get_evidence").unwrap(), args).unwrap();
     let mut session = None;
     let outcome = dispatch_action(&service, &caller, "invocation", &plan, args, &mut session).await;
-    let Dispatched::Projection(page) = outcome else {
+    let Dispatched::Projection { value: page, .. } = outcome else {
         panic!("expected an MCP row projection");
     };
     page
@@ -849,6 +1090,9 @@ struct Record<'a> {
     tool: &'static str,
     action: &'static str,
     request_id: &'a str,
+    revision: Revision,
+    // The caller's JSON-RPC id is distinct from our internal request id.
+    rpc_id: &'a Value,
     started: std::time::Instant,
 }
 
@@ -898,6 +1142,24 @@ pub async fn call(
     caller: &Caller,
     set: &ResolvedToolSet,
     revision: Revision,
+    rpc_id: &Value,
+    request_id: &str,
+    params: &Value,
+) -> Result<Value, RpcFailure> {
+    crate::mcp_set_policy::scope(
+        set,
+        &caller.access.tenant_id,
+        call_in_scope(service, caller, set, revision, rpc_id, request_id, params),
+    )
+    .await
+}
+
+async fn call_in_scope(
+    service: &Arc<McpService>,
+    caller: &Caller,
+    set: &ResolvedToolSet,
+    revision: Revision,
+    rpc_id: &Value,
     request_id: &str,
     params: &Value,
 ) -> Result<Value, RpcFailure> {
@@ -923,6 +1185,8 @@ pub async fn call(
         tool: spec.name,
         action: "recover",
         request_id,
+        revision,
+        rpc_id,
         started: std::time::Instant::now(),
     };
     let args: Args = match params.get("arguments") {
@@ -991,7 +1255,10 @@ pub async fn call(
                         "munarium_admission_shed_total",
                         crate::metrics::labels(&[("plane", "rest"), ("class", "heavy")]),
                     );
-                    return ok(problem_result(custom_problem(CustomError::overloaded())));
+                    return ok(problem_result(custom_problem(CustomError::at_capacity(
+                        munarium_limits::Limit::HeavyRequests,
+                        state.admission.rest.config.heavy_limit,
+                    ))));
                 }
             },
             _ => None,
@@ -1000,6 +1267,18 @@ pub async fn call(
     // A6: the durable admission, confirmed before anything else happens.
     let invocation_id = format!("mci-{}", uuid::Uuid::now_v7().simple());
     let admission = mcp_store::Admission {
+        client_name: params
+            .get("_meta")
+            .and_then(|m| m.get("io.modelcontextprotocol/clientInfo"))
+            .and_then(|v| v.get("name"))
+            .and_then(Value::as_str)
+            .filter(|n| {
+                !n.is_empty()
+                    && n.len() <= 128
+                    && n.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c))
+            })
+            .map(str::to_owned),
         invocation_id: invocation_id.clone(),
         tenant_id: caller.access.tenant_id.clone(),
         uid: caller.access.uid.clone(),
@@ -1196,6 +1475,33 @@ fn bound_result(state: &AppState, spec: &ToolSpec, result: Value) -> Value {
     too_large(state, spec, size)
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn limits_include_the_reserved_wrapper_in_mcp_output() {
+    let state = crate::providers_api::usage_tests::test_state_with_auth(
+        None,
+        crate::config::AuthMode::Disabled,
+    )
+    .await;
+    let spec = find("list").unwrap();
+    let max = state.mcp.settings.result_max_bytes;
+    for size in [max - 1, max, max + 1] {
+        let value = Value::String("x".repeat(size - ENVELOPE - 2));
+        let result = bound_result(&state, spec, value.clone());
+        if size <= max {
+            assert_eq!(result, value);
+        } else {
+            let msg = result.to_string();
+            assert!(
+                msg.contains(&format!(
+                    "mcp.output_bytes limit {max} bytes, received {size}"
+                )),
+                "{msg}"
+            );
+        }
+    }
+}
+
 /// The typed refusal for a result over the bound: it names a smaller limit or
 /// cursor for a read, and the recovery read for an operation that ran.
 fn too_large(state: &AppState, spec: &ToolSpec, size: usize) -> Value {
@@ -1210,14 +1516,16 @@ fn too_large(state: &AppState, spec: &ToolSpec, size: usize) -> Value {
         }
         _ => "the result cannot be returned over MCP",
     };
+    let detail = munarium_limits::Limit::McpOutput
+        .refusal(max as u64, size.checked_add(ENVELOPE).map(|n| n as u64));
     let size = if size == usize::MAX {
         "over the bound".to_string()
     } else {
         format!("{size} bytes")
     };
     problem_result(custom_problem(CustomError::mcp_result_too_large(format!(
-        "the {} result is {size}, over the {max}-byte MCP response bound \
-         (MUNARIUM_MCP_RESULT_MAX_BYTES); {hint}",
+        "the {} result is {size} before reserving {ENVELOPE} bytes for the JSON-RPC wrapper. \
+         {detail} (MUNARIUM_MCP_RESULT_MAX_BYTES). {hint}",
         spec.name
     ))))
 }
@@ -1240,7 +1548,11 @@ async fn execute(
         + std::time::Duration::from_secs(state.mcp.settings.call_deadline_secs);
     // Check the live credential before dispatch. A mismatched runbook uses
     // the same refusal as a session the caller cannot see.
-    if let Some(session_id) = args.get("session_id").and_then(Value::as_str) {
+    if let Some(session_id) = args
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|_| !matches!(plan.action, Action::Audit(_)))
+    {
         let runbook = args.get("runbook").and_then(Value::as_str);
         let checked = tokio::time::timeout_at(
             deadline,
@@ -1302,6 +1614,7 @@ async fn execute(
     );
     let mut session = args
         .get("session_id")
+        .filter(|_| !matches!(plan.action, Action::Audit(_)))
         .and_then(Value::as_str)
         .map(String::from);
     let dispatch = dispatch_action(service, caller, invocation_id, plan, args, &mut session);
@@ -1324,6 +1637,10 @@ async fn dispatch_action(
     let action = plan.action;
     let Some(route) = action.route() else {
         return match action {
+            Action::Operator(name) => {
+                dedicated(crate::mcp_operator::read(state, access, name, args).await)
+            }
+            Action::Audit(name) => dedicated(crate::audit::read(state, access, name, args).await),
             Action::ListCollections => dedicated(list_collections(state, access, args).await),
             Action::ListRunbooks => dedicated(list_runbooks(state, access, args).await),
             Action::GetSession => dedicated(session_projection(state, access, args).await),
@@ -1416,10 +1733,14 @@ async fn dispatch_action(
     if let (Action::EvidenceRows, Dispatched::Http(200, bytes)) = (action, &result) {
         if let Ok(page) = serde_json::from_slice::<munarium_api_types::EvidenceRowsResponse>(bytes)
         {
+            let evidence_table_rows = page.total.and_then(|total| i64::try_from(total).ok());
             let cursor = page.has_more.then(|| page.from + page.rows.len());
             let mut value = json!(page);
             value["next_cursor"] = json!(cursor);
-            return Dispatched::Projection(value);
+            return Dispatched::Projection {
+                value,
+                evidence_table_rows,
+            };
         }
     }
     result
@@ -1448,14 +1769,17 @@ async fn collect_native(service: &McpService, response: axum::response::Response
     let status = response.status().as_u16() as i32;
     let limit = service.state.mcp.settings.result_max_bytes;
     match axum::body::to_bytes(response.into_body(), limit).await {
-        Ok(bytes) => Dispatched::Http(status, bytes.to_vec()),
+        Ok(bytes) => Dispatched::Http(status, bytes),
         Err(_) => Dispatched::TooLarge(status),
     }
 }
 
 enum Dispatched {
-    Http(i32, Vec<u8>),
-    Projection(Value),
+    Http(i32, bytes::Bytes),
+    Projection {
+        value: Value,
+        evidence_table_rows: Option<i64>,
+    },
     Problem(Value),
     TooLarge(i32),
     Unknown,
@@ -1463,7 +1787,10 @@ enum Dispatched {
 
 fn dedicated(r: Result<Value, crate::error::ApiError>) -> Dispatched {
     match r {
-        Ok(v) => Dispatched::Projection(v),
+        Ok(value) => Dispatched::Projection {
+            value,
+            evidence_table_rows: None,
+        },
         Err(e) => Dispatched::Problem(api_problem(e)),
     }
 }
@@ -1510,11 +1837,15 @@ async fn finish_execution(
             },
             Value::Null,
         ),
-        Dispatched::Projection(v) => (
+        Dispatched::Projection {
+            value: v,
+            evidence_table_rows,
+        } => (
             Outcome {
                 outcome: "completed",
                 http_status: Some(200),
                 session_id: arg_session,
+                evidence_table_rows,
                 ..Default::default()
             },
             structured_result("projection", v),
@@ -1590,9 +1921,23 @@ async fn finish_execution(
         serialized_len(&value)
     };
     let oversized = size.saturating_add(ENVELOPE) > state.mcp.settings.result_max_bytes;
+    // The encoded id and revision metadata can exceed the fixed headroom.
+    // Exclude such pages from coverage without changing the handler's
+    // JSON-RPC error into a tool error.
+    let page_over_limit = !oversized
+        && record.evidence_table_rows.is_some()
+        && crate::mcp::finalize_rpc_response(
+            state,
+            rec.revision,
+            "tools/call",
+            rec.rpc_id,
+            value.clone(),
+        )
+        .too_large;
     let mut record = record;
-    if oversized {
+    if oversized || page_over_limit {
         record.result_too_large = true;
+        record.evidence_table_rows = None;
     }
     mcp_store::record_outcome(state, invocation_id, keyed, &record).await;
     rec.metric(record.outcome);
@@ -1721,6 +2066,7 @@ async fn session_authority(
         || expected_runbook.is_some_and(|expected| expected != runbook && expected != s.runbook_ref)
         || !access.permits_runbook(runbook)
         || !access.permits(s.access_level, &s.compartments)
+        || !crate::mcp_set_policy::session_visible(state, access, session_id, &s.runbook_ref).await
     {
         return Err(hidden());
     }
@@ -1940,16 +2286,17 @@ fn fingerprint(access: &munarium_access::AccessCtx, listing: &str) -> String {
         cmp.join(","),
         access.runbooks
     );
+    let text = text + &crate::mcp_set_policy::cursor_binding().unwrap_or_default();
     hex::encode(&sha2::Sha256::digest(text.as_bytes())[..8])
 }
 
-fn encode_cursor(fp: &str, after: &(String, String)) -> String {
+pub(crate) fn encode_cursor(fp: &str, after: &(String, String)) -> String {
     use base64::Engine as _;
     let v = json!([fp, after.0, after.1]).to_string();
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v)
 }
 
-fn decode_cursor(
+pub(crate) fn decode_cursor(
     fp: &str,
     cursor: Option<&str>,
 ) -> Result<Option<(String, String)>, crate::error::ApiError> {
@@ -2144,7 +2491,7 @@ pub(crate) async fn session_projection(
             after.map(|a| a as i64 + 1).unwrap_or(0),
             args.get("limit")
                 .and_then(Value::as_u64)
-                .unwrap_or(MAX_TURNS as u64 / 2) as i64,
+                .unwrap_or(munarium_limits::Limit::McpTurns.default_value()) as i64,
         ),
     };
     let exact = args.get("ordinal").is_some();
@@ -2174,6 +2521,14 @@ pub(crate) async fn session_projection(
     .fetch_all(pool)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
+    // A native turn may have committed between the authority check and
+    // this read. Check again after fetching before exposing the snapshot.
+    if !crate::mcp_set_policy::session_visible(state, access, id, &runbook_ref).await {
+        return Err(KernelError::Forbidden(
+            "the session is not available to this credential".into(),
+        )
+        .into());
+    }
     let more = !exact && turns.len() as i64 > limit;
     let selected: Vec<munarium_api_types::SessionTurnDto> = turns
         .into_iter()
@@ -2205,6 +2560,7 @@ pub(crate) async fn session_projection(
     } else {
         None
     };
+    crate::statement_support::check_report_access(state, access, &selected).await?;
     let turns = serde_json::to_value(&selected).map_err(|e| KernelError::Storage(e.to_string()))?;
     Ok(json!({
         "session_id": id,
@@ -2217,4 +2573,49 @@ pub(crate) async fn session_projection(
         "turns": turns,
         "page": {"next_after_ordinal": next},
     }))
+}
+
+#[test]
+fn metadata_filter_is_preserved_by_search_and_both_ask_forms() {
+    let filter = json!({"media_types":["text/plain"]});
+    for (name, args) in [
+        (
+            "search",
+            json!({"collection":"a","query":"q","filter":filter}),
+        ),
+        (
+            "ask",
+            json!({"collections":["a"],"question":"q","filter":filter}),
+        ),
+        ("ask", json!({"runbook":"r","query":"q","filter":filter})),
+    ] {
+        let p = plan(find(name).unwrap(), args.as_object().unwrap()).unwrap();
+        assert_eq!(p.body.unwrap()["filter"], filter);
+    }
+}
+
+#[cfg(test)]
+mod ask_limits {
+    use super::*;
+
+    #[test]
+    fn ask_accepts_larger_scopes_and_counts_utf8_bytes() {
+        let ask = find("ask").unwrap();
+        for (count, extra, accepted) in [(64, "", true), (65, "", false), (64, "a", false)] {
+            let names: Vec<_> = (0..count).map(|i| format!("docs{i}")).collect();
+            let args = json!({"collections": names, "question": "é".repeat(16_000) + extra});
+            let outcome = plan(ask, args.as_object().unwrap());
+            assert_eq!(outcome.is_ok(), accepted);
+            if let Err(error) = outcome {
+                let (limit, bound) = if count > 64 {
+                    ("mcp.collections", "64")
+                } else {
+                    ("question.bytes", "32000")
+                };
+                for expected in [limit, bound, "fixed in Server"] {
+                    assert!(error.detail.contains(expected), "{}", error.detail);
+                }
+            }
+        }
+    }
 }

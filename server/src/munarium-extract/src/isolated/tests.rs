@@ -153,7 +153,7 @@ fn pdf_decoder_rejects_a_workbook_frame() {
     let mut stdout = Vec::new();
     workbook_frame::write(
         &mut stdout,
-        &workbook_failure(FailureClass::ParserFailed, crate::workbook::WORKBOOK),
+        &workbook_failure(FailureClass::ParserFailed, crate::workbook::WORKBOOK.code()),
     )
     .unwrap();
     assert_eq!(decode(&stdout).unwrap_err(), "missing frame header");
@@ -378,10 +378,13 @@ fn child_arguments_parse_only_one_known_workbook_mode() {
 #[test]
 fn a_document_larger_than_the_memory_limit_is_refused_without_a_child() {
     let mut l = limits();
-    l.memory_bytes = 16 * MIB;
+    l.memory_bytes = 16 * 1024 * 1024;
     // A program that does not exist: reaching spawn would be isolation_failed.
     let x = IsolatedPdfExtractor::new("/nonexistent/munarium-server".into(), l).expect("limits");
-    let run = x.run(&vec![0u8; (16 * MIB) as usize], &Cancellation::new());
+    let run = x.run(
+        &vec![0u8; (16 * 1024 * 1024) as usize],
+        &Cancellation::new(),
+    );
     assert_eq!(
         run.extracted.failure,
         Some(FailureClass::OverBudget(Budget::Input))

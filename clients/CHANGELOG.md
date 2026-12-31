@@ -1,5 +1,98 @@
 # Munarium clients — release notes
 
+## Unreleased
+
+- Rust, Python, .NET and Java expose [multi-collection answers](../server/docs/guides/multi-collection.md)
+  over REST and gRPC when a runbook version opts in.
+- List review items, read history and record review actions through the
+  [complete Server API](README.md#review-queue) in Rust, Python, .NET and Java.
+
+- Python and Java now use the same fixed certificate failure messages as
+  Rust and .NET on REST and gRPC, including the complete Server API.
+  Certificate verification and retry rules are unchanged.
+
+- Stream a retained original with `download_original`, `DownloadOriginalAsync`
+  or `downloadOriginal`. The clients verify length and SHA-256 at stream end
+  and report a missing operation on older servers.
+- On REST and gRPC, all four clients wait at least the Server delay before
+  retrying or return the error if the wait exceeds the attempt timeout.
+  Rust returns `Overloaded` directly and does not expose the overload delay
+  on the error. The complete Server API still sends each call once.
+
+- Rust, Python, .NET and Java can create and list answer feedback and
+  vocabulary proposals through `ServerApiClient` over REST and gRPC.
+  Older Servers that lack these routes produce a clear server error.
+
+- Rust, Python, .NET and Java read optional statement support receipts on
+  completing runbook turns over REST and gRPC. Older Servers omit the field.
+
+- Rust, Python, .NET and Java clients carry optional
+  [document filters](../server/docs/api/rest.md#document-filters) on turns
+  and expose the applied filter on search and turn results. In Rust use
+  `search_disclosed`, `turn_covered` or `turn_stream_covered`. Upgrade Server
+  before using this option. Older servers may ignore new turn fields.
+
+- The complete Server API clients for Rust, Python, .NET and Java add
+  [application administration and key exchange](../server/docs/guides/application-credentials.md)
+  on REST and gRPC. Replaying an operation returns a receipt without the key or token.
+
+- Read or count a whole sealed evidence table in one call: Rust
+  `all_evidence_rows` / `count_evidence_rows`, Python `all_rows` / `count_rows`
+  (sync and async), .NET `AllRowsAsync` / `CountRowsAsync`, Java
+  `allEvidenceRows` / `countEvidenceRows` (sync and async). Each call checks the
+  whole page sequence and discards partial results on failure. Cancelling a
+  Java whole-table future stops subsequent page requests.
+  Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+  error. During a rolling upgrade, one read can mix pages from old and new
+  replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+  every replica. Older versions can drop blank lines, split quoted line
+  breaks, return NULL as empty text and merge columns with duplicate names.
+  Their totals can agree with those incorrect pages.
+  [Guide](docs/guides/evidence.md#read-or-count-a-whole-table)
+- An evidence row page must now carry `evidence_id`, `from`, `rows`, `total` and
+  `has_more` with the right types, and every row must be an object. Clients
+  used to read some missing fields as zero, empty or false. The read now fails
+  with the client's unexpected-response error. Server 1.5 and 1.6 already send
+  every field.
+- In the [planned Python client 1.7.0](docs/concepts/compatibility-and-errors.md#python-client-170-migration),
+  `EvidenceRows` needs all five fields when you construct it, and
+  `total` is an `int`. An undecodable reply to `evidence.rows` raises
+  `UnexpectedError` instead of pydantic's `ValidationError`. Rust, .NET and Java
+  keep their existing types, constructors and plane interfaces.
+- Python evidence packages: an incomplete row page is now recorded as
+  `inconsistent_row_projection`. A page marked as having more rows used to be
+  recorded as `table_exceeds_export_limit` even when its total was within the
+  export limit. Both statuses still allow a package without that table’s rows.
+  Export now stops with `EvidencePackageError` and writes no package if a page
+  lacks `evidence_id`, `from`, `rows`, `total` or `has_more` (`from_` cannot replace
+  `from`), supplies a null or negative `total` or one above `2^64 - 1`, or relies
+  on type conversion such as a string for a count.
+- Python: `munarium-client` now declares `grpcio>=1.83.1` instead of
+  `grpcio>=1.83`. With grpcio 1.83.0, `import munarium_client` raises
+  `RuntimeError`, even for REST-only use, because it loads a generated gRPC
+  stub that requires 1.83.1. If an environment, pin, constraint or lock file
+  holds grpcio at 1.83.0, upgrade it to 1.83.1 or later. The `dev` extra's
+  `grpcio-tools` pin, used to generate the stubs, is unchanged.
+
+- Rust and .NET: when the client refuses the Server's certificate, the
+  transport error now says `server certificate verification failed`. It adds
+  `the authority is untrusted` or `the host name does not match` when the TLS
+  library reports that cause. This covers REST, gRPC and `ServerApiClient`.
+  Before, Rust reported only a failed request and .NET pointed to an inner
+  exception that it did not include. Error types and the
+  may-have-reached-server flag are unchanged.
+  [Causes and fixes](README.md#connect-to-a-server-with-a-private-ca)
+- Rust: a reply that ends before its body is complete is now a `Transport`
+  error with `may_have_reached_server: true`, over REST and gRPC. It was
+  `Unexpected`, so reads did not retry it. Reads now follow `read_retries`, and
+  commands and other writes are still sent once. A complete reply with
+  undecodable JSON stays `Unexpected`.
+- Rust: connection error messages no longer contain the request URL. They name
+  the underlying cause instead, for example a refused connection.
+- .NET: `ServerApiClient` over REST now raises `MunariumTransportException` for
+  a reply that ends early and for a stream that cannot connect. Before, some of
+  these failures surfaced as `IOException` or `HttpRequestException`.
+
 ## 1.6.0
 
 - The Rust, Python, .NET, and Java clients target Server 1.6.0 and declare

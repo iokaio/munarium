@@ -3,6 +3,8 @@ package io.ioka.munarium.client.internal;
 
 import io.ioka.munarium.client.errors.InvalidInputException;
 import io.ioka.munarium.client.errors.MunariumTransportException;
+import io.ioka.munarium.client.errors.MunariumException;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -47,11 +49,22 @@ public final class Wire {
 
     /** Jittered backoff: base 2^(n-1)*100ms, decorrelated, clamped [50ms, 2s]. */
     public static void sleepBackoff(int attempt) {
+        sleepBackoff(attempt, null, null);
+    }
+
+    public static Duration retryWait(Duration jitter, MunariumException error, Duration timeout) {
+        Duration wait = error.retryAfter().filter(d -> d.compareTo(jitter) > 0).orElse(jitter);
+        if (timeout != null && wait.compareTo(timeout) > 0) throw error;
+        return wait;
+    }
+
+    public static void sleepBackoff(int attempt, MunariumException error, Duration timeout) {
         long baseMs = 100L * (1L << Math.min(attempt - 1, 6));
         long ms = Math.clamp(
                 ThreadLocalRandom.current().nextLong(baseMs / 2, baseMs * 3 / 2 + 1), 50, 2000);
         try {
-            Thread.sleep(ms);
+            var jitter = Duration.ofMillis(ms);
+            Thread.sleep(error == null ? jitter : retryWait(jitter, error, timeout));
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             throw new MunariumTransportException("interrupted during retry backoff", false);

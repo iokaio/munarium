@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Server limit definitions shared by runtime settings and their consumers.
+//! No configuration reads or transport dependencies. A refusal increments
+//! only the counter selected by its compiled identifier.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    Acceptance,
+    Spending,
+    Identity,
+    Answer,
+    SharedResource,
+}
+
+impl Class {
+    /// Eligibility alone never authorizes a change. A future upgrade must
+    /// also check resource protections and compatibility with every replica.
+    pub const fn may_adopt_default(self) -> bool {
+        matches!(self, Self::Acceptance)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Fixed,
+    Deployment,
+    Tenant,
+    Request,
+    Collection,
+    Runbook,
+    Provider,
+}
+
+impl Scope {
+    pub const fn owner(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed in Server",
+            Self::Deployment => "deployment operator",
+            Self::Tenant => "tenant administrator",
+            Self::Request => "caller",
+            Self::Collection => "collection administrator",
+            Self::Runbook => "runbook author",
+            Self::Provider => "provider administrator",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Definition {
+    pub name: &'static str,
+    pub unit: &'static str,
+    pub description: &'static str,
+    pub class: Class,
+    pub scope: Scope,
+    pub minimum: u64,
+    pub default: u64,
+    /// None means no additional upper bound beyond the parser or platform.
+    pub maximum: Option<u64>,
+}
+
+macro_rules! limits {
+    ($($id:ident, $name:literal, $unit:literal, $class:ident, $scope:ident,
+        $min:expr, $default:literal $(* $scale:literal)?, $max:expr, $description:literal;)*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Limit { $($id,)* }
+
+        impl Limit {
+            pub const ALL: &'static [Self] = &[$(Self::$id,)*];
+
+            pub const fn definition(self) -> Definition {
+                match self {
+                    $(Self::$id => Definition {
+                        name: $name, unit: $unit, class: Class::$class, scope: Scope::$scope,
+                        minimum: $min, default: $default $(* $scale)?, maximum: $max, description: $description,
+                    },)*
+                }
+            }
+
+            /// Settings retain their original decimal text and units. For PDF
+            /// workers the multiplier converts that setting to the enforcement unit.
+            pub const fn default_text(self) -> &'static str {
+                match self { $(Self::$id => stringify!($default),)* }
+            }
+
+            fn counter(self) -> &'static AtomicU64 {
+                match self {
+                    $(Self::$id => {
+                        static REFUSALS: AtomicU64 = AtomicU64::new(0);
+                        &REFUSALS
+                    },)*
+                }
+            }
+        }
+    };
+}
+
+impl Limit {
+    pub const fn default_value(self) -> u64 {
+        self.definition().default
+    }
+
+    /// No policy is chosen for an explicit-only row, even when there is
+    /// a maximum on the value that the caller can supply.
+    pub const fn fallback(self) -> Option<u64> {
+        match self {
+            Self::SelectedCollections | Self::QueryTokens => None,
+            _ => Some(self.default_value()),
+        }
+    }
+
+    /// Largest accepted unsigned value, including the representation bound
+    /// where there is no additional configured maximum.
+    pub const fn max(self) -> u64 {
+        match self.definition().maximum {
+            Some(max) => max,
+            None => u64::MAX,
+        }
+    }
+
+    pub const fn accepts(self, value: u64) -> bool {
+        let d = self.definition();
+        value >= d.minimum
+            && match d.maximum {
+                Some(max) => value <= max,
+                None => true,
+            }
+    }
+
+    pub fn check_signed(self, value: i64) -> Result<(), String> {
+        match u64::try_from(value) {
+            Ok(value) => self.check(value),
+            Err(_) => {
+                self.record();
+                let d = self.definition();
+                Err(format!(
+                    "{} minimum {} {}, received {value} ({})",
+                    d.name,
+                    d.minimum,
+                    d.unit,
+                    d.scope.owner()
+                ))
+            }
+        }
+    }
+
+    pub fn check(self, value: u64) -> Result<(), String> {
+        if self.accepts(value) {
+            return Ok(());
+        }
+        let bound = if value < self.definition().minimum {
+            self.definition().minimum
+        } else {
+            self.max()
+        };
+        Err(self.refusal(bound, Some(value)))
+    }
+
+    pub fn refusals(self) -> u64 {
+        self.counter().load(Ordering::Relaxed)
+    }
+
+    pub fn record(self) {
+        self.counter().fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Call once where enforcement refuses an operation. A clamp, cache
+    /// eviction or attempt that succeeds on retry is not a refusal.
+    pub fn refusal(self, bound: u64, received: Option<u64>) -> String {
+        self.record();
+        let d = self.definition();
+        let side = if received.is_some_and(|n| n < bound) {
+            "minimum"
+        } else {
+            "limit"
+        };
+        let size = received
+            .map(|n| format!(", received {n}"))
+            .unwrap_or_default();
+        format!(
+            "{} {side} {bound} {}{size} ({})",
+            d.name,
+            d.unit,
+            d.scope.owner()
+        )
+    }
+}
+
+limits! {
+    RequestMemory, "request.memory_bytes", "bytes", SharedResource, Deployment, 1, 1073741824, None, "Process-wide large request and response buffer pool";
+    SmallBody, "request.small_bytes", "bytes", SharedResource, Fixed, 0, 65536, Some(65536), "Public sign-in form and public RPC byte ceiling";
+    UploadBytes, "upload.bytes", "bytes", Acceptance, Fixed, 0, 268_435_456, Some(268_435_456), "Upload request including multipart framing";
+    RequestBytes, "request.bytes", "bytes", Acceptance, Fixed, 0, 2_097_152, Some(2_097_152), "Ordinary JSON request body";
+    BatchFiles, "upload.batch_files", "files", Acceptance, Fixed, 1, 500, Some(500), "Files per batch or bulk chunk";
+    BulkDocuments, "upload.bulk_documents", "documents", Acceptance, Fixed, 1, 100_000, Some(100_000), "Entries in one bulk manifest";
+    PdfMemory, "pdf.memory_bytes", "bytes", Identity, Deployment, 16_777_216, 512 * 1_048_576, None, "Isolated PDF worker address space";
+    PdfCpu, "pdf.cpu_seconds", "seconds", Identity, Deployment, 1, 30, None, "Isolated PDF worker CPU time";
+    PdfWall, "pdf.wall_ms", "milliseconds", Identity, Deployment, 10, 60 * 1_000, None, "Isolated PDF worker elapsed time";
+    PdfOutput, "pdf.output_bytes", "bytes", Identity, Deployment, 1, 64 * 1_048_576, None, "Isolated worker output";
+    PdfWorkers, "pdf.workers", "requests", SharedResource, Deployment, 1, 2, Some(64), "Isolated extractions in parallel";
+    OcrPages, "ocr.pages", "pages", Identity, Fixed, 0, 50, Some(50), "Local OCR pages per document";
+    WorkbookCells, "workbook.cells", "cells", Acceptance, Fixed, 0, 1_000_000, Some(1_000_000), "Worksheet used area";
+    XlsBytes, "workbook.xls_bytes", "bytes", Acceptance, Fixed, 0, 33_554_432, Some(33_554_432), "Legacy XLS file";
+    WorkbookArchive, "workbook.archive_bytes", "bytes", Acceptance, Fixed, 0, 134_217_728, Some(134_217_728), "Unpacked workbook archive";
+    DocxXml, "docx.xml_bytes", "bytes", Acceptance, Fixed, 0, 134_217_728, Some(134_217_728), "Unpacked Word document XML";
+    CacheText, "extraction.text_bytes", "bytes", SharedResource, Fixed, 0, 16_777_216, Some(16_777_216), "Text per extraction cache entry";
+    CacheCoordinates, "extraction.coordinate_bytes", "bytes", SharedResource, Fixed, 0, 1_048_576, Some(1_048_576), "Coordinates per extraction cache entry";
+    DocIntel, "document_intelligence.bytes", "bytes", Spending, Deployment, 0, 104857600, None, "Document sent for paid extraction";
+    BuildMemory, "build.preparation_bytes", "bytes", SharedResource, Deployment, 4_096, 268435456, Some(1_073_741_824), "Direct build preparation space, at least 4096 bytes per parallel source";
+    BuildSources, "build.parallel_sources", "documents", SharedResource, Deployment, 1, 2, Some(32), "Direct build sources prepared at once";
+    BuildDisk, "build.spool_bytes", "bytes", SharedResource, Deployment, 1, 8589934592, None, "Direct build temporary disk";
+    VocabularyGroups, "vocabulary.groups", "groups", Acceptance, Fixed, 0, 5_000, Some(5_000), "Groups per collection";
+    VocabularyPhrases, "vocabulary.phrases", "phrases", Acceptance, Fixed, 2, 50, Some(50), "Equivalent phrases per group";
+    VocabularyBytes, "vocabulary.bytes", "bytes", Acceptance, Fixed, 0, 16_777_216, Some(16_777_216), "UTF-8 phrase text per collection";
+    VocabularyAdditions, "vocabulary.additions", "phrases", Answer, Fixed, 0, 2_400, Some(2_400), "Phrases added per question in stored order";
+    GeneratedGroups, "vocabulary.generated_groups", "groups", Spending, Tenant, 1, 40, Some(200), "Groups requested for vocabulary generation";
+    SampleDocuments, "vocabulary.sample_documents", "documents", Spending, Tenant, 1, 12, Some(100), "Documents per generation sample";
+    SampleDocumentChars, "vocabulary.document_chars", "characters", Spending, Tenant, 256, 4000, Some(20_000), "Characters per sampled document";
+    SampleCharacters, "vocabulary.sample_chars", "characters", Spending, Fixed, 0, 200_000, Some(200_000), "Combined character budget per sample";
+    EmbeddingCache, "embedding.cache_entries", "entries", SharedResource, Fixed, 0, 10_000, Some(10_000), "Cached embeddings before eviction";
+    QuestionBytes, "question.bytes", "bytes", Acceptance, Fixed, 0, 32_000, Some(32_000), "Question or search text";
+    ComparisonBytes, "session.comparison_bytes", "bytes", Answer, Fixed, 0, 262_144, Some(262_144), "Model reply for an attributed answer";
+    ComparisonPairs, "session.comparison_pairs", "pairs", Answer, Fixed, 0, 32, Some(32), "Visible proposed conflicts examined per answer";
+    ComparisonQuote, "session.comparison_quote_bytes", "bytes", Answer, Fixed, 1, 2_048, Some(2_048), "One exact quotation in a proposed conflict";
+    ContextChars, "session.context_chars", "characters", Spending, Runbook, 4_000, 16_000, Some(400_000), "Retrieved context per session turn";
+    TopK, "session.top_k", "passages", Answer, Runbook, 1, 10, Some(100), "Final passages per session turn";
+    CandidateN, "session.candidate_n", "candidates", Answer, Runbook, 1, 50, Some(1_000), "Candidates per collection";
+    ProbeCandidates, "session.probe_candidates", "candidates", Answer, Runbook, 1, 50, Some(1_000), "Probe candidates for collection selection";
+    CandidatePool, "session.candidate_pool", "candidates", Answer, Runbook, 1, 100, Some(1_000), "Candidates per selected collection";
+    SearchConcurrency, "session.parallel_collections", "collections", SharedResource, Runbook, 1, 4, Some(16), "Collections searched concurrently";
+    SelectedCollections, "session.collections", "collections", Answer, Runbook, 1, 64, Some(64), "Upper bound for explicit collection selection";
+    QueryCollections, "query.collections", "collections", Acceptance, Fixed, 1, 64, Some(64), "Collections per query";
+    QueryPassages, "query.passages", "passages", Spending, Collection, 1, 24, Some(50), "Passages per query";
+    QueryChars, "query.context_chars", "characters", Spending, Collection, 2_000, 60_000, Some(200_000), "Query model context";
+    QueryCandidates, "query.candidates", "candidates", Answer, Collection, 1, 12, Some(100), "Candidates per index";
+    QueryParallel, "query.parallel_indexes", "requests", SharedResource, Collection, 1, 20, Some(64), "Concurrent query searches";
+    QueryTokens, "query.output_tokens", "tokens", Spending, Collection, 1, 100_000, Some(100_000), "Cap on an explicit model route output budget";
+    AnswerSources, "answer.sources", "documents", Spending, Deployment, 1, 32, Some(200), "Supplied sources per answer";
+    AnswerSourceBytes, "answer.source_bytes", "bytes", Spending, Deployment, 1, 100000, Some(1_048_576), "Combined supplied source text";
+    AnswerCitations, "answer.citations", "citations", Answer, Deployment, 1, 4, Some(50), "Citations in one checked answer";
+    AnswerBytes, "answer.bytes", "bytes", Answer, Deployment, 1, 16000, Some(64_000), "Checked answer text";
+    TurnTokens, "tokens.turn_completion", "tokens", Spending, Tenant, 256, 2048, Some(16_384), "Session completion";
+    ExpansionTokens, "tokens.query_expansion", "tokens", Spending, Tenant, 32, 256, Some(512), "Query expansion";
+    CompleteTokens, "tokens.complete_default", "tokens", Spending, Tenant, 1, 1024, Some(65_536), "Direct completion";
+    HealthTokens, "tokens.healthai_probe", "tokens", Spending, Tenant, 1, 512, Some(65_536), "Provider health check";
+    ClassifierTokens, "tokens.hierarchy_classifier", "tokens", Spending, Tenant, 1, 32, Some(65_536), "Hierarchy classification";
+    IntentTokens, "tokens.hierarchy_intent", "tokens", Spending, Tenant, 1, 480, Some(65_536), "Hierarchy intent";
+    AdvisoryTokens, "tokens.runbook_advisory", "tokens", Spending, Tenant, 1, 2048, Some(65_536), "Runbook validation advice";
+    AuthoringTokens, "tokens.authoring_assist", "tokens", Spending, Tenant, 1, 8192, Some(65_536), "Authoring assistance";
+    RerankCandidates, "inference.rerank_candidates", "candidates", Spending, Provider, 2, 20, Some(100), "Reranked candidates";
+    RerankBytes, "inference.rerank_document_bytes", "bytes", Spending, Provider, 256, 8_192, Some(1_048_576), "Document size sent for reranking";
+    InferenceCalls, "inference.calls", "requests", SharedResource, Deployment, 1, 8, Some(1_024), "Concurrent inference calls";
+    SealBytes, "evidence.seal_bytes", "bytes", Acceptance, Fixed, 0, 1_048_576, Some(1_048_576), "Evidence sealed inline";
+    ArtifactBytes, "evidence.artifact_bytes", "bytes", Acceptance, Fixed, 0, 268_435_456, Some(268_435_456), "One sealed artifact";
+    UploadGrant, "evidence.grant_seconds", "seconds", SharedResource, Fixed, 0, 900, Some(900), "Upload grant lifetime";
+    EvidenceAccess, "evidence.accesses", "entries", Acceptance, Request, 1, 100, Some(1_000), "Evidence access records per page";
+    EvidenceRows, "evidence.rows", "rows", Acceptance, Request, 1, 100, Some(10_000), "Evidence rows per REST or MCP page";
+    McpOutput, "mcp.output_bytes", "bytes", SharedResource, Deployment, 4_096, 262144, Some(16_777_216), "MCP result envelope";
+    McpInput, "mcp.input_bytes", "bytes", Acceptance, Deployment, 1_024, 1048576, Some(2_097_152), "MCP request";
+    McpCollections, "mcp.collections", "collections", Acceptance, Fixed, 1, 64, Some(64), "Collections per MCP ask";
+    McpList, "mcp.list", "entries", Acceptance, Request, 1, 25, Some(100), "Items per MCP list page";
+    McpTurns, "mcp.turns", "turns", Acceptance, Request, 1, 5, Some(10), "Turns per MCP session page";
+    ReportRows, "report.rows", "rows", Acceptance, Request, 1, 100, Some(1_000), "Audit report rows";
+    ConsoleList, "report.console_rows", "rows", Acceptance, Request, 1, 50, Some(200), "Console report rows";
+    ReportList, "report.list", "rows", Acceptance, Request, 1, 20, Some(200), "Report list rows";
+    OrdinaryRequests, "requests.ordinary", "requests", SharedResource, Deployment, 1, 512, None, "Requests outside the reserved control slots";
+    ControlReserve, "requests.reserve", "requests", SharedResource, Deployment, 0, 0, None, "Reserved control slots per plane";
+    HeavyRequests, "requests.heavy", "requests", SharedResource, Deployment, 0, 0, None, "Additional heavy request bound, zero disables this bound";
+    PlaneRequests, "requests.plane", "requests", SharedResource, Deployment, 1, 512, None, "Concurrent requests per plane";
+    McpRequests, "mcp.requests", "requests", SharedResource, Deployment, 0, 0, Some(100_000), "MCP concurrent requests, by default half of ordinary slots";
+    WholeTableTimeout, "mcp.whole_table_reads_timeout_secs", "seconds", SharedResource, Deployment, 1, 15, Some(300), "Time limit for an exact whole-table total";
+    WholeTableQueries, "mcp.whole_table_totals", "queries", SharedResource, Fixed, 0, 1, Some(1), "Concurrent exact totals queries per Server process";
+    FilterValues, "metadata_filter.values", "values", Acceptance, Deployment, 1, 16, None, "Entries per path, media type or publication ID filter list";
+    FilterValueBytes, "metadata_filter.value_bytes", "bytes", Acceptance, Deployment, 1, 1024, None, "UTF-8 bytes per path, media type or publication ID filter value";
+    CurationRecords, "curation.records", "records", SharedResource, Deployment, 1, 1000, None, "Retained feedback and vocabulary proposals per tenant and author";
+    CurationText, "curation.text_bytes", "bytes", Acceptance, Deployment, 1, 2048, Some(Self::RequestBytes.max()), "Feedback note or proposal reason in UTF-8";
+    CurationRecord, "curation.record_bytes", "bytes", Acceptance, Deployment, 1, 32768, Some(Self::RequestBytes.max()), "Encoded submission or stored record including provenance";
+    ReviewPage, "review.page", "rows", Acceptance, Request, 1, 25, Some(100), "Review items per page";
+    ReviewReason, "review.reason_bytes", "bytes", Acceptance, Fixed, 0, 2048, Some(2048), "Review reason in UTF-8";
+    DatabaseConnections, "database.connections", "connections", SharedResource, Deployment, 2, 10, None, "PostgreSQL connections per process";
+    FindingRead, "findings.dedup", "entries", SharedResource, Fixed, 0, 50_000, Some(50_000), "Findings read for duplicate detection";
+    RegateAttempts, "ledger.attempts", "attempts", SharedResource, Fixed, 1, 3, Some(3), "Attempts after simultaneous writes including the first attempt";
+}

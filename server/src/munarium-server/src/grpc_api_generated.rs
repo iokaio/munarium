@@ -24,6 +24,10 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn replace_collection_governance(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "PUT", "/v1.2/collections/{id}/governance", "application/json").await
     }
+    type DownloadOriginalStream = ApiStream;
+    async fn download_original(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<Self::DownloadOriginalStream>, Status> {
+        self.stream(request, "GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}", "application/json").await
+    }
     async fn authorize_publication(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1.2/collections/{id}/publications/{publication_id}", "application/json").await
     }
@@ -62,6 +66,21 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     }
     async fn revoke_token(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/access-tokens/{jti}/revoke", "application/json").await
+    }
+    async fn list_answer_feedback(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/answer-feedback", "application/json").await
+    }
+    async fn create_answer_feedback(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/answer-feedback", "application/json").await
+    }
+    async fn exchange_application_key(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/application-tokens", "application/json").await
+    }
+    async fn manage_application(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/applications", "application/json").await
+    }
+    async fn trace_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}", "application/json").await
     }
     async fn list_drafts(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/authoring/drafts", "application/json").await
@@ -104,6 +123,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     }
     async fn budget_evidence(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/budgets/{id}/evidence", "application/json").await
+    }
+    async fn get_capabilities(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/capabilities", "application/json").await
     }
     async fn apply_rules(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/chronology-rules", "text/yaml").await
@@ -234,6 +256,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn bulk_complete(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json").await
     }
+    async fn get_limits(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/limits", "application/json").await
+    }
     async fn get_max_tokens(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/max-tokens", "application/json").await
     }
@@ -335,6 +360,15 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     }
     async fn rollout_get(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/retrieval-rollout/{scope_kind}/{scope_id}", "application/json").await
+    }
+    async fn list_reviews(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reviews", "application/json").await
+    }
+    async fn get_review(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reviews/{id}", "application/json").await
+    }
+    async fn change_review(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/reviews/{id}", "application/json").await
     }
     async fn list_runbooks(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/runbooks", "application/json").await
@@ -454,7 +488,182 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn fulfill_promise(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/versions/{version_id}/promises/{key}/fulfill", "application/json").await
     }
+    async fn list_vocabulary_proposals(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/vocabulary-proposals", "application/json").await
+    }
+    async fn create_vocabulary_proposal(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/vocabulary-proposals", "application/json").await
+    }
     async fn version_info(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/version", "application/json").await
+    }
+}
+pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
+    match rpc {
+        "Healthai" => Some(("GET", "/healthai")),
+        "Healthz" => Some(("GET", "/healthz")),
+        "OpenapiJson" => Some(("GET", "/openapi.json")),
+        "Readyz" => Some(("GET", "/readyz")),
+        "ComposeAnswer" => Some(("POST", "/v1.2/answers")),
+        "GetCollectionGovernance" => Some(("GET", "/v1.2/collections/{id}/governance")),
+        "ReplaceCollectionGovernance" => Some(("PUT", "/v1.2/collections/{id}/governance")),
+        "DownloadOriginal" => Some(("GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}")),
+        "AuthorizePublication" => Some(("GET", "/v1.2/collections/{id}/publications/{publication_id}")),
+        "GetCollectionVocabulary" => Some(("GET", "/v1.2/collections/{id}/vocabulary")),
+        "UpdateCollectionVocabulary" => Some(("PATCH", "/v1.2/collections/{id}/vocabulary")),
+        "ReplaceCollectionVocabulary" => Some(("PUT", "/v1.2/collections/{id}/vocabulary")),
+        "RefreshCollectionVocabulary" => Some(("POST", "/v1.2/collections/{id}/vocabulary/refresh")),
+        "GetVocabularyRevision" => Some(("GET", "/v1.2/collections/{id}/vocabulary/revision")),
+        "QueryCollections" => Some(("POST", "/v1.2/query")),
+        "SearchCollection" => Some(("POST", "/v1.2/search")),
+        "GetVocabularySettings" => Some(("GET", "/v1.2/vocabulary-settings")),
+        "ReplaceVocabularySettings" => Some(("PUT", "/v1.2/vocabulary-settings")),
+        "ListTokens" => Some(("GET", "/v1/access-tokens")),
+        "IssueAccessToken" => Some(("POST", "/v1/access-tokens")),
+        "RevokeToken" => Some(("POST", "/v1/access-tokens/{jti}/revoke")),
+        "ListAnswerFeedback" => Some(("GET", "/v1/answer-feedback")),
+        "CreateAnswerFeedback" => Some(("POST", "/v1/answer-feedback")),
+        "ExchangeApplicationKey" => Some(("POST", "/v1/application-tokens")),
+        "ManageApplication" => Some(("POST", "/v1/applications")),
+        "TraceAnswer" => Some(("GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}")),
+        "ListDrafts" => Some(("GET", "/v1/authoring/drafts")),
+        "CreateDraft" => Some(("POST", "/v1/authoring/drafts")),
+        "DeleteDraft" => Some(("DELETE", "/v1/authoring/drafts/{draft_id}")),
+        "GetDraft" => Some(("GET", "/v1/authoring/drafts/{draft_id}")),
+        "UpdateAnswers" => Some(("PUT", "/v1/authoring/drafts/{draft_id}/answers")),
+        "ApplyDraft" => Some(("POST", "/v1/authoring/drafts/{draft_id}/apply")),
+        "AssistDraft" => Some(("POST", "/v1/authoring/drafts/{draft_id}/assist")),
+        "ExportDraft" => Some(("POST", "/v1/authoring/drafts/{draft_id}/export")),
+        "ValidateDraft" => Some(("POST", "/v1/authoring/drafts/{draft_id}/validate")),
+        "ListPatterns" => Some(("GET", "/v1/authoring/patterns")),
+        "GetPattern" => Some(("GET", "/v1/authoring/patterns/{id}")),
+        "BudgetAdjustments" => Some(("GET", "/v1/budgets/{id}/adjustments")),
+        "ReconcileBudget" => Some(("POST", "/v1/budgets/{id}/adjustments")),
+        "BudgetEvidence" => Some(("GET", "/v1/budgets/{id}/evidence")),
+        "GetCapabilities" => Some(("GET", "/v1/capabilities")),
+        "ApplyRules" => Some(("POST", "/v1/chronology-rules")),
+        "GetRules" => Some(("GET", "/v1/chronology-rules/{name}")),
+        "GetClaim" => Some(("GET", "/v1/claims/{claim_id}")),
+        "ListCollections" => Some(("GET", "/v1/collections")),
+        "CreateCollection" => Some(("POST", "/v1/collections")),
+        "ActivateCollectionIndex" => Some(("POST", "/v1/collections/{collection_id}/activate-index")),
+        "GetCollection" => Some(("GET", "/v1/collections/{id}")),
+        "GetInference" => Some(("GET", "/v1/collections/{id}/inference")),
+        "PutInference" => Some(("PUT", "/v1/collections/{id}/inference")),
+        "EnrollInference" => Some(("POST", "/v1/collections/{id}/inference/enroll")),
+        "RollbackInference" => Some(("POST", "/v1/collections/{id}/inference/rollback")),
+        "CommandRecoveryPolicy" => Some(("GET", "/v1/command-recovery")),
+        "EnableCommandRecovery" => Some(("POST", "/v1/command-recovery")),
+        "CommandRecoveryReceipt" => Some(("GET", "/v1/command-recovery/receipt")),
+        "Seal" => Some(("POST", "/v1/evidence")),
+        "Purge" => Some(("DELETE", "/v1/evidence/{evidence_id}")),
+        "GetManifest" => Some(("GET", "/v1/evidence/{evidence_id}")),
+        "GetAccesses" => Some(("GET", "/v1/evidence/{evidence_id}/accesses")),
+        "PutBytes" => Some(("PUT", "/v1/evidence/{evidence_id}/bytes")),
+        "Commit" => Some(("POST", "/v1/evidence/{evidence_id}/commit")),
+        "LegalHold" => Some(("POST", "/v1/evidence/{evidence_id}/legal-hold")),
+        "GetRows" => Some(("GET", "/v1/evidence/{evidence_id}/rows")),
+        "Backfill" => Some(("POST", "/v1/index-artifacts/backfill")),
+        "ArtifactStatus" => Some(("GET", "/v1/index-artifacts/{index_version_id}")),
+        "BindArtifact" => Some(("POST", "/v1/index-artifacts/{index_version_id}/bind")),
+        "PromoteArtifact" => Some(("POST", "/v1/index-artifacts/{index_version_id}/promote")),
+        "RebuildArtifact" => Some(("POST", "/v1/index-artifacts/{index_version_id}/rebuild")),
+        "VerifyArtifacts" => Some(("POST", "/v1/index-artifacts/{index_version_id}/verify")),
+        "ListJobs" => Some(("GET", "/v1/index-build-jobs")),
+        "EnqueueJob" => Some(("POST", "/v1/index-build-jobs")),
+        "GetJob" => Some(("GET", "/v1/index-build-jobs/{job_id}")),
+        "CancelJob" => Some(("POST", "/v1/index-build-jobs/{job_id}/cancel")),
+        "ListJobEvents" => Some(("GET", "/v1/index-build-jobs/{job_id}/events")),
+        "GetJobProgress" => Some(("GET", "/v1/index-build-jobs/{job_id}/progress")),
+        "ListJobVersions" => Some(("GET", "/v1/index-build-jobs/{job_id}/versions")),
+        "GetIndex" => Some(("GET", "/v1/indexes/{shape_ref}")),
+        "BuildIndex" => Some(("POST", "/v1/indexes/{shape_ref}/build")),
+        "IngestFile" => Some(("POST", "/v1/ingest")),
+        "IngestBatch" => Some(("POST", "/v1/ingest/batch")),
+        "BulkOpen" => Some(("POST", "/v1/ingest/bulk")),
+        "BulkStatus" => Some(("GET", "/v1/ingest/bulk/{bulk_id}")),
+        "BulkChunk" => Some(("POST", "/v1/ingest/bulk/{bulk_id}/chunk")),
+        "BulkComplete" => Some(("POST", "/v1/ingest/bulk/{bulk_id}/complete")),
+        "GetLimits" => Some(("GET", "/v1/limits")),
+        "GetMaxTokens" => Some(("GET", "/v1/max-tokens")),
+        "ReplaceMaxTokens" => Some(("POST", "/v1/max-tokens")),
+        "AddMonetaryObservation" => Some(("POST", "/v1/monetary/observations")),
+        "MonetaryPrices" => Some(("GET", "/v1/monetary/prices")),
+        "AddMonetaryPrice" => Some(("POST", "/v1/monetary/prices")),
+        "PlatformActivation" => Some(("POST", "/v1/platform/{tenant}/activation")),
+        "GetPlatformAuthority" => Some(("GET", "/v1/platform/{tenant}/authority")),
+        "TransitionPlatformAuthority" => Some(("POST", "/v1/platform/{tenant}/authority")),
+        "PlatformRecords" => Some(("POST", "/v1/platform/{tenant}/records")),
+        "ListProviders" => Some(("GET", "/v1/providers")),
+        "ApplyProvider" => Some(("POST", "/v1/providers")),
+        "ProviderComplete" => Some(("POST", "/v1/providers/{name}/complete")),
+        "ProviderDiagnostics" => Some(("GET", "/v1/providers/{name}/diagnostics")),
+        "ProviderEmbed" => Some(("POST", "/v1/providers/{name}/embed")),
+        "ProviderHealth" => Some(("GET", "/v1/providers/{name}/health")),
+        "ProbeProvider" => Some(("POST", "/v1/providers/{name}/inference-probe")),
+        "InferenceStatus" => Some(("GET", "/v1/providers/{name}/inference-status")),
+        "Audit" => Some(("GET", "/v1/reports/audit")),
+        "BudgetUsageReport" => Some(("GET", "/v1/reports/budget-usage")),
+        "Budgets" => Some(("GET", "/v1/reports/budgets")),
+        "ConsoleActionsReport" => Some(("GET", "/v1/reports/console-actions")),
+        "Cost" => Some(("GET", "/v1/reports/cost")),
+        "Endpoints" => Some(("GET", "/v1/reports/endpoints")),
+        "EvidenceReport" => Some(("GET", "/v1/reports/evidence")),
+        "InferenceReport" => Some(("GET", "/v1/reports/inference")),
+        "MatrixReport" => Some(("GET", "/v1/reports/matrix")),
+        "MonetaryReport" => Some(("GET", "/v1/reports/money")),
+        "RunbookReport" => Some(("GET", "/v1/reports/runbooks")),
+        "ScaleReport" => Some(("GET", "/v1/reports/scale")),
+        "SessionsReport" => Some(("GET", "/v1/reports/sessions")),
+        "Timeseries" => Some(("GET", "/v1/reports/timeseries")),
+        "Usage" => Some(("GET", "/v1/reports/usage")),
+        "RolloutSet" => Some(("PUT", "/v1/retrieval-rollout")),
+        "RolloutGet" => Some(("GET", "/v1/retrieval-rollout/{scope_kind}/{scope_id}")),
+        "ListReviews" => Some(("GET", "/v1/reviews")),
+        "GetReview" => Some(("GET", "/v1/reviews/{id}")),
+        "ChangeReview" => Some(("POST", "/v1/reviews/{id}")),
+        "ListRunbooks" => Some(("GET", "/v1/runbooks")),
+        "ApplyRunbook" => Some(("POST", "/v1/runbooks")),
+        "ValidateRunbook" => Some(("POST", "/v1/runbooks/validate")),
+        "GetRunbookInfo" => Some(("GET", "/v1/runbooks/{name}")),
+        "RemoveConfirm" => Some(("POST", "/v1/runbooks/{name}/remove-confirm")),
+        "RemoveRequest" => Some(("POST", "/v1/runbooks/{name}/remove-request")),
+        "RunRunbook" => Some(("POST", "/v1/runbooks/{name}/runs")),
+        "CreateSession" => Some(("POST", "/v1/runbooks/{name}/sessions")),
+        "GetRun" => Some(("GET", "/v1/runs/{run_id}")),
+        "ApproveStep" => Some(("POST", "/v1/runs/{run_id}/steps/{ordinal}/approve")),
+        "HybridSearch" => Some(("POST", "/v1/search")),
+        "GetSession" => Some(("GET", "/v1/sessions/{id}")),
+        "CloseSession" => Some(("POST", "/v1/sessions/{id}/close")),
+        "Turn" => Some(("POST", "/v1/sessions/{id}/turns")),
+        "TurnStream" => Some(("POST", "/v1/sessions/{id}/turns/stream")),
+        "ApplyShape" => Some(("POST", "/v1/shapes")),
+        "ListSourceRetention" => Some(("GET", "/v1/source-retention")),
+        "ChangeSourceRetention" => Some(("POST", "/v1/source-retention")),
+        "PutSource" => Some(("PUT", "/v1/sources")),
+        "GetSource" => Some(("GET", "/v1/sources/{source_id}")),
+        "CreateVersion" => Some(("POST", "/v1/versions")),
+        "GetAnchors" => Some(("GET", "/v1/versions/{version_id}/anchors")),
+        "LockAnchor" => Some(("POST", "/v1/versions/{version_id}/anchors")),
+        "ProposeClaim" => Some(("POST", "/v1/versions/{version_id}/claims")),
+        "GetContext" => Some(("GET", "/v1/versions/{version_id}/context")),
+        "GetCounters" => Some(("GET", "/v1/versions/{version_id}/counters")),
+        "RecordCounts" => Some(("POST", "/v1/versions/{version_id}/counters")),
+        "GetDigests" => Some(("GET", "/v1/versions/{version_id}/digests")),
+        "UpsertDigest" => Some(("PUT", "/v1/versions/{version_id}/digests")),
+        "AppendEvents" => Some(("POST", "/v1/versions/{version_id}/events")),
+        "GetFacts" => Some(("GET", "/v1/versions/{version_id}/facts")),
+        "GetFindings" => Some(("GET", "/v1/versions/{version_id}/findings")),
+        "RecordFindings" => Some(("POST", "/v1/versions/{version_id}/findings")),
+        "GetHead" => Some(("GET", "/v1/versions/{version_id}/head")),
+        "RecordIngest" => Some(("POST", "/v1/versions/{version_id}/ingests")),
+        "GetLineage" => Some(("GET", "/v1/versions/{version_id}/lineage")),
+        "GetPromises" => Some(("GET", "/v1/versions/{version_id}/promises")),
+        "OpenPromise" => Some(("POST", "/v1/versions/{version_id}/promises")),
+        "FulfillPromise" => Some(("POST", "/v1/versions/{version_id}/promises/{key}/fulfill")),
+        "ListVocabularyProposals" => Some(("GET", "/v1/vocabulary-proposals")),
+        "CreateVocabularyProposal" => Some(("POST", "/v1/vocabulary-proposals")),
+        "VersionInfo" => Some(("GET", "/version")),
+        _ => None,
     }
 }

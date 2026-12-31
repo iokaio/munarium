@@ -13,6 +13,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="../../../conformance/evidence-table.json" Link="evidence-table.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\..\src\Ioka.Munarium.Client\Ioka.Munarium.Client.csproj" />
   </ItemGroup>
 

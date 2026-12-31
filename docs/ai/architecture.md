@@ -85,7 +85,8 @@ All under `server/src/`. Source: [server/README.md](../../server/README.md#works
 | `munarium-cli` | `mmctl` |
 
 Boundary rules that CI checks: `munarium-core` never depends on `sqlx`, `axum`, `tonic` or
-`reqwest`; `munarium-providers` never depends on storage crates.
+`reqwest`; `munarium-providers` never depends on storage crates; every crate matches its row in the
+[crate table](../../server/docs/concepts/architecture.md#3-rust-workspace).
 
 ## Where the source of truth lives
 

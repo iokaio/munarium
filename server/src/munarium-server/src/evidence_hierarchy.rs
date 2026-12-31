@@ -249,7 +249,8 @@ async fn resolve_selections(
             view.contract
         );
         let mut rb = state
-            .matrix_http
+            .matrix
+            .http
             .get(&url)
             .timeout(std::time::Duration::from_secs(10))
             .header("X-Munarium-Uid", "munarium-server");
@@ -257,9 +258,13 @@ async fn resolve_selections(
             rb = rb.bearer_auth(t);
         }
         let Ok(resp) = rb.send().await else { continue };
-        let Ok(text) = resp.text().await else {
+        let Ok(bytes) =
+            crate::body_budget::remote(&state.memory, resp, crate::body_budget::MATRIX_REPLY_BYTES)
+                .await
+        else {
             continue;
         };
+        let text = String::from_utf8_lossy(&bytes);
         let Ok(asset) = serde_saphyr::from_str_with_options::<serde_json::Value>(
             &text,
             serde_saphyr::options! { merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary, with_snippet: false },
@@ -576,6 +581,11 @@ where
                 accumulated.skipped.extend(out.skipped);
                 accumulated.members.extend(out.members);
                 accumulated.stages.extend(out.stages);
+                for stage in out.shortened_stages {
+                    if !accumulated.shortened_stages.contains(&stage) {
+                        accumulated.shortened_stages.push(stage);
+                    }
+                }
                 if required_gap {
                     // Names no source: the layer is the runbook author's word.
                     EvidenceBlock::Refusal(munarium_core::hierarchy::EvidenceRefusal {
@@ -1408,6 +1418,8 @@ mod tests {
                 Ok(DocumentRetrieval {
                     merged: vec![(layer.name.clone(), hit.clone())],
                     envelopes: vec![dto::CollectionEnvelopeDto {
+                        filter: None,
+                        documents_without_metadata_left_out: None,
                         collection: layer.name.clone(),
                         envelope: dto::ProvenanceEnvelopeDto {
                             chunk_ids: vec![hit.chunk_id],
@@ -1471,6 +1483,7 @@ mod legacy_invariant {
     #[test]
     fn a_legacy_turn_response_grows_no_keys() {
         let resp = dto::TurnResponse {
+            shortened_stages: vec![],
             session_id: "s1".into(),
             ordinal: 1,
             collections_searched: vec!["contracts".into()],

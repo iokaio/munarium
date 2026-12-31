@@ -66,26 +66,27 @@ pub const EVIDENCE_PATH_PREFIX: &str = "evidence/";
 ///
 /// 1 MiB is the mode-B contract `maxBytes` ceiling, so the common case — a
 /// query result backing one answer — is always a single round-trip.
-pub const INLINE_SEAL_MAX_BYTES: usize = 1024 * 1024;
+pub const INLINE_SEAL_MAX_BYTES: usize = munarium_limits::Limit::SealBytes.max() as usize;
 
 /// Hard ceiling on a single artifact, matching the body limit `PUT /v1/sources`
 /// already declares.
-pub const MAX_ARTIFACT_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_ARTIFACT_BYTES: usize = munarium_limits::Limit::ArtifactBytes.max() as usize;
 
 /// Default rows returned by a range read when the caller does not ask.
-pub const DEFAULT_ROW_LIMIT: usize = 100;
+pub const DEFAULT_ROW_LIMIT: usize = munarium_limits::Limit::EvidenceRows.default_value() as usize;
 /// Ceiling on a single range read. A caller wanting more pages.
-pub const MAX_ROW_LIMIT: usize = 10_000;
+pub const MAX_ROW_LIMIT: usize = munarium_limits::Limit::EvidenceRows.max() as usize;
 
 /// Default entries returned by `GET /v1/evidence/{id}/accesses`.
-pub const DEFAULT_ACCESSES_LIMIT: usize = 100;
+pub const DEFAULT_ACCESSES_LIMIT: usize =
+    munarium_limits::Limit::EvidenceAccess.default_value() as usize;
 /// Ceiling on `GET /v1/evidence/{id}/accesses`, kept independent of row paging.
-pub const MAX_ACCESSES_LIMIT: usize = 1000;
+pub const MAX_ACCESSES_LIMIT: usize = munarium_limits::Limit::EvidenceAccess.max() as usize;
 
 /// How long an upload grant stays usable. Short on purpose: a grant is a
 /// single-use capability to write bytes under an id the server has already
 /// committed to, so its blast radius is a function of its lifetime.
-pub const GRANT_TTL_SECS: i64 = 900;
+pub const GRANT_TTL_SECS: i64 = munarium_limits::Limit::UploadGrant.max() as i64;
 
 // ---------------------------------------------------------------------------
 // Manifest — the mirror of evidence-manifest.schema.json
@@ -475,10 +476,8 @@ impl EvidenceManifest {
             return bad("bytes_len must not be negative".into());
         }
         if self.bytes_len as usize > MAX_ARTIFACT_BYTES {
-            return bad(format!(
-                "bytes_len {} exceeds the {MAX_ARTIFACT_BYTES}-byte ceiling",
-                self.bytes_len
-            ));
+            return bad(munarium_limits::Limit::ArtifactBytes
+                .refusal(MAX_ARTIFACT_BYTES as u64, Some(self.bytes_len as u64)));
         }
         if self.media_type != MEDIA_TYPE_PARQUET && self.media_type != MEDIA_TYPE_CSV {
             return bad(format!(
@@ -632,6 +631,11 @@ pub struct EvidenceAccess {
     /// `ok` | `denied` | `expired` | `on-hold`
     pub outcome: String,
     pub at: String,
+    /// Originating MCP invocation id when the read came through MCP
+    /// `get_evidence`; `None` for direct native REST/gRPC reads and historical
+    /// rows recorded before migration 0105.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_invocation_id: Option<String>,
 }
 
 /// What a seal did. Distinguishing "created" from "replayed" is what lets a
@@ -674,6 +678,20 @@ pub trait EvidenceStore: Send + Sync {
     /// Mark an artifact committed. Returns false when it was already
     /// committed, so a replayed commit is visible rather than silent.
     async fn commit(&self, tenant: &str, evidence_id: &str, at: &str) -> Result<bool>;
+
+    /// Read-only admission check. This never spends the grant. The final
+    /// consume must still test all conditions atomically after verification.
+    /// An older implementation without a read-only check refuses preflight.
+    async fn grant_available(
+        &self,
+        tenant: &str,
+        evidence_id: &str,
+        grant_id: &str,
+        now: &str,
+    ) -> Result<bool> {
+        let _ = (tenant, evidence_id, grant_id, now);
+        Ok(false)
+    }
 
     /// Spend a grant. Returns the grant iff it exists, matches the artifact,
     /// is unexpired and unused — the single-use check lives here so it is one

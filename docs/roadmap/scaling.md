@@ -457,9 +457,22 @@ feature code at the boundaries the architecture plan names.
 
 ## Decisions needed
 
-1. **First scale target.** Recommendation: agree on workload mixes and
-   latency/freshness objectives before choosing tenant or document counts.
-   Publish the smallest reproducible SC12 baseline first, including failures.
+1. **First scale target.** Use the [named Server workloads](../../server/tools/capacity.json)
+   and [receipt guide](../../server/docs/guides/measuring-performance.md#13-run-a-named-server-workload).
+   The small, medium and large cases respectively use 1/3/10 tenants,
+   10/100/1,000 users, 5/25/100 collections and 2,000/50,000/500,000
+   documents with ten chunks each. Offer 1/10/50 retrievals per second.
+   Reserve 2/10/50 Matrix sources for later measurement.
+   Require model-free retrieval p95 at most 500/500/1,000 ms, p99 at most
+   two seconds, unexpected errors at most 0.1%, typed overload refusals,
+   one new document searchable within five minutes excluding human approval,
+   and each small neighbor's p95 at most 1.5 times its solo p95.
+   Require intact access boundaries, history, pins, provenance and audit.
+   Report answer time with a local stand-in without a threshold.
+   Smoke checks the procedure only. SC12 still needs quiet-machine measurements
+   including misses, cold and warm comparisons, sealed-result checks, Matrix
+   and Lens load, source throttling, rolling replacement, the remaining
+   workload dimensions and missing telemetry. SL8 and published sizing remain open.
 2. **Shared database or partitioned deployments.** Recommendation: shared
    PostgreSQL and independent workers first; separate tenant groups when
    measured contention or residency requires them. Defer automatic

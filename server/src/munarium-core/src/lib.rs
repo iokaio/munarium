@@ -44,6 +44,7 @@ pub mod gates;
 pub mod governance;
 pub mod hierarchy;
 pub mod inference;
+pub mod json;
 pub mod ledger;
 pub mod matrix_pin;
 pub mod model_evidence;

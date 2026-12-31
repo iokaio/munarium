@@ -37,8 +37,10 @@ work. A restart applies a new value to new requests.
 
 ## How a request is admitted
 
-1. Every admitted request first tries an ordinary slot, before authentication, as
-   in v1.4.
+1. For a request with a body, Server checks credentials, route permissions
+   and the declared length before trying an ordinary slot. Bodyless REST
+   requests still try the ordinary slot first. The gRPC bridge uses one
+   REST slot for its mapped operation.
 2. A heavy request needs a heavy token as well when `MUNARIUM_HEAVY_CONCURRENCY` is
    set. Without one it is shed even if ordinary slots are free. Heavy work never
    uses the reserve.
@@ -48,8 +50,51 @@ work. A restart applies a new value to new requests.
    shed exactly as it would be without a reserve.
 
 Held ordinary and reserved slots together never exceed `MUNARIUM_MAX_CONCURRENCY`.
-Authentication and its order are unchanged for every other request; the handler
-still runs its own checks after admission.
+Handlers still check resource permissions after admission. For example,
+`POST /v1/search` admits credentials eligible for at least one search form.
+The filter inside the bounded JSON determines the final permission check.
+The platform peer and tenant are checked before accepting a record. Its
+signed operation and delegation chain are checked after decoding. An evidence upload
+checks its grant before accepting the file. Only verified bytes can spend the
+grant, and the final check still enforces expiry and single use.
+
+## Memory for large requests and replies
+
+Set `MUNARIUM_REQUEST_MEMORY_BYTES` to a positive integer in bytes. Each process
+shares one pool across REST, gRPC and MCP. It also accounts for Matrix reply
+buffers and evidence reads. A declared body reserves before collection. For
+an unknown length the reservation grows before each frame is retained.
+If the reservation fails, Server returns `overloaded` before the operation
+runs. The client can repeat the same request after `Retry-After`. Server
+charges a finished reply even when it takes the total above the limit.
+It delivers that reply and records the interaction. New large requests
+must fit in the remaining space. A reservation lasts until the last owner
+releases the bytes, including on cancellation or disconnect.
+
+Matrix JSON replies have a separate 1 GiB ceiling. Matrix management keeps
+its smaller 4 MiB limit. The pool never changes a completed Matrix operation
+into an admission refusal.
+
+The default is half the finite Linux cgroup memory limit, with a 1 GiB floor.
+Server uses 1 GiB when the limit is unavailable. The `request.memory_bytes`
+row of [GET /v1/limits](../api/rest.md#server-limits) shows the effective
+default, value and source (`container`, `upgrade_floor`, `default` or `environment`).
+The floor allows a 256 MiB native ingest to hold the decoded files,
+about 342 MiB of base64 and a 256 MiB file copy, or to decode the wire and
+owned messages together. A streaming upload can hold two 256 MiB message
+buffers and a 256 MiB accumulator. The individual route limits still apply.
+
+Size the container for the process, caches, builds, ordinary requests and
+transport buffers as well as this pool. Ordinary buffers up to 2 MiB use
+their own working allowance. At 512 slots per plane a single such buffer
+per occupied slot can total 1 GiB per plane. Health checks never use the
+large pool. The public sign-in form has a separate 65536-byte ceiling.
+A container smaller than the floor requires an explicit setting and may
+need lower concurrency. For example, with 4 GiB available and 3 GiB needed
+for other work and headroom, set `MUNARIUM_REQUEST_MEMORY_BYTES=1073741824`.
+Check [reserved bytes and refusals](../observability.md) under real load.
+These counters measure buffer reservations. They exclude allocator overhead,
+the kernel, persistent caches and the rest of the process.
 
 ## Classification
 

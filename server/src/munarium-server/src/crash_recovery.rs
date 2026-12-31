@@ -31,6 +31,7 @@ pub(crate) async fn state(tenant: &str) -> Arc<AppState> {
             crate::config::StaticRole::Rw,
         )]),
         shutdown_grace_secs: 1,
+        token_keys: Default::default(),
         token_secret: None,
         token_ttl_secs: 3600,
         require_uid: true,

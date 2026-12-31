@@ -33,14 +33,17 @@
 
 use crate::state::{AppState, Caller, OperatorIdentity};
 use axum::http::HeaderMap;
-use jsonwebtoken::jwk::{Jwk, JwkSet, PublicKeyUse};
-use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use jsonwebtoken::jwk::{Jwk, JwkSet, KeyAlgorithm, PublicKeyUse};
+use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
 use munarium_matrix_core::{Refusal, RefusalClass};
 use munarium_matrix_types::dto::Problem;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
+
+mod token_crypto;
 
 /// The header that carries the operator's ID token.
 pub const OPERATOR_TOKEN_HEADER: &str = "x-munarium-operator-token";
@@ -419,6 +422,12 @@ fn is_bidi_control(c: char) -> bool {
     )
 }
 
+/// The library reads an `alg` it does not know as a placeholder. Such a key
+/// is not one this verifier can reason about.
+fn names_unknown_algorithm(jwk: &Jwk) -> bool {
+    jwk.common.key_algorithm == Some(KeyAlgorithm::UNKNOWN_ALGORITHM)
+}
+
 /// Whether a key can be used with an algorithm at all: an RSA key for
 /// `RS*`/`PS*`, a P-256 or P-384 key for `ES256`/`ES384`, an Ed25519 key for
 /// `EdDSA`. Checked before the key reaches the library, so a header can never
@@ -698,6 +707,93 @@ impl TokenError {
     }
 }
 
+/// The registered header members, each refused when it has the wrong type.
+/// Other members are ignored, as RFC 7515 section 4 requires. The library's
+/// own header type refuses a member it does not know unless it is a string.
+#[derive(Deserialize)]
+struct TokenHeader {
+    alg: Algorithm,
+    kid: Option<String>,
+    #[serde(rename = "typ")]
+    _typ: Option<String>,
+    #[serde(rename = "cty")]
+    _cty: Option<String>,
+    #[serde(rename = "jku")]
+    _jku: Option<String>,
+    jwk: Option<Jwk>,
+    #[serde(rename = "x5u")]
+    _x5u: Option<String>,
+    #[serde(rename = "x5c")]
+    _x5c: Option<Vec<String>>,
+    #[serde(rename = "x5t")]
+    _x5t: Option<String>,
+    #[serde(rename = "x5t#S256")]
+    _x5t_s256: Option<String>,
+}
+
+/// A token split where RFC 7515 splits it, with its header read. Nothing in
+/// it is trusted until [`SplitToken::claims`] returns.
+struct SplitToken<'a> {
+    header: TokenHeader,
+    signed: &'a str,
+    payload: &'a str,
+    signature: &'a str,
+}
+
+impl<'a> SplitToken<'a> {
+    fn parse(token: &'a str) -> Option<Self> {
+        let (signed, signature) = token.rsplit_once('.')?;
+        let (header, payload) = signed.rsplit_once('.')?;
+        let header: TokenHeader =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).ok()?).ok()?;
+        if header.jwk.as_ref().is_some_and(names_unknown_algorithm) {
+            return None;
+        }
+        Some(Self {
+            header,
+            signed,
+            payload,
+            signature,
+        })
+    }
+
+    /// Verifies the signature over the token as received, then the claims.
+    fn claims(
+        &self,
+        key: &DecodingKey,
+        mut validation: Validation,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, TokenError> {
+        let alg = self.header.alg;
+        match jsonwebtoken::crypto::verify(self.signature, self.signed.as_bytes(), key, alg) {
+            Ok(true) => {}
+            Ok(false) => return Err(TokenError::BadSignature),
+            Err(_) => return Err(TokenError::Malformed),
+        }
+        // The signature is verified above. The library validates the claims
+        // of the same payload under a header it can read; it cannot also
+        // verify a signature that covers the original header.
+        #[allow(deprecated)]
+        validation.insecure_disable_signature_validation();
+        let header = serde_json::to_vec(&Header::new(alg)).map_err(|_| TokenError::Malformed)?;
+        let readable = format!("{}.{}.", URL_SAFE_NO_PAD.encode(header), self.payload);
+        jsonwebtoken::decode(readable, key, &validation)
+            .map(|decoded| decoded.claims)
+            .map_err(|e| {
+                use jsonwebtoken::errors::ErrorKind as K;
+                match e.kind() {
+                    K::ExpiredSignature => TokenError::Expired,
+                    K::ImmatureSignature => TokenError::NotYetValid,
+                    K::InvalidIssuer => TokenError::WrongIssuer,
+                    K::InvalidAudience => TokenError::WrongAudience,
+                    K::MissingRequiredClaim(_) => TokenError::MissingClaim,
+                    // An `exp` or `nbf` that is not a number.
+                    K::InvalidClaimFormat(_) => TokenError::Malformed,
+                    _ => TokenError::Malformed,
+                }
+            })
+    }
+}
+
 #[derive(Default)]
 struct KeyCache {
     keys: Option<JwkSet>,
@@ -753,6 +849,9 @@ impl OperatorVerifier {
         }
         if set.keys.len() > MAX_KEYS {
             return Err(format!("issuer keys: more than {MAX_KEYS} keys"));
+        }
+        if set.keys.iter().any(names_unknown_algorithm) {
+            return Err("issuer keys: a key names an unknown algorithm".into());
         }
         let n = set.keys.len();
         self.cache.write().expect("key cache").keys = Some(set);
@@ -837,7 +936,12 @@ impl OperatorVerifier {
         if token.len() > MAX_TOKEN_BYTES {
             return Err(TokenError::TooLarge);
         }
-        let header = jsonwebtoken::decode_header(token).map_err(|_| TokenError::Malformed)?;
+        if !token_crypto::ready() {
+            tracing::error!("another token signature provider is installed in this process");
+            return Err(TokenError::KeysUnavailable);
+        }
+        let token = SplitToken::parse(token).ok_or(TokenError::Malformed)?;
+        let header = &token.header;
         if !ALLOWED_ALGORITHMS.contains(&header.alg) {
             return Err(TokenError::UnsupportedAlgorithm);
         }
@@ -867,40 +971,23 @@ impl OperatorVerifier {
         let mut validation = Validation::new(header.alg);
         validation.leeway = LEEWAY_SECONDS;
         validation.validate_exp = true;
+        // `nbf` is optional, because OpenID Connect does not define it and
+        // several issuers omit it. When present it must be a number.
         validation.validate_nbf = true;
         validation.set_issuer(&[self.settings.issuer.as_str()]);
         validation.set_audience(&[self.settings.audience.as_str()]);
         validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-        let data = jsonwebtoken::decode::<serde_json::Map<String, serde_json::Value>>(
-            token,
-            &key,
-            &validation,
-        )
-        .map_err(|e| {
-            use jsonwebtoken::errors::ErrorKind as K;
-            match e.kind() {
-                K::ExpiredSignature => TokenError::Expired,
-                K::ImmatureSignature => TokenError::NotYetValid,
-                K::InvalidIssuer => TokenError::WrongIssuer,
-                K::InvalidAudience => TokenError::WrongAudience,
-                K::InvalidSignature => TokenError::BadSignature,
-                K::InvalidAlgorithm | K::InvalidAlgorithmName | K::MissingAlgorithm => {
-                    TokenError::UnsupportedAlgorithm
-                }
-                K::MissingRequiredClaim(_) => TokenError::MissingClaim,
-                _ => TokenError::Malformed,
-            }
-        })?;
+        let claims = token.claims(&key, validation)?;
         // OpenID Connect Core 1.0 section 3.1.3.7: when `azp` is present it
         // names the client the token was issued to, and that must be the
         // configured audience. A token issued to another client that merely
         // lists this one among its audiences is not this proxy's sign-in.
-        if let Some(azp) = data.claims.get("azp") {
+        if let Some(azp) = claims.get("azp") {
             if azp.as_str() != Some(self.settings.audience.as_str()) {
                 return Err(TokenError::WrongAuthorizedParty);
             }
         }
-        let claims = Claims::from_map(&data.claims).map_err(|_| TokenError::MissingClaim)?;
+        let claims = Claims::from_map(&claims).map_err(|_| TokenError::MissingClaim)?;
         Ok((self.settings.issuer.clone(), claims))
     }
 
@@ -1145,8 +1232,6 @@ fn valid_session(s: &str) -> bool {
 #[cfg(test)]
 pub(crate) mod test_issuer {
     use super::*;
-    use base64::Engine as _;
-    use jsonwebtoken::{EncodingKey, Header};
     use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 
     pub const ISSUER: &str = "https://issuer.test/tenant-guid/v2.0";
@@ -1154,7 +1239,7 @@ pub(crate) mod test_issuer {
 
     pub struct TestIssuer {
         pub kid: String,
-        encoding: EncodingKey,
+        signing: EcdsaKeyPair,
         pub jwk: Jwk,
     }
 
@@ -1168,7 +1253,7 @@ pub(crate) mod test_issuer {
                     .expect("read it back");
             let point = pair.public_key().as_ref();
             assert_eq!(point.len(), 65, "an uncompressed P-256 point");
-            let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+            let b64 = URL_SAFE_NO_PAD;
             let jwk: Jwk = serde_json::from_value(serde_json::json!({
                 "kty": "EC",
                 "crv": "P-256",
@@ -1181,7 +1266,7 @@ pub(crate) mod test_issuer {
             .expect("a JWK");
             Self {
                 kid: kid.to_string(),
-                encoding: EncodingKey::from_ec_der(pkcs8.as_ref()),
+                signing: pair,
                 jwk,
             }
         }
@@ -1198,15 +1283,50 @@ pub(crate) mod test_issuer {
         }
 
         pub fn sign_with_kid(&self, claims: &serde_json::Value, kid: Option<&str>) -> String {
-            let mut header = Header::new(Algorithm::ES256);
-            header.kid = kid.map(String::from);
-            jsonwebtoken::encode(&header, claims, &self.encoding).expect("sign")
+            let mut header = serde_json::json!({ "typ": "JWT", "alg": "ES256" });
+            if let Some(kid) = kid {
+                header["kid"] = kid.into();
+            }
+            sign_with(&header, claims, |message| {
+                let rng = ring::rand::SystemRandom::new();
+                let signature = self.signing.sign(&rng, message).expect("sign");
+                signature.as_ref().to_vec()
+            })
         }
 
         /// A valid token for `sub`, with extra claims merged in.
         pub fn token(&self, sub: &str, extra: serde_json::Value) -> String {
             self.sign(&claims(sub, extra))
         }
+    }
+
+    /// Assembles a token from any header and claims.
+    pub fn sign_with(
+        header: &serde_json::Value,
+        claims: &serde_json::Value,
+        sign: impl Fn(&[u8]) -> Vec<u8>,
+    ) -> String {
+        let signed = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header.to_string()),
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let signature = URL_SAFE_NO_PAD.encode(sign(signed.as_bytes()));
+        format!("{signed}.{signature}")
+    }
+
+    /// A token signed with a shared secret, which no issuer key set allows.
+    pub fn sign_hmac(alg: &str, kid: &str, claims: &serde_json::Value, secret: &[u8]) -> String {
+        let digest = match alg {
+            "HS256" => ring::hmac::HMAC_SHA256,
+            "HS384" => ring::hmac::HMAC_SHA384,
+            _ => ring::hmac::HMAC_SHA512,
+        };
+        let header = serde_json::json!({ "typ": "JWT", "alg": alg, "kid": kid });
+        sign_with(&header, claims, |message| {
+            let key = ring::hmac::Key::new(digest, secret);
+            ring::hmac::sign(&key, message).as_ref().to_vec()
+        })
     }
 
     pub fn now() -> i64 {
@@ -1268,6 +1388,9 @@ mod router_tests;
 
 #[cfg(test)]
 mod security_tests;
+
+#[cfg(test)]
+mod token_table_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1378,21 +1501,18 @@ mod tests {
     async fn a_symmetric_or_unsigned_token_is_refused_before_any_key_is_used() {
         let issuer = TestIssuer::new("k1");
         let v = verifier(&issuer);
-        let mut header = jsonwebtoken::Header::new(Algorithm::HS256);
-        header.kid = Some("k1".into());
-        let hs = jsonwebtoken::encode(
-            &header,
+        let hs = sign_hmac(
+            "HS256",
+            "k1",
             &claims("op-admin", json!({})),
-            &jsonwebtoken::EncodingKey::from_secret(AUDIENCE.as_bytes()),
-        )
-        .unwrap();
+            AUDIENCE.as_bytes(),
+        );
         assert_eq!(
             verify(&v, &hs).await.unwrap_err(),
             OperatorRefusal::Token(TokenError::UnsupportedAlgorithm)
         );
         // alg "none": a header and a payload with an empty signature.
-        use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let b64 = URL_SAFE_NO_PAD;
         let none = format!(
             "{}.{}.",
             b64.encode(br#"{"alg":"none","kid":"k1"}"#),

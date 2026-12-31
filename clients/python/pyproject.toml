@@ -21,7 +21,7 @@ dependencies = [
     "httpx>=0.27",
     "pydantic>=2.5",
     # Generated stubs enforce these runtime floors at import time.
-    "grpcio>=1.83",
+    "grpcio>=1.83.1",
     "googleapis-common-protos>=1.60",
     "protobuf>=7.35.1",
 ]
@@ -41,7 +41,7 @@ dev = [
     "pytest-asyncio>=0.23",
     "mypy>=1.10",
     "ruff>=0.5",
-    "munarium-client[office]",
+    "munarium-client[office,platform-test]",
 ]
 
 [project.scripts]

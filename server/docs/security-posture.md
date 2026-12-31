@@ -73,7 +73,11 @@ different user without detection.
 ## 4. Capability tokens (what they are, and what they are NOT)
 
 `POST /v1/access-tokens` (callable **only** with a static `mgmt`-role token)
-mints an HS256 JWT with claims:
+mints an Ed25519 JWT when a signing key is configured and otherwise uses HS256.
+[Registered applications](guides/application-credentials.md) use an expiring
+key for exchange only. Their tokens always require Ed25519 and a live
+PostgreSQL registration. The application ID supplies the subject. No caller
+can select a user to represent. The capability claims have this shape.
 
 ```json
 { "sub": "<uid>", "ten": "<tenant>", "lvl": 2, "cmp": ["eng"],
@@ -103,6 +107,20 @@ mints an HS256 JWT with claims:
   on a read, *and* refused when it tries to SEAL above its own clearance —
   otherwise a low-clearance service could mint high-clearance evidence that
   every later reader would trust.
+
+  **`ops_read`** allows read-only operational summaries for one tenant.
+  Only management can issue it, to a named holder with an expiry. It
+  implies no other scope and no other scope grants it. The
+  [operator set](ops/mcp.md#give-an-operations-assistant-access) also
+  requires `mcp` and the set grant. Native management reports and operator
+  actions still require their own authority.
+
+  **`audit_read`** allows tenant activity reads and the
+  [answer trace](api/rest.md#answer-trace). Issue it only to a named auditor
+  with an expiry. No static data role or other scope includes it. The MCP
+  [audit set](ops/mcp.md#give-an-auditor-access) needs its own entry grant.
+  Text and the stored filter require clearance for every searched collection
+  and each referenced evidence artifact. Retention applies to both.
 
   Two additive scopes (ClearView). **`mcp`** is a transport-entry
   scope for the opt-in MCP endpoint: it admits authenticated discovery and a
@@ -154,9 +172,11 @@ as metadata:
   expired, spent and mis-bound grants under one slug, so a caller cannot probe
   for valid grant ids.
 - **The resolution audit records that a read happened, never what was read.**
-  `evidence_access` holds uid, kind, outcome and time. An audit table holding
-  the regulated data it audits would be a second copy of the problem. Denials
-  are audited alongside successes — a denial is the more interesting row.
+  `evidence_access` holds uid, kind, row range, outcome, time and, for MCP
+  `get_evidence` calls, the MCP invocation id (`mcp_invocation_id`). An audit
+  table holding the regulated data it audits would be a second copy of the
+  problem. Denials are audited alongside successes — a denial is the more
+  interesting row.
 - **Reading the audit is mgmt-only.** A service that can seal evidence has no
   business enumerating who read it.
 - **Retention deletes bytes; the metadata row survives.** An expired artifact
@@ -176,14 +196,16 @@ as metadata:
 
 - No login, no user store, no password/OTP handling.
 - The capability-token API uses no JWKS, OIDC federation, or introspection endpoint. Verification
-  is a local HS256 check against one server-held secret
-  (`MUNARIUM_TOKEN_SECRET` / `MUNARIUM_TOKEN_SECRET_FILE`, ≥ 32 bytes, injected
-  from your secret store).
+  uses local Ed25519 public keys selected by key ID or the separate HS256
+  secret (`MUNARIUM_TOKEN_SECRET` or `MUNARIUM_TOKEN_SECRET_FILE`, ≥ 32 bytes).
+  Keep the private key in the deployment secret store.
 - No per-object ACLs, roles, or policy engine. Levels + compartments, nothing
   else.
-- Revocation is *optional* (`MUNARIUM_TOKEN_REVOCATION_CHECK=true` adds one
-  indexed deny-list lookup per verify; default off keeps verification pure
-  CPU). The primary bound on a stolen token is its `exp`.
+- PostgreSQL checks revocation by default with an indexed lookup at use.
+  `MUNARIUM_TOKEN_REVOCATION_CHECK=false` applies only to HS256. An application
+  token requires a matching issuance record and an active registration covering
+  all its rights. A missing or unreadable record refuses the request. Session
+  reads and turns require the admitted token to cover the saved clearance.
 
 **Why not duplicate real auth here?** Two systems asserting identity means
 two sources of truth, two credential stores to defend, and drift between
@@ -207,7 +229,11 @@ Its security properties, each covered by a named test in `mcp_tests.rs`:
   and on a direct call, and the native handler then runs with the caller's own
   bearer and applies tenant, clearance, compartment, resource, runbook and
   retention checks. The `list` tool filters collections and runbooks before
-  ordering, counting and paging. Session tools also require that the live
+  ordering, counting and paging. The optional [collection policy](ops/mcp.md#collection-policy)
+  narrows each set at collection lookup. During a confirmed mismatch across
+  replicas only `research` remains available. Each replica still applies
+  its own file to `research`, even if membership cannot be read.
+  Session tools also require that the live
   token still owns and covers the session's recorded clearance (stricter than
   native). A v1.4 `evidence` token does not open the MCP evidence readers.
 - **Closed table.** Six tools dispatch to fixed native operations or
@@ -230,8 +256,7 @@ Its security properties, each covered by a named test in `mcp_tests.rs`:
   inaccessible keys alike. Receipts hold no bodies, transcripts, answers or
   evidence.
 - **Residual risks.** `mcp` is not a confinement: the same token's `query`
-  scope works on native routes. Revocation applies to MCP only with
-  `MUNARIUM_TOKEN_REVOCATION_CHECK=true`. Tool results are untrusted content
+  scope works on native routes. MCP applies the same revocation rules as the native routes. Tool results are untrusted content
   for the agent's model; prompt-injection resistance belongs to the client.
   The generation policy file is trusted configuration; protect it like other
   deployment secrets' configuration. Real-client interoperability is not yet
@@ -305,7 +330,7 @@ enabling it anywhere new.
 - [ ] Exactly one `mgmt` token, held only by the API-management layer.
 - [ ] Network policy: :8080/:50051 reachable only from the manager; :9090 ops reachable only from the platform.
 - [ ] `MUNARIUM_TOKEN_TTL_SECS` tuned to the manager's session length (shorter is better).
-- [ ] Decide `MUNARIUM_TOKEN_REVOCATION_CHECK` per compliance posture.
+- [ ] Keep `MUNARIUM_TOKEN_REVOCATION_CHECK` enabled unless the HS256 compatibility case requires an opt-out.
 - [ ] Leave `MUNARIUM_MCP` unset unless agents need the endpoint; if enabled, set `MUNARIUM_TOKEN_REVOCATION_CHECK=true`, restrict `MUNARIUM_MCP_ALLOWED_ORIGINS`, and have the broker issue `mcp` only with the narrowest data-plane scopes ([operator guide](ops/mcp.md)).
 - [ ] Postgres credentials distinct from any app secret; the DBA deletion runbook (`docs/ops/index-deletion-runbook.md`) gated by change control.
 

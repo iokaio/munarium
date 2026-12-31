@@ -106,6 +106,8 @@ impl Transport {
 /// What a stub answers.
 #[derive(Clone, Debug)]
 pub(crate) enum Reply {
+    /// HTTP 200 with no body.
+    Empty,
     /// A JSON body with this status.
     Json(u16, Value),
     /// Respond only when the caller sends the expected JSON body.
@@ -141,6 +143,7 @@ impl Reply {
 
     async fn respond(self, request: Request) -> Response {
         match self {
+            Reply::Empty => StatusCode::OK.into_response(),
             Reply::Json(status, body) => (status_of(status), axum::Json(body)).into_response(),
             Reply::MatchJson {
                 request: expected,
@@ -525,6 +528,18 @@ pub(crate) async fn matrix(pki: &RunPki, transport: Transport, condition: Condit
 
 /// The model id a stub inference endpoint serves.
 pub(crate) const STUB_MODEL: &str = "stub-embed";
+
+/// A complete single-stage readiness report for the console and status tests.
+pub(crate) fn ready_report(version: &str) -> Value {
+    json!({
+        "status": "ready", "version": version,
+        "stages": [{
+            "stage": "embedding", "model": STUB_MODEL, "backend": "fixture-backend",
+            "retrieval_model": true, "dimensions": 768, "manifest_sha256": "fixture-digest",
+            "limits": {"max_body_bytes": 4096, "max_items": 8, "max_input_tokens": 128, "max_batch_tokens": 256}
+        }]
+    })
+}
 
 /// A stub OpenAI-compatible inference endpoint with Lens's `/readyz`.
 pub(crate) async fn inference(pki: &RunPki, transport: Transport, condition: Condition) -> Stub {

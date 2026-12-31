@@ -449,6 +449,7 @@ internal sealed partial class GrpcTransport
             ResearchProfile = request.ResearchProfile ?? "",
             // ClearView C1: "" is the v1.4 behavior, as the REST twin's
             // omitted key is.
+            FilterJson = request.Filter?.GetRawText() ?? "",
             CollectionAvailability = request.CollectionAvailability ?? "",
         };
         if (request.ModelOverride is { } o)
@@ -505,8 +506,16 @@ internal sealed partial class GrpcTransport
         ProviderFingerprint = Opt(e.ProviderFingerprint),
     };
 
+    private static ConflictSide ToConflictSide(Mmp.V1.ConflictSide? side) =>
+        side is null
+            ? throw new UnexpectedServerException("Missing collection conflict side")
+            : new ConflictSide(side.Collection, side.ChunkId, side.IndexVersion, side.Quote);
+
     internal static TurnResult ToTurnResult(Mmp.V1.TurnResponse resp) => new()
     {
+        Filter = JsonOpt(resp.FilterJson),
+        ShortenedStages = resp.ShortenedStages.ToArray(),
+        DocumentsWithoutMetadataLeftOut = resp.DocumentsWithoutMetadataLeftOut ? true : null,
         SessionId = resp.SessionId,
         Ordinal = resp.Ordinal,
         CollectionsSearched = resp.CollectionsSearched.ToArray(),
@@ -526,6 +535,8 @@ internal sealed partial class GrpcTransport
         Envelopes = resp.Envelopes
             .Select(e => new CollectionEnvelope
             {
+                Filter = JsonOpt(e.FilterJson),
+                DocumentsWithoutMetadataLeftOut = e.FilterJson.Length > 0 ? true : null,
                 Collection = e.Collection,
                 Envelope = e.Envelope is { } env
                     ? ToEnvelope(env)
@@ -542,6 +553,37 @@ internal sealed partial class GrpcTransport
                 Text = c.Text,
                 InputTokens = c.InputTokens,
                 OutputTokens = c.OutputTokens,
+                MultiCollection = c.MultiCollection is { } report
+                    ? new MultiCollection(
+                        report.Compared.ToArray(), report.NotSearched.ToArray(),
+                        report.Partial, report.Exhaustive, report.Unverified,
+                        report.Statements.Select(row => new AttributedStatement(
+                            row.Start, row.End, row.Uncited, row.Citations.Select(hit =>
+                                new CollectionCitation(hit.Collection, hit.ChunkId, hit.IndexVersion)).ToArray()
+                        )).ToArray(),
+                        report.Conflicts.Select(pair => new CollectionConflict(
+                            ToConflictSide(pair.Left), ToConflictSide(pair.Right))).ToArray())
+                    : null,
+                ModelContext = c.ModelContext is { } context
+                    ? new ModelContext(context.Window, context.HasWindowTokens ? context.WindowTokens : null,
+                        context.HasEstimate ? context.Estimate : null, context.PassagesSent,
+                        context.PassagesOmitted, context.ReservedOutputTokens)
+                    : null,
+                StatementSupport = c.StatementSupport is { } s
+                    ? new StatementSupport
+                    {
+                        Mode = s.Mode,
+                        Refused = s.Refused,
+                        Supported = s.Supported,
+                        Weak = s.Weak,
+                        Unsupported = s.Unsupported,
+                        NotChecked = s.NotChecked,
+                        NotStatement = s.NotStatement,
+                        Results = s.Results.Select(r => new StatementResult(
+                            r.Start, r.End, r.Result, r.Passages, Opt(r.Reason), Opt(r.ModelRevision),
+                            r.Limits is { } l ? new StatementLimits(l.Weak, l.Supported) : null)).ToArray(),
+                    }
+                    : null,
                 Verification = c.Verification is { } v
                     ? new TurnVerification
                     {

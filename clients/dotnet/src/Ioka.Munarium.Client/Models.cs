@@ -227,6 +227,8 @@ public sealed record ProvenanceEnvelope
 
 public sealed record SearchResult
 {
+    [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
+    [JsonPropertyName("documents_without_metadata_left_out")] public bool? DocumentsWithoutMetadataLeftOut { get; init; }
     [JsonPropertyName("hits")] public required IReadOnlyList<SearchHit> Hits { get; init; }
     [JsonPropertyName("envelope")] public required ProvenanceEnvelope Envelope { get; init; }
     /// <summary>ClearView R1: how the search actually executed. Present when

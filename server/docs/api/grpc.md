@@ -2,10 +2,29 @@
 
 **The proto files under [../../proto/mmp/v1/](../../proto/mmp/v1/) are normative.** This document
 covers connections, metadata conventions, and the two gRPC planes. The generated message/service
-reference is [grpc-reference.md](grpc-reference.md) — regenerate with
-`cargo run -p munarium-proto --bin gen-grpc-docs -- docs/api/grpc-reference.md` (CI drift-checks it).
+reference is [grpc-reference.md](grpc-reference.md). Run
+`python tools/gate_catalog.py regenerate` from `server/` to refresh it
+along with the [other API files](../guides/validation.md#regenerate-the-server-api-files).
+CI checks the reference against the compiled descriptors.
+
+## Upload admission
+
+Send the bearer credential and caller ID as metadata. The Server checks
+authority and reserves space before giving a large message to the decoder.
+The bridge checks the mapped REST route. For platform and evidence uploads
+put the path and query parameters before the body in the protobuf message.
+Server reads at most 64 KiB of parameters to check tenant or upload grant.
+Signed operations and delegation chains are checked from the bounded record.
+The public health and reflection services accept messages up to 65536 bytes.
+See [admission](../ops/admission.md) for the shared process budget.
 
 ## Services
+
+For [application credentials](../guides/application-credentials.md),
+`ServerApiService.ManageApplication` takes management authorization and
+`ExchangeApplicationKey` takes the application key in bearer metadata.
+The latter needs no `munarium-uid`. Both use the same JSON, operation IDs,
+receipts and refusal slugs as REST.
 
 Optional monetary accounting is available through `ServerApiService`:
 `MonetaryPrices`, `AddMonetaryPrice`, `AddMonetaryObservation`, and
@@ -44,7 +63,55 @@ the v1.4 behavior:
 - Every `ErrorInfo` may carry `retryable` and `retry_action` metadata (R11), as
   described in [errors.md](errors.md#retry-guidance).
 
+## Capability report
+
+Call `ServerApiService/GetCapabilities` with an empty `ServerApiRequest`
+and a `capabilities_read` bearer in the authorization metadata. The
+`ServerApiResponse.body` bytes carry the same [versioned JSON report](capabilities.md)
+as `GET /v1/capabilities`, scoped to the calling tenant and answering replica.
+
+## Limits
+
+`ServerApiService.GetLimits` takes an empty `ServerApiRequest` and the usual
+bearer and user metadata. Decode the body as [GET /v1/limits](rest.md#server-limits)
+JSON. Older replicas can return `UNIMPLEMENTED`.
+
+`QueryCollections`, `ComposeAnswer` and `SearchCollection` carry the
+[REST response fields](rest.md#questions-passages-and-citations) in their JSON
+bodies. For a typed session turn, read `TurnResponse.shortened_stages` and
+`TurnCompletion.model_context` (field 10). Older servers omit this field.
+Field 9 remains `TurnCompletion.multi_collection`.
+An absent `window_tokens` means the window is unknown.
+
+## Review queue
+
+Use `ServerApiService.ListReviews`, `GetReview` and `ChangeReview` with the
+[REST fields and access rules](rest.md#review-queue). Supply `id` in
+`path_parameters`, filters in `query_parameters`, and the JSON change in
+`body`. Set `idempotency-key` metadata for a change. REST and gRPC share
+review operation keys. On `ABORTED` read the item again and decide whether
+to submit a new action with its current head.
+
+## Answer feedback and vocabulary proposals
+
+`ServerApiService` exposes `CreateAnswerFeedback`, `ListAnswerFeedback`,
+`CreateVocabularyProposal` and `ListVocabularyProposals`. Use the
+[REST record bodies, permissions and pagination rules](rest.md#answer-feedback-and-vocabulary-proposals).
+Set `idempotency-key` metadata for both creates, with a distinct key per
+protocol. List requests send `after` and `limit` as query parameters. A key
+conflict returns `INVALID_ARGUMENT` with reason `idempotency-mismatch`.
+An older Server can return `UNIMPLEMENTED` before dispatch.
+
 ## Evidence row pages
+
+`ServerApiService/DownloadOriginal` streams the [original attachment](rest.md#download-an-original)
+as `ServerApiResponse.body` fragments. Set path parameters `id`, `source_id`
+and `sha256` and the required query parameter `index_version`. The query
+also accepts `publication_id`, `effective_on` and a single `range` such as
+`bytes=0-1023`. Initial metadata includes `x-content-sha256` and
+`x-content-length` for the selected bytes and `x-content-range` on a
+partial response. An empty file may have no fragments. Require successful
+terminal status and verify length and digest before keeping the file.
 
 `ServerApiService/GetRows` forwards `evidence_id` as a path parameter and
 `from` and `limit` as query parameters. Its response body contains the same
@@ -112,8 +179,8 @@ reaches gRPC through the 443 gateway plane instead.
 | Key | Applies to | Semantics |
 |---|---|---|
 | `authorization` | all | `Bearer <token>`; tenant scope derives from the token |
-| `idempotency-key` | all Command RPCs | required; replay-same-request returns the recorded outcome; replay-different-request fails `INVALID_ARGUMENT` (mmp:idempotency-mismatch) |
-| `munarium-uid` | all `mmp.v1.*` RPCs | required end-user id asserted by the API-management layer; missing → `INVALID_ARGUMENT` (mmp:uid-required) unless the bearer is a capability JWT, whose `sub` then supplies the uid; when present it must equal that `sub` → `PERMISSION_DENIED` (mmp:uid-mismatch). gRPC interaction rows record the call envelope (method, uid, tenant, latency) — full body capture is the REST plane. |
+| `idempotency-key` | all Command RPCs and both record creates | required; replay-same-request returns the recorded outcome; replay-different-request fails `INVALID_ARGUMENT` (mmp:idempotency-mismatch) |
+| `munarium-uid` | `mmp.v1.*` RPCs except `ExchangeApplicationKey` | required end-user id asserted by the API-management layer; missing → `INVALID_ARGUMENT` (mmp:uid-required) unless the bearer is a capability JWT, whose `sub` then supplies the uid; when present it must equal that `sub` → `PERMISSION_DENIED` (mmp:uid-mismatch). gRPC interaction rows record the call envelope (method, uid, tenant, latency) — full body capture is the REST plane. |
 
 Set appropriate deadlines on bounded reads (`grpcurl -max-time`, tonic
 `Request::set_timeout`). The Server sheds requests at its concurrency limit
@@ -130,7 +197,13 @@ twins, every one calling the SAME op function as its REST handler:
   token) + `munarium-uid` metadata, query scope + revocation enforced exactly
   like REST; a turn against a non-open session answers
   `FAILED_PRECONDITION` (mmp:session-not-open). Turn interaction rows carry
-  session/runbook attribution.
+  session/runbook attribution. `TurnCompletion.statement_support` (tag 8)
+  carries [sentence results](../guides/statement-support.md#read-the-receipt) when enabled.
+  A strict refusal returns `FAILED_PRECONDITION` with `statement-support-refused`.
+  `TurnCompletion.multi_collection` (tag 9) carries the optional
+  [statement citations and paired quotations](../guides/multi-collection.md).
+  `SessionTurn.completion_json` preserves the report.
+  Earlier messages omit the field. Older decoders ignore it.
 - `AdminService` — now **served**: IssueAccessToken / ListAccessTokens /
   RevokeAccessToken (mgmt role). The tenant-lifecycle RPCs remain declared
   and answer `UNIMPLEMENTED` honestly (tenancy is provisioned out of band). The issued JWT is never stored — the gRPC capture
@@ -178,12 +251,25 @@ command → `PERMISSION_DENIED`.
 
 ## Retry contract
 
-Idempotency keys are recorded **after** a command completes, so there is no
+For legacy Command RPCs, idempotency keys are recorded **after** a command completes, so there is no
 in-flight reservation: re-sending a command whose request may already have
 been delivered can execute it twice. `UNAVAILABLE` on an established stream
-is indistinguishable from a call the server is still running, so the official
-clients do NOT auto-retry commands on gRPC — reads retry freely. Deadline
-expiry arrives as `CANCELLED` ("Timeout expired", from the client's own
+does not tell the client whether the Server is still executing the call.
+The typed clients repeat a gRPC command with the same idempotency key only
+when `ErrorInfo.reason` is `overloaded`. This means admission refused the
+request before execution. Reads also retry transient failures within the
+configured attempt limit. Turns, provider calls and `ServerApiClient` calls
+are sent once. Rate limits, daily caps and held run locks return immediately.
+
+For an eligible retry, wait for the longer of the usual backoff and
+`google.rpc.RetryInfo.retry_delay`. This optional detail accompanies
+`ErrorInfo` whenever REST sends `Retry-After`. The [error registry](errors.md)
+lists the codes on each surface. All four clients return the error with its
+delay if the wait exceeds the timeout for an attempt. Java gRPC also checks
+the remaining context deadline. An absent or invalid hint leaves the usual
+backoff in place.
+
+Deadline expiry arrives as `CANCELLED` ("Timeout expired", from the client's own
 timeout layer) or `DEADLINE_EXCEEDED` (server-side); both are transport
 faults, and neither makes a command safe to re-send.
 
@@ -229,9 +315,17 @@ as `query_parameters` and send the management bearer and uid as metadata.
 - `GetRunResponse.version_id` and `CompleteRequest`/`EmbedRequest.version_id` exist as of the
   client program's C5 pass: run-lineage attribution and invocation provenance are now identical
   on both planes (both run the shared `op_get_run` / `op_complete` / `op_embed` implementations).
-- `ComposeContextRequest.as_of_date` and `HybridSearchRequest.filter_json` are declared but not
-  yet implemented — the server rejects them explicitly (`INVALID_ARGUMENT`) instead of silently
-  ignoring them.
+- `ComposeContextRequest.as_of_date` is unsupported and returns `INVALID_ARGUMENT`.
+- For [document filters](rest.md#document-filters), encode the REST filter
+  object in `HybridSearchRequest.filter_json` (field 4) or
+  `TurnRequest.filter_json` (field 8). An empty string leaves retrieval
+  unrestricted by metadata. The typed search RPC requires a metadata
+  key alongside the collection. For the older collection-only filter use
+  the JSON RPC or REST. Filtered responses return `filter_json` and
+  `documents_without_metadata_left_out` on fields 4 and 5 for search and
+  10 and 11 for turns. Each turn collection envelope carries `filter_json`
+  on field 3. JSON request RPCs accept the REST `filter` member. Older
+  servers can ignore unknown protobuf fields. Verify the response echo.
 
 Server 1.2 vocabulary CRUD/settings/refresh, explicit vocabulary-scoped search and
 checked narrative answers under `/v1.2/` have native RPCs and methods in all four

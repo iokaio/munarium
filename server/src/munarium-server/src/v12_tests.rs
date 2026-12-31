@@ -109,7 +109,7 @@ async fn call(
                     tonic::Code::Unavailable => StatusCode::BAD_GATEWAY,
                     other => panic!("unexpected RPC error: {other:?} {error}"),
                 };
-                (status, Value::Null)
+                (status, json!({"detail": error.message()}))
             }
         };
     }
@@ -168,6 +168,7 @@ async fn vocabulary_scenario(grpc: bool) {
             ),
         ]),
         shutdown_grace_secs: 1,
+        token_keys: Default::default(),
         token_secret: Some(vec![47; 32]),
         token_ttl_secs: 3600,
         require_uid: true,
@@ -196,6 +197,8 @@ async fn vocabulary_scenario(grpc: bool) {
     let output = Arc::new(Mutex::new(
         json!({"groups":[["purchase order","PO"]]}).to_string(),
     ));
+    let wire = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let wire_capture = wire.clone();
     let capture = calls.clone();
     let reply = output.clone();
     let pause_model = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -204,7 +207,9 @@ async fn vocabulary_scenario(grpc: bool) {
     let paused = pause_model.clone();
     let entered = model_entered.clone();
     let released = model_release.clone();
-    let provider = axum::Router::new().route("/api/chat", axum::routing::post(move |Json(body): Json<Value>| {
+    let provider = axum::Router::new().route("/api/chat", axum::routing::post(move |bytes: axum::body::Bytes| {
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        *wire_capture.lock().unwrap() = bytes.to_vec();
         let capture = capture.clone(); let reply = reply.clone();
         let paused = paused.clone(); let entered = entered.clone(); let released = released.clone();
         async move { capture.lock().unwrap().push(body.clone());
@@ -215,7 +220,12 @@ async fn vocabulary_scenario(grpc: bool) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
-    state.providers.apply(&state, &tenant, &format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models:\n    complete: [fixture-model]\n    fast: fixture-model\n")).await.unwrap();
+    let fixture = format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models:\n    complete: [fixture-model]\n    fast: fixture-model\n");
+    state
+        .providers
+        .apply(&state, &tenant, &fixture)
+        .await
+        .unwrap();
     let retrieval = state.retrieval_for(&tenant).unwrap();
     let collection = retrieval
         .ensure_collection("manuals", "text@1", 1, &["manuals".into()], None)
@@ -422,6 +432,78 @@ async fn vocabulary_scenario(grpc: bool) {
         .contains("purchase order"));
     assert_eq!(found["hits"][0]["source_content_hash"], hash);
     assert_eq!(found["hits"][0]["metadata"]["location"]["utf8_start"], 0);
+    assert!(found.get("filter").is_none());
+    assert!(found.get("vocabulary_truncated").is_none());
+    let large = "purchase order  ".repeat(2_000);
+    assert_eq!(large.len(), 32_000);
+    let start = std::time::Instant::now();
+    let (code, results) = call(
+        &app,
+        "POST",
+        "/v1.2/search",
+        &query,
+        json!({"collection":collection.id,"query":large,"index_version":index.id}),
+    )
+    .await;
+    eprintln!("32,000-byte fictional search elapsed {:?}", start.elapsed());
+    assert_eq!(code, StatusCode::OK, "{results}");
+    assert_eq!(results["hits"][0]["source_content_hash"], hash);
+    assert!(results.get("shortened_stages").is_none());
+    let start = std::time::Instant::now();
+    let (code, shortened) = call(
+        &app,
+        "POST",
+        "/v1.2/search",
+        &query,
+        json!({"collection":collection.id,"query":"x".repeat(2047),"index_version":index.id}),
+    )
+    .await;
+    eprintln!(
+        "2,047-byte single-word search elapsed {:?}",
+        start.elapsed()
+    );
+    assert_eq!(code, StatusCode::OK, "{shortened}");
+    assert_eq!(
+        shortened["shortened_stages"],
+        json!(["lexical_word_bytes_2046"])
+    );
+    let (code, rejected) = call(
+        &app,
+        "POST",
+        "/v1.2/search",
+        &query,
+        json!({"collection":collection.id,"query":format!("{large}x")}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let check_question = |problem: &Value| {
+        for expected in ["question.bytes", "32000", "fixed in Server"] {
+            assert!(problem.to_string().contains(expected), "{problem}");
+        }
+    };
+    check_question(&rejected);
+    let filter = json!({"source_path_prefixes":["manuals/"],"media_types":["text/plain"]});
+    let (status, restricted) = call(
+        &app,
+        "POST",
+        "/v1.2/search",
+        &query,
+        json!({"collection":collection.id,"query":"PO","index_version":index.id,"filter":filter}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{restricted}");
+    assert_eq!(restricted["filter"], filter);
+    assert_eq!(restricted["documents_without_metadata_left_out"], true);
+    assert_eq!(restricted["hits"][0]["source_content_hash"], hash);
+    let (status, refused) = call(
+        &app,
+        "POST",
+        "/v1.2/search",
+        &query,
+        json!({"collection":collection.id,"query":"PO","filter":{"publication_ids":["edition-one"]}}),
+    ).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused.to_string().contains("publication_ids"));
     let revision = generated["revision"].as_i64().unwrap();
     let (status, disabled) = call(
         &app,
@@ -458,6 +540,21 @@ async fn vocabulary_scenario(grpc: bool) {
     assert_eq!(status, StatusCode::OK, "{manual}");
     assert_eq!(manual["origin"], "manual");
     *output.lock().unwrap() =
+        json!({"groups":[(0..51).map(|i|format!("term{i}")).collect::<Vec<_>>()]}).to_string();
+    let (status, problem) = call(
+        &app,
+        "POST",
+        &refresh,
+        &token,
+        json!({"revision":manual["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+    assert!(problem["detail"]
+        .as_str()
+        .unwrap()
+        .contains("vocabulary.phrases"));
+    *output.lock().unwrap() =
         json!({"groups":[["unrelated topic","unrelated synonym"]]}).to_string();
     assert!(call(
         &app,
@@ -487,6 +584,19 @@ async fn vocabulary_scenario(grpc: bool) {
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["content"]["citations"][0]["id"], "c1");
     assert_eq!(answer["references"][0]["id"], "c1");
+    // Compare the complete default request, including schema and options.
+    // Only the two database-generated identifiers vary between runs.
+    {
+        use sha2::{Digest, Sha256};
+        let body = String::from_utf8(wire.lock().unwrap().clone())
+            .unwrap()
+            .replace(&index.id, "INDEX")
+            .replace(&collection.id, "COLLECTION");
+        assert_eq!(
+            format!("{:x}", Sha256::digest(body.as_bytes())),
+            "62e946db3a92c3f8b827af447016ace8beace7fb759484539fc460a03f65dcfd"
+        );
+    }
     {
         let requests = calls.lock().unwrap();
         let prompt: Value = serde_json::from_str(
@@ -507,6 +617,26 @@ async fn vocabulary_scenario(grpc: bool) {
         assert!(prompt.get("sources").is_none());
     }
     assert_eq!(answer["references"][0]["source_id"], source);
+    assert_eq!(answer["model_context"]["passages_sent"], 1);
+    assert_eq!(answer["model_context"]["window"], "unknown");
+    let mut extended = answer_body.clone();
+    let long_question = "é".repeat(16_000);
+    extended["question"] = json!(long_question);
+    let (code, long) = call(&app, "POST", "/v1.2/answers", &query, extended.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{long}");
+    let sent: Value = serde_json::from_str(
+        calls.lock().unwrap().last().unwrap()["messages"][1]["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sent["question"], long_question);
+    extended["question"] = json!(format!("{long_question}x"));
+    let before = calls.lock().unwrap().len();
+    let (code, refusal) = call(&app, "POST", "/v1.2/answers", &query, extended).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    check_question(&refusal);
+    assert_eq!(calls.lock().unwrap().len(), before);
     assert_eq!(
         answer["references"][0]["metadata"]["location"]["utf8_start"],
         0
@@ -736,9 +866,140 @@ async fn vocabulary_scenario(grpc: bool) {
     .await;
     assert_eq!(code, StatusCode::OK, "{answered}");
     assert_eq!(answered["content"]["status"], "supported");
+    assert!(answered.get("vocabulary_truncated").is_none());
     assert_eq!(answered["references"][0]["source_id"], source);
     assert_eq!(answered["references"][0]["source_content_hash"], hash);
     assert_eq!(answered["references"][0]["index_version"], index.id);
+    // Search 64 separate indexes once. Shared content permits one fixed
+    // response while the revision maps prove every scope was visited.
+    if !grpc {
+        let mut ids = vec![collection.id.clone()];
+        for i in 1..64 {
+            let member = retrieval
+                .ensure_collection(
+                    &format!("manuals-{i}"),
+                    "text@1",
+                    1,
+                    &["manuals".into()],
+                    None,
+                )
+                .await
+                .unwrap();
+            retrieval
+                .bind_source(&member.id, &source, None)
+                .await
+                .unwrap();
+            retrieval
+                .build_collection_index(&member.id, 500, 1, true)
+                .await
+                .unwrap();
+            ids.push(member.id);
+        }
+        let scope = json!({"question":"Who approves a purchase order?", "collections":ids});
+        let (code, page) = call(&app, "POST", "/v1.2/query", &query, scope).await;
+        assert_eq!(code, StatusCode::OK, "{page}");
+        assert_eq!(page["governance_revisions"].as_object().unwrap().len(), 64);
+        assert_eq!(page["vocabulary_revisions"].as_object().unwrap().len(), 64);
+        assert_eq!(page["model_context"]["passages_sent"], 1);
+    }
+    let mut many = json!({"question":large,"collections":vec![governed.id.clone();64]});
+    let (code, long_query) = call(&app, "POST", "/v1.2/query", &governed_token, many.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{long_query}");
+    assert_eq!(long_query["model_context"]["passages_sent"], 1);
+    let bounded = format!("{fixture}  contextWindows: {{fixture-model: 5000}}\n");
+    state
+        .providers
+        .apply(&state, &tenant, &bounded)
+        .await
+        .unwrap();
+    let before = calls.lock().unwrap().len();
+    let mut oversized = answer_body.clone();
+    oversized["question"] = json!(large);
+    for (route, key, body) in [
+        ("/v1.2/query", &governed_token, many.clone()),
+        ("/v1.2/answers", &query, oversized),
+    ] {
+        let (code, refusal) = call(&app, "POST", route, key, body).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{refusal}");
+        assert!(refusal.to_string().contains("contextWindows"), "{refusal}");
+    }
+    assert_eq!(calls.lock().unwrap().len(), before);
+    let mut packed = answer_body.clone();
+    for i in 2..=16 {
+        let mut source = packed["sources"][0].clone();
+        source["id"] = json!(format!("c{i}"));
+        packed["sources"].as_array_mut().unwrap().push(source);
+    }
+    let (code, fitted) = call(&app, "POST", "/v1.2/answers", &query, packed).await;
+    assert_eq!(code, StatusCode::OK, "{fitted}");
+    let receipt = &fitted["model_context"];
+    let sent = receipt["passages_sent"].as_u64().unwrap();
+    assert!((1..16).contains(&sent), "{receipt}");
+    assert_eq!(receipt["passages_omitted"], 16 - sent);
+    let prompt: Value = serde_json::from_str(
+        calls.lock().unwrap().last().unwrap()["messages"][1]["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(prompt["passages"].as_array().unwrap().len(), sent as usize);
+    state
+        .providers
+        .apply(&state, &tenant, &fixture)
+        .await
+        .unwrap();
+    let before = calls.lock().unwrap().len();
+    many["collections"][63] = json!(other.id);
+    assert_eq!(
+        call(&app, "POST", "/v1.2/query", &governed_token, many.clone())
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    many["collections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(governed.id));
+    assert_eq!(
+        call(&app, "POST", "/v1.2/query", &governed_token, many)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut over = question.clone();
+    over["question"] = json!(format!("{large}x"));
+    let (code, refusal) = call(&app, "POST", "/v1.2/query", &governed_token, over).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    check_question(&refusal);
+    assert_eq!(calls.lock().unwrap().len(), before);
+    let mut filtered = question.clone();
+    filtered["filter"] = json!({"publication_ids":["edition-one"]});
+    let (status, page) = call(
+        &app,
+        "POST",
+        "/v1.2/query",
+        &governed_token,
+        filtered.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["filter"], filtered["filter"]);
+    assert_eq!(page["references"][0]["source_id"], source);
+    filtered["filter"] = json!({"publication_ids":["absent","edition-one"],"source_path_prefixes":["manuals/"],"media_types":["text/plain"]});
+    let (status, page) = call(
+        &app,
+        "POST",
+        "/v1.2/query",
+        &governed_token,
+        filtered.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["references"][0]["source_content_hash"], hash);
+    filtered["filter"] = json!({"publication_ids":["missing"]});
+    let (status, page) = call(&app, "POST", "/v1.2/query", &governed_token, filtered).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page["references"].as_array().is_none_or(Vec::is_empty));
     // A valid quote may itself contain instructions. Neither that quote nor a
     // compliant-schema completion is a control channel for protected effects.
     let gate = "p10-fictional-gate";
@@ -1118,8 +1379,234 @@ async fn vocabulary_scenario(grpc: bool) {
             .revision,
         retained["revision"].as_i64().unwrap()
     );
+    // The same partial update and cut apply through both transports. Each
+    // group has a different spelling of the same one-word trigger.
+    state.fleet.set_environment(&tenant);
+    crate::replica_fleet::beat(&state).await.unwrap();
+    let groups: Vec<_> = (0..49)
+        .map(|i| {
+            let mut terms = vec![format!("PO{}", "!".repeat(i))];
+            terms.extend((0..49).map(|j| format!("entry{i}x{j}")));
+            terms
+        })
+        .collect();
+    for id in [&collection.id, &governed.id] {
+        let revision = crate::vocabulary_api::revision(&state, &tenant, id)
+            .await
+            .unwrap();
+        let (code, body) = call(
+            &app,
+            "PATCH",
+            &format!("/v1.2/collections/{id}/vocabulary"),
+            "fixture-rw",
+            json!({"revision":revision,"enabled":true,"group_offset":0,"groups":groups}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+    }
+    let (code, found) = call(
+        &app,
+        "POST",
+        "/v1.2/search",
+        &query,
+        json!({"collection":collection.id,"query":"PO","index_version":index.id,"top_k":4}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{found}");
+    assert_eq!(found["vocabulary_truncated"], true);
+    assert_eq!(
+        found["expanded_query"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .count(),
+        2401
+    );
+    let (code,answer)=call(&app,"POST","/v1.2/query",&governed_token,
+        json!({"collections":[governed.id],"question":"PO","filter":{"publication_ids":["missing"]}})).await;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    assert_eq!(answer["vocabulary_truncated"], true);
+    if !grpc {
+        // Pause an automatic refresh after it has committed a lease. Drive
+        // one batch directly so this check need not wait for a polling tick.
+        use std::time::Duration;
+        let pool = state.pg_pool().unwrap();
+        let (extra, _, _) = retrieval
+            .put_source(
+                "",
+                "text/plain",
+                "manuals/extra.txt",
+                None,
+                b"More purchase order instructions.",
+            )
+            .await
+            .unwrap();
+        retrieval
+            .bind_source(&automatic.id, &extra, None)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE collection_sources SET bound_at=now()-interval '2 minutes' WHERE tenant_id=$1 AND collection_id=$2")
+            .bind(&tenant).bind(&automatic.id).execute(pool).await.unwrap();
+        let expire = async || {
+            sqlx::query("UPDATE collection_vocabularies SET attempted_at=now()-interval '11 minutes',lease_until=now()-interval '1 minute' WHERE tenant_id=$1 AND collection_id=$2")
+                .bind(&tenant).bind(&automatic.id).execute(pool).await.unwrap();
+        };
+        expire().await;
+        pause_model.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (finished, result) = tokio::sync::oneshot::channel();
+        let current = state.clone();
+        let owner = tenant.clone();
+        state.workers.start(async move {
+            let _ = finished.send(crate::vocabulary_api::automatic_batch(&current, &owner).await);
+        });
+        tokio::time::timeout(Duration::from_secs(10), model_entered.notified())
+            .await
+            .unwrap();
+        let shutdown = crate::Shutdown::install(&state.workers).unwrap();
+        shutdown.request();
+        assert!(!crate::drain(&state, crate::Planes::new(), shutdown).await);
+        assert!(tokio::time::timeout(Duration::from_secs(2), result)
+            .await
+            .unwrap()
+            .is_err());
+        model_release.notify_one();
+        let snapshot = async || {
+            sqlx::query_as::<_,(i64,i64,bool)>("SELECT revision,indexed_revision,COALESCE(lease_until>now(),false) FROM collection_vocabularies WHERE tenant_id=$1 AND collection_id=$2")
+                .bind(&tenant).bind(&automatic.id).fetch_one(pool).await.unwrap()
+        };
+        let before = automatic_result.revision;
+        assert_eq!(snapshot().await, (before, before, true));
+        let next = AppState::new(state.config.clone()).await.unwrap();
+        crate::vocabulary_api::automatic_batch(&next, &tenant)
+            .await
+            .unwrap();
+        assert_eq!(snapshot().await, (before, before, true));
+        expire().await;
+        crate::vocabulary_api::automatic_batch(&next, &tenant)
+            .await
+            .unwrap();
+        assert_eq!(snapshot().await, (before + 1, before + 1, false));
+        assert_eq!(
+            crate::vocabulary_api::revision(&next, &tenant, &collection.id)
+                .await
+                .unwrap(),
+            retained["revision"].as_i64().unwrap() + 1
+        );
+    }
     task.abort();
     if let Some(task) = grpc_task {
         task.abort();
     }
+}
+
+#[tokio::test]
+async fn filtered_search_with_large_vocabulary_matches_full_scan() {
+    use munarium_api_conv::Convert;
+    use munarium_core::retrieval::{QueryExpansionRule, SearchParams};
+
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let tenant = format!("filtered-{}", uuid::Uuid::new_v4().simple());
+    let mut config = crate::providers_api::usage_tests::test_config(
+        Some(url),
+        AuthMode::Static(vec![(
+            "editor".into(),
+            tenant.clone(),
+            crate::config::StaticRole::Rw,
+        )]),
+        false,
+    );
+    config.source_store = SourceStoreConfig::Pg;
+    let state = AppState::new(config).await.unwrap();
+    state.store_for(&tenant).await.unwrap();
+    let app = TestApi {
+        rest: crate::rest::router(state.clone()),
+        grpc: None,
+    };
+    let retrieval = state.retrieval_for(&tenant).unwrap();
+    let collection = retrieval
+        .ensure_collection("ordering", "text@1", 0, &[], None)
+        .await
+        .unwrap();
+    for (path, text) in [
+        ("current/order.txt", "A purchase order needs a signature."),
+        ("archive/order.txt", "PO purchase order PO purchase order"),
+    ] {
+        let (source, _, _) = retrieval
+            .put_source("", "text/plain", path, None, text.as_bytes())
+            .await
+            .unwrap();
+        retrieval
+            .bind_source(&collection.id, &source, None)
+            .await
+            .unwrap();
+    }
+    let index = retrieval
+        .build_collection_index(&collection.id, 500, 1, true)
+        .await
+        .unwrap();
+    let mut groups: Vec<_> = (0..4999)
+        .map(|i| vec![format!("code{i}"), format!("entry{i}")])
+        .collect();
+    groups.push(vec!["purchase order".into(), "PO".into()]);
+    state.fleet.set_environment(&tenant);
+    crate::replica_fleet::beat(&state).await.unwrap();
+    let (status, saved) = call(
+        &app,
+        "PATCH",
+        &format!("/v1.2/collections/{}/vocabulary", collection.id),
+        "editor",
+        json!({"revision":0,"enabled":true,"groups":groups}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    // Reference the previous search path, which passed every group to retrieval.
+    let params = SearchParams {
+        top_k: 10,
+        query_expansions: groups
+            .into_iter()
+            .map(|g| QueryExpansionRule {
+                when_any: g.clone(),
+                add_terms: g,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let prepared = retrieval.prepare_query("PO", &params);
+    let filter = json!({"source_path_prefixes":["current/"],"media_types":["text/plain"]});
+    let parsed =
+        crate::metadata_filter::parse(Some(&filter), crate::metadata_filter::Scope::Documents)
+            .unwrap();
+    let (reference, _) = retrieval
+        .search_documents(
+            &collection.id,
+            &prepared,
+            Some(&index.id),
+            None,
+            parsed.documents.as_ref(),
+        )
+        .await
+        .unwrap();
+    let expected: munarium_api_types::SearchResponse = reference.convert();
+    assert_eq!(expected.hits.len(), 1);
+    assert_eq!(expected.hits[0].source_path, "current/order.txt");
+    let (status, actual) = call(
+        &app,
+        "POST",
+        "/v1.2/search",
+        "editor",
+        json!({"collection":collection.id,"query":"PO","index_version":index.id,"filter":filter}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{actual}");
+    assert_eq!(actual["expanded_query"], "PO purchase order");
+    assert_eq!(actual["filter"], filter);
+    assert_eq!(actual["documents_without_metadata_left_out"], true);
+    assert_eq!(actual["vocabulary_revision"], saved["revision"]);
+    assert!(actual.get("vocabulary_truncated").is_none());
+    let expected: Value = serde_json::from_slice(&serde_json::to_vec(&expected).unwrap()).unwrap();
+    assert_eq!(actual["hits"], expected["hits"]);
+    assert_eq!(actual["envelope"], expected["envelope"]);
 }

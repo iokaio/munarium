@@ -315,13 +315,29 @@ impl PgRetrieval {
         index_id: &str,
         query: &SemanticQuery,
     ) -> Result<SearchResult> {
-        let dims = self.semantic_dimensions(collection_id, index_id).await?;
-        if query.vector.len() != dims {
-            return Err(KernelError::InvalidInput(
-                "a semantic query vector must have the supported dimension".into(),
-            ));
+        self.search_restricted(collection_id, prepared, index_id, Some(query), None)
+            .await
+    }
+
+    /// The caller resolves the allowed sources from this exact collection version.
+    /// An empty set is distinct from no restriction.
+    pub async fn search_restricted(
+        &self,
+        collection_id: &str,
+        prepared: &PreparedSearchQuery,
+        index_id: &str,
+        semantic: Option<&SemanticQuery>,
+        sources: Option<&crate::SourceFilter>,
+    ) -> Result<SearchResult> {
+        if let Some(query) = semantic {
+            let dims = self.semantic_dimensions(collection_id, index_id).await?;
+            if query.vector.len() != dims {
+                return Err(KernelError::InvalidInput(
+                    "a semantic query vector must have the supported dimension".into(),
+                ));
+            }
         }
-        self.search_collection_leg(collection_id, prepared, Some(index_id), Some(query))
+        self.search_collection_leg(collection_id, prepared, Some(index_id), semantic, sources)
             .await
     }
 
@@ -334,6 +350,7 @@ impl PgRetrieval {
         query: &SemanticQuery,
         limit: i64,
         demotions_json: &serde_json::Value,
+        sources: Option<&crate::SourceFilter>,
     ) -> Result<Vec<sqlx::postgres::PgRow>> {
         // The entry point validated this length against the immutable index manifest.
         let table = if query.vector.len() == SEMANTIC_DIMS {
@@ -366,6 +383,7 @@ impl PgRetrieval {
                         ON c.tenant_id = v.tenant_id AND c.collection_id = v.collection_id
                        AND c.index_version_id = v.index_version_id AND c.chunk_id = v.chunk_id
                      WHERE v.tenant_id = $1 AND v.collection_id = $2 AND v.index_version_id = $3
+                       AND ($7::jsonb IS NULL OR c.source_id IN (SELECT matching_index_sources($1,$2,$3,$7)))
                      ORDER BY v.embedding <=> $4, v.chunk_id
                      LIMIT $5
                ) AS candidates
@@ -378,6 +396,7 @@ impl PgRetrieval {
             .bind(Vector::from(query.vector.clone()))
             .bind(limit)
             .bind(demotions_json)
+            .bind(sources.map(|filter| &filter.0))
             .fetch_all(&self.pool)
             .await
             .map_err(storage_err)

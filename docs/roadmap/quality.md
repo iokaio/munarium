@@ -78,6 +78,11 @@ question set. Expose the same results to operators and authorized clients.
 
 **Size.** M.
 
+**1.7.2 CLI progress.** [mmctl eval](../../server/docs/guides/evaluation-cli.md)
+runs a local set through fresh sessions, checks visible index versions, reports
+measures and accepts separate expert grades. A small set measures only that
+set. QA3 remains open for the console page after console sign-in and custom roles.
+
 ## Q3 Quality in the product
 
 **What.** Show the same quality measures for a live deployment.
@@ -93,7 +98,7 @@ is monitored after the trial, not only measured once.
 | Unit | What | Repositories | Size | Depends on |
 |---|---|---|---|---|
 | QA1 | Benchmark corpora, answer keys and grader (Q1) | This repository through 1.7.2 | M | None |
-| QA2 | Baseline retrieval pipeline for comparison (Q1) | `munarium-bench` | S | QA1 |
+| QA2 | Baseline retrieval pipeline for comparison (Q1), available offline | This repository through 1.7.2, reconsider `munarium-bench` at publication | S | QA1 |
 | QA3 | Frozen evaluation runner, operator console and CLI (Q2) | Server | M | Core C11 for statement support |
 | QA4 | Release benchmark run and publication (Q1) | `munarium-bench` | S per release | QA1, QA2 |
 

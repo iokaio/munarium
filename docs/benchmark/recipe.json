@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "representation": "utf8-markdown",
+  "chunk_chars": 800,
+  "overlap_chars": 0,
+  "tokenizer": "ascii-alphanumeric-lower",
+  "query_terms": "distinct-sorted",
+  "ranker": "bm25-positive",
+  "k1": "1.2",
+  "b": "0.75",
+  "precision": 28,
+  "top_k": 5,
+  "tie_order": [
+    "source_path",
+    "start"
+  ],
+  "context_chars": 2000,
+  "collections": {
+    "manuals/": {
+      "level": 0,
+      "compartments": []
+    },
+    "policy/public/": {
+      "level": 0,
+      "compartments": []
+    },
+    "policy/restricted/": {
+      "level": 1,
+      "compartments": [
+        "maintenance-planning"
+      ]
+    },
+    "tables/": {
+      "level": 0,
+      "compartments": []
+    }
+  }
+}

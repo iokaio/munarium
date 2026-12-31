@@ -121,6 +121,91 @@ fn query(parameters: &[(&str, &str)]) -> ApiRequest {
     }
 }
 
+async fn evidence_table(
+    options: munarium_client::ClientConnectionOptions,
+    writer: &ServerApiClient,
+    admin: &ServerApiClient,
+    grpc: bool,
+) -> Result<()> {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+
+    let seed: Value =
+        serde_json::from_str(include_str!("../../../conformance/evidence-table.json")).unwrap();
+    let mut csv = seed["header"].as_str().unwrap().to_owned();
+    let suffix = seed["suffix"].as_str().unwrap();
+    for i in 0..1001 {
+        write!(csv, "\"{i}\"{suffix}").unwrap();
+    }
+    let hash = hex::encode(Sha256::digest(csv.as_bytes()));
+    assert_eq!(seed["manifest"]["artifact_hash"], format!("sha256:{hash}"));
+    let request = ApiRequest::json(&json!({
+        "manifest": seed["manifest"],
+        "bytes_base64": base64::engine::general_purpose::STANDARD.encode(csv),
+    }))?;
+    let sealed: Value = writer.seal(request).await?.json()?;
+    assert_eq!(sealed["state"], "committed");
+    let id = sealed["evidence_id"].as_str().unwrap();
+    let mut rows = Vec::new();
+
+    if grpc {
+        // The complete API exposes pages on gRPC. The typed helpers are REST-only.
+        for start in [0, 1000] {
+            let request = query(&[("from", &start.to_string()), ("limit", "1000")])
+                .with_path("evidence_id", id);
+            let mut page: Value = writer.get_rows(request).await?.json()?;
+            assert_eq!(page["evidence_id"], id);
+            assert_eq!(page["from"], start);
+            assert_eq!(page["total"], 1001);
+            assert_eq!(page["has_more"], start == 0);
+            let data = page["rows"].as_array_mut().unwrap();
+            assert_eq!(data.len(), 1000.min(1001 - start));
+            rows.append(data);
+        }
+    } else {
+        // Attribute the two windows to each helper independently, even on a rerun.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        for count in [false, true] {
+            let uid = format!("rust-rest-{nonce}-{count}");
+            let typed = munarium_client::MunariumClient::rest(options.clone().uid(&uid))?;
+            if count {
+                assert_eq!(typed.evidence.count_evidence_rows(id, None).await?, 1001);
+            } else {
+                rows = typed.evidence.all_evidence_rows(id, None).await?;
+            }
+            let audit: Value = admin
+                .get_accesses(ApiRequest::default().with_path("evidence_id", id))
+                .await?
+                .json()?;
+            let mut starts: Vec<_> = audit["accesses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|a| {
+                    a["uid"] == uid
+                        && a["kind"] == "rows"
+                        && a["outcome"] == "ok"
+                        && a["row_limit"] == 1000
+                })
+                .map(|a| a["row_from"].as_u64().unwrap())
+                .collect();
+            starts.sort_unstable();
+            assert_eq!(starts, [0, 1000]);
+        }
+    }
+    assert_eq!(rows.len(), 1001);
+    let mut expected = seed["expected"].clone();
+    for (i, row) in rows.iter().enumerate() {
+        expected["position"] = Value::String(i.to_string());
+        assert_eq!(row, &expected, "row {i}");
+    }
+    Ok(())
+}
+
 async fn operator_scenario(endpoint: &str, token: &str, grpc: bool) -> Result<()> {
     use munarium_client::MunariumError;
 
@@ -200,6 +285,8 @@ async fn operator_scenario(endpoint: &str, token: &str, grpc: bool) -> Result<()
     ] {
         assert!(matches!(refused, Err(MunariumError::Forbidden { .. })));
     }
+
+    evidence_table(configure(token), &writer, &admin, grpc).await?;
 
     if let Some(bundle) = bundle {
         let writer_options = options.clone().token(token).with_ca_bundle_file(&bundle);

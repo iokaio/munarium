@@ -26,7 +26,15 @@ records that a read happened, never what was read:
 - **get the manifest** — the artifact's metadata: what kind of result it is, what source and
   query or semantic definition produced it, whether the read was complete or truncated, the two
   hashes, and its retention state;
-- **read rows** — the sealed rows themselves, in the order they were sealed, paged.
+- **read rows** — the sealed rows themselves, in the order they were sealed, paged. Clients
+  refuse a page with a missing field, and offer
+  [helpers](../guides/evidence.md#read-or-count-a-whole-table) that check the page sequence
+  while reading or counting a table.
+
+Servers 1.5 and 1.6 can return wrong rows and a wrong count without an
+error. During a rolling upgrade, one read can mix pages from old and new
+replicas. For exact sealed rows and counts, use Server 1.7.0 or later on
+every replica.
 
 A manifest that resolves successfully means the artifact is committed; a pending one and a
 purged one each answer with their own distinct refusal rather than either looking like "not
@@ -37,9 +45,11 @@ blocks deletion (and only deletion; a held artifact is still readable).
 ## Completeness is a property of the read, not an assumption
 
 Before quoting a total from a resolved manifest, check whether that read was marked complete or
-truncated. A truncated result supports "at least this many," never "exactly this many" — the
-same discipline the fact ledger applies to point-in-time reads applies here: a system that
-can't see everything says so, rather than letting a partial answer be read as a total one.
+truncated. Reading every sealed row does not settle this: a table can be complete as sealed and
+still hold a truncated result. A truncated result supports "at least this many," never "exactly
+this many" — the same discipline the fact ledger applies to point-in-time reads applies here: a
+system that can't see everything says so, rather than letting a partial answer be read as a
+total one.
 
 ## The five kinds of evidence a turn can cite
 

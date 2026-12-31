@@ -1004,6 +1004,10 @@ protobuf presence/sentinel behavior remain unchanged. Synthetic high-sequence
 fixtures use a disposable PostgreSQL database and ordinary store operations after
 test-only seeding; there is no production sequence-setting API.
 
+Server 1.7.0 replaces the storage errors for token budget totals. A daily total
+above signed 64-bit is an exhausted budget, and `/v1/reports/budgets` stays readable
+with the exact total as text. See [large totals](../tokenbudgets.md#large-totals).
+
 The new fixtures cover exact `2^53` neighbors, signed limits, applicable unsigned
 limits, request rejection, write/read/replay, pins, error metadata, optional
 null/omission, unknown fields/enums and additive P01 usage metadata. Existing SSE
