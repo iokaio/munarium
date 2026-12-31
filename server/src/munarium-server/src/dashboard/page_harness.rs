@@ -1387,18 +1387,11 @@ mod tests {
 
         let pki = RunPki::generate();
         let endpoint = stubs::inference(&pki, Transport::Plaintext, Condition::Healthy).await;
-        endpoint.set("GET", "/readyz", Reply::Json(200, serde_json::json!({
-            "version": "1.6.0-test",
-            "stages": [{
-                "stage": "embed",
-                "model": "stub-embed",
-                "backend": "fixture-backend",
-                "retrieval_model": true,
-                "dimensions": 768,
-                "manifest_sha256": "fixture-digest",
-                "limits": {"max_body_bytes": 4096, "max_items": 8, "max_input_tokens": 128, "max_batch_tokens": 256}
-            }]
-        })));
+        endpoint.set(
+            "GET",
+            "/readyz",
+            Reply::Json(200, stubs::ready_report("1.6.0-test")),
+        );
         for (owner, name) in [
             (&tenant, "your-endpoint"),
             (&other_tenant, "other-endpoint"),

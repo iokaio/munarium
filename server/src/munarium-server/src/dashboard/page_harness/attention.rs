@@ -317,7 +317,11 @@ async fn s17_attention_postgres_reads_only_the_signed_in_tenant() {
     let not_offered = stubs::inference(&pki, Transport::Tls, Condition::OldVersion).await;
     let private = stubs::inference(&pki, Transport::Tls, Condition::Healthy).await;
     for stub in [&tls, &plaintext] {
-        stub.set("GET", "/readyz", Reply::Json(200, json!({"stages": []})));
+        stub.set(
+            "GET",
+            "/readyz",
+            Reply::Json(200, stubs::ready_report("stub-version")),
+        );
     }
     refusal.set(
         "GET",

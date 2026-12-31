@@ -15129,6 +15129,7 @@
         "enum": [
           "ready",
           "not_ready",
+          "unverified",
           "not_offered",
           "refused",
           "unreachable",

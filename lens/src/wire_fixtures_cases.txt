@@ -185,4 +185,5 @@ consumer-replies.json readyz_200_non_ready_status 200 -
 consumer-replies.json readyz_200_other_status_with_stage 200 -
 consumer-replies.json readyz_200_ready_without_stages 200 -
 consumer-replies.json readyz_200_without_status 200 -
+consumer-replies.json readyz_200_text_ok 200 -
 consumer-replies.json readyz_200_empty_body 200 -

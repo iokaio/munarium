@@ -21,6 +21,17 @@ for registry availability, digests and public signing instructions. The detailed
   `bad signature` or `malformed`. It no longer repeats the JSON parser's
   message, which could quote a claim value.
 
+- New inference attempts and the public `inference-stage-unavailable` detail
+  keep two Lens reasons. `service_auth_required` replaces `unauthorized` for
+  that code and `inference_unavailable` replaces `status_503`. Neither is
+  retried. Historical records keep their original reasons.
+- Server honors `Retry-After` on `overloaded` within the attempt limit and
+  deadline. Reranking keeps input order when scores differ only by the sign
+  of zero.
+- Live readiness now requires a ready status and at least one stage. An
+  empty 200 yields the new `unverified` state with reason
+  `readiness_not_reported`. See [live status and reporting](docs/guides/inference-endpoints.md#live-status-and-reporting).
+
 ## 1.7.0 (unreleased)
 
 - Evidence row pages preserve sealed NULL as JSON `null`, empty text as `""`,

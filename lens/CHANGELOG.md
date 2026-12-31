@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The candidate wire fixtures now include a plain-text readiness reply
+  from a compatible endpoint. The [profile](docs/reference/endpoint-profile.md)
+  distinguishes startup and execution failures, specifies the 401 body and
+  headers, and documents the optional deadline header. Lens behavior is unchanged.
+
 ## 1.6.0 — 2026-12-08
 
 Upgrade with the [1.6 upgrade guide](docs/operations/upgrade-1.6.md).

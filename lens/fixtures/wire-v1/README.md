@@ -53,7 +53,7 @@ Run these from `lens/`. The replies are rendered, so do not type them.
    replay now passes.
 4. Add the new case to both lists of required cases.
 5. Change `VERSION`. While the profile is proposed, raise the candidate number:
-   `0.1.0-candidate.3` follows `0.1.0-candidate.2`. An incompatible change to an
+   `0.1.0-candidate.4` follows `0.1.0-candidate.3`. An incompatible change to an
    existing reply needs a maintainer decision first. No test compares `VERSION`
    with the previous set, so check it in review.
 6. Delete the files in Server's copy and cut it again:
@@ -74,30 +74,35 @@ and Server's test rejects a changed, missing or extra file without reading
 `lens/`. The root test `scripts/test_lens_wire_fixtures.py` compares the two
 copies.
 
-## Differences that need a maintainer decision
+## How Server handles the wire profile
 
-The fixtures pin today's behavior on both sides. They change none of these.
-
-- **Unlisted refusal code.** Server's client does not list `service_auth_required`.
-  It reports `unauthorized` because the status is 401. Server's status check
-  reports `service_auth_required`, also from the status alone.
-- **Codes Lens never sends.** Server lists `deadline_exceeded`, `unknown_model`,
-  `unknown_profile`, `unauthorized` and `forbidden`. Lens has none of these codes.
-- **Order of -0.0 and 0.0.** The profile ties them and keeps the original order.
-  Server sorts again and puts 0.0 first, so the order can differ from Lens's.
-- **Retry after `inference_unavailable`.** Server may retry within its attempt
-  limit and deadline. The Lens guidance for callers is to wait until readiness
-  changes.
-- **Reply headers.** Lens sends `Retry-After: 1` with `overloaded` and a JSON
-  content type with every body. Server reads neither, so only the Lens replay
-  detects a change to them.
-- **`stage` in a refusal.** Server knows which stage it called and does not read
-  this member. No decision is needed.
-- **Deadline header.** Server sends `x-munarium-deadline-ms`. Lens ignores it.
-- **Ready status.** Server's status check treats any 200 `/readyz` reply it can
-  parse as ready. It does not read `status`, and it accepts an empty `stages`.
-- **401 replies.** They omit `stage` and carry `Cache-Control: no-store`. The
-  profile lists both as observed, not agreed.
+- **Authentication.** Lens sends a 401 with `service_auth_required`,
+  `WWW-Authenticate: Bearer` and `Cache-Control: no-store`. Server keeps that
+  reason. Other 401 and 403 inference refusals use `unauthorized`. Neither
+  reason permits a retry. The live status check still maps any 401 to
+  `service_auth_required`.
+- **Other endpoints.** Server also recognizes `deadline_exceeded`,
+  `unknown_model`, `unknown_profile`, `unauthorized` and `forbidden`. Lens
+  sends none of these codes.
+- **Scores.** Server and Lens keep input order for equal scores, including
+  `-0.0` and `0.0`.
+- **Availability.** Server stops the call on `inference_unavailable`. A 503
+  without a recognized code remains retryable.
+- **Headers.** Lens sends JSON bodies with `Content-Type: application/json`
+  and sends `Retry-After: 1` for `overloaded`. Server parses the body without
+  checking its content type. For `overloaded` it waits until the indicated
+  time only if another attempt remains and can start before the deadline.
+  Server accepts whole seconds or an HTTP date. A missing header, zero
+  seconds or a date in the past allows an immediate retry. An unreadable
+  or repeated header stops retries.
+- **Stage.** Authentication and readiness refusals omit `stage`. Server
+  already knows the stage it requested and ignores this member.
+- **Deadline.** Server sends the optional `x-munarium-deadline-ms` request
+  header and enforces the deadline itself. Lens ignores the header.
+- **Readiness.** A 200 needs `"status":"ready"` and at least one stage.
+  Other valid reports are `not_ready`. An empty 200 shows reachability only
+  (`unverified`, reason `readiness_not_reported`). Invalid JSON, including
+  plain text `ok`, yields `invalid_reply`. Discovery is a separate check.
 
 ## Not covered
 

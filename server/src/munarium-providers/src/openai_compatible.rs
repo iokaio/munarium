@@ -342,6 +342,64 @@ pub fn endpoint_fingerprint(base: &str) -> String {
     hex::encode(&sha2::Sha256::digest(base.as_bytes())[..8])
 }
 
+/// One physical attempt. Only the metering loop may schedule another one.
+/// The retry time belongs to this reply, never to the shared HTTP client.
+#[derive(Debug)]
+pub struct AttemptFailure {
+    pub failure: InferenceFailure,
+    retry_at: Option<Instant>,
+}
+
+impl From<InferenceFailure> for AttemptFailure {
+    fn from(failure: InferenceFailure) -> Self {
+        Self {
+            failure,
+            retry_at: failure.retryable().then(Instant::now),
+        }
+    }
+}
+
+impl AttemptFailure {
+    /// A retry must leave time for the next request.
+    pub fn retry_before(&self, deadline: Instant) -> Option<Instant> {
+        self.retry_at.filter(|at| *at < deadline)
+    }
+
+    fn refused(failure: InferenceFailure, headers: &reqwest::header::HeaderMap) -> Self {
+        if failure.reason != "overloaded" {
+            return failure.into();
+        }
+        Self {
+            failure,
+            retry_at: retry_after(headers, Instant::now(), std::time::SystemTime::now()),
+        }
+    }
+}
+
+fn retry_after(
+    headers: &reqwest::header::HeaderMap,
+    now: Instant,
+    wall_time: std::time::SystemTime,
+) -> Option<Instant> {
+    let mut values = headers.get_all(reqwest::header::RETRY_AFTER).iter();
+    let Some(value) = values.next() else {
+        return Some(now);
+    };
+    if values.next().is_some() {
+        return None;
+    }
+    let value = value.to_str().ok()?.trim();
+    let delay = if value.bytes().all(|b| b.is_ascii_digit()) {
+        Duration::from_secs(value.parse().ok()?)
+    } else {
+        httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(wall_time)
+            .unwrap_or_default()
+    };
+    now.checked_add(delay)
+}
+
 /// The HTTP client for one `openai-compatible` configuration.
 #[derive(Clone)]
 pub struct OpenAiCompatibleEndpoint {
@@ -412,7 +470,7 @@ impl OpenAiCompatibleEndpoint {
         &self,
         request: reqwest::RequestBuilder,
         deadline: Instant,
-    ) -> std::result::Result<Value, InferenceFailure> {
+    ) -> std::result::Result<Value, AttemptFailure> {
         let remaining = Self::remaining(deadline)?;
         let mut request = request
             .timeout(remaining)
@@ -437,33 +495,36 @@ impl OpenAiCompatibleEndpoint {
             .content_length()
             .is_some_and(|n| n as usize > MAX_REPLY_BYTES)
         {
-            return Err(InferenceFailure::invalid("reply_too_large"));
+            return Err(InferenceFailure::invalid("reply_too_large").into());
         }
         loop {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
                     if body.len() + chunk.len() > MAX_REPLY_BYTES {
-                        return Err(InferenceFailure::invalid("reply_too_large"));
+                        return Err(InferenceFailure::invalid("reply_too_large").into());
                     }
                     body.extend_from_slice(&chunk);
                 }
                 Ok(None) => break,
                 Err(e) if e.is_timeout() => {
-                    return Err(InferenceFailure::new(
-                        FailureKind::DeadlineExceeded,
-                        "timeout",
-                    ))
+                    return Err(
+                        InferenceFailure::new(FailureKind::DeadlineExceeded, "timeout").into(),
+                    )
                 }
-                Err(_) => return Err(InferenceFailure::new(FailureKind::Unavailable, "transport")),
+                Err(_) => {
+                    return Err(InferenceFailure::new(FailureKind::Unavailable, "transport").into())
+                }
             }
         }
         if !status.is_success() {
             let code = serde_json::from_slice::<Value>(&body)
                 .ok()
                 .and_then(|v| v.get("code").and_then(Value::as_str).map(str::to_owned));
-            return Err(classify_refusal(status.as_u16(), code.as_deref()));
+            let failure = classify_refusal(status.as_u16(), code.as_deref());
+            return Err(AttemptFailure::refused(failure, response.headers()));
         }
-        serde_json::from_slice(&body).map_err(|_| InferenceFailure::invalid("malformed_json"))
+        serde_json::from_slice(&body)
+            .map_err(|_| InferenceFailure::invalid("malformed_json").into())
     }
 
     fn url(&self, op: &str) -> String {
@@ -497,7 +558,8 @@ impl OpenAiCompatibleEndpoint {
     ) -> std::result::Result<Vec<DiscoveredModel>, InferenceFailure> {
         let value = self
             .send(self.http.get(self.url("models")), deadline)
-            .await?;
+            .await
+            .map_err(|error| error.failure)?;
         let data = value
             .get("data")
             .and_then(Value::as_array)
@@ -595,9 +657,16 @@ fn usage(value: &Value) -> Usage {
 /// are recognized; anything else is classified by status alone.
 pub fn classify_refusal(status: u16, code: Option<&str>) -> InferenceFailure {
     use FailureKind::*;
+    // A credential refusal must never become a retry because of another code.
+    if code == Some("service_auth_required") {
+        return InferenceFailure::new(Unavailable, "service_auth_required");
+    }
+    if matches!(status, 401 | 403) {
+        return InferenceFailure::new(Unavailable, "unauthorized");
+    }
     let by_code = code.and_then(|c| {
         Some(match c {
-            "inference_unavailable" => InferenceFailure::new(Unavailable, "status_503"),
+            "inference_unavailable" => InferenceFailure::new(Unavailable, "inference_unavailable"),
             "backend_not_ready" => InferenceFailure::new(Unavailable, "not_ready"),
             "overloaded" => InferenceFailure::new(Unavailable, "overloaded"),
             "deadline_exceeded" => InferenceFailure::new(DeadlineExceeded, "endpoint_deadline"),
@@ -617,7 +686,6 @@ pub fn classify_refusal(status: u16, code: Option<&str>) -> InferenceFailure {
         })
     });
     by_code.unwrap_or(match status {
-        401 | 403 => InferenceFailure::new(Unavailable, "unauthorized"),
         404 => InferenceFailure::new(Unconfigured, "route_not_found"),
         413 => InferenceFailure::new(InputTooLarge, "endpoint_limit"),
         429 => InferenceFailure::new(Unavailable, "status_429"),
@@ -635,6 +703,27 @@ impl InferenceEndpoint for OpenAiCompatibleEndpoint {
         &self,
         call: EmbedCall<'_>,
     ) -> std::result::Result<EmbedReply, InferenceFailure> {
+        self.embed_attempt(call)
+            .await
+            .map_err(|error| error.failure)
+    }
+
+    async fn rerank(
+        &self,
+        call: RerankCall<'_>,
+    ) -> std::result::Result<RerankReply, InferenceFailure> {
+        self.rerank_attempt(call)
+            .await
+            .map_err(|error| error.failure)
+    }
+}
+
+impl OpenAiCompatibleEndpoint {
+    /// One embedding request, with retry timing for the metering loop.
+    pub async fn embed_attempt(
+        &self,
+        call: EmbedCall<'_>,
+    ) -> std::result::Result<EmbedReply, AttemptFailure> {
         let body = self.json_body(&json!({"model": call.model, "input": call.inputs}))?;
         let value = self
             .send(self.post("embeddings", body), call.deadline)
@@ -665,10 +754,11 @@ impl InferenceEndpoint for OpenAiCompatibleEndpoint {
         })
     }
 
-    async fn rerank(
+    /// One reranking request, with retry timing for the metering loop.
+    pub async fn rerank_attempt(
         &self,
         call: RerankCall<'_>,
-    ) -> std::result::Result<RerankReply, InferenceFailure> {
+    ) -> std::result::Result<RerankReply, AttemptFailure> {
         let body = self.json_body(
             &json!({"model": call.model, "query": call.query, "documents": call.documents}),
         )?;
@@ -779,10 +869,65 @@ mod tests {
     }
 
     #[test]
+    fn retry_after_accepts_one_delay_or_http_date_within_the_deadline() {
+        use reqwest::header::{HeaderMap, RETRY_AFTER};
+        let now = Instant::now();
+        let wall = httpdate::parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT").unwrap();
+        let second = Duration::from_secs(1);
+        let at = |values: &[&str]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(RETRY_AFTER, value.parse().unwrap());
+            }
+            retry_after(&headers, now, wall)
+        };
+        assert_eq!(at(&[]), Some(now));
+        assert_eq!(at(&["0"]), Some(now));
+        assert_eq!(at(&["1"]), Some(now + second));
+        assert_eq!(at(&["Sun, 06 Nov 1994 08:49:38 GMT"]), Some(now + second));
+        assert_eq!(at(&["Sun, 06 Nov 1994 08:49:36 GMT"]), Some(now));
+        assert_eq!(at(&["1", "1"]), None);
+        for bad in [
+            "",
+            "-1",
+            "+1",
+            "0.5",
+            "1, 2",
+            "18446744073709551616",
+            "later",
+        ] {
+            assert_eq!(at(&[bad]), None, "{bad}");
+        }
+        let error = AttemptFailure {
+            failure: classify_refusal(503, Some("overloaded")),
+            retry_at: at(&["1"]),
+        };
+        assert_eq!(error.retry_before(now + second), None);
+        assert_eq!(error.retry_before(now + 2 * second), Some(now + second));
+    }
+
+    #[test]
+    fn service_auth_refusal_is_distinct_and_never_retried() {
+        let auth = classify_refusal(401, Some("service_auth_required"));
+        assert_eq!(auth.reason, "service_auth_required");
+        assert!(!auth.retryable());
+        for status in [401, 403] {
+            for code in [None, Some("other"), Some("overloaded")] {
+                let refused = classify_refusal(status, code);
+                assert_eq!(refused.reason, "unauthorized");
+                assert!(!refused.retryable());
+            }
+        }
+    }
+
+    #[test]
     fn refusals_are_classified_from_fixed_codes_and_status() {
         let c = |s, code| classify_refusal(s, code);
-        assert_eq!(c(503, Some("inference_unavailable")).reason, "status_503");
-        assert!(c(503, Some("inference_unavailable")).retryable());
+        let unavailable = c(503, Some("inference_unavailable"));
+        assert_eq!(unavailable.reason, "inference_unavailable");
+        assert!(!unavailable.retryable());
+        assert!(c(503, None).retryable());
+        assert!(c(503, Some("other")).retryable());
         assert_eq!(
             c(413, Some("body_too_large")).kind,
             FailureKind::InputTooLarge

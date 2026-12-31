@@ -315,6 +315,11 @@ The console's reviewed probe and `mmctl inference probe <endpoint>` use
 the existing conformance probe operation.
 
 Live checks return their states and reason codes in the response body.
+Readiness is `ready` only for a 200 report with `"status":"ready"` and
+at least one stage. An incomplete but parseable report gives `not_ready`.
+An empty 200 gives `unverified` with reason `readiness_not_reported`.
+Malformed reports give `error` with reason `invalid_reply`. These rules
+apply independently of model discovery.
 The report defaults to the 24 hours ending now. See
 [live status and reporting](../guides/inference-endpoints.md#live-status-and-reporting).
 

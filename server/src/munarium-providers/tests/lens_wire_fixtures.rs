@@ -469,18 +469,13 @@ enum ExpectedOutcome {
 use ExpectedOutcome::*;
 
 /// Every refusal Lens sends on the routes this client calls, and what Server
-/// makes of it. Differences recorded for the maintainer:
-///
-/// - Server has no entry for `service_auth_required`. It reaches `unauthorized`
-///   through status 401 alone.
-/// - Server retries `inference_unavailable`; the Lens caller guidance says to
-///   wait until readiness changes.
-/// - Server does not read `Retry-After` on `overloaded`.
+/// makes of it. The last flag records whether the failure kind and reason
+/// allow another attempt. The retry deadline and headers can still stop it.
 const REFUSALS: [(u16, &str, ExpectedOutcome); 11] = [
     (
         401,
         "service_auth_required",
-        Failure(FailureKind::Unavailable, "unauthorized", false),
+        Failure(FailureKind::Unavailable, "service_auth_required", false),
     ),
     (
         415,
@@ -500,7 +495,7 @@ const REFUSALS: [(u16, &str, ExpectedOutcome); 11] = [
     (
         503,
         "inference_unavailable",
-        Failure(FailureKind::Unavailable, "status_503", true),
+        Failure(FailureKind::Unavailable, "inference_unavailable", false),
     ),
     (
         404,
@@ -655,9 +650,7 @@ const BY_ID: &[(&str, ExpectedOutcome)] = &[
         "rerank_scrambled_ties_and_ignored_document",
         RerankOk(&[1, 0, 2], Some(10)),
     ),
-    // Recorded difference: the profile ties -0.0 with 0.0, which keeps [0, 1].
-    // Server sorts with `f64::total_cmp`, which ranks 0.0 above -0.0.
-    ("rerank_negative_zero_tie", RerankOk(&[1, 0], Some(4))),
+    ("rerank_negative_zero_tie", RerankOk(&[0, 1], Some(4))),
     (
         "rerank_count_mismatch_missing_index",
         invalid("count_mismatch"),

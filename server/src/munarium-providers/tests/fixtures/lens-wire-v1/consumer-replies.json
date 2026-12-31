@@ -685,6 +685,20 @@
       "rule": "a reply without status does not say that the endpoint is ready"
     },
     {
+      "id": "readyz_200_text_ok",
+      "operation": "readyz",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/plain"
+        },
+        "body": "ok"
+      },
+      "accept": false,
+      "rule": "plain text does not constitute a JSON readiness report"
+    },
+    {
       "id": "readyz_200_empty_body",
       "operation": "readyz",
       "request": null,

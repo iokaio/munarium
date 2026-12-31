@@ -720,7 +720,8 @@ impl Metered {
     ) -> std::result::Result<T, InferenceFailure>
     where
         F: Fn() -> Fut,
-        Fut: std::future::Future<Output = std::result::Result<T, InferenceFailure>>,
+        Fut:
+            std::future::Future<Output = std::result::Result<T, openai_compatible::AttemptFailure>>,
     {
         if !self.runtime.enabled() {
             return Err(InferenceFailure::new(
@@ -767,14 +768,28 @@ impl Metered {
                 &id,
                 estimate,
                 reservation,
-                result.as_ref().map(usage_of).map_err(|f| *f),
+                result.as_ref().map(usage_of).map_err(|error| error.failure),
                 latency_ms,
             )
             .await;
             match result {
                 Ok(v) => return Ok(v),
-                Err(f) if f.retryable() && attempt < self.max_attempts => continue,
-                Err(f) => return Err(f),
+                Err(error) => {
+                    let Some(at) = error
+                        .retry_before(deadline)
+                        .filter(|_| attempt < self.max_attempts)
+                    else {
+                        return Err(error.failure);
+                    };
+                    // Reconciliation can consume part or all of the wait.
+                    // Never hold a permit or a reservation while sleeping.
+                    if at > Instant::now() {
+                        tokio::time::sleep_until(at.into()).await;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(error.failure);
+                    }
+                }
             }
         }
     }
@@ -800,7 +815,7 @@ impl InferenceEndpoint for Metered {
             estimate,
             call.deadline,
             |r: &EmbedReply| r.usage,
-            || self.inner.embed(call),
+            || self.inner.embed_attempt(call),
         )
         .await
     }
@@ -820,7 +835,7 @@ impl InferenceEndpoint for Metered {
             estimate,
             call.deadline,
             |r: &RerankReply| r.usage,
-            || self.inner.rerank(call),
+            || self.inner.rerank_attempt(call),
         )
         .await
     }
@@ -1309,6 +1324,7 @@ async fn collection_id(state: &AppState, tenant: &str, id_or_name: &str) -> Resu
 pub(crate) enum StatusState {
     Ready,
     NotReady,
+    Unverified,
     NotOffered,
     Refused,
     Unreachable,
@@ -1366,6 +1382,10 @@ pub(crate) struct ReadyStage {
 
 #[derive(serde::Deserialize, serde::Serialize, utoipa::ToSchema)]
 pub(crate) struct Readiness {
+    // The response already exposes the interpreted state in StatusCheck.
+    #[serde(skip_serializing)]
+    #[schema(ignore)]
+    status: Option<String>,
     pub version: Option<String>,
     #[serde(default)]
     pub stages: Vec<ReadyStage>,
@@ -1465,6 +1485,9 @@ async fn status_get<T: serde::de::DeserializeOwned>(
             StatusCheck::failed(StatusState::Error, "endpoint_status")
         };
     }
+    if readiness && body.is_empty() {
+        return StatusCheck::failed(StatusState::Unverified, "readiness_not_reported");
+    }
     match serde_json::from_slice(&body) {
         Ok(data) => StatusCheck {
             state: StatusState::Ready,
@@ -1548,7 +1571,13 @@ async fn check_endpoint_status(
                     })?;
                 let ready_url = format!("{root}/readyz");
                 let models_url = format!("{base}/models");
-                let readiness = status_get(&http, &ready_url, credential.as_deref(), true).await;
+                let mut readiness =
+                    status_get::<Readiness>(&http, &ready_url, credential.as_deref(), true).await;
+                if readiness.data.as_ref().is_some_and(|report| {
+                    report.status.as_deref() != Some("ready") || report.stages.is_empty()
+                }) {
+                    readiness = StatusCheck::failed(StatusState::NotReady, "not_ready");
+                }
                 let models = status_get(&http, &models_url, credential.as_deref(), false).await;
                 (readiness, models)
             }
@@ -2813,13 +2842,28 @@ mod tests {
         ),
         ("readyz_503_other_body", "error", Some("endpoint_status")),
         ("readyz_malformed_json", "error", INVALID),
-        // Recorded difference: the profile says that a ready endpoint sends
-        // `status: "ready"` and at least one stage. Server checks neither.
-        ("readyz_200_non_ready_status", "ready", None),
-        ("readyz_200_other_status_with_stage", "ready", None),
-        ("readyz_200_ready_without_stages", "ready", None),
-        ("readyz_200_without_status", "ready", None),
-        ("readyz_200_empty_body", "error", INVALID),
+        (
+            "readyz_200_non_ready_status",
+            "not_ready",
+            Some("not_ready"),
+        ),
+        (
+            "readyz_200_other_status_with_stage",
+            "not_ready",
+            Some("not_ready"),
+        ),
+        (
+            "readyz_200_ready_without_stages",
+            "not_ready",
+            Some("not_ready"),
+        ),
+        ("readyz_200_without_status", "not_ready", Some("not_ready")),
+        ("readyz_200_text_ok", "error", INVALID),
+        (
+            "readyz_200_empty_body",
+            "unverified",
+            Some("readiness_not_reported"),
+        ),
     ];
     const AUTH: Option<&str> = Some("service_auth_required");
     const NOT_READY: Option<&str> = Some("backend_not_ready");
@@ -2906,7 +2950,9 @@ mod tests {
                 };
                 assert_eq!(check["state"], *state, "{id}: {check}");
                 assert_eq!(check["reason"].as_str(), *reason, "{id}: {check}");
-                if *state == "ready" {
+                if *state != "ready" {
+                    assert!(check.get("data").is_none(), "{id}: {check}");
+                } else {
                     // Every member Server shows is the one the endpoint sent.
                     let lens: Value = serde_json::from_str(&body).unwrap();
                     for (member, shown) in check["data"].as_object().unwrap() {
@@ -3003,6 +3049,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pg_overload_retries_respect_the_header_and_the_call_deadline() {
+        use crate::config::AuthMode;
+        use crate::providers_api::usage_tests::test_config;
+        use axum::http::{header::RETRY_AFTER, StatusCode};
+        use axum::response::IntoResponse;
+        use std::sync::Mutex;
+
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("inference retry test needs MUNARIUM_TEST_DATABASE_URL");
+            return;
+        };
+        let tenant = format!("retry-{}", uuid::Uuid::new_v4());
+        let mut config = test_config(Some(url), AuthMode::Disabled, false);
+        config.outbound = OutboundPolicy::plaintext_allowed();
+        let state = AppState::new(config).await.unwrap();
+        let runtime = &state.inference;
+        runtime.set_enabled(true);
+        for (header, attempts, expected) in [
+            (Some("1"), 2, 2),
+            (Some("600"), 2, 1),
+            (Some("later"), 2, 1),
+            (Some("0"), 2, 2),
+            (None, 2, 2),
+            (Some("1"), 1, 1),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let seen = calls.clone();
+            let app = axum::Router::new().fallback(move || async move {
+                seen.lock().unwrap().push(Instant::now());
+                let mut reply =
+                    (StatusCode::SERVICE_UNAVAILABLE, r#"{"code":"overloaded"}"#).into_response();
+                if let Some(value) = header {
+                    reply
+                        .headers_mut()
+                        .insert(RETRY_AFTER, value.parse().unwrap());
+                }
+                reply
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move { axum::serve(listener, app).await });
+            let mut cfg = lens_config(&format!("http://{addr}"));
+            cfg.hash = addr.to_string();
+            cfg.doc.spec.inference.as_mut().unwrap().max_attempts = Some(attempts);
+            let client = runtime.client(&tenant, &cfg).unwrap();
+            let caller = uuid::Uuid::new_v4().to_string();
+            let endpoint =
+                runtime.metered(&tenant, &cfg, client, Purpose::Probe, &caller, None, None);
+            let failure = endpoint
+                .embed(EmbedCall {
+                    model: "e",
+                    inputs: &["one".into()],
+                    dimensions: 4,
+                    deadline: Instant::now() + Duration::from_secs(5),
+                })
+                .await
+                .unwrap_err();
+            task.abort();
+            assert_eq!(failure.reason, "overloaded");
+            {
+                let times = calls.lock().unwrap();
+                assert_eq!(times.len(), expected, "{header:?}");
+                if header == Some("1") && expected == 2 {
+                    assert!(
+                        times[1] - times[0] >= Duration::from_secs(1),
+                        "retried before Retry-After elapsed"
+                    );
+                }
+            }
+            let recorded: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM inference_attempts WHERE tenant_id = $1 AND caller = $2
+                 AND reason = 'overloaded' AND outcome = 'failed' AND accounted_units > 0",
+            )
+            .bind(&tenant)
+            .bind(&caller)
+            .fetch_one(runtime.pool().unwrap())
+            .await
+            .unwrap();
+            assert_eq!(recorded, expected as i64);
+        }
+    }
+
+    #[tokio::test]
     async fn pg_status_requires_management_and_does_not_meter() {
         use crate::config::AuthMode;
         use crate::providers_api::usage_tests::test_config;
@@ -3035,7 +3164,7 @@ mod tests {
             .route(
                 "/readyz",
                 axum::routing::get(|| async {
-                    Json(json!({"status":"ready","version":"fixture","stages":[]}))
+                    Json(crate::test_support::stubs::ready_report("fixture"))
                 }),
             )
             .route(

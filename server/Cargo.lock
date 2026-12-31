@@ -2482,6 +2482,7 @@ dependencies = [
  "async-trait",
  "axum 0.8.9",
  "hex",
+ "httpdate",
  "munarium-core",
  "rcgen",
  "reqwest 0.12.28",

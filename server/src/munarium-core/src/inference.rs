@@ -322,7 +322,8 @@ pub fn validate_rerank(
         scored.push((i, s.ok_or(InferenceFailure::invalid("missing_index"))?));
     }
     // Stable sort, descending score: equal scores keep ascending position.
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // All scores are finite. Numeric comparison ties -0.0 with 0.0.
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     Ok(scored.into_iter().map(|(i, _)| i).collect())
 }
 
@@ -438,6 +439,12 @@ mod tests {
         // Listed in a scrambled order; 1 and 3 tie and keep position order.
         let order = validate_rerank(vec![(3, 0.5), (0, 0.1), (2, 0.9), (1, 0.5)], 4).unwrap();
         assert_eq!(order, vec![2, 1, 3, 0]);
+    }
+
+    #[test]
+    fn rerank_keeps_input_order_for_signed_zero() {
+        let order = validate_rerank(vec![(1, 0.0), (0, -0.0)], 2).unwrap();
+        assert_eq!(order, vec![0, 1]);
     }
 
     #[test]
