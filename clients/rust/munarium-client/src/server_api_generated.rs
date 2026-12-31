@@ -478,6 +478,18 @@ impl ServerApiClient {
     pub async fn rollout_get(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("RolloutGet", "GET", "/v1/retrieval-rollout/{scope_kind}/{scope_id}", "application/json", request).await
     }
+    /// GET /v1/reviews
+    pub async fn list_reviews(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ListReviews", "GET", "/v1/reviews", "application/json", request).await
+    }
+    /// GET /v1/reviews/{id}
+    pub async fn get_review(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetReview", "GET", "/v1/reviews/{id}", "application/json", request).await
+    }
+    /// POST /v1/reviews/{id}
+    pub async fn change_review(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ChangeReview", "POST", "/v1/reviews/{id}", "application/json", request).await
+    }
     /// GET /v1/runbooks
     pub async fn list_runbooks(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ListRunbooks", "GET", "/v1/runbooks", "application/json", request).await

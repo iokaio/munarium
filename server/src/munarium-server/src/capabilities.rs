@@ -115,7 +115,7 @@ struct Definition {
     evidence: Evidence,
 }
 
-const CATALOGUE_VERSION: u32 = 2;
+const CATALOGUE_VERSION: u32 = 3;
 const CATALOGUE: &[Definition] = &[
     Definition {
         id: "server.report.1",
@@ -170,6 +170,12 @@ const CATALOGUE: &[Definition] = &[
         version: 1,
         meaning: "This replica is configured to export audit metadata. Delivery is checked separately.",
         evidence: Evidence::AuditExport,
+    },
+    Definition {
+        id: "server.review.1",
+        version: 1,
+        meaning: "This replica serves the review queue. Review rights and current subject access are required.",
+        evidence: Evidence::Report,
     },
 ];
 
@@ -409,6 +415,10 @@ mod tests {
         (
             9,
             "4a32cd0d50c224177535073c1bcb571cb77487db3999b5b2fc30a0145439ab79",
+        ),
+        (
+            10,
+            "5a9883ba38eec4d2daa76b4134657860cde9ddc9109dd3a53f39920fb7921f5e",
         ),
     ];
 

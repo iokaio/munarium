@@ -131,7 +131,8 @@ public sealed partial class ServerApiClient : IAsyncDisposable
     private async Task<ApiResponse> CallAsync(string rpc, string method, string path, string media, ApiRequest input, CancellationToken ct)
     {
         if (input.Body.Length > MaxBytes) throw new InvalidInputException("request exceeds payload budget");
-        bool records = path is "/v1/answer-feedback" or "/v1/vocabulary-proposals";
+        bool records = path is "/v1/answer-feedback" or "/v1/vocabulary-proposals"
+            or "/v1/reviews" or "/v1/reviews/{id}";
         var refusal = _refusals?.Begin();
         if (_channel != null)
         {

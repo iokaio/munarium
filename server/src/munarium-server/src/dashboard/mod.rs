@@ -52,6 +52,7 @@ mod direct;
 #[cfg(test)]
 mod html_checks;
 mod inference;
+mod reviews;
 pub(crate) use inference::InferenceStatusCache;
 mod inventory;
 mod jobs;
@@ -1426,6 +1427,10 @@ pub(crate) const NAV: &[NavGroup] = &[
                 "overview",
                 "Whether anything needs attention, and the size of what is deployed.", &["observability.md", "ops/troubleshooting.md"]),
             nav_page(
+                "/admin/reviews",
+                "review queue",
+                "Take an item, record a decision or read the history of a review.", &["guides/review-queue.md"]),
+            nav_page(
                 "/admin/attention",
                 "needs attention",
                 "Every condition an operator should act on, across products, each with a link to where to act.", &["ops/troubleshooting.md", "observability.md"]),
@@ -2579,6 +2584,7 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         // 1.6.0 pages (unit S-01): each module owns its routes, so the unit
         // that implements a page changes only its own module.
         .merge(attention::routes())
+        .merge(reviews::routes())
         .merge(matrix::routes())
         .merge(inference::routes())
         .merge(console_actions::routes())
@@ -3169,6 +3175,7 @@ mod tests {
 
     /// Implemented navigation pages added after v1.4.
     const NEW_PAGES: &[&str] = &[
+        "/admin/reviews",
         "/admin/console-sessions",
         "/admin/build-jobs",
         "/admin/mcp",

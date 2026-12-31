@@ -84,10 +84,12 @@ pub const SCOPE_CAPABILITIES_READ: &str = "capabilities_read";
 pub const SCOPE_AUDIT_READ: &str = "audit_read";
 /// Read one tenant's operational state without access to content.
 pub const SCOPE_OPS_READ: &str = "ops_read";
+/// Review collection feedback and vocabulary proposals with current clearance.
+pub const SCOPE_REVIEW: &str = "review";
 
 /// Management may issue these scopes only to named people. Add future
 /// person-only scopes here as well as in KNOWN_SCOPES.
-pub const NAMED_PERSON_SCOPES: &[&str] = &[SCOPE_AUDIT_READ, SCOPE_OPS_READ];
+pub const NAMED_PERSON_SCOPES: &[&str] = &[SCOPE_AUDIT_READ, SCOPE_OPS_READ, SCOPE_REVIEW];
 
 /// Does any requested scope require management issuance to a named person?
 pub fn requires_named_person(scopes: &[String]) -> bool {
@@ -109,6 +111,7 @@ pub const KNOWN_SCOPES: &[&str] = &[
     SCOPE_CAPABILITIES_READ,
     SCOPE_AUDIT_READ,
     SCOPE_OPS_READ,
+    SCOPE_REVIEW,
 ];
 /// The built-in MCP tool set served at `POST /mcp` and granted when `mcp_sets`
 /// is absent, null, or empty.
@@ -472,6 +475,12 @@ pub fn prepare_claims(
                 KNOWN_SCOPES.join("|")
             )));
         }
+    }
+    // Review assignment keys must also fit the queue's canonical UID bounds.
+    if scopes.iter().any(|s| s == SCOPE_REVIEW) && (uid.trim() != uid || uid.len() > 256) {
+        return Err(AccessError::Invalid(
+            "review requires a named holder".into(),
+        ));
     }
     let mcp_sets = validate_mcp_sets_claim(mcp_sets)?;
     let ttl = ttl_secs.clamp(1, MAX_TTL_SECS);
@@ -838,6 +847,33 @@ mod tests {
         // The issuer clamps every lifetime to at least one second.
         let (_, shortest) = mint("alex", "north", 0).unwrap();
         assert_eq!(shortest.exp - shortest.iat, 1);
+    }
+
+    #[test]
+    fn review_is_explicit_and_names_a_person() {
+        let token = |uid| {
+            issue(
+                SECRET,
+                uid,
+                "north-library",
+                0,
+                vec![],
+                vec!["review".into()],
+                None,
+                60,
+                "check".into(),
+            )
+        };
+        let (_, claims) = token("reviewer").unwrap();
+        assert_eq!(claims.scopes, ["review"]);
+        assert!(claims.exp > claims.iat);
+        assert!(token("anonymous").is_err());
+        assert!(token(" reviewer").is_err());
+        let long = "a".repeat(257);
+        assert!(token(&long).is_err());
+        assert!(requires_named_person(&claims.scopes));
+        assert!(token("Anonymous").is_err());
+        assert!(!AccessCtx::unrestricted("reader", "north-library").has_scope("review"));
     }
 
     #[test]

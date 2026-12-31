@@ -155,7 +155,10 @@ fn uri(template: &str, input: &ApiRequest) -> Result<String> {
     Ok(result)
 }
 fn record_route(path: &str) -> bool {
-    matches!(path, "/v1/answer-feedback" | "/v1/vocabulary-proposals")
+    matches!(
+        path,
+        "/v1/answer-feedback" | "/v1/vocabulary-proposals" | "/v1/reviews" | "/v1/reviews/{id}"
+    )
 }
 
 fn missing_route(path: &str, status: Option<u16>) -> MunariumError {
@@ -590,6 +593,31 @@ mod tests {
                 assert_eq!(collected.is_ok(), body == "ab");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn missing_review_route_is_not_a_missing_item() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", socket.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut conn, _) = socket.accept().await.unwrap();
+            let mut buf = [0; 2048];
+            let n = conn.read(&mut buf).await.unwrap();
+            assert!(buf[..n].starts_with(b"GET /v1/reviews/flag-1 "));
+            conn.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let client = ServerApiClient::rest(MunariumClientOptions::new(endpoint)).unwrap();
+        let result = client
+            .get_review(ApiRequest::default().with_path("id", "flag-1"))
+            .await;
+        task.await.unwrap();
+        assert!(
+            matches!(result, Err(MunariumError::Unexpected{status:Some(404),detail,..})
+            if detail.contains("Server does not provide this route"))
+        );
     }
 
     #[tokio::test]

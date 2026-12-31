@@ -40,7 +40,7 @@ can change without a configuration change. Compare `observed_at` (UTC) and
 individual entries as well. A read keeps the normal interaction audit
 without the report body. It changes no business records.
 
-## Catalogue 2
+## Catalogue 3
 
 Each entry in `capabilities` has an `id`, integer `version`, `status`, fixed
 `reason`, `observed_at` and `stale`. The table states the proposition being
@@ -61,6 +61,7 @@ definitions when adding entries and increment `catalogue_version`.
 | `server.active.checks.1` | 1 | Active checks have verified the configured services. |
 | `server.target.comparison.1` | 1 | This installation meets the requirements of a target release. |
 | `server.audit.export.1` | 1 | This replica is configured to export audit metadata. Delivery is checked separately. |
+| `server.review.1` | 1 | This replica serves the review queue. Review rights and current subject access are required. |
 
 The revocation entry reports whether the replica checks recorded revocations
 for all capability token IDs. With the HS256 check disabled, Ed25519 tokens

@@ -83,6 +83,15 @@ bodies. For a typed session turn, read `TurnResponse.shortened_stages` and
 Field 9 remains `TurnCompletion.multi_collection`.
 An absent `window_tokens` means the window is unknown.
 
+## Review queue
+
+Use `ServerApiService.ListReviews`, `GetReview` and `ChangeReview` with the
+[REST fields and access rules](rest.md#review-queue). Supply `id` in
+`path_parameters`, filters in `query_parameters`, and the JSON change in
+`body`. Set `idempotency-key` metadata for a change. REST and gRPC share
+review operation keys. On `ABORTED` read the item again and decide whether
+to submit a new action with its current head.
+
 ## Answer feedback and vocabulary proposals
 
 `ServerApiService` exposes `CreateAnswerFeedback`, `ListAnswerFeedback`,

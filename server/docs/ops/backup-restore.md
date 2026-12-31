@@ -34,6 +34,21 @@ measured.
   verification rather than serving a different generation. Back up the artifact
   store when historical citations must remain readable.
 
+## Upgrading and restoring gate findings
+
+Migration 0118 assigns each retained finding its own ID. An older writer
+that omits the column also receives an ID. The table rewrite and unique index
+take an exclusive lock. On a local PostgreSQL 16 test with one million
+synthetic findings and an empty curation table, the full transaction took
+3.51 seconds. Measure on a restored copy with your row sizes and disk speed
+before scheduling the upgrade. Expect every retained finding to appear as
+an open item in the [review queue](../guides/review-queue.md).
+
+Restore the finding IDs, their sequence and review history together. Do not
+renumber findings or reconstruct them from their text. Two identical findings
+can have different owners and decisions. For a backup from before the change,
+restore the old schema and data first, then run the migration once.
+
 ## Where point-in-time recovery comes from
 
 - **Managed PostgreSQL** (Azure Database for PostgreSQL Flexible Server,

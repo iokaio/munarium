@@ -366,6 +366,15 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/retrieval-rollout/{scope_kind}/{scope_id} */
     public ApiResponse rolloutGet(ApiRequest request) { return call("RolloutGet", "GET", "/v1/retrieval-rollout/{scope_kind}/{scope_id}", "application/json", request); }
     public CompletableFuture<ApiResponse> rolloutGetAsync(ApiRequest request) { return async(() -> rolloutGet(request)); }
+    /** GET /v1/reviews */
+    public ApiResponse listReviews(ApiRequest request) { return call("ListReviews", "GET", "/v1/reviews", "application/json", request); }
+    public CompletableFuture<ApiResponse> listReviewsAsync(ApiRequest request) { return async(() -> listReviews(request)); }
+    /** GET /v1/reviews/{id} */
+    public ApiResponse getReview(ApiRequest request) { return call("GetReview", "GET", "/v1/reviews/{id}", "application/json", request); }
+    public CompletableFuture<ApiResponse> getReviewAsync(ApiRequest request) { return async(() -> getReview(request)); }
+    /** POST /v1/reviews/{id} */
+    public ApiResponse changeReview(ApiRequest request) { return call("ChangeReview", "POST", "/v1/reviews/{id}", "application/json", request); }
+    public CompletableFuture<ApiResponse> changeReviewAsync(ApiRequest request) { return async(() -> changeReview(request)); }
     /** GET /v1/runbooks */
     public ApiResponse listRunbooks(ApiRequest request) { return call("ListRunbooks", "GET", "/v1/runbooks", "application/json", request); }
     public CompletableFuture<ApiResponse> listRunbooksAsync(ApiRequest request) { return async(() -> listRunbooks(request)); }

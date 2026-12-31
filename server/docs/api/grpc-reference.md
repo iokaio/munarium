@@ -1490,6 +1490,9 @@ no evidence rows appear here.
 | Usage | ServerApiRequest | ServerApiResponse | GET /v1/reports/usage |
 | RolloutSet | ServerApiRequest | ServerApiResponse | PUT /v1/retrieval-rollout |
 | RolloutGet | ServerApiRequest | ServerApiResponse | GET /v1/retrieval-rollout/{scope_kind}/{scope_id} |
+| ListReviews | ServerApiRequest | ServerApiResponse | GET /v1/reviews |
+| GetReview | ServerApiRequest | ServerApiResponse | GET /v1/reviews/{id} |
+| ChangeReview | ServerApiRequest | ServerApiResponse | POST /v1/reviews/{id} |
 | ListRunbooks | ServerApiRequest | ServerApiResponse | GET /v1/runbooks |
 | ApplyRunbook | ServerApiRequest | ServerApiResponse | POST /v1/runbooks |
 | ValidateRunbook | ServerApiRequest | ServerApiResponse | POST /v1/runbooks/validate |

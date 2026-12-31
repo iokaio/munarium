@@ -277,6 +277,16 @@ pub(super) fn cases() -> Vec<Case> {
         Case::page("/admin")
             .matrix(Transport::NameMismatch, Condition::Healthy)
             .expect(&["not-configured"]),
+        Case::page("/admin/reviews").expect(&["empty"]),
+        Case::page("/admin/reviews?kind=finding").expect(&["ok"]),
+        Case::page("/admin/reviews?kind=finding")
+            .view()
+            .expect(&["ok"]),
+        Case::page("/admin/reviews/finding-1").expect(&["ok"]),
+        Case::page("/admin/reviews/finding-1")
+            .view()
+            .expect(&["ok"]),
+        Case::page("/admin/reviews/missing").status(404),
         Case::page("/admin/attention"),
         Case::page("/admin/attention").view(),
         Case::page("/admin/attention").matrix(Transport::Tls, Condition::Healthy),
@@ -782,6 +792,27 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
         .console
         .configure_deployment(listener_transport(case.listener), false)
         .unwrap();
+    if case.path.starts_with("/admin/reviews") && case.path.contains("finding") {
+        let store = state.store_for(TENANT).await.map_err(|e| e.to_string())?;
+        let version = store
+            .create_version(None, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        store
+            .record_findings(
+                &version,
+                0,
+                &[munarium_core::types::GateFinding {
+                    rule_id: "gate.test".into(),
+                    severity: munarium_core::types::Severity::Warn,
+                    message: "review <sample>".into(),
+                    scope_path: None,
+                    detail: None,
+                }],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let request = match case.login {
         Some(kind @ (LoginCase::ProxySessionRevoked | LoginCase::ProxySessionEnded)) => {
             use crate::console_sessions::{self, SessionCreation};
@@ -1277,6 +1308,51 @@ pub(super) async fn run_all(cases: &[Case]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn review_requires_write_access_and_fresh_confirmation() {
+        let path = "/admin/reviews/finding-1";
+        let page = run_case(&Case::page(path), &RunPki::generate())
+            .await
+            .unwrap();
+        let state = page.state;
+        let csrf = super::super::tests::csrf_for(&state, MGMT_TOKEN);
+        let post = |body: String, view_only: bool| {
+            let state = state.clone();
+            async move {
+                let mut req = Request::post(path)
+                    .header("authorization", format!("Bearer {MGMT_TOKEN}"))
+                    .header("content-type", "application/x-www-form-urlencoded");
+                if view_only {
+                    req = req.header(VIEW_ONLY_HEADER, "1");
+                }
+                render_request(&state, req.body(Body::from(body)).unwrap()).await
+            }
+        };
+        let body = format!("_csrf={csrf}&name=lee&action=assign&head=0&key=assign&reason=check");
+        assert_eq!(post(body.clone(), true).await.0, 403);
+        assert_eq!(post(body.replace(&csrf, "wrong"), false).await.0, 403);
+        let (status, preview) = post(body.clone(), false).await;
+        assert_eq!(status, 200);
+        let plan = super::super::tests::plan_in(&preview).unwrap();
+        let confirm = format!("{body}&plan={plan}&confirm=finding-1");
+        assert_eq!(
+            post(confirm.replace("finding-1", "wrong"), false).await.0,
+            422
+        );
+        assert_eq!(
+            post(confirm.replace("reason=check", "reason=changed"), false)
+                .await
+                .0,
+            409
+        );
+        assert_eq!(post(confirm.clone(), false).await.0, 200);
+        assert_eq!(post(confirm, false).await.0, 409);
+        let (status, view) = fetch(&state, path, Role::View).await;
+        assert_eq!(status, 200);
+        assert!(view.contains("lee"));
+        assert!(!view.contains("name=\"action\""));
+    }
 
     /// Every page in every listed state passes every rule.
     #[tokio::test]

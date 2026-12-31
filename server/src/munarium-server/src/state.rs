@@ -1524,6 +1524,13 @@ impl AppState {
         })
     }
 
+    pub(crate) async fn review_ledger(&self, tenant: &str) -> Option<Arc<MemStore>> {
+        match &self.stores {
+            StoreRegistry::Mem(map) => map.read().await.get(tenant).cloned(),
+            StoreRegistry::Pg(_) => None,
+        }
+    }
+
     pub async fn store_for(&self, tenant_id: &str) -> Result<Arc<dyn StorageBackend>> {
         match &self.stores {
             StoreRegistry::Mem(map) => {

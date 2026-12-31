@@ -3,6 +3,8 @@
 //! PostgreSQL owns the live session and collection catalog today. A memory
 //! server cannot invent a target when that catalog is absent.
 use super::*;
+#[path = "review.rs"]
+pub(crate) mod review;
 
 #[cfg(test)]
 #[path = "tests.rs"]
@@ -23,6 +25,7 @@ struct Tenant {
     collections: HashMap<String, Collection>,
     denied: HashSet<String>,
     last_id: i64,
+    reviews: review::storage::Streams,
 }
 
 #[derive(Clone, sqlx::FromRow)]
@@ -637,6 +640,13 @@ pub(super) async fn append(
     let mut record = CurationRecord {
         id: 0,
         author: a.uid.clone(),
+        // The data plane binds the verified token subject to the supplied uid.
+        // Static callers carry no token ID and assert their own names.
+        author_kind: if a.jti.is_empty() {
+            IdentityKind::Asserted
+        } else {
+            IdentityKind::Capability
+        },
         created_at: chrono::Utc::now().to_rfc3339(),
         content,
     };

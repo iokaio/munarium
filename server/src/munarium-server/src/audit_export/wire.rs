@@ -83,6 +83,7 @@ pub(crate) fn known_action(action: &str) -> bool {
             | "token.issue"
             | "token.revoke"
             | "console-session.revoke"
+            | "review.change"
             | "run.step.approve"
             | "inference.check"
             | "inference.enroll"

@@ -1555,6 +1555,45 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def list_reviews(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reviews"""
+        return self._call(
+            "ListReviews",
+            "GET",
+            "/v1/reviews",
+            "application/json",
+            request,
+        )
+
+    def get_review(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reviews/{id}"""
+        return self._call(
+            "GetReview",
+            "GET",
+            "/v1/reviews/{id}",
+            "application/json",
+            request,
+        )
+
+    def change_review(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/reviews/{id}"""
+        return self._call(
+            "ChangeReview",
+            "POST",
+            "/v1/reviews/{id}",
+            "application/json",
+            request,
+        )
+
     def list_runbooks(
         self,
         request: ApiRequest | None = None,
@@ -3647,6 +3686,45 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "RolloutGet",
             "GET",
             "/v1/retrieval-rollout/{scope_kind}/{scope_id}",
+            "application/json",
+            request,
+        )
+
+    async def list_reviews(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reviews"""
+        return await self._call(
+            "ListReviews",
+            "GET",
+            "/v1/reviews",
+            "application/json",
+            request,
+        )
+
+    async def get_review(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/reviews/{id}"""
+        return await self._call(
+            "GetReview",
+            "GET",
+            "/v1/reviews/{id}",
+            "application/json",
+            request,
+        )
+
+    async def change_review(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/reviews/{id}"""
+        return await self._call(
+            "ChangeReview",
+            "POST",
+            "/v1/reviews/{id}",
             "application/json",
             request,
         )

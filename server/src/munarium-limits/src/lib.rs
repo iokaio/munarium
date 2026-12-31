@@ -288,6 +288,8 @@ limits! {
     CurationRecords, "curation.records", "records", SharedResource, Deployment, 1, 1000, None, "Retained feedback and vocabulary proposals per tenant and author";
     CurationText, "curation.text_bytes", "bytes", Acceptance, Deployment, 1, 2048, Some(Self::RequestBytes.max()), "Feedback note or proposal reason in UTF-8";
     CurationRecord, "curation.record_bytes", "bytes", Acceptance, Deployment, 1, 32768, Some(Self::RequestBytes.max()), "Encoded submission or stored record including provenance";
+    ReviewPage, "review.page", "rows", Acceptance, Request, 1, 25, Some(100), "Review items per page";
+    ReviewReason, "review.reason_bytes", "bytes", Acceptance, Fixed, 0, 2048, Some(2048), "Review reason in UTF-8";
     DatabaseConnections, "database.connections", "connections", SharedResource, Deployment, 2, 10, None, "PostgreSQL connections per process";
     FindingRead, "findings.dedup", "entries", SharedResource, Fixed, 0, 50_000, Some(50_000), "Findings read for duplicate detection";
     RegateAttempts, "ledger.attempts", "attempts", SharedResource, Fixed, 1, 3, Some(3), "Attempts after simultaneous writes including the first attempt";

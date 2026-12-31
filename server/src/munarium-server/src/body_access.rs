@@ -46,6 +46,7 @@ pub(crate) enum Rule {
     Data(&'static str),
     Exchange,
     Audit,
+    Review,
     Feedback,
     Proposal,
     EvidenceWrite,
@@ -191,6 +192,9 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
         | ("GET", "/v1/reports/usage")
         | ("GET", "/v1/source-retention")
         | ("POST", "/v1/source-retention") => Management,
+        ("GET", "/v1/reviews") | ("GET", "/v1/reviews/{id}") | ("POST", "/v1/reviews/{id}") => {
+            Review
+        }
         ("GET", "/v1/answer-feedback") | ("POST", "/v1/answer-feedback") => Feedback,
         ("GET", "/v1/capabilities") => Data(munarium_access::SCOPE_CAPABILITIES_READ),
         ("POST", "/v1/evidence")
@@ -231,6 +235,9 @@ pub async fn route(
     match rule(method, path) {
         // Only the exchange handler can authenticate an application key.
         Some(Rule::Exchange) => (),
+        Some(Rule::Review) => {
+            crate::curation::review::Reviewer::resolve(state, headers, uid).await?;
+        }
         Some(Rule::Audit) => {
             crate::audit::trace_access(state, headers, uid).await?;
         }

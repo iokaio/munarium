@@ -241,6 +241,12 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> RolloutSetAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("RolloutSet", "PUT", "/v1/retrieval-rollout", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/retrieval-rollout/{scope_kind}/{scope_id}</summary>
     public Task<ApiResponse> RolloutGetAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("RolloutGet", "GET", "/v1/retrieval-rollout/{scope_kind}/{scope_id}", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/reviews</summary>
+    public Task<ApiResponse> ListReviewsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ListReviews", "GET", "/v1/reviews", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/reviews/{id}</summary>
+    public Task<ApiResponse> GetReviewAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetReview", "GET", "/v1/reviews/{id}", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/reviews/{id}</summary>
+    public Task<ApiResponse> ChangeReviewAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ChangeReview", "POST", "/v1/reviews/{id}", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/runbooks</summary>
     public Task<ApiResponse> ListRunbooksAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ListRunbooks", "GET", "/v1/runbooks", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/runbooks</summary>

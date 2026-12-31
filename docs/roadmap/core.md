@@ -147,12 +147,12 @@ Lens has no MCP endpoint and needs none. Only Server calls it.
 | Use case | Users | What they need | Today | Gaps |
 |---|---|---|---|---|
 | Policy and compliance questions | Employees, compliance staff | Answers with exact citations, the version in force on a date, and no access beyond clearance. | `ask` with checked quotations, `effective_on` and governed publication IDs. Access levels and compartments. | Stateless collection questions lack sentence checks and answer feedback. No document date filter. |
-| Customer support knowledge | Support agents, assistants | Fast answers across products, current content, a way to report a wrong answer. | Runbook sessions over several collections. Document sync through Matrix. | No feedback or review queue. An agent cannot propose a document or a term. |
+| Customer support knowledge | Support agents, assistants | Fast answers across products, current content, a way to report a wrong answer. | Runbook sessions over several collections. Document sync through Matrix. Agents can flag answers and propose vocabulary for review. | An agent cannot propose a document. |
 | Engineering and IT operations knowledge | Engineers, coding agents | Search from the editor, runbook answers, shared facts about systems. | The six MCP tools work from coding agents. Line-range locators for code. Search and ask accept path prefixes and media types. | No governed memory over MCP or document date filter. |
-| Contract and procurement review | Legal, procurement | Clause citations, obligations as tracked facts, a statement of what was not searched. | Evidence hierarchy, promises in the ledger, paragraph and page locators. | Ledger reads and writes need static native credentials. No review queue for disputed claims. |
+| Contract and procurement review | Legal, procurement | Clause citations, obligations as tracked facts, a statement of what was not searched. | Evidence hierarchy, promises in the ledger, paragraph and page locators. | Ledger reads and writes need static native credentials. Capability tokens cannot review disputed claims. |
 | Regulated research and audit evidence | Researchers, auditors | Reproducible answers, sealed evidence, and proof of who asked what. | Point-in-time reads, sealed evidence, the audit report, evidence packages. | The audit set and answer trace require a named grant. Client qualification remains in C15. |
 | Analysis over governed structured data | Analysts, analyst agents | Numbers from reviewed queries, cited to sealed rows, joined with document context. | Matrix per-query tools. Data views inside research profiles. | Two endpoints with different protocol revisions. Unbounded Matrix listing. Data view parameters are fixed when the runbook is written. |
-| Knowledge curation and governance | Knowledge owners, stewards | Find stale or disputed content, approve changes, and keep vocabulary current. | Gate findings page, vocabulary API, source denial, cutover approval. | No proposal step for agents. No queue or ownership. Findings are read-only in the console. |
+| Knowledge curation and governance | Knowledge owners, stewards | Find stale or disputed content, approve changes, and keep vocabulary current. | Review queue, vocabulary proposals, source denial, cutover approval. | Review events and automatic assignment remain open. |
 | Agent memory for multi-agent systems | Agent platforms | Shared, attributable memory with conflict handling and time travel. | The ledger does this natively. | No MCP access. No capability token scoped to a set of lineages. |
 
 ## MCP tool sets
@@ -506,26 +506,25 @@ against the sealed rows they cite, as quotations are checked today.
 
 ### Review queue for disputes, findings and proposals
 
-**Today.** Disputed claims and gate findings are recorded and shown
-read-only. Nothing assigns them or tracks a resolution.
+**Today.** The [review queue](../../server/docs/guides/review-queue.md)
+covers disputed claims, individual gate findings, vocabulary proposals and
+flagged answers. Reviewers can take, release, decide and reopen items in
+the console and through REST, gRPC and the four clients. History records
+the actor and reason. A decision may link to an existing change. It does
+not apply one. Capability reviewers can work on flags and proposals only.
 
-**Proposal (M, priority 2).** One service queue per collection and lineage
-for disputed claims, findings, vocabulary proposals and flagged answers.
-Each item has an owner, a state and a recorded decision. A decision that
-changes canon is a new superseding claim, never an edit. New items raise
-[events](administration.md#events-and-webhooks).
-
-Expose the same review records to the operator console and authorized
-clients. Enforce ownership, decision history and approval checks in Server.
+**Remaining.** Lineage access for capability tokens, two-person approval,
+[events and webhooks](administration.md#events-and-webhooks), automatic
+assignment, due dates and MCP review tools remain separate work.
 
 ### Answer feedback and quality tracking
 
 **Today.** Evaluation is a scripted, offline process
 ([frozen evaluation](../../server/docs/guides/frozen-evaluation.md)).
-There is no feedback record.
+The [feedback API](../../server/docs/api/rest.md#answer-feedback-and-vocabulary-proposals)
+records flags on a turn and the review queue tracks their disposition.
 
-**Proposal (S, priority 2).** Store feedback on a turn, through REST and
-`flag_answer`. Expose per-collection flagged rates, unsupported-sentence
+**Remaining.** Expose per-collection flagged rates, unsupported-sentence
 rates and refusals by evidence layer under the caller's scope.
 
 ### Retrieval filters and scale
@@ -571,7 +570,7 @@ semantic indexes are not served in datastore mode
 | C4 | `analyst` set, class-filtered paged listing, protocol revisions | Matrix | M | None |
 | C5 | Feedback and proposal records, REST routes | Server, clients | S | None |
 | C6 | `curation` set | Server | M | C1, C2, C5 |
-| C7 | Review records, decisions and operator queue | Server | M | C5 |
+| C7 | Review history, decisions and operator queue available. See [remaining work](#review-queue-for-disputes-findings-and-proposals). | Server, clients | M | C5 |
 | C8 | `audit_read` scope and `audit` set, answer trace | Server | M | C1 |
 | C9 | `ops_read` scope and `operator` set | Server | S | C1 |
 | C10 | Fixed prompts and resources | Server, Matrix | S | C1 |

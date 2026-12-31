@@ -180,7 +180,7 @@ overload from other failures.
 | `token-expired`<a id="problem-token-expired"></a> | 401 | `UNAUTHENTICATED` | The verified token, key or registration has expired. HS256 retains 30 seconds of leeway. |
 | `token-revoked`<a id="problem-token-revoked"></a> | 401 | `UNAUTHENTICATED` | The token, key or application is revoked. Only HS256 can opt out of revocation checks. |
 | `application-suspended`<a id="problem-application-suspended"></a> | 401 | `UNAUTHENTICATED` | The verified credential belongs to a suspended application. An unknown or incorrect credential receives only `unauthenticated`. |
-| `scope-missing`<a id="problem-scope-missing"></a> | 403 | `PERMISSION_DENIED` | the capability token lacks the scope the endpoint requires (`query` for sessions, turns and answer feedback, `vocabulary` for proposals, `ingest` for file ingestion, `findings` for filing findings, `evidence` for the evidence plane). |
+| `scope-missing`<a id="problem-scope-missing"></a> | 403 | `PERMISSION_DENIED` | the capability token lacks the scope the endpoint requires (`review` for the review queue, `query` for sessions, turns and answer feedback, `vocabulary` for proposals, `ingest` for file ingestion, `findings` for filing findings, `evidence` for the evidence plane). |
 | `override-not-allowed`<a id="problem-override-not-allowed"></a> | 403 | `PERMISSION_DENIED` | an API model override named a provider the runbook's `models.allowOverrides` policy does not permit. |
 | `removal-not-confirmed`<a id="problem-removal-not-confirmed"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | runbook removal is double-pass: no pending request, wrong `removal_id`, or the 15-minute confirmation window expired. |
 | `authoring-draft-invalid`<a id="problem-authoring-draft-invalid"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | an authoring draft cannot export/apply while error-severity findings exist (or it has no documents yet) — export and apply re-validate inline; the detail lists the finding codes. |
@@ -234,6 +234,16 @@ and HTTP statuses, with a `Bearer` challenge on 401.
 | `mcp-allowance-exhausted`<a id="problem-mcp-allowance-exhausted"></a> | 429 | `RESOURCE_EXHAUSTED` | the next physical model attempt does not fit the call's request allowance or a contributor's UTC-day allowance, also when the recorded spend is above 9223372036854775807. Refused before dispatch with nothing reserved. Earlier stages of the same call may have run and been charged. |
 | `mcp-accounting-unavailable`<a id="problem-mcp-accounting-unavailable"></a> | 503 | `UNAVAILABLE` | the generation accounting store could not read the spend or reserve the attempt, so no model call was made. Spend that is known to be too high is `mcp-allowance-exhausted`. |
 
+## Review queue
+
+A [review change](rest.md#review-queue) requires an `Idempotency-Key`.
+Reusing the same tenant review key across REST and gRPC with the same
+item, actor and action returns the recorded result after access checks.
+A different request gets `idempotency-mismatch` (422). An outdated head
+gets `head-conflict` (409) with `expected` and `actual`. Missing or hidden
+items return 404. A self-decision returns 403. Invalid filters, links,
+keys, sizes or state transitions return 400.
+
 ## Idempotency scope
 
 The `Idempotency-Key` header (REST) / `idempotency-key` metadata (gRPC) is
@@ -246,7 +256,7 @@ while its gRPC twin `UpsertDigest`, like every other command RPC, requires
 one. Replaying the same key with the same body returns the recorded response;
 the same key with a different body is `idempotency-mismatch` (422).
 
-Records are **plane-namespaced**: the stored request hash carries a `rest:` /
+Command records are **plane-namespaced**: the stored request hash carries a `rest:` /
 `grpc:` prefix, so reusing one Idempotency-Key for a REST command and its gRPC
 twin is a 422 `idempotency-mismatch` — never a cross-format replay of a
 response encoded for the other plane.

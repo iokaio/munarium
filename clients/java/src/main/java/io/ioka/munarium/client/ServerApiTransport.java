@@ -128,7 +128,8 @@ public class ServerApiTransport implements AutoCloseable {
             .setResponseMarshaller(ProtoUtils.marshaller(ServerApi.ServerApiResponse.getDefaultInstance())).build();
     }
     private static boolean recordRoute(String path) {
-        return path.equals("/v1/answer-feedback") || path.equals("/v1/vocabulary-proposals");
+        return path.equals("/v1/answer-feedback") || path.equals("/v1/vocabulary-proposals")
+            || path.equals("/v1/reviews") || path.equals("/v1/reviews/{id}");
     }
     private HttpResponse<InputStream> http(String method, String path, String media, ApiRequest input) throws IOException, InterruptedException {
         var request = HttpRequest.newBuilder(URI.create(endpoint.toString().replaceAll("/$", "") + uri(path, input)))

@@ -130,6 +130,8 @@ public class ServerApiTransportTests
         using var http = new HttpClient(new MissingRoute());
         await using var client = ServerApiClient.Rest(new MunariumClientOptions { Endpoint = "https://fixture.invalid" }, http);
         var error = await Assert.ThrowsAsync<UnexpectedServerException>(() => client.ListAnswerFeedbackAsync());
+        var queue = await Assert.ThrowsAsync<UnexpectedServerException>(() => client.ListReviewsAsync());
+        Assert.Contains("Server does not provide this route", queue.Message);
         Assert.Equal(404, error.Status);
         Assert.Contains("Server does not provide this route", error.Message);
     }

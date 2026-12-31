@@ -1693,6 +1693,25 @@
         "src/munarium-store-pg/migrations/0013_sessions.sql"
       ]
     },
+    "review_actions": {
+      "columns": {
+        "tenant_id": "text",
+        "item": "text",
+        "head": "bigint",
+        "operation_key": "text",
+        "request_hash": "text",
+        "record": "jsonb"
+      },
+      "content": "Tenant review history and replay identity. Reasons are customer content.",
+      "json_content": {
+        "record": "Reviewer identity, assertion and separation status, timestamp, action, prior head, decision, optional reason and result reference."
+      },
+      "owner": "Tenant audit and data owners. Current subject access governs review history.",
+      "policy": "sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0118_review_queue.sql"
+      ]
+    },
     "curation_records": {
       "columns": {
         "tenant_id": "text",
@@ -1706,7 +1725,7 @@
       },
       "content": "Feedback, pinned identities and vocabulary proposals with author text.",
       "json_content": {
-        "record": "Customer note or reason, proposed groups, turn provenance, author, time and optional link."
+        "record": "Customer note or reason, proposed groups, turn provenance, author and identity kind, time and optional link."
       },
       "owner": "Tenant audit and collection owners. Session and collection authority govern access.",
       "policy": "sessions",
@@ -1777,7 +1796,8 @@
         "message": "text",
         "scope_path": "text",
         "detail": "jsonb",
-        "recorded_at": "timestamptz"
+        "recorded_at": "timestamptz",
+        "finding_id": "bigserial"
       },
       "content": "Rule/severity/message/scope/detail preserve blocked/disputed evidence and may repeat values.",
       "json_content": {
@@ -1786,7 +1806,8 @@
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "ledger",
       "origins": [
-        "src/munarium-store-pg/migrations/0017_gate_findings.sql"
+        "src/munarium-store-pg/migrations/0017_gate_findings.sql",
+        "src/munarium-store-pg/migrations/0118_review_queue.sql"
       ]
     },
     "chronology_rules": {

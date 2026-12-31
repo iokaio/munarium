@@ -8,6 +8,25 @@ from munarium_client import ApiRequest, AsyncServerApiClient, ClientOptions, Ser
 from munarium_client._errors import InvalidInputError, NotFoundError, ProviderError, UnexpectedError
 
 
+def test_review_route_and_missing_subject_are_distinct():
+    def handler(request):
+        if request.method == "POST":
+            assert request.url.path == "/v1/reviews/flag-1"
+            assert request.headers["idempotency-key"] == "take"
+            assert json.loads(request.content) == {"action": "assign", "expected_head": 0}
+            return httpx.Response(404, json={"type": "https://munarium.ioka.io/problems/not-found"})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        client = ServerApiClient(ClientOptions("http://fixture.invalid"), http_client=http)
+        with pytest.raises(UnexpectedError, match="Server does not provide this route"):
+            client.list_reviews()
+        request = ApiRequest.json({"action": "assign", "expected_head": 0}, path={"id": "flag-1"})
+        request.idempotency_key = "take"
+        with pytest.raises(NotFoundError):
+            client.change_review(request)
+
+
 def test_missing_route_is_distinct_from_missing_target():
     def handler(request):
         if request.method == "POST":

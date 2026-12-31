@@ -26,6 +26,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(crate) enum ServerAction<'a> {
+    Review(&'a str),
     TokenIssue,
     TokenRevoke(&'a str),
     SessionRevoke(&'a str),
@@ -99,6 +100,16 @@ impl MatrixAuthorAction {
 impl ServerAction<'_> {
     fn fields(self) -> (&'static str, Option<String>) {
         match self {
+            Self::Review(id) => {
+                let valid = id.split_once('-').is_some_and(|(kind, key)| match kind {
+                    "flag" | "proposal" | "finding" => key.parse::<i64>().is_ok_and(|n| n > 0),
+                    "dispute" => key
+                        .strip_prefix("claim-")
+                        .is_some_and(|s| Uuid::parse_str(s).is_ok()),
+                    _ => false,
+                });
+                ("review.change", valid.then(|| id.to_owned()))
+            }
             Self::TokenIssue => ("token.issue", None),
             Self::TokenRevoke(id) => ("token.revoke", public_id(id, "tok-")),
             Self::SessionRevoke(id) => ("console-session.revoke", public_id(id, "cs-")),

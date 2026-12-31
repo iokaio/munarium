@@ -178,6 +178,17 @@ Every row also writes the Server console action record.
 
 ## Overview group
 
+### Review queue
+
+- **Routes** are `GET /admin/reviews` and `GET /admin/reviews/{id}`.
+  The list uses the same filters, cursor and current access checks as
+  the [review API](../../api/rest.md#review-queue).
+- **Actions** use `POST /admin/reviews/{id}` for preview and tier C
+  confirmation. The operator types the item ID. A changed plan or head
+  requires another preview. View-only sessions have no action form.
+- **Audit** uses `review.change` and the validated item ID. The review
+  history stores the action and reason. The console audit omits the reason.
+
 ### Overview
 
 - **Route.** `GET /admin` (`dashboard/monitoring.rs:252`).

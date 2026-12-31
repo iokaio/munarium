@@ -329,6 +329,9 @@ its deployment. [Inference setup](inference-endpoints.md)
   console operations and sign-in activity with the outcome and request
   ID. Use the request ID to find a corresponding Matrix journal entry
   when Matrix provides one.
+- **[Review queue](review-queue.md)** lists disputes, findings, flagged
+  answers and proposals. Open an item for its history and a preview of
+  the next action. View-only sessions can read the same pages.
 - **Gate findings** shows recorded gate findings. **MCP** shows recorded
   MCP activity and active MCP tokens. It links to a separate page,
   `/admin/mcp/whole-table-reads`, with the tenant's exact
@@ -379,7 +382,7 @@ sets or issuing tokens with named grants.
 ### Capability tokens
 
 Open **Access and audit → Tokens → Issue a token**. Choose from `query`, `ingest`,
-`mcp`, `evidence`, `findings`, `vocabulary`, and `evidence_read`. Set the recipient,
+`mcp`, `evidence`, `findings`, `vocabulary`, `review`, and `evidence_read`. Set the recipient,
 access level, compartments, lifetime, and optional runbook name allowlist.
 The optional **MCP tool sets** field accepts up to 16 distinct names separated
 by commas. Leave it blank for `research` only. A filled list is the complete

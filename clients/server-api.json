@@ -954,6 +954,30 @@
       "streaming": false
     },
     {
+      "name": "list_reviews",
+      "rpc": "ListReviews",
+      "method": "GET",
+      "path": "/v1/reviews",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "get_review",
+      "rpc": "GetReview",
+      "method": "GET",
+      "path": "/v1/reviews/{id}",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "change_review",
+      "rpc": "ChangeReview",
+      "method": "POST",
+      "path": "/v1/reviews/{id}",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "list_runbooks",
       "rpc": "ListRunbooks",
       "method": "GET",

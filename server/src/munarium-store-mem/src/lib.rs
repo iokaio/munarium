@@ -51,7 +51,9 @@ struct State {
     counters: HashMap<String, Vec<CounterRow>>,
     digests: HashMap<String, Vec<Digest>>,
     /// Persisted gate findings per version (2026-08-17), append order.
-    findings: HashMap<String, Vec<munarium_core::storage::StoredFinding>>,
+    findings: HashMap<String, Vec<(usize, munarium_core::storage::StoredFinding)>>,
+    // Separate from the injected ID stream so a finding never changes a later claim ID.
+    last_finding: usize,
 }
 
 struct CounterRow {
@@ -77,6 +79,18 @@ impl Default for MemStore {
 impl MemStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Hold one ledger view through review selection and any decision append.
+    pub async fn with_review_ledger<T>(
+        &self,
+        read: impl FnOnce(
+            &HashMap<String, Vec<Claim>>,
+            &HashMap<String, Vec<(usize, munarium_core::storage::StoredFinding)>>,
+        ) -> T,
+    ) -> T {
+        let state = self.state.read().await;
+        read(&state.claims, &state.findings)
     }
 
     async fn append_batch(
@@ -143,15 +157,7 @@ impl MemStore {
             out.push(stored);
         }
         if let Some(last) = out.last() {
-            s.findings
-                .entry(version_id.into())
-                .or_default()
-                .extend(findings.iter().cloned().map(|finding| {
-                    munarium_core::storage::StoredFinding {
-                        seq: last.seq,
-                        finding,
-                    }
-                }));
+            s.add_findings(version_id, last.seq, findings);
         }
         Ok(out)
     }
@@ -167,6 +173,21 @@ impl MemStore {
 }
 
 impl State {
+    fn add_findings(&mut self, version: &str, seq: Seq, findings: &[GateFinding]) {
+        let rows = self.findings.entry(version.into()).or_default();
+        for finding in findings {
+            // Every issued ID occupies a live vector slot for the life of the store.
+            self.last_finding += 1;
+            rows.push((
+                self.last_finding,
+                munarium_core::storage::StoredFinding {
+                    seq,
+                    finding: finding.clone(),
+                },
+            ));
+        }
+    }
+
     fn lineage_of(&self, version_id: &str) -> Result<Vec<String>> {
         let mut chain = Vec::new();
         let mut cursor = Some(version_id.to_string());
@@ -266,16 +287,11 @@ impl StorageBackend for MemStore {
         )?;
         let id = format!("memv-{}", (self.ids)());
         if let Some(finding) = munarium_core::governance::policy_finding(&id, metadata.as_ref()) {
-            s.findings
-                .entry(id.clone())
-                .or_default()
-                .push(munarium_core::storage::StoredFinding {
-                    seq: parent_snapshot
-                        .as_ref()
-                        .and_then(|s| s.as_of_seq)
-                        .unwrap_or(0),
-                    finding,
-                });
+            let seq = parent_snapshot
+                .as_ref()
+                .and_then(|s| s.as_of_seq)
+                .unwrap_or(0);
+            s.add_findings(&id, seq, &[finding]);
         }
         s.versions.insert(id.clone(), parent_id.map(String::from));
         if let Some(m) = metadata {
@@ -627,15 +643,7 @@ impl StorageBackend for MemStore {
     ) -> Result<()> {
         let mut s = self.state.write().await;
         s.lineage_of(version_id)?; // unknown version -> the same NotFound as every store
-        let rows = s.findings.entry(version_id.to_string()).or_default();
-        rows.extend(
-            findings
-                .iter()
-                .map(|f| munarium_core::storage::StoredFinding {
-                    seq,
-                    finding: f.clone(),
-                }),
-        );
+        s.add_findings(version_id, seq, findings);
         Ok(())
     }
 
@@ -647,7 +655,13 @@ impl StorageBackend for MemStore {
         let s = self.state.read().await;
         let mut out = Vec::new();
         for v in s.lineage_of(version_id)? {
-            out.extend(s.findings.get(&v).into_iter().flatten().cloned());
+            out.extend(
+                s.findings
+                    .get(&v)
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, f)| f.clone()),
+            );
         }
         out.sort_by_key(|f| f.seq);
         out.retain(|f| {

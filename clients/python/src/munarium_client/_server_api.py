@@ -30,7 +30,12 @@ MAX_BYTES = 256 * 1024 * 1024
 
 
 def _check_route(path: str, status: int | None = None) -> None:
-    if path in {"/v1/answer-feedback", "/v1/vocabulary-proposals"}:
+    if path in {
+        "/v1/answer-feedback",
+        "/v1/vocabulary-proposals",
+        "/v1/reviews",
+        "/v1/reviews/{id}",
+    }:
         raise UnexpectedError(f"Server does not provide this route: {path}", status)
 
 

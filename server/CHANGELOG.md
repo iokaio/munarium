@@ -36,6 +36,13 @@ for registry availability, digests and public signing instructions. The detailed
   edit, including when another writer reaches the requested revision during
   the update.
 
+- Review disputed claims, individual gate findings, vocabulary proposals
+  and flagged answers in the [queue](docs/guides/review-queue.md) or over
+  REST and gRPC. Assignments and decisions keep a history. Management can
+  issue the new `review` scope for flags and proposals. Read the
+  [migration and restore notes](docs/ops/backup-restore.md#upgrading-and-restoring-gate-findings)
+  before upgrading a large findings table.
+
 ## 1.7.1 (unreleased)
 
 - [Register applications](docs/guides/application-credentials.md), rotate expiring

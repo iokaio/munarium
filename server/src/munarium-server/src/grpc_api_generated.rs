@@ -361,6 +361,15 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn rollout_get(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/retrieval-rollout/{scope_kind}/{scope_id}", "application/json").await
     }
+    async fn list_reviews(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reviews", "application/json").await
+    }
+    async fn get_review(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/reviews/{id}", "application/json").await
+    }
+    async fn change_review(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/reviews/{id}", "application/json").await
+    }
     async fn list_runbooks(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/runbooks", "application/json").await
     }
@@ -610,6 +619,9 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "Usage" => Some(("GET", "/v1/reports/usage")),
         "RolloutSet" => Some(("PUT", "/v1/retrieval-rollout")),
         "RolloutGet" => Some(("GET", "/v1/retrieval-rollout/{scope_kind}/{scope_id}")),
+        "ListReviews" => Some(("GET", "/v1/reviews")),
+        "GetReview" => Some(("GET", "/v1/reviews/{id}")),
+        "ChangeReview" => Some(("POST", "/v1/reviews/{id}")),
         "ListRunbooks" => Some(("GET", "/v1/runbooks")),
         "ApplyRunbook" => Some(("POST", "/v1/runbooks")),
         "ValidateRunbook" => Some(("POST", "/v1/runbooks/validate")),

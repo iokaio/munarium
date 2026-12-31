@@ -18,6 +18,7 @@ use std::sync::Arc;
 use utoipa::ToSchema;
 
 mod store;
+pub(crate) use store::review;
 use store::Store;
 
 /// Only the in-process ServerApiService dispatch can set this extension.
@@ -128,10 +129,23 @@ pub enum RecordContent {
     Vocabulary(VocabularyProposal),
 }
 
+/// A name may be known even when an older record omitted how it was obtained.
+#[derive(Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum IdentityKind {
+    #[default]
+    Unknown,
+    Asserted,
+    Capability,
+    Console,
+}
+
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct CurationRecord {
     id: i64,
     author: String,
+    #[serde(default)]
+    author_kind: IdentityKind,
     created_at: String,
     content: RecordContent,
 }

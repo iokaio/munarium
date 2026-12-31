@@ -262,6 +262,12 @@ service ServerApiService {
   rpc RolloutSet(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/retrieval-rollout/{scope_kind}/{scope_id}
   rpc RolloutGet(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/reviews
+  rpc ListReviews(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/reviews/{id}
+  rpc GetReview(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/reviews/{id}
+  rpc ChangeReview(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/runbooks
   rpc ListRunbooks(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/runbooks

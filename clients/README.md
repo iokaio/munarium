@@ -399,6 +399,31 @@ Per-plane usage guides with snippets in all four languages live under
 - [authoring.md](docs/guides/authoring.md) — guided runbook authoring, from
   pattern to hosted
 
+## Review queue
+
+Use `ServerApiClient` with REST or gRPC and a named reviewer. Check
+`server.review.1` in the capability report before enabling a review UI.
+The [review API](../server/docs/api/rest.md#review-queue) defines credentials,
+filters, decision codes and the subjects available with each credential.
+
+| Operation | Rust and Python | .NET | Java |
+|---|---|---|---|
+| List | `list_reviews` | `ListReviewsAsync` | `listReviews` |
+| Read an item and history | `get_review` | `GetReviewAsync` | `getReview` |
+| Append an action | `change_review` | `ChangeReviewAsync` | `changeReview` |
+
+Pass filters as query parameters and copy `next_cursor` to `cursor` with
+the same identity and filters until it is null. Supply the returned item
+`id` as a path parameter. For example, send
+`{"action":"assign","expected_head":0}` with a new idempotency key to
+take an untouched item. Use the returned `head` for the next action.
+Keep the same key and body for a transport retry. On `head-conflict` read
+the item again and ask the reviewer to reconsider. If an item becomes
+unavailable, discard any cached subject and history. Show the recorded
+`author_kind` and `actor_kind` alongside the names. A missing kind is
+unknown. Only two distinct capability identities can yield
+`separation_checked: true`.
+
 ## Answer feedback and vocabulary proposals
 
 Use the complete `ServerApiClient` on REST or gRPC with a named uid. The

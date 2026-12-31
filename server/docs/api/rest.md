@@ -165,7 +165,8 @@ ingests, index build, providers, runbooks, approve) take no key — repeating a
 source upload with the same tenant, path and bytes preserves the current source —
 and `PUT /v1/versions/{id}/digests` (an upsert by definition) is exempt.
 The [feedback and proposal](#answer-feedback-and-vocabulary-proposals)
-POSTs also require a key. See [idempotency scope](errors.md#idempotency-scope).
+and [review](#review-queue) POSTs also require a key. Review actions
+share a separate tenant key space across both transports. See [idempotency scope](errors.md#idempotency-scope).
 
 ## Optimistic concurrency
 
@@ -289,6 +290,7 @@ current `expected_revision`. [Console collection and token reviews](../guides/co
 | Datastore plane (2026-08-30/31; Postgres store only — the memory store answers 400 `invalid-input`) | The derived-index tier beside PostgreSQL (operator commands: [../ops/mmctl.md](../ops/mmctl.md) "`mmctl datastore`"; artifact contract: [../../contract/datastore/README.md](../../contract/datastore/README.md)). Every operation names a LOGICAL version; an `artifact_id` (sha256 of the manifest) appears only in answers, never as a parameter that grants access. `GET /v1/index-artifacts/{index_version_id}` (rw: the version's catalogued artifacts — `sealed \| verified \| failed \| retired` — and its `staged \| shadow \| serving` bindings with generations) · `POST /v1/index-artifacts/{index_version_id}/verify` (rw: re-read the stored bytes, re-verify manifest and components; `verified: false` carries a bounded `detail`) · `POST /v1/index-artifacts/{index_version_id}/rebuild` (rw: build the version again; outcome `published \| converged \| already_built \| deferred`, the last meaning another node holds the build) · `POST /v1/index-artifacts/backfill` `{collection_id}` (rw: build every serving-required version of a collection — `active` and `within_horizon` — answering `complete` only when EVERY required version has a verified artifact) · `POST /v1/index-artifacts/{index_version_id}/bind` `{slot: staged \| shadow, artifact_id, expected_generation?, reason?}` (rw: `serving` is deliberately not bindable here) · `POST /v1/index-artifacts/{index_version_id}/promote` `{expected_staged_generation, expected_serving_generation, reason?}` (rw: staged → serving as a CAS against BOTH generations; refused unless a fleet gate reads every node's heartbeat and staged-open residency) · `POST /v1/index-build-jobs` `{kind: backfill \| rebuild \| direct, collection_id \| index_version_id, max_chars?, watermark_seq?, correlation_id?}` (rw: the durable request — the request path never builds; a process with `MUNARIUM_DATASTORE_BUILDER=enabled` claims it, SKIP-LOCKED, lease-lapsed re-offer, attempt ceiling) · `GET /v1/index-build-jobs` · `GET /v1/index-build-jobs/{job_id}` (any role: `pending \| running \| succeeded \| failed \| cancelled \| superseded`, attempts, `claimed_by`, bounded `result`, a safe `error` and, for a classified failure, a stable `error_code` from the [build-job failure codes](errors.md#build-job-failure-codes)) · `POST /v1/index-build-jobs/{job_id}/cancel` (rw: commits `cancelled` at once and frees the target; the worker stops at its next safe boundary) · `GET /v1/index-build-jobs/{job_id}/versions?cursor=&limit=` (any role, tenant-scoped: one page of the job's per-version outcomes, `history: recorded \| partial \| unavailable`, where `unavailable` marks a v1.4 job whose empty page means unknown) · `GET /v1/index-build-jobs/{job_id}/progress` (any role, tenant-scoped: the current claim's fenced `phase`, `units_done`, `units_total` (absent when unknown) and `last_advance_at`) · `GET /v1/index-build-jobs/{job_id}/events?cursor=&limit=` (any role, tenant-scoped: the job's trigger-recorded transitions oldest first, `gap: true` when retention pruned history after the cursor, and a `next_cursor` bound to the tenant and job; a cursor for another tenant or job is 400 `invalid-input`; on these three reads a `job_id` or version cursor outside `^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$` is 400 `invalid-input` before any work) · `GET /v1/retrieval-rollout/{scope_kind}/{scope_id}` (any role: which engine serves a `collection` or `shape` — `serving: postgres \| datastore`, `prewarm_staged`, `required_versions_policy`, `generation`) · `PUT /v1/retrieval-rollout` (rw: create or CAS-change a scope's selector; selecting `datastore` is gated on serving-required completeness, selecting `postgres` — the rollback — never is). Serving refusals are 503 `datastore-unavailable` (no fallback past selection). CLI: `mmctl datastore status\|verify\|rebuild\|backfill\|bind\|promote\|rollout\|jobs` ([../ops/mmctl.md](../ops/mmctl.md)); a whole-corpus cutover, and its rollback, is `rollout set` over each of the corpus's scopes | `ServerApiService` |
 | Runbooks v2 | `GET /v1/runbooks?include_removed=` (per-collection access requirements) · `GET /v1/runbooks/{name}` (info + versions + model defaults) · `POST /v1/runbooks/validate?suggest=&provider=&model=&tier=` · `POST /v1/runbooks/{ref}/remove-request` → `POST /v1/runbooks/{ref}/remove-confirm` (double-pass soft removal) | `ServerApiService` |
 | Guided authoring (2026-08-19) | `GET /v1/authoring/patterns` · `GET /v1/authoring/patterns/{id}` (the dev-guide §19 catalog with embedded exemplars; any role) · `POST/GET /v1/authoring/drafts` · `GET/DELETE /v1/authoring/drafts/{id}` · `PUT /v1/authoring/drafts/{id}/answers` (§16-ordered interview → deterministic materialization) · `POST /v1/authoring/drafts/{id}/validate` (per-document + `set.*` cross-document findings) · `POST /v1/authoring/drafts/{id}/assist` (BYOK drafting; degrades to `assist_note` keyless) · `POST /v1/authoring/drafts/{id}/export` (hash-manifested bundle; 409 `authoring-draft-invalid` on error findings) · `POST /v1/authoring/drafts/{id}/apply` — drafts are rw + postgres-store only; deploy to prod with `mmctl bundle apply -f bundle.json` through the existing shapes/runbooks routes | `ServerApiService` |
+| [Review queue](#review-queue) | `GET /v1/reviews` · `GET/POST /v1/reviews/{id}` | `ServerApiService` |
 | [Feedback and proposals](#answer-feedback-and-vocabulary-proposals) | `GET/POST /v1/answer-feedback` · `GET/POST /v1/vocabulary-proposals` | `ServerApiService` |
 | Sessions | `POST /v1/runbooks/{name}/sessions` · `POST /v1/sessions/{id}/turns` (multi-collection access-filtered retrieval + optional completion with policy-gated `model_override`) · `POST /v1/sessions/{id}/turns/stream` (2026-08-23: the same turn as SSE — `progress` events at the real stage boundaries (per-collection retrieval, merge, model resolution, each paid completion with token counts, each verification pass), terminated by exactly one `done` (the full TurnResponse) or `error` (problem+json); auth/refusals before the stream starts answer plain problem+json; delivered live — the capture middleware passes `text/event-stream` through unbuffered (same-day fix: it buffered every /v1 body at first, so the sequence arrived in one burst) and records the interaction at END of stream with the turn's session/runbook attribution and the terminal event's status via the handler's `StreamOutcome` slot; `ServerApiService/TurnStream` gRPC twin) · optional **`research_profile`** on the turn body: runs the turn through a named evidence hierarchy from the runbook's `retrieval.researchProfiles`, layering documents, Matrix data views (a `dataViews` entry with `kind: metric_view` or `data_view` is asked with a **semantic intent** the runbook's `intent` model task composes from the view's declared measures and dimensions — names, never SQL — and refuses `intent-unresolved` as a block when none was produced; `kind: contract`, the default, posts the structured query exactly as before) and pinned ledger facts in declared trust order, and returns an `EvidenceHierarchyDecision` on the response plus `profile`/`layer_start`/`layer_source`/`layer_complete`/`coverage`/`compose` SSE stages. Absent — and with no `retrieval.defaultResearchProfile` — the turn executes and serializes **exactly** as before, which is the invariant the whole feature is built around. A named-but-undeclared profile is 400 `unknown-research-profile`; a REQUIRED layer producing nothing is 424 `required-evidence-unavailable`, naming the layer and never its sources · `GET /v1/sessions/{id}` · `POST /v1/sessions/{id}/close` (2026-08-17: idempotent lifecycle end — owner or rw/mgmt; further turns answer 409 `session-not-open`) — capability JWT (`query` scope) + uid | `SessionService`; `ServerApiService` includes streaming |
 | Governance reads (2026-08-17; findings write 2026-08-28) | `GET /v1/versions/{id}/findings?severity=&rule_id=&rule_prefix=&as_of_seq=&limit=` (the persisted gate findings — until now findings rode only the write response; `rule_prefix=gate.` or `matrix.` selects a family) · **`POST /v1/versions/{id}/findings`** (file findings computed outside the gates — Munarium Matrix's `matrix.discrepancy-candidate`; warn/info only, a `block` is 400; stamped at the current head seq; idempotent by content `(rule_id, detail.evidence_ref, detail.claim_id)`, no `Idempotency-Key`; static rw or a capability token with the new `findings` scope) · `GET /v1/versions/{id}/promises?overdue_scope=&final=` (adds kernel-computed `gate.promise-unfulfilled` warn findings to the response) | `ServerApiService` |
@@ -434,13 +436,64 @@ and cannot honor higher settings. Enable larger values and model windows
 only after the upgrade. Larger requests can cost more. Their effect on
 answer quality has not been measured.
 
+## Review queue
+
+Send `X-Munarium-Uid` with a static `mgmt` credential or use a named JWT
+with the explicit `review` scope and matching uid. Only management can
+issue this scope. A JWT sees flags and proposals within current clearance,
+including runbook access for flags. Only management sees disputes and
+findings. Static `ro`, `rw` and disabled authentication grant no access.
+Every operation, including replay, checks current access. Hidden and
+unknown items give the same 404.
+
+`GET /v1/reviews` returns `items` and a nullable `next_cursor`. Optional
+filters are `kind` (`flag`, `proposal`, `dispute`, `finding`), `collection`
+(collection ID), `assignee` (uid) and `state` (`open` by default, covering
+`unassigned` and `assigned`, or either state separately, `decided`,
+`ended` or `all`). The page size `limit` defaults to 25 and accepts 1 to
+100. Pass `next_cursor` as `cursor` with the same caller and filters,
+including limit. Items sort by kind (`dispute`, `finding`, `flag`,
+`proposal`), then by ID within that kind. Claim IDs use byte order and
+numeric IDs use numeric order. Each page reads current state, so a
+subject that ends between requests leaves the open list.
+
+`GET /v1/reviews/{id}` returns `item`, `subject` and up to 25 actions in
+`history`, oldest first within the page. Start with the latest page and
+pass a non-null `next_before` as `before` for earlier actions. Read
+`item.head` before writing. A new item starts at zero. An ended item
+has `ended_by`. A withdrawn or corrected record has a null subject.
+
+`POST /v1/reviews/{id}` requires a fresh `Idempotency-Key` of 1 to 256
+bytes per logical operation and a JSON body such as
+
+```json
+{"expected_head":0,"action":"assign","reason":"Checking the cited source"}
+```
+
+`assign` takes an unassigned item for the caller. The owner can `release`
+it or `decide` it. Management can release any live assignment. A release
+records the acting reviewer and returns the item to the unassigned list.
+Only the assignee can decide. Use `reopen` on a decided, live item. Each successful
+write returns the appended action with its new head, actor, time and
+identity checks. The optional `reason` accepts 2,048 UTF-8 bytes.
+A decision adds `decision` and may add `superseding_claim` or
+`vocabulary_revision` according to the
+[decision table](../guides/review-queue.md#take-an-item-and-record-the-result).
+A decision never applies the linked change. `actor_kind` and `author_kind`
+identify each name's source. `separation_checked` can be true only for
+a decision with two distinct `capability` identities. A matching name
+is always refused, including for `asserted`, `console` or `unknown`
+identity sources. `author_unknown` means the name itself is absent.
+
 ## Answer feedback and vocabulary proposals
 
 Use these append-only records to report a problem or suggest a change. Both
 POSTs require a named uid and a fresh `Idempotency-Key` (1–256 bytes). The
 Server supplies the author and UTC timestamp. A successful POST returns 200
-with `id`, `author`, `created_at` and `content`. A record never changes an
-answer, document, index or vocabulary.
+with `id`, `author`, `author_kind`, `created_at` and `content`.
+`author_kind` distinguishes a `capability` token subject from an
+`asserted` name. Treat a missing kind on older records as `unknown`.
+A record never changes an answer, document, index or vocabulary.
 
 ### Flag a turn
 

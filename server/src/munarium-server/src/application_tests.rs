@@ -144,6 +144,7 @@ async fn applications_refuse_every_named_person_scope() {
     let key = issued["key"].as_str().unwrap();
     assert!(munarium_access::NAMED_PERSON_SCOPES.contains(&munarium_access::SCOPE_AUDIT_READ));
     assert!(munarium_access::NAMED_PERSON_SCOPES.contains(&munarium_access::SCOPE_OPS_READ));
+    assert!(munarium_access::NAMED_PERSON_SCOPES.contains(&munarium_access::SCOPE_REVIEW));
     for scope in munarium_access::NAMED_PERSON_SCOPES {
         assert!(munarium_access::KNOWN_SCOPES.contains(scope));
         let scopes = json!(["query", scope]);

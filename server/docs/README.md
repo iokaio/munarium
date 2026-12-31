@@ -72,6 +72,7 @@ and API references when applying them to a new deployment.
 | [guides/server-1.4.md](guides/server-1.4.md) | Published 1.4.0 (2026-10-09): Haiku 5.5, Governance Platform changes, upgrade, testing, CI and release/deployment checklist |
 | [guides/collection-vocabularies.md](guides/collection-vocabularies.md) | Versioned vocabulary generation, scoped search, collection queries, publication governance, checked answers, original-file authorization and upgrade/rollback |
 | [guides/getting-started.md](guides/getting-started.md) | From the published Docker image to a persistent corpus application: authenticated writes, shapes, runbooks, ingestion, index approval and evidence retrieval, with optional model completion |
+| [guides/review-queue.md](guides/review-queue.md) | Take, release, decide and reopen items in the shared review queue |
 | [guides/console.md](guides/console.md) | Diagnose problems in Overview and Needs attention, operate Server, Matrix, and inference endpoints, review collection changes and capability grants, and author Matrix assets |
 | [guides/console-oidc.md](guides/console-oidc.md) | Configure direct browser sign-in, switch to or from the proxy, and recover emergency access |
 | [guides/console-proxy-sign-on.md](guides/console-proxy-sign-on.md) | Deploy browser proxy sign-on, configure session recovery after revocation, map operators, and configure upstream TLS or break-glass access |

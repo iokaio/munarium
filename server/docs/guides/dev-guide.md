@@ -14296,6 +14296,8 @@ the problem slugs.
 | `/v1/application-tokens` | POST | access-tokens | [Application credentials](application-credentials.md) |
 | `/v1/access-tokens` | GET · POST | access-tokens | §20 |
 | `/v1/access-tokens/{jti}/revoke` | POST | access-tokens | §20 |
+| `/v1/reviews` | GET | review | rest.md |
+| `/v1/reviews/{id}` | GET · POST | review | rest.md |
 | `/v1/answer-feedback` | GET · POST | curation | rest.md |
 | `/v1/authoring/drafts` | GET · POST | authoring | §21B |
 | `/v1/authoring/drafts/{draft_id}` | GET · DELETE | authoring | §21B |

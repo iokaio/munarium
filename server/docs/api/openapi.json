@@ -5600,6 +5600,184 @@
         }
       }
     },
+    "/v1/reviews": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "list_reviews",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "collection",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "assignee",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/reviews/{id}": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "get_review",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewDetail"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "change_review",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Change"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewAction"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/runbooks": {
       "parameters": [
         {
@@ -9405,6 +9583,48 @@
           "unavailable"
         ]
       },
+      "Change": {
+        "type": "object",
+        "required": [
+          "expected_head",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "decision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected_head": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "superseding_claim": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vocabulary_revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "CitationIdentity": {
         "type": "object",
         "required": [
@@ -10759,6 +10979,9 @@
           "author": {
             "type": "string"
           },
+          "author_kind": {
+            "$ref": "#/components/schemas/IdentityKind"
+          },
           "content": {
             "$ref": "#/components/schemas/RecordContent"
           },
@@ -11878,6 +12101,16 @@
             "description": "True when every configured provider's probes succeeded and at least\none provider credential is configured."
           }
         }
+      },
+      "IdentityKind": {
+        "type": "string",
+        "description": "A name may be known even when an older record omitted how it was obtained.",
+        "enum": [
+          "unknown",
+          "asserted",
+          "capability",
+          "console"
+        ]
       },
       "IndexArtifactBackfillRequest": {
         "type": "object",
@@ -15540,6 +15773,174 @@
           },
           "serving": {
             "type": "string"
+          }
+        }
+      },
+      "ReviewAction": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Change"
+          },
+          {
+            "type": "object",
+            "required": [
+              "head",
+              "actor",
+              "asserted",
+              "at",
+              "author_unknown",
+              "separation_checked"
+            ],
+            "properties": {
+              "actor": {
+                "type": "string"
+              },
+              "actor_kind": {
+                "$ref": "#/components/schemas/IdentityKind"
+              },
+              "asserted": {
+                "type": "boolean"
+              },
+              "at": {
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/components/schemas/IdentityKind"
+              },
+              "author_unknown": {
+                "type": "boolean"
+              },
+              "head": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "issuer": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "separation_checked": {
+                "type": "boolean"
+              }
+            }
+          }
+        ]
+      },
+      "ReviewDetail": {
+        "type": "object",
+        "required": [
+          "item",
+          "subject",
+          "history"
+        ],
+        "properties": {
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewAction"
+            }
+          },
+          "item": {
+            "$ref": "#/components/schemas/ReviewItem"
+          },
+          "next_before": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "subject": {
+            "type": "object",
+            "description": "Current subject read in the same snapshot. Never persisted with the review."
+          }
+        }
+      },
+      "ReviewItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "collections",
+          "author_kind",
+          "author_unknown",
+          "separation_checked",
+          "state",
+          "head"
+        ],
+        "properties": {
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "author_kind": {
+            "$ref": "#/components/schemas/IdentityKind"
+          },
+          "author_unknown": {
+            "type": "boolean"
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ended_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "head": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "separation_checked": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "version_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ReviewPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewItem"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

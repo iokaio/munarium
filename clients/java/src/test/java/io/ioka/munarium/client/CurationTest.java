@@ -15,12 +15,19 @@ class CurationTest {
             exchange.sendResponseHeaders(404, -1);
             exchange.close();
         });
+        listener.createContext("/v1/reviews/flag-1", exchange -> {
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
         listener.start();
         var options = MunariumClientOptions.of("http://127.0.0.1:" + listener.getAddress().getPort());
         try (var client = new ServerApiClient(options, false)) {
             var error = assertThrows(UnexpectedServerException.class,
                 () -> client.listVocabularyProposals(ServerApiTransport.ApiRequest.empty()));
             assertTrue(error.getMessage().contains("Server does not provide this route"));
+            var queueError = assertThrows(UnexpectedServerException.class,
+                () -> client.getReview(ServerApiTransport.ApiRequest.empty().withPath("id", "flag-1")));
+            assertTrue(queueError.getMessage().contains("Server does not provide this route"));
         } finally {
             listener.stop(0);
         }

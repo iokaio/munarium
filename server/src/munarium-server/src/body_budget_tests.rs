@@ -37,6 +37,9 @@ async fn credentials_and_length_precede_body_collection() {
                 "evidence-grant-invalid",
             ),
             ("POST", "/v1/access-tokens", Some("w"), 403, "forbidden"),
+            ("GET", "/v1/reviews", Some("w"), 403, "forbidden"),
+            ("GET", "/v1/reviews/flag-1", Some("r"), 403, "forbidden"),
+            ("POST", "/v1/reviews/flag-1", Some("w"), 403, "forbidden"),
         ] {
             let mut req = Request::builder()
                 .method(method)

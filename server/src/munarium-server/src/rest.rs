@@ -1687,6 +1687,11 @@ pub(crate) fn native_routes() -> NativeRoutes {
             "/v1/runbooks/{name}/sessions",
             post(crate::sessions_api::create_session),
         )
+        .route("/v1/reviews", get(crate::curation::review::list_reviews))
+        .route(
+            "/v1/reviews/{id}",
+            get(crate::curation::review::get_review).post(crate::curation::review::change_review),
+        )
         .route(
             "/v1/answer-feedback",
             get(crate::curation::list_answer_feedback)
