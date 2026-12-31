@@ -3,6 +3,7 @@
 
 mod catalog;
 mod environment_names;
+pub(crate) mod limits;
 
 pub(crate) use environment_names::warn_unknown;
 

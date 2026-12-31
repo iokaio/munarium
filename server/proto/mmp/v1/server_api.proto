@@ -180,6 +180,8 @@ service ServerApiService {
   rpc BulkChunk(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/ingest/bulk/{bulk_id}/complete
   rpc BulkComplete(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/limits
+  rpc GetLimits(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/max-tokens
   rpc GetMaxTokens(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/max-tokens

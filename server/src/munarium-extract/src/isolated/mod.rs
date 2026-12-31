@@ -55,7 +55,6 @@ pub const CHILD_ROLE_ARG: &str = "__munarium-extract-pdf-text";
 /// The extractor id of the isolated profile. Its identity adds the settings.
 pub const ISOLATED_ID: &str = "pdf-text-isolated@1";
 
-const MIB: u64 = 1024 * 1024;
 /// stderr kept for classification and the note; the rest is drained.
 const STDERR_CAP: usize = 8 * 1024;
 /// Room for the frame header and the note beside the text.
@@ -95,31 +94,23 @@ pub struct IsolatedPdfLimits {
 impl IsolatedPdfLimits {
     /// Default isolated extraction profile frozen after B4-T1 measurements.
     pub const DEFAULT_PROFILE: Self = Self {
-        memory_bytes: 512 * MIB,
-        cpu_seconds: 30,
-        wall_clock: Duration::from_secs(60),
-        max_output_bytes: 64 * 1024 * 1024,
-        max_concurrent: 2,
+        memory_bytes: munarium_limits::Limit::PdfMemory.default_value(),
+        cpu_seconds: munarium_limits::Limit::PdfCpu.default_value(),
+        wall_clock: Duration::from_millis(munarium_limits::Limit::PdfWall.default_value()),
+        max_output_bytes: munarium_limits::Limit::PdfOutput.default_value() as usize,
+        max_concurrent: munarium_limits::Limit::PdfWorkers.default_value() as usize,
         queue_wait: Duration::from_secs(120),
     };
 
     pub fn validate(&self) -> std::result::Result<(), String> {
-        if self.memory_bytes < 16 * MIB {
-            return Err("memory limit must be at least 16 MiB".into());
-        }
-        if self.cpu_seconds == 0 {
-            return Err("CPU limit must be at least 1 second".into());
-        }
-        if self.wall_clock < Duration::from_millis(10) {
-            return Err("wall-clock deadline must be at least 10 ms".into());
-        }
-        if self.max_output_bytes == 0 {
-            return Err("output cap must be at least 1 byte".into());
-        }
-        if !(1..=64).contains(&self.max_concurrent) {
-            return Err("concurrency must be between 1 and 64".into());
-        }
-        Ok(())
+        use munarium_limits::Limit;
+        Limit::PdfMemory.check(self.memory_bytes)?;
+        Limit::PdfCpu
+            .check(self.cpu_seconds)
+            .map_err(|e| format!("CPU limit must be at least 1 second: {e}"))?;
+        Limit::PdfWall.check(u64::try_from(self.wall_clock.as_millis()).unwrap_or(u64::MAX))?;
+        Limit::PdfOutput.check(self.max_output_bytes as u64)?;
+        Limit::PdfWorkers.check(self.max_concurrent as u64)
     }
 
     /// The identity contribution. It covers every setting that decides
@@ -352,6 +343,8 @@ impl IsolatedPdfExtractor {
         // cannot fit is over budget without spending a process on it.
         if bytes.len() as u64 >= self.limits.memory_bytes {
             return Err(over_budget(
+                &self.limits,
+                Some(bytes.len() as u64),
                 Budget::Input,
                 format!(
                     "document is {} bytes; the isolated memory limit is {} bytes",
@@ -692,6 +685,8 @@ fn classify(
 ) -> Extracted {
     if overflow {
         return over_budget(
+            limits,
+            None,
             Budget::Output,
             format!(
                 "extracted text exceeded the {} byte output cap",
@@ -703,6 +698,8 @@ fn classify(
     match observed {
         Observed::Killed(Kill::Cancelled) => cancelled(),
         Observed::Killed(Kill::Output) => over_budget(
+            limits,
+            None,
             Budget::Output,
             format!(
                 "extracted text exceeded the {} byte output cap",
@@ -710,6 +707,8 @@ fn classify(
             ),
         ),
         Observed::Killed(Kill::Deadline) => over_budget(
+            limits,
+            None,
             Budget::WallClock,
             format!(
                 "extraction did not finish within {} ms",
@@ -735,6 +734,8 @@ fn classify(
                 format!("{ISOLATED_ID} failed: {message}"),
             ),
             Ok(Frame::OverMemory) => over_budget(
+                limits,
+                None,
                 Budget::Memory,
                 format!(
                     "the document did not fit the {} byte memory limit",
@@ -753,6 +754,8 @@ fn classify(
             // it is how the Linux address-space limit surfaces.
             if stderr.contains("memory allocation of") {
                 return over_budget(
+                    limits,
+                    None,
                     Budget::Memory,
                     format!(
                         "the parser exceeded the {} byte memory limit",
@@ -762,6 +765,8 @@ fn classify(
             }
             if *signal == Some(SIGXCPU) {
                 return over_budget(
+                    limits,
+                    None,
                     Budget::Cpu,
                     format!(
                         "the parser exceeded the {} second CPU limit",
@@ -774,6 +779,8 @@ fn classify(
                 // hard CPU limit sits above the SIGXCPU soft limit, so this
                 // is the system reclaiming memory.
                 return over_budget(
+                    limits,
+                    None,
                     Budget::Memory,
                     "the parser was killed by the system (memory pressure)",
                 );
@@ -805,11 +812,31 @@ fn first_line(s: &str) -> String {
         .collect()
 }
 
-fn over_budget(budget: Budget, note: impl Into<String>) -> Extracted {
+fn over_budget(
+    limits: &IsolatedPdfLimits,
+    received: Option<u64>,
+    budget: Budget,
+    note: impl Into<String>,
+) -> Extracted {
+    use munarium_limits::Limit;
+    let (id, bound) = match budget {
+        Budget::Input | Budget::Memory => (Limit::PdfMemory, limits.memory_bytes),
+        Budget::Cpu => (Limit::PdfCpu, limits.cpu_seconds),
+        Budget::WallClock => (
+            Limit::PdfWall,
+            u64::try_from(limits.wall_clock.as_millis()).unwrap_or(u64::MAX),
+        ),
+        Budget::Output => (Limit::PdfOutput, limits.max_output_bytes as u64),
+    };
+    let detail = id.refusal(bound, received);
     Extracted::failed(
         ExtractionMethod::PdfTextLayer,
         FailureClass::OverBudget(budget),
-        format!("over budget ({}): {}", budget.as_str(), note.into()),
+        format!(
+            "over budget ({}): {detail}. {}",
+            budget.as_str(),
+            note.into()
+        ),
     )
 }
 
@@ -1197,7 +1224,14 @@ pub fn run_child(args: &[OsString]) -> i32 {
             Some(input) => {
                 let located = parse_workbook(format, &input);
                 let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-                workbook_frame::write(&mut out, &located).and_then(|()| out.flush())
+                match located {
+                    Ok(value) => workbook_frame::write(&mut out, &value),
+                    Err(crate::workbook::Issue::Exceeded(id, received)) => {
+                        workbook_frame::write_limit(&mut out, id, received)
+                    }
+                    Err(_) => Err(std::io::ErrorKind::InvalidData.into()),
+                }
+                .and_then(|()| out.flush())
             }
             None => {
                 let mut out = std::io::stdout().lock();

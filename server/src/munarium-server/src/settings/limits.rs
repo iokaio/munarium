@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Bind compiled bounds to startup configuration and the caller's own settings.
+//! With no collection, model or runbook in the request, report the fallback
+//! and its scope. Never select an arbitrary policy on behalf of a caller.
+
+use crate::config::{DocIntelConfig, PdfExtractionConfig};
+use crate::error::ApiError;
+use crate::state::AppState;
+use axum::{extract::State, http::HeaderMap, Json};
+use munarium_core::{KernelError, Result};
+use munarium_limits::{Class, Limit, Scope};
+use serde::Serialize;
+use std::sync::Arc;
+use utoipa::ToSchema;
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct LimitReport {
+    pub limits: Vec<LimitRow>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct LimitRow {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub unit: &'static str,
+    /// Null when the feature is inactive or requires explicit policy.
+    pub value: Option<u64>,
+    pub default: Option<u64>,
+    pub minimum: u64,
+    /// Null when no additional ceiling exists beyond the parser or platform.
+    pub maximum: Option<u64>,
+    pub fixed: bool,
+    pub class: &'static str,
+    pub source: String,
+    pub owner: &'static str,
+    pub scope: &'static str,
+}
+
+#[utoipa::path(get, path = "/v1/limits", responses(
+    (status = 200, body = LimitReport),
+    (status = 401, description = "Authentication required"),
+    (status = 403, description = "Static role required")
+), tag = "settings")]
+pub(crate) async fn get_limits(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> std::result::Result<Json<LimitReport>, ApiError> {
+    let caller = crate::rest::auth_ctx(&state, &headers)?;
+    if caller.disabled_mode {
+        return Err(KernelError::Unauthenticated("limits require authentication".into()).into());
+    }
+    Ok(Json(report(&state, &caller.tenant_id).await?))
+}
+
+pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport> {
+    use Limit::*;
+    let tokens = state.max_tokens.view(state, tenant).await?;
+    let b = tokens.budgets;
+    let vocabulary = if state.pg_pool().is_some() {
+        Some(crate::vocabulary_api::settings(state, tenant).await?)
+    } else {
+        None
+    };
+    let pdf = match state.pdf_extraction {
+        PdfExtractionConfig::Inline => None,
+        PdfExtractionConfig::Isolated(profile, _) => Some(profile),
+    };
+    let spool = state.spool_limits.get();
+    let mcp = &state.mcp;
+    let cfg = &state.config;
+    let limits = Limit::ALL
+        .iter()
+        .map(|&id| {
+            let d = id.definition();
+            let scope = match d.scope {
+                Scope::Fixed => "fixed",
+                Scope::Deployment => "deployment",
+                Scope::Tenant => "tenant",
+                Scope::Request => "request",
+                Scope::Collection => "collection",
+                Scope::Runbook => "runbook",
+                Scope::Provider => "provider",
+            };
+            let mut source = match d.scope {
+                Scope::Fixed => "fixed",
+                Scope::Deployment => "environment",
+                _ => "default",
+            };
+            let value = match id {
+                PdfMemory => pdf.map(|p| p.memory_bytes),
+                PdfCpu => pdf.map(|p| p.cpu_seconds),
+                PdfWall => pdf.map(|p| u64::try_from(p.wall_clock.as_millis()).unwrap_or(u64::MAX)),
+                PdfOutput => pdf.map(|p| p.max_output_bytes as u64),
+                PdfWorkers => pdf.map(|p| p.max_concurrent as u64),
+                DocIntel => match &cfg.doc_intel {
+                    DocIntelConfig::None => None,
+                    DocIntelConfig::Azure { max_bytes, .. } => Some(*max_bytes as u64),
+                },
+                BuildSources => spool.map(|p| p.0 as u64),
+                BuildMemory => spool.map(|p| p.1 as u64),
+                BuildDisk => spool.map(|p| p.2),
+                GeneratedGroups | SampleDocuments | SampleDocumentChars => {
+                    vocabulary.as_ref().map(|v| {
+                        if v.revision > 0 {
+                            source = "tenant";
+                        }
+                        (match id {
+                            GeneratedGroups => v.max_groups,
+                            SampleDocuments => v.sampling.document_count,
+                            _ => v.sampling.characters_per_document,
+                        }) as u64
+                    })
+                }
+                TurnTokens => Some(b.turn_completion.into()),
+                ExpansionTokens => Some(b.query_expansion.into()),
+                CompleteTokens => Some(b.complete_default.into()),
+                HealthTokens => Some(b.healthai_probe.into()),
+                ClassifierTokens => Some(b.hierarchy_classifier.into()),
+                IntentTokens => Some(b.hierarchy_intent.into()),
+                AdvisoryTokens => Some(b.runbook_advisory.into()),
+                AuthoringTokens => Some(b.authoring_assist.into()),
+                InferenceCalls => Some(state.inference_concurrency as u64),
+                McpOutput => Some(mcp.settings.result_max_bytes as u64),
+                McpInput => Some(mcp.settings.input_max_bytes as u64),
+                WholeTableTimeout => Some(mcp.settings.whole_table_reads_timeout_secs),
+                McpRequests => {
+                    if mcp.settings.max_concurrency == 0 {
+                        source = "ordinary_slots";
+                    }
+                    Some(mcp.slot_capacity as u64)
+                }
+                OrdinaryRequests => {
+                    source = "plane_minus_reserve";
+                    Some(state.admission.rest.config.ordinary() as u64)
+                }
+                ControlReserve => Some(state.admission.rest.config.control_reserve as u64),
+                HeavyRequests => Some(state.admission.rest.config.heavy_limit as u64),
+                PlaneRequests => Some(state.admission.rest.config.ceiling as u64),
+                DatabaseConnections => state.pg_pool().map(|_| cfg.db_max_conns.into()),
+                QueryTokens | SelectedCollections => {
+                    source = "explicit_policy";
+                    None
+                }
+                _ => id.fallback(),
+            };
+            if d.name.starts_with("tokens.") {
+                source = &tokens.source;
+            }
+            if value.is_none() && source != "explicit_policy" {
+                source = "inactive";
+            }
+            LimitRow {
+                name: d.name,
+                unit: d.unit,
+                description: d.description,
+                value,
+                default: id.fallback(),
+                minimum: match id {
+                    BuildMemory => d.minimum * spool.map_or(1, |s| s.0 as u64),
+                    _ => d.minimum,
+                },
+                maximum: match id {
+                    ControlReserve => Some((state.admission.rest.config.ceiling - 1) as u64),
+                    HeavyRequests => Some(state.admission.rest.config.ordinary() as u64),
+                    _ => d.maximum,
+                },
+                fixed: d.scope == Scope::Fixed,
+                source: source.into(),
+                scope,
+                owner: d.scope.owner(),
+                class: match d.class {
+                    Class::Acceptance => "request_acceptance",
+                    Class::Spending => "spending",
+                    Class::Identity => "identity",
+                    Class::Answer => "answer",
+                    Class::SharedResource => "shared_resource",
+                },
+            }
+        })
+        .collect();
+    Ok(LimitReport { limits })
+}

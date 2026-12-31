@@ -105,6 +105,14 @@ official clients regardless of these members.
 `Retry-After` delay. On a provider-budget 429, `retryable: false` rules out
 an immediate repeat and `retry_later` means wait for the budget window to reset.
 
+## Limit refusals
+
+A limit refusal keeps the existing problem type and status. Its detail names
+the limit, bound and size when known. For example, a 2097153-byte ordinary
+JSON request returns 413 `invalid-input` with `request.bytes` and the 2097152-byte
+limit. A stream can exceed its bound before its full size is known. Use
+[the report](rest.md#server-limits) for numeric values.
+
 ## Problem types
 
 Each slug's row carries a stable anchor, `#problem-<slug>`. The operator console

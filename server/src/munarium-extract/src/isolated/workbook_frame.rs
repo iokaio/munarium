@@ -7,9 +7,23 @@ use crate::workbook::{CACHE, CELL_LIMIT, COORDINATE, FORMULA, GRID_LIMIT, WORKBO
 use crate::{Extracted, ExtractionMethod, FailureClass};
 
 use super::Cursor;
+use munarium_limits::Limit;
 
 const HEADER: &[u8] = b"MXW1";
-const GAPS: &[&str] = &["", WORKBOOK, GRID_LIMIT, COORDINATE, FORMULA, CACHE];
+const GAPS: &[&str] = &[
+    "",
+    WORKBOOK.code(),
+    GRID_LIMIT.code(),
+    COORDINATE.code(),
+    FORMULA.code(),
+    CACHE.code(),
+];
+const OVER_LIMIT: u8 = 3;
+const MEASURED: [Limit; 3] = [
+    Limit::WorkbookCells,
+    Limit::XlsBytes,
+    Limit::WorkbookArchive,
+];
 const OVER_MEMORY: u8 = 2;
 
 pub(super) enum Frame {
@@ -57,6 +71,18 @@ pub(super) fn write(out: &mut impl Write, located: &Located) -> io::Result<()> {
     Ok(())
 }
 
+/// The parent accepts only a known identifier and an out-of-range size.
+/// It formats the note locally and counts once in the serving process.
+pub(super) fn write_limit(out: &mut impl Write, id: Limit, received: u64) -> io::Result<()> {
+    let index = MEASURED
+        .iter()
+        .position(|&i| i == id)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    out.write_all(HEADER)?;
+    out.write_all(&[0, OVER_LIMIT, index as u8])?;
+    out.write_all(&received.to_le_bytes())
+}
+
 pub(super) fn write_over_memory(out: &mut impl Write) -> io::Result<()> {
     out.write_all(HEADER)?;
     out.write_all(&[0, OVER_MEMORY])
@@ -79,6 +105,23 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Frame, String> {
             )))
         }
         1 => {}
+        OVER_LIMIT if gap.is_none() => {
+            let id = *MEASURED
+                .get(reader.byte()? as usize)
+                .ok_or("unexpected workbook limit")?;
+            let received = u64::from_le_bytes(
+                reader
+                    .take(8)?
+                    .try_into()
+                    .map_err(|_| "invalid workbook size")?,
+            );
+            if reader.at != bytes.len() || received <= id.max() {
+                return Err("invalid workbook limit result".into());
+            }
+            let mut result = workbook_failure(FailureClass::ParserFailed, GRID_LIMIT.code());
+            result.extracted.note = Some(id.refusal(id.max(), Some(received)));
+            return Ok(Frame::Workbook(result));
+        }
         OVER_MEMORY if gap.is_none() && reader.at == bytes.len() => return Ok(Frame::OverMemory),
         _ => return Err("invalid workbook frame status".into()),
     }
@@ -148,6 +191,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn measured_workbook_refusal_retains_gap_and_reports_only_valid_sizes() {
+        for id in MEASURED {
+            let mut bytes = vec![];
+            write_limit(&mut bytes, id, id.max() + 1).unwrap();
+            let Frame::Workbook(result) = decode(&bytes).unwrap() else {
+                panic!()
+            };
+            assert_eq!(result.gap, Some("spreadsheet_grid_limit"));
+            let note = result.extracted.note.unwrap();
+            assert!(note.contains(id.definition().name));
+            assert!(note.contains(&(id.max() + 1).to_string()));
+            bytes.push(0);
+            assert!(decode(&bytes).is_err());
+            bytes.clear();
+            write_limit(&mut bytes, id, id.max()).unwrap();
+            assert!(decode(&bytes).is_err());
+        }
+    }
+
+    #[test]
     fn round_trips_cells_and_rejects_invalid_spans() {
         let sheet: Arc<str> = "Harbor".into();
         let cell = |start, end, column| CellSpan {
@@ -162,7 +225,7 @@ mod tests {
             extracted: Extracted::ok("é\n8".into(), ExtractionMethod::Table, Vec::new()),
             coordinates: Coordinates::Cells(vec![cell(0, 2, 1), cell(3, 4, 2)]),
             partial: true,
-            gap: Some(CACHE),
+            gap: Some(CACHE.code()),
         };
         let mut frame = Vec::new();
         write(&mut frame, &workbook).unwrap();
@@ -170,7 +233,7 @@ mod tests {
             panic!("expected a workbook frame");
         };
         assert_eq!(parsed.extracted.text, "é\n8");
-        assert_eq!(parsed.gap, Some(CACHE));
+        assert_eq!(parsed.gap, Some(CACHE.code()));
         let Coordinates::Cells(cells) = parsed.coordinates else {
             panic!("missing cells")
         };

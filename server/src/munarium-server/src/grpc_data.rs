@@ -53,10 +53,12 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
                     // (`PUT /v1/sources`) enforces, or an rw token could grow
                     // this buffer without limit.
                     if bytes.len().saturating_add(c.len()) > crate::rest::MAX_SOURCE_BYTES {
-                        return Err(Status::resource_exhausted(format!(
-                            "source exceeds the {} byte limit",
-                            crate::rest::MAX_SOURCE_BYTES
-                        )));
+                        return Err(Status::resource_exhausted(
+                            munarium_limits::Limit::UploadBytes.refusal(
+                                crate::rest::MAX_SOURCE_BYTES as u64,
+                                Some(bytes.len().saturating_add(c.len()) as u64),
+                            ),
+                        ));
                     }
                     bytes.extend_from_slice(&c)
                 }

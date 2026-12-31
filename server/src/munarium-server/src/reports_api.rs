@@ -278,7 +278,10 @@ pub async fn op_audit(
 ) -> Result<dto::AuditResponse> {
     let from = parse_ts(&q.from, "from")?;
     let to = parse_ts(&q.to, "to")?;
-    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    let limit = q
+        .limit
+        .unwrap_or(munarium_limits::Limit::ReportRows.default_value() as _)
+        .clamp(1, munarium_limits::Limit::ReportRows.max() as _);
     let rows: Vec<(
         String,
         String,
@@ -1052,7 +1055,10 @@ pub async fn endpoints(
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
     let window = q.window.as_deref().unwrap_or("24h");
-    let limit = q.limit.unwrap_or(20).clamp(1, 200);
+    let limit = q
+        .limit
+        .unwrap_or(munarium_limits::Limit::ReportList.default_value() as _)
+        .clamp(1, munarium_limits::Limit::ReportList.max() as _);
     Ok(Json(
         op_endpoints(&state, &ctx.tenant_id, window, limit).await?,
     ))
@@ -1438,8 +1444,8 @@ pub struct ListPage<T> {
 /// unparsable value is "not given", like the other console form fields.
 pub fn console_page_limit(raw: Option<&str>) -> i64 {
     raw.and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(50)
-        .clamp(1, 200)
+        .unwrap_or(munarium_limits::Limit::ConsoleList.default_value() as i64)
+        .clamp(1, munarium_limits::Limit::ConsoleList.max() as i64)
 }
 
 /// The sort timestamp of a console list row, rendered for its cursor: RFC

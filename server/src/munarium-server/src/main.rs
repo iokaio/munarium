@@ -84,6 +84,10 @@ mod ingest_api;
 mod interactions;
 #[cfg(test)]
 mod json_persistence_tests;
+#[cfg(test)]
+mod limits_inventory;
+#[cfg(test)]
+mod limits_tests;
 mod listener_tls;
 mod matrix_mgmt;
 mod max_tokens_api;

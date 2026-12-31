@@ -328,8 +328,8 @@ impl CustomError {
             code: tonic::Code::ResourceExhausted,
             title: "result too large",
             detail: format!(
-                "artifact is {bytes} bytes, over the {cap}-byte inline cap; seal it through \
-                 the grant flow (POST /v1/evidence without bytes, then PUT .../bytes)"
+                "{}; seal it through the grant flow (POST /v1/evidence without bytes, then PUT .../bytes)",
+                munarium_limits::Limit::SealBytes.refusal(cap as u64, Some(bytes as u64))
             ),
         }
     }
@@ -502,6 +502,15 @@ impl CustomError {
     /// 503 load shed: the instance is at MUNARIUM_MAX_CONCURRENCY. Registered
     /// in errors.md since the milestone as "reserved: not yet emitted" — emitted for
     /// real since 2026-08-17. REST responses also carry `Retry-After: 1`.
+    pub fn at_capacity(limit: munarium_limits::Limit, bound: usize) -> Self {
+        let mut error = Self::overloaded();
+        error.detail = format!(
+            "{}. Retry after a short delay.",
+            limit.refusal(bound as u64, None)
+        );
+        error
+    }
+
     pub fn overloaded() -> Self {
         Self {
             slug: "overloaded",

@@ -33,7 +33,7 @@ settings! {
         STORE: Choice, "memory", Value, "Selects the PostgreSQL or in-memory ledger store.";
         DATABASE_URL: ConnectionString, UNSET, Secret, "Connection URI for the PostgreSQL store.";
         RECOVERY_WITNESS: Text, UNSET, Secret, "Independent installation UUID and last recovery epoch, separated by a colon. Missing or mismatched values leave continuity unknown.";
-        DB_MAX_CONNS: UnsignedInteger, "10", Value, "Connection pool limit per Server process.";
+        DB_MAX_CONNS: UnsignedInteger, munarium_limits::Limit::DatabaseConnections.default_text(), Value, "Connection pool limit per Server process.";
         PG_INDEX_BUILD_METRICS: Boolean, "false", Value, "Enables PostgreSQL index-build phase metrics.";
     }
     "Listeners" => {
@@ -82,9 +82,9 @@ settings! {
         MATRIX_CONSOLE_TOKEN_REF: CredentialReference, UNSET, Secret, "Reference to the Matrix credential used by the Server console.";
     }
     "Limits" => {
-        MAX_CONCURRENCY: UnsignedInteger, "512", Value, "Total in-flight request slots per Server plane.";
-        CONTROL_RESERVE: UnsignedInteger, "0", Value, "Request slots reserved within each plane for designated control operations.";
-        HEAVY_CONCURRENCY: UnsignedInteger, "0", Value, "Maximum in-flight heavy requests within each plane's ordinary slots.";
+        MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PlaneRequests.default_text(), Value, "Total in-flight request slots per Server plane.";
+        CONTROL_RESERVE: UnsignedInteger, munarium_limits::Limit::ControlReserve.default_text(), Value, "Request slots reserved within each plane for designated control operations.";
+        HEAVY_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::HeavyRequests.default_text(), Value, "Maximum in-flight heavy requests within each plane's ordinary slots.";
         INTERACTION_BODY_MAX: Bytes, "32768", Value, "Maximum interaction body stored verbatim before Server stores a summary.";
         IDEMPOTENCY_TTL_SECS: Seconds, "86400", Value, "Retention period for idempotency records. Zero keeps them indefinitely.";
         REGISTRY_TTL_SECS: Seconds, "15", Value, "Refresh interval for shared registries. Zero loads them once.";
@@ -92,14 +92,14 @@ settings! {
         EVIDENCE_PURGE_INTERVAL_SECS: Seconds, "0", Value, "Interval between expired-evidence cleanup runs. Zero disables periodic cleanup.";
     }
     "Token budgets" => {
-        MAX_TOKENS_TURN_COMPLETION: UnsignedInteger, "2048", Value, "Default output limit for a question session's completion.";
-        MAX_TOKENS_QUERY_EXPANSION: UnsignedInteger, "256", Value, "Default output limit for query expansion.";
-        MAX_TOKENS_COMPLETE_DEFAULT: UnsignedInteger, "1024", Value, "Default output limit for a direct provider completion request.";
-        MAX_TOKENS_HEALTHAI_PROBE: UnsignedInteger, "512", Value, "Default output limit for a provider health check completion.";
-        MAX_TOKENS_HIERARCHY_CLASSIFIER: UnsignedInteger, "32", Value, "Default output limit for evidence-hierarchy classification.";
-        MAX_TOKENS_HIERARCHY_INTENT: UnsignedInteger, "480", Value, "Default output limit for evidence-hierarchy semantic intent.";
-        MAX_TOKENS_RUNBOOK_ADVISORY: UnsignedInteger, "2048", Value, "Default output limit for runbook validation advice.";
-        MAX_TOKENS_AUTHORING_ASSIST: UnsignedInteger, "8192", Value, "Default output limit for guided runbook authoring.";
+        MAX_TOKENS_TURN_COMPLETION: UnsignedInteger, munarium_limits::Limit::TurnTokens.default_text(), Value, "Default output limit for a question session's completion.";
+        MAX_TOKENS_QUERY_EXPANSION: UnsignedInteger, munarium_limits::Limit::ExpansionTokens.default_text(), Value, "Default output limit for query expansion.";
+        MAX_TOKENS_COMPLETE_DEFAULT: UnsignedInteger, munarium_limits::Limit::CompleteTokens.default_text(), Value, "Default output limit for a direct provider completion request.";
+        MAX_TOKENS_HEALTHAI_PROBE: UnsignedInteger, munarium_limits::Limit::HealthTokens.default_text(), Value, "Default output limit for a provider health check completion.";
+        MAX_TOKENS_HIERARCHY_CLASSIFIER: UnsignedInteger, munarium_limits::Limit::ClassifierTokens.default_text(), Value, "Default output limit for evidence-hierarchy classification.";
+        MAX_TOKENS_HIERARCHY_INTENT: UnsignedInteger, munarium_limits::Limit::IntentTokens.default_text(), Value, "Default output limit for evidence-hierarchy semantic intent.";
+        MAX_TOKENS_RUNBOOK_ADVISORY: UnsignedInteger, munarium_limits::Limit::AdvisoryTokens.default_text(), Value, "Default output limit for runbook validation advice.";
+        MAX_TOKENS_AUTHORING_ASSIST: UnsignedInteger, munarium_limits::Limit::AuthoringTokens.default_text(), Value, "Default output limit for guided runbook authoring.";
     }
     "Fleet" => {
         INSTANCE_ID: Text, "host name or generated ID", Value, "Instance identifier recorded in logs and interaction records.";
@@ -132,16 +132,16 @@ settings! {
         DOCINTEL_AUTH: Choice, "managed_identity", Value, "Selects managed identity or a key reference for document intelligence.";
         DOCINTEL_KEY_REF: CredentialReference, UNSET, Reference, "Reference to the document intelligence credential.";
         DOCINTEL_MODEL: Text, "prebuilt-read", Value, "Azure Document Intelligence model used to read documents.";
-        DOCINTEL_MAX_BYTES: Bytes, "104857600", Value, "Maximum document size sent to document intelligence.";
+        DOCINTEL_MAX_BYTES: Bytes, munarium_limits::Limit::DocIntel.default_text(), Value, "Maximum document size sent to document intelligence.";
         DOCINTEL_TIMEOUT_SECS: Seconds, "180", Value, "Time limit for a document intelligence request.";
     }
     "PDF extraction" => {
         PDF_EXTRACTION: Choice, "inline", Value, "Selects inline PDF extraction or a resource-limited child process.";
-        PDF_EXTRACTION_MEMORY_MIB: UnsignedInteger, "512", Value, "Memory ceiling in MiB for the isolated PDF child process.";
-        PDF_EXTRACTION_CPU_SECS: Seconds, "30", Value, "CPU time ceiling for the isolated PDF child process.";
-        PDF_EXTRACTION_TIMEOUT_SECS: Seconds, "60", Value, "Wall-clock time ceiling for isolated PDF extraction.";
-        PDF_EXTRACTION_MAX_OUTPUT_MIB: UnsignedInteger, "64", Value, "Maximum size in MiB of the child process's extraction output.";
-        PDF_EXTRACTION_CONCURRENCY: UnsignedInteger, "2", Value, "Maximum number of isolated PDF extractions running at once.";
+        PDF_EXTRACTION_MEMORY_MIB: UnsignedInteger, munarium_limits::Limit::PdfMemory.default_text(), Value, "Memory ceiling in MiB for the isolated PDF child process.";
+        PDF_EXTRACTION_CPU_SECS: Seconds, munarium_limits::Limit::PdfCpu.default_text(), Value, "CPU time ceiling for the isolated PDF child process.";
+        PDF_EXTRACTION_TIMEOUT_SECS: Seconds, munarium_limits::Limit::PdfWall.default_text(), Value, "Wall-clock time ceiling for isolated PDF extraction.";
+        PDF_EXTRACTION_MAX_OUTPUT_MIB: UnsignedInteger, munarium_limits::Limit::PdfOutput.default_text(), Value, "Maximum size in MiB of the child process's extraction output.";
+        PDF_EXTRACTION_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PdfWorkers.default_text(), Value, "Maximum number of isolated PDF extractions running at once.";
         PDF_EXTRACTION_QUEUE_SECS: Seconds, "120", Value, "Maximum wait for an isolated PDF extraction slot.";
         PDF_EXTRACTION_ESCALATE_OVER_BUDGET: Boolean, "false", Value, "Allows a configured OCR provider to handle PDF extraction over the local budget.";
         PDF_EXTRACTION_DEFERRED: Choice, "skip", Value, "Action when isolated extraction defers a PDF.";
@@ -150,9 +150,9 @@ settings! {
         INDEX_RECIPE: Choice, "legacy", Value, "Selects the index recipe and explicit extraction-reuse version.";
         RETRIEVAL_MODE: Choice, "postgres", Value, "Selects PostgreSQL, mirror, shadow or Datastore retrieval.";
         DATASTORE_DIRECT_SPOOL: Choice, "off", Value, "Enables a bounded staging spool for direct Datastore builds.";
-        DATASTORE_DIRECT_SPOOL_SOURCES: UnsignedInteger, "2", Value, "Maximum source preparations in flight in the direct build spool.";
-        DATASTORE_DIRECT_PREPARATION_BYTES: Bytes, "268435456", Value, "Maximum preparation bytes in flight for direct builds.";
-        DATASTORE_DIRECT_SPOOL_BYTES: Bytes, "8589934592", Value, "Maximum staged bytes in the direct build spool.";
+        DATASTORE_DIRECT_SPOOL_SOURCES: UnsignedInteger, munarium_limits::Limit::BuildSources.default_text(), Value, "Maximum source preparations in flight in the direct build spool.";
+        DATASTORE_DIRECT_PREPARATION_BYTES: Bytes, munarium_limits::Limit::BuildMemory.default_text(), Value, "Maximum preparation bytes in flight for direct builds.";
+        DATASTORE_DIRECT_SPOOL_BYTES: Bytes, munarium_limits::Limit::BuildDisk.default_text(), Value, "Maximum staged bytes in the direct build spool.";
         DATASTORE_DIRECT_SEAL_BYTES: Bytes, UNSET, Value, "Optional memory bound for the direct-build sealing phase.";
         DATASTORE_BUILDER: Choice, "disabled", Value, "Enables the durable Datastore build-job worker.";
         DATASTORE_BUILDER_POLL_MS: Milliseconds, "5000", Value, "Interval for polling the durable build queue.";
@@ -185,7 +185,7 @@ settings! {
     }
     "Inference and providers" => {
         INFERENCE: Choice, "disabled", Value, "Allows calls to configured inference endpoints for enrolled collections.";
-        INFERENCE_CONCURRENCY: UnsignedInteger, "8", Value, "Maximum concurrent outbound inference requests per process.";
+        INFERENCE_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::InferenceCalls.default_text(), Value, "Maximum concurrent outbound inference requests per process.";
         MANAGED_PROVIDER_DIAGNOSTICS: Boolean, "false", Value, "Limits paid provider diagnostics to management callers and applied provider definitions.";
         SECRET_ANTHROPIC: Credential, UNSET, Secret, "Default Anthropic provider credential.";
         SECRET_OPENAI: Credential, UNSET, Secret, "Default OpenAI provider credential.";
@@ -196,16 +196,16 @@ settings! {
         MCP_TOOL_SETS: Choice, "disabled", Value, "Enables named MCP tool sets and tenant enablement settings.";
         MCP_TOOL_SETS_FILE: File, UNSET, File, "Path to the exclusive MCP tool sets configuration file.";
         MCP_ALLOWED_ORIGINS: List, UNSET, Value, "Browser origins permitted to send MCP requests with an Origin header.";
-        MCP_MAX_CONCURRENCY: UnsignedInteger, "0", Value, "Maximum concurrent MCP requests within the REST request ceiling.";
+        MCP_MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::McpRequests.default_text(), Value, "Maximum concurrent MCP requests within the REST request ceiling.";
         MCP_PAID_TOOLS: Choice, "disabled", Value, "Controls whether the MCP endpoint offers new paid generation calls.";
         MCP_EXECUTION: Choice, "enabled", Value, "Selects normal execution or receipt recovery only.";
-        MCP_RESULT_MAX_BYTES: Bytes, "262144", Value, "Maximum size of a complete MCP response.";
-        MCP_INPUT_MAX_BYTES: Bytes, "1048576", Value, "Maximum size of an MCP request body.";
+        MCP_RESULT_MAX_BYTES: Bytes, munarium_limits::Limit::McpOutput.default_text(), Value, "Maximum size of a complete MCP response.";
+        MCP_INPUT_MAX_BYTES: Bytes, munarium_limits::Limit::McpInput.default_text(), Value, "Maximum size of an MCP request body.";
         MCP_AUDIT_DEADLINE_MS: Milliseconds, "2000", Value, "Deadline for recording durable MCP admission.";
         MCP_CALL_DEADLINE_SECS: Seconds, "300", Value, "Deadline for an admitted MCP tool call.";
         MCP_KEY_MAX_VALIDITY_SECS: Seconds, "86400", Value, "Maximum lifetime of an MCP operation key.";
         MCP_GENERATION_POLICY: File, UNSET, File, "Path to the MCP generation budget policy.";
-        MCP_WHOLE_TABLE_READS_TIMEOUT_SECS: Seconds, "15", Value, "Time limit of the exact whole-table read totals query on the console.";
+        MCP_WHOLE_TABLE_READS_TIMEOUT_SECS: Seconds, munarium_limits::Limit::WholeTableTimeout.default_text(), Value, "Time limit of the exact whole-table read totals query on the console.";
     }
     "Platform and logging" => {
         AUTHORITY_PROFILE: Choice, "legacy", Value, "Selects the Server authority profile.";

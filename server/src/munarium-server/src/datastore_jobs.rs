@@ -278,6 +278,9 @@ pub fn spawn_builder(state: &Arc<AppState>) {
         tracing::error!("MUNARIUM_DATASTORE_BUILDER=enabled requires the postgres store");
         return;
     };
+    if let Some(spool) = settings.direct_spool {
+        let _ = state.spool_limits.set(spool.bounds());
+    }
     let handle = spawn_builder_with(state, pool, settings);
     *state.builder_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
 }

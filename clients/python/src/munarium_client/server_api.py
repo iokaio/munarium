@@ -1022,6 +1022,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def get_limits(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/limits"""
+        return self._call(
+            "GetLimits",
+            "GET",
+            "/v1/limits",
+            "application/json",
+            request,
+        )
+
     def get_max_tokens(
         self,
         request: ApiRequest | None = None,
@@ -2996,6 +3009,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "BulkComplete",
             "POST",
             "/v1/ingest/bulk/{bulk_id}/complete",
+            "application/json",
+            request,
+        )
+
+    async def get_limits(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/limits"""
+        return await self._call(
+            "GetLimits",
+            "GET",
+            "/v1/limits",
             "application/json",
             request,
         )

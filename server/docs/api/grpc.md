@@ -51,6 +51,12 @@ and a `capabilities_read` bearer in the authorization metadata. The
 `ServerApiResponse.body` bytes carry the same [versioned JSON report](capabilities.md)
 as `GET /v1/capabilities`, scoped to the calling tenant and answering replica.
 
+## Limits
+
+`ServerApiService.GetLimits` takes an empty `ServerApiRequest` and the usual
+bearer and user metadata. Decode the body as [GET /v1/limits](rest.md#server-limits)
+JSON. Older replicas can return `UNIMPLEMENTED`.
+
 ## Evidence row pages
 
 `ServerApiService/GetRows` forwards `evidence_id` as a path parameter and

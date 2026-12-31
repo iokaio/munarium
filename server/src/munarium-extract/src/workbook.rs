@@ -7,19 +7,49 @@ use quick_xml::events::{BytesStart, Event};
 
 mod biff;
 
-pub(crate) const CELL_LIMIT: u64 = 1_000_000;
-const XLS_BYTES: u64 = 32 * 1024 * 1024;
-const ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
+pub(crate) const CELL_LIMIT: u64 = munarium_limits::Limit::WorkbookCells.max();
+const XLS_BYTES: u64 = munarium_limits::Limit::XlsBytes.max();
+const ARCHIVE_BYTES: u64 = munarium_limits::Limit::WorkbookArchive.max();
 const EXPANDED_VALUES: u64 = 64 * 1024 * 1024;
 const CONTINUE_LIMIT: usize = 4096;
 
-pub(crate) const GRID_LIMIT: &str = "spreadsheet_grid_limit";
-pub(crate) const COORDINATE: &str = "spreadsheet_invalid_coordinate";
-pub(crate) const WORKBOOK: &str = "spreadsheet_unreadable";
-pub(crate) const FORMULA: &str = "spreadsheet_formula_unavailable";
-pub(crate) const CACHE: &str = "spreadsheet_formula_cache_missing";
+pub(crate) const GRID_LIMIT: Issue = Issue::Gap("spreadsheet_grid_limit");
+pub(crate) const COORDINATE: Issue = Issue::Gap("spreadsheet_invalid_coordinate");
+pub(crate) const WORKBOOK: Issue = Issue::Gap("spreadsheet_unreadable");
+pub(crate) const FORMULA: Issue = Issue::Gap("spreadsheet_formula_unavailable");
+pub(crate) const CACHE: Issue = Issue::Gap("spreadsheet_formula_cache_missing");
 
-pub(crate) type Check<T> = std::result::Result<T, &'static str>;
+use munarium_limits::Limit;
+
+/// Keep the existing public gap code separate from a measurable refusal.
+/// Other parser safeguards also use GRID_LIMIT and have no cell count.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Issue {
+    Gap(&'static str),
+    Exceeded(Limit, u64),
+}
+
+impl Issue {
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::Gap(code) => code,
+            Self::Exceeded(..) => GRID_LIMIT.code(),
+        }
+    }
+}
+
+pub(crate) type Check<T> = std::result::Result<T, Issue>;
+
+fn cells(rows: u64, columns: u64, available: u64) -> Check<u64> {
+    let area = rows.checked_mul(columns).ok_or(GRID_LIMIT)?;
+    if area <= available {
+        Ok(area)
+    } else if area > CELL_LIMIT {
+        Err(Issue::Exceeded(Limit::WorkbookCells, area))
+    } else {
+        Err(GRID_LIMIT)
+    }
+}
 
 type Position = (u32, u32);
 
@@ -41,7 +71,7 @@ impl Bounds {
         let Some((min, max)) = self.0 else {
             return Ok(0);
         };
-        grid(
+        cells(
             u64::from(max.0 - min.0) + 1,
             u64::from(max.1 - min.1) + 1,
             limit,
@@ -67,10 +97,10 @@ fn archive(bytes: &[u8]) -> Check<zip::ZipArchive<Cursor<&[u8]>>> {
     let mut size = 0u64;
     for index in 0..archive.len() {
         let entry = archive.by_index_raw(index).map_err(|_| WORKBOOK)?;
-        size = size
-            .checked_add(entry.size())
-            .filter(|&n| n <= ARCHIVE_BYTES)
-            .ok_or(GRID_LIMIT)?;
+        size = size.checked_add(entry.size()).ok_or(GRID_LIMIT)?;
+        if size > ARCHIVE_BYTES {
+            return Err(Issue::Exceeded(Limit::WorkbookArchive, size));
+        }
     }
     Ok(archive)
 }
@@ -307,7 +337,8 @@ fn attribute(element: &BytesStart<'_>, key: &str) -> Check<Option<String>> {
 }
 
 struct XlsxBudget {
-    cells: u64,
+    cells_seen: u64,
+    cell_limit: u64,
     xml_bytes: u64,
     targets: BTreeSet<usize>,
 }
@@ -315,7 +346,8 @@ struct XlsxBudget {
 impl XlsxBudget {
     fn new(cells: u64, xml_bytes: u64) -> Self {
         Self {
-            cells,
+            cells_seen: 0,
+            cell_limit: cells,
             xml_bytes,
             targets: BTreeSet::new(),
         }
@@ -331,7 +363,15 @@ impl XlsxBudget {
     }
 
     fn cell(&mut self) -> Check<()> {
-        self.cells = self.cells.checked_sub(1).ok_or(GRID_LIMIT)?;
+        // Stop at the first excess cell. Later records have not been read.
+        self.cells_seen = self.cells_seen.checked_add(1).ok_or(GRID_LIMIT)?;
+        if self.cells_seen > self.cell_limit {
+            return Err(if self.cell_limit == CELL_LIMIT {
+                Issue::Exceeded(Limit::WorkbookCells, self.cells_seen)
+            } else {
+                GRID_LIMIT
+            });
+        }
         Ok(())
     }
 }
@@ -422,7 +462,7 @@ pub(crate) fn check_xls(bytes: &[u8]) -> Check<()> {
 
 pub(crate) fn check_xls_grid(bytes: &[u8], cell_limit: u64) -> Check<()> {
     if bytes.len() as u64 > XLS_BYTES {
-        return Err(GRID_LIMIT);
+        return Err(Issue::Exceeded(Limit::XlsBytes, bytes.len() as u64));
     }
     let mut file = cfb::CompoundFile::open(Cursor::new(bytes)).map_err(|_| WORKBOOK)?;
     let name = if file.is_stream("/Workbook") {
@@ -432,7 +472,7 @@ pub(crate) fn check_xls_grid(bytes: &[u8], cell_limit: u64) -> Check<()> {
     };
     let stream = file.open_stream(name).map_err(|_| WORKBOOK)?;
     if stream.len() > XLS_BYTES {
-        return Err(GRID_LIMIT);
+        return Err(Issue::Exceeded(Limit::XlsBytes, stream.len()));
     }
     let mut workbook = Vec::new();
     stream
@@ -440,7 +480,7 @@ pub(crate) fn check_xls_grid(bytes: &[u8], cell_limit: u64) -> Check<()> {
         .read_to_end(&mut workbook)
         .map_err(|_| WORKBOOK)?;
     if workbook.len() as u64 > XLS_BYTES {
-        return Err(GRID_LIMIT);
+        return Err(Issue::Exceeded(Limit::XlsBytes, workbook.len() as u64));
     }
 
     // BIFF stores worksheet offsets in the workbook globals. Validate every
@@ -610,7 +650,7 @@ fn xls_sheet(
                 let first_column = u32::from(le_u16(data, first_column)?);
                 let end_column = u32::from(le_u16(data, end_column)?);
                 if end_row > first_row && end_column > first_column {
-                    grid(
+                    cells(
                         u64::from(end_row - first_row),
                         u64::from(end_column - first_column),
                         limit,
@@ -782,11 +822,8 @@ fn ods_dimensions(
                     .and_then(|s| s.row.as_mut())
                     .ok_or(WORKBOOK)?;
                 let repeats = repeats(&e, b"table:number-columns-repeated")?;
-                row.columns = row
-                    .columns
-                    .checked_add(repeats)
-                    .filter(|&c| c <= CELL_LIMIT)
-                    .ok_or(GRID_LIMIT)?;
+                row.columns = row.columns.checked_add(repeats).ok_or(GRID_LIMIT)?;
+                cells(1, row.columns, CELL_LIMIT)?;
                 row.max_repeat = row.max_repeat.max(repeats);
             }
             Event::Start(e) if e.name().as_ref() == b"text:s" => {
@@ -801,14 +838,11 @@ fn ods_dimensions(
             Event::End(e) if e.name().as_ref() == b"table:table-row" => {
                 let sheet = sheet.as_mut().ok_or(WORKBOOK)?;
                 let row = sheet.row.take().ok_or(WORKBOOK)?;
-                sheet.rows = sheet
-                    .rows
-                    .checked_add(row.repeats)
-                    .filter(|&r| r <= CELL_LIMIT)
-                    .ok_or(GRID_LIMIT)?;
+                sheet.rows = sheet.rows.checked_add(row.repeats).ok_or(GRID_LIMIT)?;
+                cells(sheet.rows, 1, CELL_LIMIT)?;
                 sheet.max_columns = sheet.max_columns.max(row.columns);
-                grid(sheet.rows, sheet.max_columns, available)?;
-                let copies = grid(row.repeats, row.max_repeat, CELL_LIMIT)?;
+                cells(sheet.rows, sheet.max_columns, available)?;
+                let copies = cells(row.repeats, row.max_repeat, CELL_LIMIT)?;
                 let row_bytes = (reader.buffer_position() - row.start)
                     .checked_add(row.spaces)
                     .ok_or(GRID_LIMIT)?;
@@ -816,7 +850,7 @@ fn ods_dimensions(
             }
             Event::End(e) if e.name().as_ref() == b"table:table" => {
                 let sheet = sheet.take().ok_or(WORKBOOK)?;
-                available -= grid(sheet.rows, sheet.max_columns, available)?;
+                available -= cells(sheet.rows, sheet.max_columns, available)?;
             }
             Event::DocType(_) => return Err(WORKBOOK),
             Event::Eof if sheet.is_none() => return Ok(()),
@@ -878,6 +912,20 @@ mod tests {
             ..XlsSheet::default()
         };
         assert_eq!(costs.expansion(0, 0, EXPANDED_VALUES), Err(GRID_LIMIT));
+    }
+
+    #[test]
+    fn xlsx_counts_until_the_first_excess_cell() {
+        let mut budget = XlsxBudget::new(CELL_LIMIT, ARCHIVE_BYTES);
+        for _ in 0..1_000_000 {
+            budget.cell().unwrap();
+        }
+        assert_eq!(budget.cells_seen, 1_000_000);
+        assert_eq!(
+            budget.cell(),
+            Err(Issue::Exceeded(Limit::WorkbookCells, 1_000_001))
+        );
+        assert_eq!(budget.cells_seen, 1_000_001);
     }
 
     #[test]

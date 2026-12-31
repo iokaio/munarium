@@ -93,8 +93,8 @@ pub fn refuse_ungoverned(doc: &ProviderConfigDoc) -> Result<()> {
 
 /// Defaults for a binding.
 const DEFAULT_TIMEOUT_MS: u64 = 5_000;
-const DEFAULT_MAX_CANDIDATES: u64 = 20;
-const DEFAULT_MAX_DOCUMENT_BYTES: u64 = 8_192;
+const DEFAULT_MAX_CANDIDATES: u64 = munarium_limits::Limit::RerankCandidates.default_value();
+const DEFAULT_MAX_DOCUMENT_BYTES: u64 = munarium_limits::Limit::RerankBytes.default_value();
 /// The deadline of one build batch and of a probe.
 const BUILD_BATCH_TIMEOUT: Duration = Duration::from_secs(60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -116,7 +116,7 @@ impl Default for InferenceSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            concurrency: 8,
+            concurrency: munarium_limits::Limit::InferenceCalls.default_value() as usize,
         }
     }
 }
@@ -140,9 +140,16 @@ impl InferenceSettings {
             Some(_) => return Err("MUNARIUM_INFERENCE must be enabled or disabled".into()),
         };
         let concurrency = match concurrency.map(str::trim) {
-            None | Some("") => 8,
+            None | Some("") => munarium_limits::Limit::InferenceCalls.default_value() as usize,
             Some(raw) => match raw.parse::<usize>() {
-                Ok(n) if (1..=1024).contains(&n) => n,
+                Ok(n) => {
+                    munarium_limits::Limit::InferenceCalls
+                        .check(n as u64)
+                        .map_err(|e| {
+                            format!("MUNARIUM_INFERENCE_CONCURRENCY must be 1-1024: {e}")
+                        })?;
+                    n
+                }
                 _ => return Err("MUNARIUM_INFERENCE_CONCURRENCY must be 1-1024".into()),
             },
         };
@@ -1905,11 +1912,12 @@ pub async fn op_bind(
         }
         let candidates = r.max_candidates.unwrap_or(DEFAULT_MAX_CANDIDATES);
         let bytes = r.max_document_bytes.unwrap_or(DEFAULT_MAX_DOCUMENT_BYTES);
-        if !(2..=100).contains(&candidates) || !(256..=1_048_576).contains(&bytes) {
-            return Err(KernelError::InvalidInput(
-                "rerank.max_candidates must be 2-100 and max_document_bytes 256-1048576".into(),
-            ));
-        }
+        munarium_limits::Limit::RerankCandidates
+            .check(candidates)
+            .map_err(KernelError::InvalidInput)?;
+        munarium_limits::Limit::RerankBytes
+            .check(bytes)
+            .map_err(KernelError::InvalidInput)?;
         if let Some(i) = &r.instruction {
             // The instruction sits inside the card's query template: one
             // line, so it can never forge the `<Query>:` label.

@@ -1,0 +1,28 @@
+server/rest.rs UploadBytes RequestBytes FindingRead
+server/ingest_api.rs BatchFiles BulkDocuments
+extract/isolated/mod.rs PdfMemory PdfCpu PdfWall PdfOutput PdfWorkers
+extract/ocr.rs OcrPages
+extract/workbook.rs WorkbookCells XlsBytes WorkbookArchive
+extract/located.rs WorkbookCells
+extract/docx.rs DocxXml
+retrieval-pg/extraction_cache.rs CacheText CacheCoordinates
+docintel-az/lib.rs DocIntel
+retrieval-pg/direct.rs BuildMemory BuildSources BuildDisk
+server/vocabulary_api.rs VocabularyGroups VocabularyPhrases GeneratedGroups SampleDocuments SampleDocumentChars SampleCharacters
+server/providers_api.rs EmbeddingCache
+server/query_api.rs QuestionBytes QueryCollections
+server/answers_api.rs QuestionBytes AnswerSources AnswerSourceBytes AnswerCitations AnswerBytes
+server/search_v12.rs QuestionBytes
+runbooks/validate.rs ContextChars TopK CandidateN ProbeCandidates CandidatePool SearchConcurrency SelectedCollections TurnTokens ExpansionTokens
+server/governance_api.rs QueryPassages QueryChars QueryCandidates QueryParallel QueryTokens
+server/max_tokens_api.rs TurnTokens ExpansionTokens CompleteTokens HealthTokens ClassifierTokens IntentTokens AdvisoryTokens AuthoringTokens
+server/inference.rs RerankCandidates RerankBytes InferenceCalls
+core/evidence.rs SealBytes ArtifactBytes UploadGrant EvidenceRows EvidenceAccess
+server/mcp.rs McpOutput McpInput McpRequests WholeTableTimeout
+server/evidence_reads.rs WholeTableQueries
+server/mcp_tools.rs McpCollections McpList McpTurns QuestionBytes
+server/reports_api.rs ReportRows ReportList ConsoleList
+server/config.rs PlaneRequests DatabaseConnections
+server/service.rs RegateAttempts
+server/sessions_api.rs RegateAttempts ContextChars
+server/admission.rs OrdinaryRequests ControlReserve HeavyRequests

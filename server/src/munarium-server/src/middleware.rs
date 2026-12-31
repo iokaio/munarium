@@ -25,6 +25,25 @@ use std::sync::Arc;
 use std::time::Instant;
 use tracing::Instrument;
 
+/// Both body readers retain their existing 413 response on a read failure.
+/// Count only actual overflow, never a disconnected or corrupt stream.
+pub(crate) fn body_error(
+    error: axum::Error,
+    id: munarium_limits::Limit,
+    bound: usize,
+    received: Option<u64>,
+) -> String {
+    use std::error::Error;
+    if error
+        .source()
+        .is_some_and(|cause| cause.is::<http_body_util::LengthLimitError>())
+    {
+        id.refusal(bound as u64, received)
+    } else {
+        "could not read request body".into()
+    }
+}
+
 /// Request-id extension available to handlers (also echoed as
 /// `x-munarium-request-id` on every response). The field is read by future
 /// handler consumers; the extension itself is the contract.
@@ -180,9 +199,9 @@ pub async fn capture(
         match state.admission.rest.admit(&state.metrics, class, |need| {
             crate::admission::authorized(&state, crate::rest::bearer(req.headers()), need)
         }) {
-            Some(p) => Some(p),
-            None => {
-                let mut r = ApiError::Custom(CustomError::overloaded()).into_response();
+            Ok(p) => Some(p),
+            Err(error) => {
+                let mut r = ApiError::Custom(error).into_response();
                 r.headers_mut().insert(
                     axum::http::header::RETRY_AFTER,
                     axum::http::HeaderValue::from_static("1"),
@@ -288,17 +307,19 @@ pub async fn capture(
     // unauthenticated client hold 256 MiB per in-flight request, up to the
     // concurrency ceiling, with no credential. An unmatched path (a 404)
     // gets the small ceiling too.
-    let body_cap = crate::rest::body_limit_for_route(&route);
+    let limit = crate::rest::body_limit_for_route(&route);
+    let body_cap = limit.max() as usize;
+    let received = http_body::Body::size_hint(req.body()).exact();
     let (mut parts, body) = req.into_parts();
     let req_bytes = match axum::body::to_bytes(body, body_cap).await {
         Ok(b) => b,
-        Err(_) => {
+        Err(error) => {
             let r = ApiError::Custom(CustomError {
                 slug: "invalid-input",
                 status: axum::http::StatusCode::PAYLOAD_TOO_LARGE,
                 code: tonic::Code::InvalidArgument,
                 title: "request body too large",
-                detail: format!("request body exceeds the {body_cap} byte limit"),
+                detail: body_error(error, limit, body_cap, received),
             })
             .into_response();
             record_http_metrics(
@@ -644,8 +665,8 @@ where
             let _permit = match state.admission.grpc.admit(&state.metrics, class, |need| {
                 crate::admission::authorized(&state, bearer.as_deref(), need)
             }) {
-                Some(p) => p,
-                None => return Ok(grpc_reject(CustomError::overloaded())),
+                Ok(p) => p,
+                Err(error) => return Ok(grpc_reject(error)),
             };
             let principal = state.authenticate_principal(bearer.as_deref()).ok();
             let uid = match uid {

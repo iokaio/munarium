@@ -37,11 +37,11 @@ pub async fn search(
     let access =
         crate::rest::data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY)
             .await?;
-    if body.query.trim().is_empty() || body.query.len() > 8000 {
-        return Err(KernelError::InvalidInput(
-            "query must be nonempty and at most 8000 bytes".into(),
-        )
-        .into());
+    munarium_limits::Limit::QuestionBytes
+        .check(body.query.len() as u64)
+        .map_err(KernelError::InvalidInput)?;
+    if body.query.trim().is_empty() {
+        return Err(KernelError::InvalidInput("query must be nonempty".into()).into());
     }
     let retrieval = state.retrieval_for(&access.tenant_id)?.with_caller(&uid);
     let mut scopes = Vec::new();

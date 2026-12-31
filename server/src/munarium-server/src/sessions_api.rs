@@ -29,7 +29,7 @@ type ApiResult<T> = std::result::Result<T, ApiError>;
 /// Default context budget for the completion prompt (chars of merged hits)
 /// when the runbook declares no `completion.contextCharBudget`. About ten
 /// 1,500-char chunks — a `topK: 20` runbook should size its own.
-const CONTEXT_CHAR_BUDGET: usize = 16_000;
+const CONTEXT_CHAR_BUDGET: usize = munarium_limits::Limit::ContextChars.default_value() as usize;
 
 struct CompletedTurnAnswer {
     response: dto::CompleteResponse,
@@ -1828,7 +1828,8 @@ pub async fn op_turn_covered(
     // with no active index version (`KernelError::NotFound` above).
     let skipped_json = crate::error::to_json(&skipped_records(&skipped), "turn skipped")?;
     let mut ordinal: i32 = 0;
-    for attempt in 0..3 {
+    let attempts = munarium_limits::Limit::RegateAttempts.max();
+    for attempt in 0..attempts {
         let inserted: std::result::Result<i32, sqlx::Error> = sqlx::query_scalar(
             "INSERT INTO session_turns
                 (tenant_id, session_id, ordinal, uid, query, collections_searched,
@@ -1864,8 +1865,11 @@ pub async fn op_turn_covered(
                     .and_then(|d| d.code())
                     .map(|c| c == "23505")
                     .unwrap_or(false);
-                if unique_violation && attempt < 2 {
-                    continue;
+                if unique_violation {
+                    if attempt + 1 < attempts {
+                        continue;
+                    }
+                    munarium_limits::Limit::RegateAttempts.record();
                 }
                 return Err(ApiError::Mesh(KernelError::Storage(e.to_string())));
             }

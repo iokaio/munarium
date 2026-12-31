@@ -314,6 +314,10 @@ impl ServerApiClient {
     pub async fn bulk_complete(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("BulkComplete", "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json", request).await
     }
+    /// GET /v1/limits
+    pub async fn get_limits(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetLimits", "GET", "/v1/limits", "application/json", request).await
+    }
     /// GET /v1/max-tokens
     pub async fn get_max_tokens(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("GetMaxTokens", "GET", "/v1/max-tokens", "application/json", request).await

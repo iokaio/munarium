@@ -202,6 +202,9 @@ pub struct AppState {
     pub matrix_http: reqwest::Client,
     pub(crate) matrix_management: Option<crate::matrix_mgmt::Client>,
     pub(crate) settings: crate::dashboard::StartupSettings,
+    pub(crate) pdf_extraction: crate::config::PdfExtractionConfig,
+    pub(crate) inference_concurrency: usize,
+    pub(crate) spool_limits: std::sync::OnceLock<(usize, usize, u64)>,
     pub matrix_breaker: Arc<crate::evidence_providers::CircuitBreaker>,
     /// Load-shed ceilings (MUNARIUM_MAX_CONCURRENCY, one per plane): the
     /// capture middleware try-acquires a permit per /v1 (REST) or /mmp.v1.
@@ -804,6 +807,7 @@ impl AppState {
             metrics.index_build_enabled(),
             |name| std::env::var(name).ok(),
         );
+        let inference_concurrency = inference_settings.concurrency;
         let inference = Arc::new(crate::inference::InferenceRuntime::new(
             inference_settings,
             config.outbound.clone(),
@@ -880,6 +884,9 @@ impl AppState {
             ),
             metrics,
             admission,
+            pdf_extraction,
+            inference_concurrency,
+            spool_limits: Default::default(),
             inference,
             draining: std::sync::atomic::AtomicBool::new(false),
             builder_task: std::sync::Mutex::new(None),

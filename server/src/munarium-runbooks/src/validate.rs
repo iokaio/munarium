@@ -296,11 +296,11 @@ pub fn validate_runbook(doc: &RunbookDoc) -> Vec<ValidationFinding> {
     // ---- retrieval ---------------------------------------------------------
     if let Some(r) = &spec.retrieval {
         let path = "spec.retrieval";
-        if r.top_k == 0 || r.top_k > 100 {
+        if let Err(detail) = munarium_limits::Limit::TopK.check(r.top_k as u64) {
             out.push(finding(
                 Severity::Error,
                 "retrieval.top-k-range",
-                format!("topK {} outside 1..=100", r.top_k),
+                detail,
                 format!("{path}.topK"),
             ));
         }
@@ -312,11 +312,11 @@ pub fn validate_runbook(doc: &RunbookDoc) -> Vec<ValidationFinding> {
                 format!("{path}.rrfK"),
             ));
         }
-        if r.candidate_n < 1 || r.candidate_n > 1000 {
+        if let Err(detail) = munarium_limits::Limit::CandidateN.check_signed(r.candidate_n) {
             out.push(finding(
                 Severity::Error,
                 "retrieval.candidate-n-range",
-                format!("candidateN {} outside 1..=1000", r.candidate_n),
+                detail,
                 format!("{path}.candidateN"),
             ));
         }
@@ -355,11 +355,13 @@ pub fn validate_runbook(doc: &RunbookDoc) -> Vec<ValidationFinding> {
                 format!("{path}.minimumShouldMatch"),
             ));
         }
-        if !(1..=16).contains(&r.search_concurrency) {
+        if let Err(detail) =
+            munarium_limits::Limit::SearchConcurrency.check(r.search_concurrency as u64)
+        {
             out.push(finding(
                 Severity::Error,
                 "retrieval.search-concurrency-range",
-                "searchConcurrency must be in 1..=16 (each in-flight search holds a pooled connection)".into(),
+                detail,
                 format!("{path}.searchConcurrency"),
             ));
         }
@@ -423,41 +425,47 @@ pub fn validate_runbook(doc: &RunbookDoc) -> Vec<ValidationFinding> {
                     format!("{expansion_path}.maxTerms"),
                 ));
             }
-            if expansion
+            if let Some(Err(detail)) = expansion
                 .max_tokens
-                .is_some_and(|t| !(32..=512).contains(&t))
+                .map(|n| munarium_limits::Limit::ExpansionTokens.check(n.into()))
             {
                 out.push(finding(
                     Severity::Error,
                     "retrieval.model-query-expansion-max-tokens-range",
-                    "maxTokens must be in 32..=512".into(),
+                    detail,
                     format!("{expansion_path}.maxTokens"),
                 ));
             }
         }
         if let Some(selection) = &r.collection_selection {
             let selection_path = format!("{path}.collectionSelection");
-            if !(1..=64).contains(&selection.max_collections) {
+            if let Err(detail) =
+                munarium_limits::Limit::SelectedCollections.check(selection.max_collections as u64)
+            {
                 out.push(finding(
                     Severity::Error,
                     "retrieval.collection-selection-max-collections-range",
-                    "maxCollections must be in 1..=64".into(),
+                    detail,
                     format!("{selection_path}.maxCollections"),
                 ));
             }
-            if !(1..=1000).contains(&selection.probe_candidate_n) {
+            if let Err(detail) =
+                munarium_limits::Limit::ProbeCandidates.check_signed(selection.probe_candidate_n)
+            {
                 out.push(finding(
                     Severity::Error,
                     "retrieval.collection-selection-probe-candidates-range",
-                    "probeCandidateN must be in 1..=1000".into(),
+                    detail,
                     format!("{selection_path}.probeCandidateN"),
                 ));
             }
-            if !(1..=1000).contains(&selection.candidate_pool_per_collection) {
+            if let Err(detail) = munarium_limits::Limit::CandidatePool
+                .check(selection.candidate_pool_per_collection as u64)
+            {
                 out.push(finding(
                     Severity::Error,
                     "retrieval.collection-selection-candidate-pool-range",
-                    "candidatePoolPerCollection must be in 1..=1000".into(),
+                    detail,
                     format!("{selection_path}.candidatePoolPerCollection"),
                 ));
             } else if selection.candidate_pool_per_collection < r.top_k {
@@ -718,21 +726,21 @@ pub fn validate_runbook(doc: &RunbookDoc) -> Vec<ValidationFinding> {
             ));
         }
         if let Some(budget) = c.context_char_budget {
-            if !(4_000..=400_000).contains(&budget) {
+            if let Err(detail) = munarium_limits::Limit::ContextChars.check(budget as u64) {
                 out.push(finding(
                     Severity::Error,
                     "completion.context-char-budget-range",
-                    "contextCharBudget must be in 4000..=400000 characters".into(),
+                    detail,
                     "spec.completion.contextCharBudget".into(),
                 ));
             }
         }
         if let Some(tokens) = c.max_tokens {
-            if !(256..=16_384).contains(&tokens) {
+            if let Err(detail) = munarium_limits::Limit::TurnTokens.check(tokens as u64) {
                 out.push(finding(
                     Severity::Error,
                     "completion.max-tokens-range",
-                    "maxTokens must be in 256..=16384 (the truncation retry pays 4x this)".into(),
+                    detail,
                     "spec.completion.maxTokens".into(),
                 ));
             }

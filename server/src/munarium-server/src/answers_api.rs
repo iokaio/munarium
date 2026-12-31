@@ -158,10 +158,13 @@ fn restore_citation_ids(
 fn validate_content(raw: &str, sources: &[AnswerSource]) -> munarium_core::Result<AnswerContent> {
     let mut content: AnswerContent = serde_json::from_str(raw)
         .map_err(|_| KernelError::Provider("answer response did not match the schema".into()))?;
-    if !["supported", "insufficient", "review"].contains(&content.status.as_str())
-        || content.answer.len() > 16_000
-        || content.citations.len() > 4
-    {
+    munarium_limits::Limit::AnswerBytes
+        .check(content.answer.len() as u64)
+        .map_err(KernelError::Provider)?;
+    munarium_limits::Limit::AnswerCitations
+        .check(content.citations.len() as u64)
+        .map_err(KernelError::Provider)?;
+    if !["supported", "insufficient", "review"].contains(&content.status.as_str()) {
         return Err(KernelError::Provider(
             "invalid answer status or size".into(),
         ));
@@ -206,11 +209,16 @@ pub async fn answer(
     let access =
         crate::rest::data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY)
             .await?;
+    munarium_limits::Limit::QuestionBytes
+        .check(req.question.len() as u64)
+        .map_err(KernelError::InvalidInput)?;
+    munarium_limits::Limit::AnswerSources
+        .check(req.sources.len() as u64)
+        .map_err(KernelError::InvalidInput)?;
+    munarium_limits::Limit::AnswerSourceBytes
+        .check(req.sources.iter().map(|s| s.text.len() as u64).sum())
+        .map_err(KernelError::InvalidInput)?;
     if req.question.trim().is_empty()
-        || req.question.len() > 8000
-        || req.sources.is_empty()
-        || req.sources.len() > 32
-        || req.sources.iter().map(|s| s.text.len()).sum::<usize>() > 100_000
         || req
             .sources
             .iter()
@@ -529,6 +537,30 @@ mod tests {
         )
         .is_err());
     }
+    #[test]
+    fn checked_answer_limits_count_utf8_bytes_and_supplied_citations() {
+        for (bytes, count) in [(15999, 3), (16000, 4), (16001, 4), (16000, 5)] {
+            let answer = format!("é{}", "x".repeat(bytes - 2));
+            let citation = serde_json::json!({"id":"a","quote":"A supervisor"});
+            let content = serde_json::json!({"status":"supported","answer":answer,"citations":vec![citation;count]});
+            let result = validate_content(&content.to_string(), &[source()]);
+            if bytes > 16000 || count > 4 {
+                let error = result.unwrap_err().to_string();
+                let (name, bound, got) = if bytes > 16000 {
+                    ("answer.bytes", "16000", "16001")
+                } else {
+                    ("answer.citations", "4", "5")
+                };
+                assert!(
+                    error.contains(name) && error.contains(bound) && error.contains(got),
+                    "{error}"
+                );
+            } else {
+                assert!(result.is_ok());
+            }
+        }
+    }
+
     #[test]
     fn valid_answer_retains_its_text_and_deduplicates_references() {
         let content = validate_content(r#"{"status":"supported","answer":"Your supervisor must approve the request.","citations":[{"id":"a","quote":"A supervisor approves the request."},{"id":"a","quote":"A supervisor approves the request."}]}"#, &[source()]).unwrap();

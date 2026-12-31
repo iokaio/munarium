@@ -32,7 +32,7 @@ pub const JPEG_MEDIA: &str = "image/jpeg";
 
 /// Hard ceiling on pages OCR'd per document. OCR on a 0.5-vCPU container is
 /// the slow path; without a cap one pathological upload pins the indexer.
-pub const DEFAULT_MAX_PAGES: usize = 50;
+pub const DEFAULT_MAX_PAGES: usize = munarium_limits::Limit::OcrPages.max() as usize;
 
 /// Loaded detection + recognition models.
 pub struct OcrModels {

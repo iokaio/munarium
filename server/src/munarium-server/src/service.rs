@@ -101,7 +101,7 @@ pub async fn append_events(
     // caller asked for "append", not "append at head N"); with a caller pin
     // it surfaces as the HeadConflict it is. The batch itself is transactional
     // in the store (append_claims): every claim lands or none does.
-    const MAX_REGATE_ATTEMPTS: usize = 3;
+    const MAX_REGATE_ATTEMPTS: usize = munarium_limits::Limit::RegateAttempts.max() as usize;
     let mut attempt = 0;
     loop {
         attempt += 1;
@@ -215,6 +215,11 @@ pub async fn append_events(
                 if expected_head.is_none() && attempt < MAX_REGATE_ATTEMPTS =>
             {
                 continue; // head moved under us: re-snapshot, re-gate, retry
+            }
+            Err(e @ KernelError::HeadConflict { .. }) if expected_head.is_none() => {
+                // Preserve the conflict's expected and actual sequence numbers.
+                munarium_limits::Limit::RegateAttempts.record();
+                return Err(e);
             }
             Err(e) => return Err(e),
         }

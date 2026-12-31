@@ -246,11 +246,11 @@ fn default_phrase_boost() -> f64 {
 }
 
 fn default_probe_candidate_n() -> i64 {
-    50
+    munarium_limits::Limit::ProbeCandidates.default_value() as i64
 }
 
 fn default_candidate_pool_per_collection() -> usize {
-    100
+    munarium_limits::Limit::CandidatePool.default_value() as usize
 }
 
 /// Route a query to an application-owned subset of the runbook's
@@ -444,16 +444,16 @@ impl Default for FusionSpec {
 }
 
 fn default_top_k() -> usize {
-    10
+    munarium_limits::Limit::TopK.default_value() as usize
 }
 fn default_rrf_k() -> f64 {
     60.0
 }
 fn default_candidate_n() -> i64 {
-    50
+    munarium_limits::Limit::CandidateN.default_value() as i64
 }
 fn default_search_concurrency() -> usize {
-    4
+    munarium_limits::Limit::SearchConcurrency.default_value() as usize
 }
 fn default_minimum_should_match() -> usize {
     1

@@ -237,6 +237,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn bulk_complete(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json").await
     }
+    async fn get_limits(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/limits", "application/json").await
+    }
     async fn get_max_tokens(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/max-tokens", "application/json").await
     }

@@ -47,44 +47,44 @@ type FieldSlot = fn(&mut MaxTokensBudgets) -> &mut u32;
 /// One line per budget: its JSON field, its environment variable, and the
 /// accessor — kept as a single table so the env surface, the wire object and
 /// the validation cannot drift apart.
-const FIELDS: [(&str, &str, FieldSlot); 8] = [
+const FIELDS: [(munarium_limits::Limit, &str, FieldSlot); 8] = [
     (
-        "turn_completion",
+        munarium_limits::Limit::TurnTokens,
         "MUNARIUM_MAX_TOKENS_TURN_COMPLETION",
         |b| &mut b.turn_completion,
     ),
     (
-        "query_expansion",
+        munarium_limits::Limit::ExpansionTokens,
         "MUNARIUM_MAX_TOKENS_QUERY_EXPANSION",
         |b| &mut b.query_expansion,
     ),
     (
-        "complete_default",
+        munarium_limits::Limit::CompleteTokens,
         "MUNARIUM_MAX_TOKENS_COMPLETE_DEFAULT",
         |b| &mut b.complete_default,
     ),
     (
-        "healthai_probe",
+        munarium_limits::Limit::HealthTokens,
         "MUNARIUM_MAX_TOKENS_HEALTHAI_PROBE",
         |b| &mut b.healthai_probe,
     ),
     (
-        "hierarchy_classifier",
+        munarium_limits::Limit::ClassifierTokens,
         "MUNARIUM_MAX_TOKENS_HIERARCHY_CLASSIFIER",
         |b| &mut b.hierarchy_classifier,
     ),
     (
-        "hierarchy_intent",
+        munarium_limits::Limit::IntentTokens,
         "MUNARIUM_MAX_TOKENS_HIERARCHY_INTENT",
         |b| &mut b.hierarchy_intent,
     ),
     (
-        "runbook_advisory",
+        munarium_limits::Limit::AdvisoryTokens,
         "MUNARIUM_MAX_TOKENS_RUNBOOK_ADVISORY",
         |b| &mut b.runbook_advisory,
     ),
     (
-        "authoring_assist",
+        munarium_limits::Limit::AuthoringTokens,
         "MUNARIUM_MAX_TOKENS_AUTHORING_ASSIST",
         |b| &mut b.authoring_assist,
     ),
@@ -95,7 +95,11 @@ const FIELDS: [(&str, &str, FieldSlot); 8] = [
 /// not parse or a value out of range is an error — a budget that silently
 /// fell back to a built-in would be the setting that lies.
 pub fn from_env() -> std::result::Result<MaxTokensBudgets, String> {
-    from_lookup(MaxTokensBudgets::default(), |k| std::env::var(k).ok())
+    let mut base = MaxTokensBudgets::default();
+    for (limit, _, get) in FIELDS {
+        *get(&mut base) = limit.default_value() as u32;
+    }
+    from_lookup(base, |k| std::env::var(k).ok())
 }
 
 pub fn from_lookup(
@@ -121,21 +125,19 @@ pub fn from_lookup(
 /// `modelQueryExpansion.maxTokens` 32..=512), so the API cannot set a value
 /// a runbook could not; the rest are bounded only against nonsense.
 pub fn validate(b: &MaxTokensBudgets) -> std::result::Result<(), String> {
-    fn check(name: &str, v: u32, lo: u32, hi: u32) -> std::result::Result<(), String> {
-        if (lo..=hi).contains(&v) {
-            Ok(())
-        } else {
-            Err(format!("{name} must be in {lo}..={hi}, got {v}"))
-        }
+    let mut values = *b;
+    for (limit, _, get) in FIELDS {
+        let value = get(&mut values);
+        limit.check((*value).into()).map_err(|reason| {
+            let d = limit.definition();
+            format!(
+                "{} must be in {}..={}, got {value}. {reason}",
+                d.name.trim_start_matches("tokens."),
+                d.minimum,
+                limit.max()
+            )
+        })?;
     }
-    check("turn_completion", b.turn_completion, 256, 16_384)?;
-    check("query_expansion", b.query_expansion, 32, 512)?;
-    check("complete_default", b.complete_default, 1, 65_536)?;
-    check("healthai_probe", b.healthai_probe, 1, 65_536)?;
-    check("hierarchy_classifier", b.hierarchy_classifier, 1, 65_536)?;
-    check("hierarchy_intent", b.hierarchy_intent, 1, 65_536)?;
-    check("runbook_advisory", b.runbook_advisory, 1, 65_536)?;
-    check("authoring_assist", b.authoring_assist, 1, 65_536)?;
     Ok(())
 }
 
@@ -443,7 +445,14 @@ mod tests {
         for (field, var, _) in FIELDS {
             assert_eq!(
                 var,
-                format!("MUNARIUM_MAX_TOKENS_{}", field.to_ascii_uppercase())
+                format!(
+                    "MUNARIUM_MAX_TOKENS_{}",
+                    field
+                        .definition()
+                        .name
+                        .trim_start_matches("tokens.")
+                        .to_ascii_uppercase()
+                )
             );
         }
     }
@@ -451,6 +460,10 @@ mod tests {
     #[test]
     fn builtins_are_the_doubled_2026_09_02_values_and_validate() {
         let b = MaxTokensBudgets::default();
+        let mut fixture = b;
+        for (limit, _, get) in FIELDS {
+            assert_eq!(*get(&mut fixture) as u64, limit.default_value());
+        }
         assert_eq!(
             (
                 b.turn_completion,

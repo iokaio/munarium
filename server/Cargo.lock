@@ -2389,6 +2389,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "jsonschema",
+ "munarium-limits",
  "regex",
  "serde",
  "serde_json",
@@ -2421,6 +2422,7 @@ dependencies = [
  "base64",
  "munarium-azure-auth",
  "munarium-core",
+ "munarium-limits",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -2439,6 +2441,7 @@ dependencies = [
  "image",
  "lopdf",
  "munarium-core",
+ "munarium-limits",
  "ocrs",
  "pdf-extract",
  "quick-xml 0.41.0",
@@ -2452,6 +2455,10 @@ dependencies = [
  "tracing",
  "zip",
 ]
+
+[[package]]
+name = "munarium-limits"
+version = "1.6.0"
 
 [[package]]
 name = "munarium-platform-identity"
@@ -2523,6 +2530,7 @@ dependencies = [
  "hex",
  "munarium-core",
  "munarium-extract",
+ "munarium-limits",
  "munarium-shapes",
  "munarium-store-pg",
  "pgvector",
@@ -2540,6 +2548,7 @@ dependencies = [
 name = "munarium-runbooks"
 version = "1.6.0"
 dependencies = [
+ "munarium-limits",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -2558,6 +2567,7 @@ dependencies = [
  "hex",
  "hickory-resolver",
  "http-body",
+ "http-body-util",
  "jsonwebtoken",
  "munarium-access",
  "munarium-api-conv",
@@ -2567,6 +2577,7 @@ dependencies = [
  "munarium-datastore",
  "munarium-docintel-az",
  "munarium-extract",
+ "munarium-limits",
  "munarium-platform-identity",
  "munarium-proto",
  "munarium-providers",

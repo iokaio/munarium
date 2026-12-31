@@ -179,7 +179,7 @@ pub struct ProviderRegistry {
 
 /// Ceiling on `embed_cache` entries before it is reset. At ~1536 floats per
 /// vector this is on the order of 60 MiB, which is a cache and not a leak.
-const EMBED_CACHE_MAX_ENTRIES: usize = 10_000;
+const EMBED_CACHE_MAX_ENTRIES: usize = munarium_limits::Limit::EmbeddingCache.max() as usize;
 
 impl ProviderRegistry {
     pub async fn apply(&self, state: &AppState, tenant: &str, yaml: &str) -> Result<String> {

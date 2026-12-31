@@ -40,6 +40,7 @@ pub const BUCKETS: [f64; 12] = [
 /// HELP/TYPE only for metrics with at least one series (plus build_info and
 /// the polled gauges, which always exist).
 const METRICS_META: &[(&str, &str, &str)] = &[
+    ("munarium_limit_refusals_total", "counter", "Refused operations by compiled limit name on this process."),
     (
         "munarium_console_signin_refused_total",
         "counter",
@@ -621,6 +622,15 @@ pub fn render_with(
         "munarium_build_info{{version=\"{}\"}} 1\n",
         env!("CARGO_PKG_VERSION")
     ));
+
+    help_type_once(&mut out, "munarium_limit_refusals_total", &mut emitted);
+    for limit in munarium_limits::Limit::ALL {
+        out.push_str(&format!(
+            "munarium_limit_refusals_total{{limit=\"{}\"}} {}\n",
+            limit.definition().name,
+            limit.refusals()
+        ));
+    }
 
     if let Some(pool) = state.pg_pool() {
         help_type_once(&mut out, "munarium_db_pool_connections", &mut emitted);

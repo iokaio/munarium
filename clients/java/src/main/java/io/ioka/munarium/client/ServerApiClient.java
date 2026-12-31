@@ -243,6 +243,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/ingest/bulk/{bulk_id}/complete */
     public ApiResponse bulkComplete(ApiRequest request) { return call("BulkComplete", "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json", request); }
     public CompletableFuture<ApiResponse> bulkCompleteAsync(ApiRequest request) { return async(() -> bulkComplete(request)); }
+    /** GET /v1/limits */
+    public ApiResponse getLimits(ApiRequest request) { return call("GetLimits", "GET", "/v1/limits", "application/json", request); }
+    public CompletableFuture<ApiResponse> getLimitsAsync(ApiRequest request) { return async(() -> getLimits(request)); }
     /** GET /v1/max-tokens */
     public ApiResponse getMaxTokens(ApiRequest request) { return call("GetMaxTokens", "GET", "/v1/max-tokens", "application/json", request); }
     public CompletableFuture<ApiResponse> getMaxTokensAsync(ApiRequest request) { return async(() -> getMaxTokens(request)); }

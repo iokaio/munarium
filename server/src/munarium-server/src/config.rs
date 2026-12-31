@@ -40,16 +40,20 @@ fn direct_spool_from_lookup(
     }
 
     let limits = DirectSpoolLimits::new(
-        number(&lookup, "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES", 2)?,
+        number(
+            &lookup,
+            "MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES",
+            munarium_limits::Limit::BuildSources.default_value() as usize,
+        )?,
         number(
             &lookup,
             "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES",
-            256 * 1024 * 1024,
+            munarium_limits::Limit::BuildMemory.default_value() as usize,
         )?,
         number(
             &lookup,
             "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES",
-            8 * 1024 * 1024 * 1024,
+            munarium_limits::Limit::BuildDisk.default_value(),
         )?,
     )?;
     const SEAL_BYTES: &str = "MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES";
@@ -985,13 +989,8 @@ pub(crate) fn resolve_secret(reference: &str) -> Result<String, String> {
 /// against anything else (the store-pg lib.rs locked_head note).
 fn parse_db_max_conns() -> Result<u32, String> {
     let n: u32 = values::DB_MAX_CONNS.read()?;
-    if n < 2 {
-        return Err(
-            "MUNARIUM_DB_MAX_CONNS must be >= 2 (a pool of 1 deadlocks the append path's \
-             FOR UPDATE transaction against any concurrent work)"
-                .into(),
-        );
-    }
+    munarium_limits::Limit::DatabaseConnections.check(n.into()).map_err(|e|
+        format!("MUNARIUM_DB_MAX_CONNS must be >= 2 (a pool of 1 deadlocks the append path's FOR UPDATE transaction against any concurrent work): {e}"))?;
     Ok(n)
 }
 
@@ -1029,9 +1028,11 @@ fn resolve_instance_id() -> String {
 /// server that starts only to shed everything is a half-started process.
 fn parse_max_concurrency() -> Result<usize, String> {
     let n: usize = values::MAX_CONCURRENCY.read()?;
-    if n == 0 {
-        return Err("MUNARIUM_MAX_CONCURRENCY must be >= 1 (0 would refuse every request)".into());
-    }
+    munarium_limits::Limit::PlaneRequests
+        .check(n as u64)
+        .map_err(|e| {
+            format!("MUNARIUM_MAX_CONCURRENCY must be >= 1 (0 would refuse every request): {e}")
+        })?;
     Ok(n)
 }
 

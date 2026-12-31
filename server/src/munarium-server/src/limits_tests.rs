@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::config::{AuthMode, StaticRole};
+use crate::providers_api::usage_tests::test_state_with_auth;
+use axum::body::{to_bytes, Body};
+use axum::http::{Request, StatusCode};
+use serde_json::Value;
+use tower::ServiceExt;
+
+async fn fetch(router: &axum::Router, token: Option<&str>) -> (StatusCode, Value) {
+    let mut request = Request::get("/v1/limits").header("x-munarium-uid", "test");
+    if let Some(t) = token {
+        request = request.header("authorization", format!("Bearer {t}"));
+    }
+    let response = router
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+#[tokio::test]
+async fn limits_require_authentication_even_in_development() {
+    for auth in [
+        AuthMode::Disabled,
+        AuthMode::Static(vec![("valid".into(), "fixture".into(), StaticRole::Ro)]),
+    ] {
+        let state = test_state_with_auth(None, auth).await;
+        let router = crate::rest::router(state);
+        for token in [None, Some("unknown")] {
+            assert_eq!(fetch(&router, token).await.0, StatusCode::UNAUTHORIZED);
+        }
+    }
+}
+
+#[tokio::test]
+async fn limits_follow_the_callers_budget() {
+    let tenant = format!("fixture-{}", uuid::Uuid::new_v4());
+    let state = test_state_with_auth(
+        std::env::var("MUNARIUM_TEST_DATABASE_URL").ok(),
+        AuthMode::Static(vec![
+            ("read".into(), tenant.clone(), StaticRole::Ro),
+            ("other".into(), format!("other-{tenant}"), StaticRole::Rw),
+        ]),
+    )
+    .await;
+    let mut budgets = state.config.max_tokens;
+    budgets.turn_completion = 3456;
+    state
+        .max_tokens
+        .replace(&state, &tenant, budgets)
+        .await
+        .unwrap();
+    let router = crate::rest::router(state.clone());
+    for (token, expected, source) in [("read", 3456, "tenant"), ("other", 2048, "environment")] {
+        let (status, body) = fetch(&router, Some(token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!body.to_string().contains(&tenant));
+        let rows = body["limits"].as_array().unwrap();
+        let row = |name: &str| rows.iter().find(|row| row["name"] == name).unwrap();
+        assert_eq!(row("tokens.turn_completion")["value"], expected);
+        assert_eq!(row("tokens.turn_completion")["source"], source);
+        assert_eq!(row("upload.bytes")["value"], 268435456);
+        assert_eq!(
+            row("requests.reserve")["maximum"],
+            row("requests.plane")["value"].as_u64().unwrap() - 1
+        );
+        assert_eq!(
+            row("requests.heavy")["maximum"],
+            row("requests.ordinary")["value"]
+        );
+        assert_eq!(row("session.candidate_pool")["default"], 100);
+        assert_eq!(row("session.probe_candidates")["default"], 50);
+        assert_eq!(row("pdf.wall_ms")["minimum"], 10);
+        assert_eq!(row("pdf.output_bytes")["minimum"], 1);
+        assert_eq!(row("inference.rerank_document_bytes")["value"], 8192);
+        assert!(row("query.output_tokens")["default"].is_null());
+        assert!(row("session.collections")["value"].is_null());
+        if state.pg_pool().is_some() {
+            assert_eq!(row("vocabulary.sample_documents")["value"], 12);
+            assert_eq!(row("vocabulary.document_chars")["value"], 4000);
+            assert!(row("database.connections")["value"].is_number());
+        }
+        assert!(rows.iter().all(|row| row.get("refusals").is_none()));
+    }
+}
+
+#[tokio::test]
+async fn limits_table_reports_the_body_limit_the_handler_enforces() {
+    let state = test_state_with_auth(
+        None,
+        AuthMode::Static(vec![("read".into(), "fixture".into(), StaticRole::Ro)]),
+    )
+    .await;
+    let router = crate::rest::router(state);
+    let cap = 2_097_152;
+    for size in [cap - 1, cap, cap + 1] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::get("/v1/max-tokens")
+                    .header("authorization", "Bearer read")
+                    .header("x-munarium-uid", "test")
+                    .body(Body::from(vec![b' '; size]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        if size <= cap {
+            assert_eq!(response.status(), StatusCode::OK);
+        } else {
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+            #[derive(serde::Deserialize)]
+            struct LegacyProblem {
+                #[serde(rename = "type")]
+                kind: String,
+                status: u16,
+                detail: String,
+            }
+            let problem: LegacyProblem = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(problem.status, 413);
+            assert!(problem.kind.ends_with("/invalid-input"));
+            for expected in ["request.bytes", "2097152", "2097153"] {
+                assert!(problem.detail.contains(expected), "{}", problem.detail);
+            }
+        }
+    }
+    let (_, body) = fetch(&router, Some("read")).await;
+    let row = body["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "request.bytes")
+        .unwrap();
+    for field in ["value", "default", "maximum"] {
+        assert_eq!(row[field], cap);
+    }
+}
+
+#[tokio::test]
+async fn limits_reject_data_plane_capabilities() {
+    let mut config =
+        crate::providers_api::usage_tests::test_config(None, AuthMode::Static(vec![]), false);
+    let key = [49; 32];
+    config.token_secret = Some(key.to_vec());
+    let state = crate::state::AppState::new(config).await.unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let token = munarium_access::mint(
+        &key,
+        &munarium_access::AccessClaims {
+            sub: "test".into(),
+            ten: "fixture".into(),
+            lvl: 0,
+            cmp: vec![],
+            scopes: vec!["query".into()],
+            rb: None,
+            mcp_sets: None,
+            jti: "limits-test".into(),
+            iat: now,
+            exp: now + 600,
+        },
+    )
+    .unwrap();
+    let (status, body) = fetch(&crate::rest::router(state), Some(&token)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.get("limits").is_none());
+}
+
+#[tokio::test]
+async fn named_rpc_and_rest_return_the_same_limits_and_refusals() {
+    use munarium_proto::mmp::v1::{self as pb, server_api_service_server::ServerApiService};
+    let state = test_state_with_auth(
+        None,
+        AuthMode::Static(vec![("read".into(), "fixture".into(), StaticRole::Ro)]),
+    )
+    .await;
+    let router = crate::rest::router(state.clone());
+    let service = crate::grpc_api::ServerApiSvc::new(state.clone());
+    let request = |size: usize| {
+        let mut req = tonic::Request::new(pb::ServerApiRequest {
+            body: vec![b' '; size],
+            ..Default::default()
+        });
+        req.metadata_mut()
+            .insert("munarium-uid", "test".parse().unwrap());
+        req.metadata_mut()
+            .insert("authorization", "Bearer read".parse().unwrap());
+        req
+    };
+    let response = service.get_limits(request(0)).await.unwrap().into_inner();
+    assert_eq!(response.status, 200);
+    let actual: Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(actual, fetch(&router, Some("read")).await.1);
+    let mut unauthorized = request(0);
+    unauthorized.metadata_mut().remove("authorization");
+    assert_eq!(
+        service.get_limits(unauthorized).await.unwrap_err().code(),
+        tonic::Code::Unauthenticated
+    );
+    let limit = munarium_limits::Limit::RequestBytes;
+    let before = limit.refusals();
+    let err = service.get_limits(request(2_097_153)).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::ResourceExhausted);
+    for expected in ["request.bytes", "2097152", "2097153"] {
+        assert!(err.message().contains(expected), "{err}");
+    }
+    assert!(limit.refusals() > before);
+    let output = crate::metrics::render(&state);
+    let rows = output
+        .lines()
+        .filter(|line| line.starts_with("munarium_limit_refusals_total{"))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), munarium_limits::Limit::ALL.len());
+    for id in munarium_limits::Limit::ALL {
+        let prefix = format!(
+            "munarium_limit_refusals_total{{limit=\"{}\"}} ",
+            id.definition().name
+        );
+        assert!(rows.iter().any(|line| line.starts_with(&prefix)));
+    }
+}
+
+#[tokio::test]
+async fn changed_admission_bounds_move_the_report_and_the_refusal_together() {
+    use crate::admission::{AdmissionConfig, WorkClass};
+    use crate::providers_api::usage_tests::test_config;
+    for (ceiling, reserve, heavy) in [(5, 1, 2), (11, 3, 5)] {
+        let auth = AuthMode::Static(vec![("read".into(), "fixture".into(), StaticRole::Ro)]);
+        let config = AdmissionConfig::new(ceiling, reserve, heavy).unwrap();
+        let mut server = test_config(None, auth, false);
+        server.max_concurrency = ceiling;
+        let state = crate::state::AppState::new_with_mcp_admission(
+            server,
+            config,
+            crate::mcp::McpSettings {
+                whole_table_reads_timeout_secs: 29,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let router = crate::rest::router(state.clone());
+        let (status, body) = fetch(&router, Some("read")).await;
+        assert_eq!(status, StatusCode::OK);
+        let row = |name: &str| {
+            body["limits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == name)
+                .unwrap()
+        };
+        assert_eq!(row("requests.reserve")["value"], reserve);
+        assert_eq!(row("requests.reserve")["maximum"], ceiling - 1);
+        assert_eq!(row("requests.heavy")["maximum"], ceiling - reserve);
+        assert_eq!(row("mcp.requests")["value"], (ceiling - reserve) / 2);
+        assert_eq!(row("mcp.whole_table_reads_timeout_secs")["value"], 29);
+        assert_eq!(row("mcp.whole_table_reads_timeout_secs")["default"], 15);
+        assert_eq!(row("mcp.whole_table_totals")["value"], 1);
+        assert_eq!(row("mcp.whole_table_totals")["fixed"], true);
+        for (name, class, cap) in [
+            ("requests.heavy", WorkClass::Heavy, heavy),
+            ("requests.ordinary", WorkClass::Ordinary, ceiling - reserve),
+        ] {
+            assert_eq!(row(name)["value"], cap);
+            let admit = || state.admission.rest.admit(&state.metrics, class, |_| false);
+            let mut held = (0..cap - 1).map(|_| admit().unwrap()).collect::<Vec<_>>();
+            held.push(admit().unwrap());
+            let refusal = admit().unwrap_err();
+            assert_eq!(refusal.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(refusal.slug, "overloaded");
+            assert!(
+                refusal
+                    .detail
+                    .contains(&format!("{name} limit {cap} requests")),
+                "{}",
+                refusal.detail
+            );
+            held.pop();
+            assert!(admit().is_ok());
+        }
+        assert!(AdmissionConfig::new(ceiling, ceiling, heavy)
+            .unwrap_err()
+            .contains("requests.reserve"));
+        assert!(
+            AdmissionConfig::new(ceiling, reserve, ceiling - reserve + 1)
+                .unwrap_err()
+                .contains("requests.heavy")
+        );
+    }
+}

@@ -337,6 +337,8 @@ pub(super) fn cases() -> Vec<Case> {
         // platform
         Case::page("/admin/providers").waive(PROVIDERS_TABLES),
         Case::page("/admin/health"),
+        Case::page("/admin/settings?product=limits").expect(&["ok"]),
+        Case::page("/admin/settings?product=limits").view().expect(&["ok"]),
         Case::page("/admin/settings").expect(&["not-configured"]),
         Case::page("/admin/settings?product=matrix").expect(&["not-configured"]),
         Case::page("/admin/settings?product=matrix")
@@ -1306,6 +1308,24 @@ mod tests {
         )));
         assert!(page.body.contains("Matrix refused this"));
         assert!(page.body.contains("<h2>Token sign-in</h2>"));
+    }
+
+    #[tokio::test]
+    async fn settings_limits_is_a_read_only_report() {
+        let pki = RunPki::generate();
+        let path = "/admin/settings?product=limits";
+        let page = run_case(&Case::page(path), &pki).await.unwrap();
+        for role in [Role::View, Role::Mgmt] {
+            let (status, body) = fetch(&page.state, path, role).await;
+            assert_eq!(status, 200);
+            assert!(body.contains("Refusals"));
+            for id in munarium_limits::Limit::ALL {
+                assert!(body.contains(id.definition().name), "missing {id:?}");
+            }
+        }
+        let (status, body) = fetch(&page.state, path, Role::SignedOut).await;
+        assert_eq!(status, 303);
+        assert!(!body.contains("request.bytes"));
     }
 
     #[tokio::test]

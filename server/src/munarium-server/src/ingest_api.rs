@@ -202,16 +202,9 @@ pub async fn op_ingest_batch(
     access: &AccessCtx,
     files: &[dto::IngestFileRequest],
 ) -> ApiResult<Vec<dto::IngestResultDto>> {
-    if files.is_empty() {
-        return Err(ApiError::Mesh(KernelError::InvalidInput(
-            "files must be non-empty".into(),
-        )));
-    }
-    if files.len() > 500 {
-        return Err(ApiError::Mesh(KernelError::InvalidInput(
-            "at most 500 files per batch".into(),
-        )));
-    }
+    munarium_limits::Limit::BatchFiles
+        .check(files.len() as u64)
+        .map_err(invalid)?;
     let runbooks = load_matcher_runbooks(state, access).await?;
     let mut results = Vec::with_capacity(files.len());
     for file in files {
@@ -287,9 +280,6 @@ pub async fn ingest_batch(
 // failed chunk re-writes nothing already stored.
 // ---------------------------------------------------------------------------
 
-/// Manifest ceiling: bookkeeping rows, not bytes — a 100k-doc corpus opens
-/// in one session.
-const BULK_MANIFEST_MAX: usize = 100_000;
 /// Filenames listed verbatim in complete/status responses are capped; counts
 /// are always exact.
 const BULK_LIST_CAP: usize = 100;
@@ -461,15 +451,9 @@ pub async fn op_bulk_open(
     access: &AccessCtx,
     req: &dto::BulkOpenRequest,
 ) -> ApiResult<dto::BulkOpenResponse> {
-    if req.files.is_empty() {
-        return Err(invalid("manifest must be non-empty"));
-    }
-    if req.files.len() > BULK_MANIFEST_MAX {
-        return Err(invalid(format!(
-            "manifest holds {} entries; at most {BULK_MANIFEST_MAX} per session",
-            req.files.len()
-        )));
-    }
+    munarium_limits::Limit::BulkDocuments
+        .check(req.files.len() as u64)
+        .map_err(invalid)?;
     // Validate every entry BEFORE any row is written: path rules (the same
     // security boundary single ingest enforces), hash shape, duplicates.
     let mut manifest: Vec<(String, String, i64, String)> = Vec::with_capacity(req.files.len());
@@ -612,12 +596,9 @@ pub async fn op_bulk_chunk(
     bulk_id: &str,
     files: &[dto::IngestFileRequest],
 ) -> ApiResult<dto::BulkChunkResponse> {
-    if files.is_empty() {
-        return Err(invalid("files must be non-empty"));
-    }
-    if files.len() > 500 {
-        return Err(invalid("at most 500 files per chunk"));
-    }
+    munarium_limits::Limit::BatchFiles
+        .check(files.len() as u64)
+        .map_err(invalid)?;
     let pool = crate::runbooks_api::pool(state)?;
     let session = load_bulk_session(pool, &access.tenant_id, bulk_id).await?;
     if session.status != "open" {

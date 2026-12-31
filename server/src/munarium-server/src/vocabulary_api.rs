@@ -33,19 +33,26 @@ pub struct Sampling {
 impl Default for Sampling {
     fn default() -> Self {
         Self {
-            document_count: 12,
+            document_count: munarium_limits::Limit::SampleDocuments.default_value() as usize,
             balance_document_types: true,
             media_types: vec![],
-            characters_per_document: 4000,
+            characters_per_document: munarium_limits::Limit::SampleDocumentChars.default_value()
+                as usize,
         }
     }
 }
 impl Sampling {
     fn validate(&self) -> Result<()> {
-        if !(1..=100).contains(&self.document_count)
-            || !(256..=20000).contains(&self.characters_per_document)
-            || self.document_count * self.characters_per_document > 200000
-            || self.media_types.len() > 32
+        munarium_limits::Limit::SampleDocuments
+            .check(self.document_count as u64)
+            .map_err(KernelError::InvalidInput)?;
+        munarium_limits::Limit::SampleDocumentChars
+            .check(self.characters_per_document as u64)
+            .map_err(KernelError::InvalidInput)?;
+        munarium_limits::Limit::SampleCharacters
+            .check((self.document_count * self.characters_per_document) as u64)
+            .map_err(KernelError::InvalidInput)?;
+        if self.media_types.len() > 32
             || self
                 .media_types
                 .iter()
@@ -74,7 +81,7 @@ impl Default for VocabularySettings {
             sampling: Sampling::default(),
             provider: "default".into(),
             tier: "fast".into(),
-            max_groups: 40,
+            max_groups: munarium_limits::Limit::GeneratedGroups.default_value() as usize,
             revision: 0,
         }
     }
@@ -198,15 +205,13 @@ pub async fn load(state: &AppState, tenant: &str, collection: &str) -> Result<Vo
 
 pub fn validate_groups(groups: &[Vec<String>]) -> Result<()> {
     let mut seen = HashSet::new();
-    if groups.len() > 200 {
-        return Err(invalid("vocabulary exceeds 200 groups"));
-    }
+    munarium_limits::Limit::VocabularyGroups
+        .check(groups.len() as u64)
+        .map_err(KernelError::InvalidInput)?;
     for group in groups {
-        if !(2..=12).contains(&group.len()) {
-            return Err(invalid(
-                "each vocabulary group requires 2 to 12 equivalent phrases",
-            ));
-        }
+        munarium_limits::Limit::VocabularyPhrases
+            .check(group.len() as u64)
+            .map_err(KernelError::InvalidInput)?;
         for term in group {
             if term.trim() != term
                 || term.is_empty()
@@ -292,8 +297,10 @@ pub async fn put_settings(
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_rw()?;
     body.sampling.validate()?;
-    if !(1..=200).contains(&body.max_groups)
-        || !["fast", "capable", "frontier"].contains(&body.tier.as_str())
+    munarium_limits::Limit::GeneratedGroups
+        .check(body.max_groups as u64)
+        .map_err(KernelError::InvalidInput)?;
+    if !["fast", "capable", "frontier"].contains(&body.tier.as_str())
         || body.provider.is_empty()
         || body.provider.len() > 100
     {
@@ -501,8 +508,13 @@ async fn generate(
                            WHERE r.tenant_id=cs.tenant_id AND r.source_id=cs.source_id AND r.denied)
         ORDER BY s.source_id")
         .bind(tenant).bind(collection).bind(&sampling.media_types).fetch_all(crate::runbooks_api::pool(state)?).await.map_err(storage)?;
-    if selected.len() > sampling.document_count
-        || selected.iter().collect::<HashSet<_>>().len() != selected.len()
+    if selected.len() > sampling.document_count {
+        return Err(KernelError::InvalidInput(
+            munarium_limits::Limit::SampleDocuments
+                .refusal(sampling.document_count as u64, Some(selected.len() as u64)),
+        ));
+    }
+    if selected.iter().collect::<HashSet<_>>().len() != selected.len()
         || selected
             .iter()
             .any(|id| !candidates.iter().any(|c| &c.0 == id))

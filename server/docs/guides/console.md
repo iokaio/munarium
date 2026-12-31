@@ -392,7 +392,10 @@ confirm. Capability-token enforcement depends on
 ## Platform
 
 Use **Health** to inspect Server dependencies and readiness. Open
-**Settings** and select Server, Matrix, or inference. Server shows
+**Settings** and select Server, Limits, Matrix, or inference. The read-only
+**Limits** tab shows the [current values](../api/rest.md#server-limits)
+for this tenant and the refusal counts for all traffic on this replica
+since startup. Server shows
 effective configuration and its source alongside tenant records. Matrix
 settings depend on the configured Matrix control endpoint and its
 management capabilities. Inference shows Server's stored configuration

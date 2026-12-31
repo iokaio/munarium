@@ -113,14 +113,17 @@ pub struct McpSettings {
     pub whole_table_reads_timeout_secs: u64,
 }
 
-pub const DEFAULT_RESULT_MAX_BYTES: usize = 262_144;
-pub const DEFAULT_INPUT_MAX_BYTES: usize = 1_048_576;
+pub const DEFAULT_RESULT_MAX_BYTES: usize =
+    munarium_limits::Limit::McpOutput.default_value() as usize;
+pub const DEFAULT_INPUT_MAX_BYTES: usize =
+    munarium_limits::Limit::McpInput.default_value() as usize;
 pub const DEFAULT_AUDIT_DEADLINE_MS: u64 = 2_000;
 pub const DEFAULT_CALL_DEADLINE_SECS: u64 = 300;
 pub const DEFAULT_KEY_MAX_VALIDITY_SECS: u64 = 86_400;
 /// Over three times the four seconds measured for one million recorded reads, and
 /// half of the 30 seconds that other work waits for a pooled connection.
-pub const DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS: u64 = 15;
+pub const DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS: u64 =
+    munarium_limits::Limit::WholeTableTimeout.default_value();
 
 impl Default for McpSettings {
     fn default() -> Self {
@@ -129,7 +132,7 @@ impl Default for McpSettings {
             tool_sets_enabled: false,
             tool_sets_file: None,
             allowed_origins: Vec::new(),
-            max_concurrency: 0,
+            max_concurrency: munarium_limits::Limit::McpRequests.default_value() as usize,
             paid_tools: false,
             execution: Execution::Enabled,
             result_max_bytes: DEFAULT_RESULT_MAX_BYTES,
@@ -177,6 +180,11 @@ impl McpSettings {
                     Ok(n)
                 }
             }
+        };
+        let bounded = |key: &str, id: munarium_limits::Limit| -> Result<usize, String> {
+            let value = number(key, id.default_value(), 0, u64::MAX)?;
+            id.check(value).map_err(|e| format!("{key}: {e}"))?;
+            Ok(value as usize)
         };
         let execution = match get("MUNARIUM_MCP_EXECUTION").as_deref() {
             None | Some("enabled") => Execution::Enabled,
@@ -230,21 +238,20 @@ impl McpSettings {
             tool_sets_enabled,
             tool_sets_file,
             allowed_origins,
-            max_concurrency: number("MUNARIUM_MCP_MAX_CONCURRENCY", 0, 0, 100_000)? as usize,
+            max_concurrency: bounded(
+                "MUNARIUM_MCP_MAX_CONCURRENCY",
+                munarium_limits::Limit::McpRequests,
+            )?,
             paid_tools: switch("MUNARIUM_MCP_PAID_TOOLS", false)?,
             execution,
-            result_max_bytes: number(
+            result_max_bytes: bounded(
                 "MUNARIUM_MCP_RESULT_MAX_BYTES",
-                DEFAULT_RESULT_MAX_BYTES as u64,
-                4_096,
-                16 * 1_048_576,
-            )? as usize,
-            input_max_bytes: number(
+                munarium_limits::Limit::McpOutput,
+            )?,
+            input_max_bytes: bounded(
                 "MUNARIUM_MCP_INPUT_MAX_BYTES",
-                DEFAULT_INPUT_MAX_BYTES as u64,
-                1_024,
-                crate::rest::DEFAULT_BODY_LIMIT as u64,
-            )? as usize,
+                munarium_limits::Limit::McpInput,
+            )?,
             audit_deadline_ms: number(
                 "MUNARIUM_MCP_AUDIT_DEADLINE_MS",
                 DEFAULT_AUDIT_DEADLINE_MS,
@@ -267,8 +274,10 @@ impl McpSettings {
             whole_table_reads_timeout_secs: number(
                 "MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS",
                 DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS,
-                1,
-                300,
+                munarium_limits::Limit::WholeTableTimeout
+                    .definition()
+                    .minimum,
+                munarium_limits::Limit::WholeTableTimeout.max(),
             )?,
         };
         if s.key_max_validity_secs <= s.call_deadline_secs {
@@ -495,12 +504,12 @@ fn api_problem(e: ApiError) -> Response {
     no_store(r)
 }
 
-fn shed(state: &AppState, why: &'static str) -> Response {
+fn shed(state: &AppState, why: &'static str, error: CustomError) -> Response {
     state.metrics.inc(
         "munarium_mcp_requests_total",
         crate::metrics::labels(&[("method", "(unparsed)"), ("outcome", why)]),
     );
-    let mut r = problem(CustomError::overloaded());
+    let mut r = problem(error);
     r.headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
     r
@@ -747,7 +756,10 @@ pub(crate) fn finalize_rpc_response(
         let error_body = rpc_error_body(
             Some(id),
             INVALID_REQUEST,
-            "the response exceeds MUNARIUM_MCP_RESULT_MAX_BYTES",
+            &munarium_limits::Limit::McpOutput.refusal(
+                state.mcp.settings.result_max_bytes as u64,
+                Some(bytes.len() as u64),
+            ),
             None,
         );
         let error_bytes = serde_json::to_vec(&error_body).unwrap_or_default();
@@ -787,15 +799,20 @@ async fn handle(
     }
     // R7 before the body is read: an ordinary REST slot (MCP fits inside the
     // REST ceiling and never takes the control reserve), then the MCP bound.
-    let Some(_permit) = state.admission.rest.admit(
+    let _permit = match state.admission.rest.admit(
         &state.metrics,
         crate::admission::WorkClass::Ordinary,
         |_| false,
-    ) else {
-        return shed(&state, "shed");
+    ) {
+        Ok(permit) => permit,
+        Err(error) => return shed(&state, "shed", error),
     };
     let Ok(_slot) = state.mcp.slots.clone().try_acquire_owned() else {
-        return shed(&state, "shed-mcp");
+        return shed(
+            &state,
+            "shed-mcp",
+            CustomError::at_capacity(munarium_limits::Limit::McpRequests, state.mcp.slot_capacity),
+        );
     };
     let (parts, body) = req.into_parts();
     let headers = parts.headers;
@@ -910,15 +927,21 @@ async fn handle(
         );
     }
     let limit = state.mcp.settings.input_max_bytes;
+    let received = http_body::Body::size_hint(&body).exact();
     let bytes = match axum::body::to_bytes(body, limit).await {
         Ok(b) => b,
-        Err(_) => {
+        Err(error) => {
             count(&state, "(http)", "too-large");
             return rpc_error(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 None,
                 INVALID_REQUEST,
-                &format!("the request body exceeds the {limit}-byte input limit"),
+                &crate::middleware::body_error(
+                    error,
+                    munarium_limits::Limit::McpInput,
+                    limit,
+                    received,
+                ),
                 None,
             );
         }

@@ -38,6 +38,10 @@ for registry availability, digests and public signing instructions. The detailed
   `0106` records installation identity and recovery epoch. Use
   `recovery-epoch` and `MUNARIUM_RECOVERY_WITNESS` to track restores.
 
+- `GET /v1/limits` and `ServerApiService.GetLimits` report request limits,
+  `munarium_limit_refusals_total` counts refusals by limit, and refusal
+  messages include the size and limit when known.
+
 ## 1.7.0 (unreleased)
 
 - Evidence row pages preserve sealed NULL as JSON `null`, empty text as `""`,

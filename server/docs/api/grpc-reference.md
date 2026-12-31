@@ -1336,6 +1336,7 @@ no evidence rows appear here.
 | BulkStatus | ServerApiRequest | ServerApiResponse | GET /v1/ingest/bulk/{bulk_id} |
 | BulkChunk | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/chunk |
 | BulkComplete | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/complete |
+| GetLimits | ServerApiRequest | ServerApiResponse | GET /v1/limits |
 | GetMaxTokens | ServerApiRequest | ServerApiResponse | GET /v1/max-tokens |
 | ReplaceMaxTokens | ServerApiRequest | ServerApiResponse | POST /v1/max-tokens |
 | AddMonetaryObservation | ServerApiRequest | ServerApiResponse | POST /v1/monetary/observations |

@@ -18,7 +18,7 @@ pub const DOCX_MEDIA: &str =
 
 /// Guard against a zip bomb: a DOCX body far past this is not a document
 /// anyone is retrieving over, it is an attack on the indexer.
-const MAX_DOCUMENT_XML: u64 = 128 * 1024 * 1024;
+const MAX_DOCUMENT_XML: u64 = munarium_limits::Limit::DocxXml.max();
 
 #[derive(Default)]
 pub struct DocxExtractor;
@@ -41,7 +41,7 @@ impl TextExtractor for DocxExtractor {
         if entry.size() > MAX_DOCUMENT_XML {
             return Err(extract_err(
                 "docx document.xml is implausibly large",
-                format!("{} bytes uncompressed", entry.size()),
+                munarium_limits::Limit::DocxXml.refusal(MAX_DOCUMENT_XML, Some(entry.size())),
             ));
         }
         // `entry.size()` is the DECLARED uncompressed size from the central
@@ -61,10 +61,7 @@ impl TextExtractor for DocxExtractor {
         if xml.len() as u64 > MAX_DOCUMENT_XML {
             return Err(extract_err(
                 "docx document.xml is implausibly large",
-                format!(
-                    "inflates past {MAX_DOCUMENT_XML} bytes while declaring {}",
-                    bounded.get_ref().size()
-                ),
+                munarium_limits::Limit::DocxXml.refusal(MAX_DOCUMENT_XML, None),
             ));
         }
 

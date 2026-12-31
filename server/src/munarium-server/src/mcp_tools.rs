@@ -261,13 +261,21 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
             ("limit", integer(1, MAX_PAGE as u64), false),
         ],
         "search" => vec![
-            ("query", string(8000), true),
+            (
+                "query",
+                string(munarium_limits::Limit::QuestionBytes.max() as _),
+                true,
+            ),
             ("collection", string(256), true),
             ("top_k", integer(1, 50), false),
             ("index_version", string(256), false),
         ],
         "ask" => vec![
-            ("question", string(8000), false),
+            (
+                "question",
+                string(munarium_limits::Limit::QuestionBytes.max() as _),
+                false,
+            ),
             (
                 "collections",
                 json!({"type": "array", "minItems": 1, "maxItems": MAX_COLLECTIONS, "items": string(256)}),
@@ -280,7 +288,11 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
             ),
             ("runbook", string(256), false),
             ("session_id", string(256), false),
-            ("query", string(8000), false),
+            (
+                "query",
+                string(munarium_limits::Limit::QuestionBytes.max() as _),
+                false,
+            ),
             ("top_k", integer(1, 50), false),
             ("complete", json!({"type": "boolean"}), false),
             ("research_profile", string(256), false),
@@ -311,11 +323,11 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
     }
 }
 
-pub const MAX_PAGE: usize = 100;
-pub const DEFAULT_PAGE: usize = 25;
-pub const MAX_TURNS: usize = 10;
+pub const MAX_PAGE: usize = munarium_limits::Limit::McpList.max() as usize;
+pub const DEFAULT_PAGE: usize = munarium_limits::Limit::McpList.default_value() as usize;
+pub const MAX_TURNS: usize = munarium_limits::Limit::McpTurns.max() as usize;
 pub const MAX_ROWS: usize = munarium_core::evidence::MAX_ROW_LIMIT;
-pub const MAX_COLLECTIONS: usize = 16;
+pub const MAX_COLLECTIONS: usize = munarium_limits::Limit::McpCollections.max() as usize;
 
 fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
     let mut properties = Map::new();
@@ -412,6 +424,21 @@ fn bad(msg: impl Into<String>) -> CustomError {
     }
 }
 
+fn question(a: &Args, key: &str) -> Result<Option<String>, CustomError> {
+    let limit = munarium_limits::Limit::QuestionBytes;
+    if let Some(Value::String(text)) = a.get(key) {
+        limit.check(text.len() as u64).map_err(bad)?;
+    }
+    get_str(a, key, limit.max() as usize, true)
+}
+
+fn page_limit(a: &Args, limit: munarium_limits::Limit) -> Result<Option<u64>, CustomError> {
+    if let Some(n) = a.get("limit").and_then(Value::as_u64) {
+        limit.check(n).map_err(bad)?;
+    }
+    get_u64(a, "limit", limit.definition().minimum, limit.max())
+}
+
 fn get_str(a: &Args, k: &str, max: usize, required: bool) -> Result<Option<String>, CustomError> {
     match a.get(k) {
         None if required => Err(bad(format!("{k} is required"))),
@@ -473,7 +500,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
     let action = match spec.name {
         "list" => {
             get_str(a, "cursor", 512, false)?;
-            get_u64(a, "limit", 1, MAX_PAGE as u64)?;
+            page_limit(a, munarium_limits::Limit::McpList)?;
             match a.get("kind").and_then(Value::as_str) {
                 Some("collections") => Action::ListCollections,
                 Some("runbooks") => Action::ListRunbooks,
@@ -481,7 +508,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
             }
         }
         "search" => {
-            let search = get_str(a, "query", 8000, true)?;
+            let search = question(a, "query")?;
             let collection = get_str(a, "collection", 256, true)?;
             let mut request = json!({"query": search, "collection": collection});
             if let Some(k) = get_u64(a, "top_k", 1, 50)? {
@@ -508,16 +535,14 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
                     "research_profile",
                 ],
             )?;
-            let question = get_str(a, "question", 8000, true)?;
+            let question = question(a, "question")?;
             let list = a
                 .get("collections")
                 .and_then(Value::as_array)
-                .filter(|l| !l.is_empty() && l.len() <= MAX_COLLECTIONS)
-                .ok_or_else(|| {
-                    bad(format!(
-                        "collections must list 1 to {MAX_COLLECTIONS} collections"
-                    ))
-                })?;
+                .ok_or_else(|| bad("collections must be an array"))?;
+            munarium_limits::Limit::McpCollections
+                .check(list.len() as u64)
+                .map_err(bad)?;
             let mut names = Vec::new();
             for c in list {
                 match c.as_str() {
@@ -537,7 +562,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
             reject_fields(a, &["question", "effective_on"])?;
             let runbook = get_str(a, "runbook", 256, true)?.unwrap_or_default();
             let id = get_str(a, "session_id", 256, false)?;
-            let turn = get_str(a, "query", 8000, true)?;
+            let turn = question(a, "query")?;
             let mut request = json!({"query": turn, "collection_availability": "require"});
             if let Some(k) = get_u64(a, "top_k", 1, 50)? {
                 request["top_k"] = json!(k);
@@ -565,7 +590,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
             get_str(a, "session_id", 256, true)?;
             let ordinal = get_u64(a, "ordinal", 0, u32::MAX as u64)?;
             let after = get_u64(a, "after_ordinal", 0, u32::MAX as u64)?;
-            let limit = get_u64(a, "limit", 1, MAX_TURNS as u64)?;
+            let limit = page_limit(a, munarium_limits::Limit::McpTurns)?;
             if ordinal.is_some() && (after.is_some() || limit.is_some()) {
                 return Err(bad("pass ordinal alone, or after_ordinal and limit"));
             }
@@ -590,7 +615,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
                 if let Some(cursor) = get_u64(rows, "cursor", 0, u32::MAX as u64)? {
                     query.push(("from", cursor.to_string()));
                 }
-                let limit = get_u64(rows, "limit", 1, MAX_ROWS as u64)?
+                let limit = page_limit(rows, munarium_limits::Limit::EvidenceRows)?
                     .unwrap_or(munarium_core::evidence::DEFAULT_ROW_LIMIT as u64);
                 query.push(("limit", limit.to_string()));
                 Action::EvidenceRows
@@ -1036,7 +1061,10 @@ pub async fn call(
                         "munarium_admission_shed_total",
                         crate::metrics::labels(&[("plane", "rest"), ("class", "heavy")]),
                     );
-                    return ok(problem_result(custom_problem(CustomError::overloaded())));
+                    return ok(problem_result(custom_problem(CustomError::at_capacity(
+                        munarium_limits::Limit::HeavyRequests,
+                        state.admission.rest.config.heavy_limit,
+                    ))));
                 }
             },
             _ => None,
@@ -1241,6 +1269,33 @@ fn bound_result(state: &AppState, spec: &ToolSpec, result: Value) -> Value {
     too_large(state, spec, size)
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn limits_include_the_reserved_wrapper_in_mcp_output() {
+    let state = crate::providers_api::usage_tests::test_state_with_auth(
+        None,
+        crate::config::AuthMode::Disabled,
+    )
+    .await;
+    let spec = find("list").unwrap();
+    let max = state.mcp.settings.result_max_bytes;
+    for size in [max - 1, max, max + 1] {
+        let value = Value::String("x".repeat(size - ENVELOPE - 2));
+        let result = bound_result(&state, spec, value.clone());
+        if size <= max {
+            assert_eq!(result, value);
+        } else {
+            let msg = result.to_string();
+            assert!(
+                msg.contains(&format!(
+                    "mcp.output_bytes limit {max} bytes, received {size}"
+                )),
+                "{msg}"
+            );
+        }
+    }
+}
+
 /// The typed refusal for a result over the bound: it names a smaller limit or
 /// cursor for a read, and the recovery read for an operation that ran.
 fn too_large(state: &AppState, spec: &ToolSpec, size: usize) -> Value {
@@ -1255,14 +1310,16 @@ fn too_large(state: &AppState, spec: &ToolSpec, size: usize) -> Value {
         }
         _ => "the result cannot be returned over MCP",
     };
+    let detail = munarium_limits::Limit::McpOutput
+        .refusal(max as u64, size.checked_add(ENVELOPE).map(|n| n as u64));
     let size = if size == usize::MAX {
         "over the bound".to_string()
     } else {
         format!("{size} bytes")
     };
     problem_result(custom_problem(CustomError::mcp_result_too_large(format!(
-        "the {} result is {size}, over the {max}-byte MCP response bound \
-         (MUNARIUM_MCP_RESULT_MAX_BYTES); {hint}",
+        "the {} result is {size} before reserving {ENVELOPE} bytes for the JSON-RPC wrapper. \
+         {detail} (MUNARIUM_MCP_RESULT_MAX_BYTES). {hint}",
         spec.name
     ))))
 }
@@ -2217,7 +2274,7 @@ pub(crate) async fn session_projection(
             after.map(|a| a as i64 + 1).unwrap_or(0),
             args.get("limit")
                 .and_then(Value::as_u64)
-                .unwrap_or(MAX_TURNS as u64 / 2) as i64,
+                .unwrap_or(munarium_limits::Limit::McpTurns.default_value()) as i64,
         ),
     };
     let exact = args.get("ordinal").is_some();

@@ -23,6 +23,7 @@ use munarium_providers::outbound;
 use std::{fmt::Write as _, sync::Arc};
 
 const PAGE: &str = "/admin/settings";
+const LIMITS: &str = "/admin/settings?product=limits";
 const MATRIX: &str = "/admin/settings?product=matrix";
 const INFERENCE: &str = "/admin/settings?product=inference";
 const NOT_SET: &str = "unset";
@@ -47,6 +48,7 @@ pub(super) async fn page(
         Err(response) => return response,
     };
     let (selected, content) = match query.product.as_deref() {
+        Some("limits") => (LIMITS, limits(&state, &admin.tenant.tenant_id).await),
         Some("matrix") => (MATRIX, matrix(&state, &admin).await),
         Some("inference") => (INFERENCE, stored::inference(&state, &admin).await),
         _ => {
@@ -62,6 +64,7 @@ pub(super) async fn page(
     let mut body = String::from(r#"<p role="group" aria-label="Settings products">"#);
     for (path, label) in [
         (PAGE, "Server"),
+        (LIMITS, "Limits"),
         (MATRIX, "Matrix"),
         (INFERENCE, "Inference"),
     ] {
@@ -89,6 +92,55 @@ pub(super) async fn page(
     );
     body.push_str(&content);
     render(&admin, "settings", "Settings", &body)
+}
+
+async fn limits(state: &AppState, tenant: &str) -> String {
+    let Ok(report) = crate::settings::limits::report(state, tenant).await else {
+        return Panel::Error {
+            message: "Could not read the current tenant limits.",
+            request_id: "",
+        }
+        .render();
+    };
+    let mut content = String::from("<h2>Server limits</h2><p>Values apply to this tenant on this replica. Request, collection, provider and runbook rows show the fallback before an individual policy is selected. Refusals count all requests on this replica since startup.</p>");
+    let rows: Rows = report
+        .limits
+        .into_iter()
+        .zip(munarium_limits::Limit::ALL)
+        .map(|(row, id)| {
+            let value = row
+                .value
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "—".into());
+            let maximum = row
+                .maximum
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "Platform bound".into());
+            vec![
+                format!("<code>{}</code><br>{}", esc(row.name), esc(row.description)),
+                value,
+                esc(row.unit),
+                row.minimum.to_string(),
+                row.default
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "—".into()),
+                maximum,
+                esc(&row.source),
+                esc(row.owner),
+                esc(&row.class.replace('_', " ")),
+                id.refusals().to_string(),
+            ]
+        })
+        .collect();
+    content.push_str(&states::stacked_table(
+        &[
+            "Limit", "Current", "Unit", "Minimum", "Default", "Maximum", "Source", "Set by",
+            "Class", "Refusals",
+        ],
+        &rows,
+        "No limits were reported.",
+    ));
+    Panel::Ok(content).render()
 }
 
 fn row(

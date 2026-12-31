@@ -663,6 +663,12 @@ mod tests {
             body["detail"].as_str().unwrap().contains("grant flow"),
             "the refusal must say what to do instead: {body}"
         );
+        for expected in ["evidence.seal_bytes", "1048576", "1048577"] {
+            assert!(
+                body["detail"].as_str().unwrap().contains(expected),
+                "{body}"
+            );
+        }
     }
 
     #[tokio::test]

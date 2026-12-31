@@ -7,6 +7,7 @@ license.workspace = true
 description = "Text extraction for indexable documents: DOCX and PDF today, OCR for scans behind a feature. Pure Rust only — the image is a static musl binary on distroless, so a native dependency is not a tradeoff, it is a build failure."
 
 [dependencies]
+munarium-limits = { path = "../munarium-limits" }
 munarium-core = { path = "../munarium-core" }
 tracing = { workspace = true }
 serde = { workspace = true, features = ["rc"] }

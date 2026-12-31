@@ -3580,6 +3580,43 @@
         }
       }
     },
+    "/v1/limits": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "get_limits",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Static role required"
+          }
+        }
+      }
+    },
     "/v1/max-tokens": {
       "parameters": [
         {
@@ -12190,6 +12227,91 @@
         "properties": {
           "hold": {
             "type": "boolean"
+          }
+        }
+      },
+      "LimitReport": {
+        "type": "object",
+        "required": [
+          "limits"
+        ],
+        "properties": {
+          "limits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LimitRow"
+            }
+          }
+        }
+      },
+      "LimitRow": {
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "unit",
+          "minimum",
+          "fixed",
+          "class",
+          "source",
+          "owner",
+          "scope"
+        ],
+        "properties": {
+          "class": {
+            "type": "string"
+          },
+          "default": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "description": {
+            "type": "string"
+          },
+          "fixed": {
+            "type": "boolean"
+          },
+          "maximum": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Null when no additional ceiling exists beyond the parser or platform.",
+            "minimum": 0
+          },
+          "minimum": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Null when the feature is inactive or requires explicit policy.",
+            "minimum": 0
           }
         }
       },

@@ -21,11 +21,11 @@ use std::sync::Arc;
 type ApiResult<T> = Result<T, ApiError>;
 
 /// Upload ceiling for `PUT /v1/sources` (the handler buffers the body).
-pub const MAX_SOURCE_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_SOURCE_BYTES: usize = munarium_limits::Limit::UploadBytes.max() as usize;
 
 /// axum's own default body limit (2 MiB), restated so the capture
 /// middleware's buffering ceiling and the extractors' agree by construction.
-pub const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
+pub const DEFAULT_BODY_LIMIT: usize = munarium_limits::Limit::RequestBytes.max() as usize;
 
 /// The route TEMPLATES that carry whole documents and therefore declare the
 /// 256 MiB `DefaultBodyLimit` below. Kept as one list so the middleware's
@@ -44,11 +44,11 @@ pub const LARGE_BODY_ROUTES: &[&str] = &[
 
 /// The body ceiling the capture middleware buffers a request under, by
 /// matched route template. Unmatched paths get the small ceiling.
-pub fn body_limit_for_route(route: &str) -> usize {
+pub fn body_limit_for_route(route: &str) -> munarium_limits::Limit {
     if LARGE_BODY_ROUTES.contains(&route) {
-        MAX_SOURCE_BYTES
+        munarium_limits::Limit::UploadBytes
     } else {
-        DEFAULT_BODY_LIMIT
+        munarium_limits::Limit::RequestBytes
     }
 }
 
@@ -832,7 +832,7 @@ pub(crate) async fn record_findings(
     // is stated: a lineage carrying more than this many findings under one
     // rule id is beyond what dedup-by-read can promise, and a duplicate would
     // then slip through rather than a finding being lost. Loud in the log.
-    const DEDUP_READ_CAP: usize = 50_000;
+    const DEDUP_READ_CAP: usize = munarium_limits::Limit::FindingRead.max() as usize;
     let mut seen = std::collections::HashSet::new();
     let mut rule_ids: Vec<&str> = incoming.iter().map(|f| f.rule_id.as_str()).collect();
     rule_ids.sort_unstable();
@@ -1759,6 +1759,7 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
             "/v1/reports/budget-usage",
             get(crate::budget_api::budget_usage_report),
         )
+        .route("/v1/limits", get(crate::settings::limits::get_limits))
         .route(
             "/v1/max-tokens",
             get(crate::max_tokens_api::get_max_tokens)

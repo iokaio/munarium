@@ -231,7 +231,9 @@ pub(crate) struct TotalsLimit {
 impl TotalsLimit {
     pub(crate) fn new(time_limit: Duration) -> Self {
         Self {
-            place: Arc::new(Semaphore::new(1)),
+            place: Arc::new(Semaphore::new(
+                munarium_limits::Limit::WholeTableQueries.max() as usize,
+            )),
             time_limit,
         }
     }

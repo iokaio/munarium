@@ -227,12 +227,13 @@ pub async fn query_collections(
         .transpose()
         .map_err(|_| KernelError::InvalidInput("invalid effective date".into()))?
         .unwrap_or(today);
-    if req.question.trim().is_empty()
-        || req.question.len() > 8000
-        || req.collections.is_empty()
-        || req.collections.len() > 32
-        || at > today
-    {
+    munarium_limits::Limit::QuestionBytes
+        .check(req.question.len() as u64)
+        .map_err(KernelError::InvalidInput)?;
+    munarium_limits::Limit::QueryCollections
+        .check(req.collections.len() as u64)
+        .map_err(KernelError::InvalidInput)?;
+    if req.question.trim().is_empty() || at > today {
         return Err(KernelError::InvalidInput(
             "invalid question, collection scope or future date".into(),
         )

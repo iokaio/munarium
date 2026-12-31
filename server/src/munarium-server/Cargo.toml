@@ -19,6 +19,7 @@ json-arbitrary-precision = ["serde_json/arbitrary_precision"]
 vector-diskann = ["munarium-retrieval/vector-diskann"]
 
 [dependencies]
+munarium-limits = { path = "../munarium-limits" }
 munarium-platform-identity = { path = "../munarium-platform-identity" }
 munarium-core = { path = "../munarium-core" }
 munarium-store-mem = { path = "../munarium-store-mem" }
@@ -67,6 +68,7 @@ tonic-types = { workspace = true }
 prost = { workspace = true }
 bytes = { workspace = true }
 http-body = { workspace = true }
+http-body-util = "0.1"
 serde_saphyr = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }

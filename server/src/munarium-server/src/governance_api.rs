@@ -89,10 +89,10 @@ impl Default for QueryPolicy {
         Self {
             enabled: true,
             historical_access_level: 2,
-            max_passages: 24,
-            max_context_characters: 60_000,
-            retrieval_concurrency: 20,
-            candidates_per_index: 12,
+            max_passages: munarium_limits::Limit::QueryPassages.default_value() as usize,
+            max_context_characters: munarium_limits::Limit::QueryChars.default_value() as usize,
+            retrieval_concurrency: munarium_limits::Limit::QueryParallel.default_value() as usize,
+            candidates_per_index: munarium_limits::Limit::QueryCandidates.default_value() as usize,
             provider: None,
             tier: None,
             max_output_tokens: None,
@@ -151,25 +151,28 @@ pub async fn load(
 fn validate(policy: &CollectionGovernance, previous: Option<&CollectionGovernance>) -> Result<()> {
     let q = &policy.query;
     let mut levels = HashSet::new();
-    if q.max_output_tokens.is_some_and(|n| n == 0 || n > 100_000)
-        || q.model_routes.iter().any(|r| {
-            r.access_level < 0
-                || !levels.insert(r.access_level)
-                || r.provider.is_empty()
-                || r.provider.len() > 100
-                || !["fast", "capable", "frontier"].contains(&r.tier.as_str())
-                || !(2000..=100_000).contains(&r.max_context_characters)
-                || r.max_output_tokens == 0
-                || r.max_output_tokens > 100_000
-        })
-    {
-        return Err(invalid("invalid or duplicate access-level model route"));
+    use munarium_limits::Limit;
+    let check = |limit: Limit, value: u64| limit.check(value).map_err(KernelError::InvalidInput);
+    if let Some(tokens) = q.max_output_tokens {
+        check(Limit::QueryTokens, tokens.into())?;
     }
-    if !(1..=32).contains(&q.max_passages)
-        || q.historical_access_level < 0
-        || !(2000..=100_000).contains(&q.max_context_characters)
-        || !(1..=64).contains(&q.retrieval_concurrency)
-        || !(1..=100).contains(&q.candidates_per_index)
+    for r in &q.model_routes {
+        check(Limit::QueryChars, r.max_context_characters as u64)?;
+        check(Limit::QueryTokens, r.max_output_tokens.into())?;
+        if r.access_level < 0
+            || !levels.insert(r.access_level)
+            || r.provider.is_empty()
+            || r.provider.len() > 100
+            || !["fast", "capable", "frontier"].contains(&r.tier.as_str())
+        {
+            return Err(invalid("invalid or duplicate access-level model route"));
+        }
+    }
+    check(Limit::QueryPassages, q.max_passages as u64)?;
+    check(Limit::QueryChars, q.max_context_characters as u64)?;
+    check(Limit::QueryParallel, q.retrieval_concurrency as u64)?;
+    check(Limit::QueryCandidates, q.candidates_per_index as u64)?;
+    if q.historical_access_level < 0
         || q.tier
             .as_deref()
             .is_some_and(|t| !["fast", "capable", "frontier"].contains(&t))
