@@ -13459,6 +13459,13 @@
             ],
             "description": "SHA-256 of the trusted MCP generation policy bytes loaded at startup."
           },
+          "mcp_set_policy_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the MCP collection policy bytes loaded at startup."
+          },
           "mcp_tool_sets_file_sha256": {
             "type": [
               "string",
@@ -15402,6 +15409,13 @@
               "null"
             ],
             "description": "True when the answering replica and a live heartbeat disagree on the\nMCP generation policy. Null when membership is unavailable."
+          },
+          "mcp_set_policy_mismatch": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when a live replica differs from the local MCP collection policy.\nOmitted when no file is in use or membership is unavailable."
           },
           "mcp_tool_sets_file_mismatch": {
             "type": [

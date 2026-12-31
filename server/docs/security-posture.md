@@ -222,7 +222,11 @@ Its security properties, each covered by a named test in `mcp_tests.rs`:
   and on a direct call, and the native handler then runs with the caller's own
   bearer and applies tenant, clearance, compartment, resource, runbook and
   retention checks. The `list` tool filters collections and runbooks before
-  ordering, counting and paging. Session tools also require that the live
+  ordering, counting and paging. The optional [collection policy](ops/mcp.md#collection-policy)
+  narrows each set at collection lookup. During a confirmed mismatch across
+  replicas only `research` remains available. Each replica still applies
+  its own file to `research`, even if membership cannot be read.
+  Session tools also require that the live
   token still owns and covers the session's recorded clearance (stricter than
   native). A v1.4 `evidence` token does not open the MCP evidence readers.
 - **Closed table.** Six tools dispatch to fixed native operations or

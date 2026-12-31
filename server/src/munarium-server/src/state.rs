@@ -1308,7 +1308,7 @@ impl AppState {
             // the wrong engine — the §9.1 failure. /readyz is false for the
             // same reason, so ingress should never route here anyway.
         }
-        Ok(retrieval)
+        Ok(crate::mcp_set_policy::filter(tenant_id, retrieval))
     }
 
     /// Lazy-load a tenant's persisted shapes into the registry (pg mode),

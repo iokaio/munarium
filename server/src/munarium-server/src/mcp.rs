@@ -108,6 +108,7 @@ pub struct McpSettings {
     /// `MUNARIUM_MCP_GENERATION_POLICY`: the trusted collection/index
     /// generation policy (A2/A8), a JSON file. Absent: no scope may generate.
     pub generation: crate::mcp_generation::GenerationPolicy,
+    pub(crate) set_policy: Option<Arc<crate::mcp_set_policy::Policy>>,
     /// `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS`: the time limit of the
     /// exact totals query behind `/admin/mcp/whole-table-reads`.
     pub whole_table_reads_timeout_secs: u64,
@@ -141,6 +142,7 @@ impl Default for McpSettings {
             call_deadline_secs: DEFAULT_CALL_DEADLINE_SECS,
             key_max_validity_secs: DEFAULT_KEY_MAX_VALIDITY_SECS,
             generation: Default::default(),
+            set_policy: None,
             whole_table_reads_timeout_secs: DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS,
         }
     }
@@ -211,6 +213,16 @@ impl McpSettings {
                 ));
             }
         }
+        let setting = crate::settings::MCP_SET_POLICY.name;
+        let set_policy = get(setting)
+            .map(|path| {
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("{setting}: cannot read '{path}': {e}"))?;
+                crate::mcp_set_policy::Policy::parse(&bytes)
+                    .map(Arc::new)
+                    .map_err(|e| format!("{setting}: {e}"))
+            })
+            .transpose()?;
         let generation = match get("MUNARIUM_MCP_GENERATION_POLICY") {
             None => crate::mcp_generation::GenerationPolicy::default(),
             Some(path) => {
@@ -271,6 +283,7 @@ impl McpSettings {
                 7 * 86_400,
             )?,
             generation,
+            set_policy,
             whole_table_reads_timeout_secs: number(
                 "MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS",
                 DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS,

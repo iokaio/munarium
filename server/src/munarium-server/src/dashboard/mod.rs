@@ -3945,6 +3945,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn set_policy_credential_preview_lists_only_visible_collections() {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("MCP policy preview test NOT RUN. MUNARIUM_TEST_DATABASE_URL is unset.");
+            return;
+        };
+        let tenant = format!("preview-{}", uuid::Uuid::new_v4().simple());
+        let mut cfg = test_config(AuthMode::Static(vec![(
+            "m".into(),
+            tenant.clone(),
+            crate::config::StaticRole::Mgmt,
+        )]));
+        cfg.store = StoreKind::Postgres;
+        cfg.database_url = Some(url);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.json");
+        std::fs::write(&path,serde_json::json!({"version":1,"collections":[{"tenant":tenant,"collection":"private-archive","sets":[]}]}).to_string()).unwrap();
+        let settings = crate::mcp::McpSettings::from_lookup(|key| match key {
+            "MUNARIUM_MCP_SET_POLICY" => Some(path.to_string_lossy().into_owned()),
+            "MUNARIUM_MCP" => Some("enabled".into()),
+            _ => None,
+        })
+        .unwrap();
+        let state = AppState::new_with_mcp(cfg, settings).await.unwrap();
+        state.fleet.set_environment(&tenant);
+        crate::replica_fleet::beat(&state).await.unwrap();
+        s04_article_shape(&state, &tenant).await;
+        for (name, level) in [
+            ("public-archive", 0),
+            ("private-archive", 0),
+            ("higher-archive", 5),
+        ] {
+            state
+                .retrieval_for(&tenant)
+                .unwrap()
+                .ensure_collection(name, "article@1", level, &[], None)
+                .await
+                .unwrap();
+        }
+        let bearer = munarium_access::issue(
+            state.config.token_secret.as_ref().unwrap(),
+            "reader",
+            &tenant,
+            0,
+            vec![],
+            vec!["mcp".into(), "query".into()],
+            None,
+            3600,
+            "fixture".into(),
+        )
+        .unwrap()
+        .0;
+        let form = format!(
+            "_csrf={}&credential={}&protocol_version=2026-07-28",
+            csrf_for(&state, "m"),
+            inventory::urlencode(&bearer)
+        );
+        let response = post_form(&state, "/admin/mcp/tool-sets/preview", "m", &form).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_string(response).await;
+        assert!(body.contains("public-archive"));
+        assert!(!body.contains("private-archive") && !body.contains("higher-archive"));
+    }
+
+    #[tokio::test]
     async fn tool_sets_console_preview_matches_live_mcp_listings_and_isolates_tenants() {
         let auth = AuthMode::Static(vec![
             ("m".into(), "t".into(), crate::config::StaticRole::Mgmt),

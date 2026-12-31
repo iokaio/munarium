@@ -190,6 +190,32 @@ async fn trace(state: &AppState, access: &AccessCtx, session: &str, ordinal: i32
     .fetch_all(db)
     .await
     .map_err(storage)?;
+    // Traces return collection names even when their text is withheld.
+    // Treat a mixed or unresolvable trace like an absent turn before
+    // projecting any historical fields. Native audit has no MCP view.
+    if crate::mcp_set_policy::active() {
+        let allowed = |name: &str| {
+            rows.iter().any(|(id, n, _, _)| {
+                name == n && crate::mcp_set_policy::allows_stored(tenant, id, n)
+            })
+        };
+        let records_match = [&hits, &envelopes].iter().all(|data| {
+            data.as_array().is_some_and(|items| {
+                items.iter().all(|item| {
+                    item["collection"]
+                        .as_str()
+                        .is_some_and(|n| names.iter().any(|key| key == n))
+                })
+            })
+        });
+        if names.is_empty() || !names.iter().all(|n| allowed(n)) || !records_match {
+            return Err(KernelError::NotFound {
+                kind: "turn",
+                id: "requested".into(),
+            }
+            .into());
+        }
+    }
     for name in &names {
         let Some((id, _, level, tags)) = rows.iter().find(|(_, n, _, _)| n == name) else {
             clear = false;
@@ -385,7 +411,11 @@ pub(crate) async fn read(
         access.mcp_sets,
         access.jti
     ]);
-    let fp = crate::state::request_hash(authority.to_string().as_bytes());
+    let mut binding = authority.to_string();
+    if let Some(policy) = crate::mcp_set_policy::cursor_binding() {
+        binding.push_str(&policy);
+    }
+    let fp = crate::state::request_hash(binding.as_bytes());
     let after = decode_cursor(&fp, get("cursor"))?;
     let limit = args
         .get("limit")

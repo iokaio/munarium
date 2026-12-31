@@ -1083,6 +1083,23 @@ pub async fn call(
     request_id: &str,
     params: &Value,
 ) -> Result<Value, RpcFailure> {
+    crate::mcp_set_policy::scope(
+        set,
+        &caller.access.tenant_id,
+        call_in_scope(service, caller, set, revision, rpc_id, request_id, params),
+    )
+    .await
+}
+
+async fn call_in_scope(
+    service: &Arc<McpService>,
+    caller: &Caller,
+    set: &ResolvedToolSet,
+    revision: Revision,
+    rpc_id: &Value,
+    request_id: &str,
+    params: &Value,
+) -> Result<Value, RpcFailure> {
     let state = &service.state;
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return Err(RpcFailure {
@@ -1983,6 +2000,7 @@ async fn session_authority(
         || expected_runbook.is_some_and(|expected| expected != runbook && expected != s.runbook_ref)
         || !access.permits_runbook(runbook)
         || !access.permits(s.access_level, &s.compartments)
+        || !crate::mcp_set_policy::session_visible(state, access, session_id, &s.runbook_ref).await
     {
         return Err(hidden());
     }
@@ -2202,6 +2220,7 @@ fn fingerprint(access: &munarium_access::AccessCtx, listing: &str) -> String {
         cmp.join(","),
         access.runbooks
     );
+    let text = text + &crate::mcp_set_policy::cursor_binding().unwrap_or_default();
     hex::encode(&sha2::Sha256::digest(text.as_bytes())[..8])
 }
 
@@ -2436,6 +2455,14 @@ pub(crate) async fn session_projection(
     .fetch_all(pool)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
+    // A native turn may have committed between the authority check and
+    // this read. Check again after fetching before exposing the snapshot.
+    if !crate::mcp_set_policy::session_visible(state, access, id, &runbook_ref).await {
+        return Err(KernelError::Forbidden(
+            "the session is not available to this credential".into(),
+        )
+        .into());
+    }
     let more = !exact && turns.len() as i64 > limit;
     let selected: Vec<munarium_api_types::SessionTurnDto> = turns
         .into_iter()

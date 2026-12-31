@@ -268,7 +268,8 @@ applied without change:
 |---|---|---|
 | Deployment | The console's Tool sets page enables or disables each set. A disabled set has no route. A deployment setting can lock the page and load sets from a file instead, for configuration as code. | `research` only, when MCP is enabled |
 | Credential | The broker requests sets when it calls `POST /v1/access-tokens`. The console token form and `/admin/mcp` show them. | No claim, so `research` only |
-| Collection or lineage | A trusted policy, deployed like the generation policy file, lists which sets may read or write each collection. Memory tokens list the lineages they may reach. | Read by `research` as today. No writes. |
+| Collection | The [trusted policy](../../server/docs/ops/mcp.md#collection-policy) lists the sets that may read each tenant collection. | Existing access without a file. With a file, only `research` can read unlisted collections. |
+| Lineage | Lineage limits arrive with `memory`. The collection policy rejects lineage rules. | No lineage grants. |
 
 The set claim and the new scopes are shared wire semantics. They need a
 shared decision record and a contract export before implementation, as
@@ -559,8 +560,8 @@ semantic indexes are not served in datastore mode
 |---|---|---|---|---|
 | C1 | Tool catalog and configurable sets: set store with versions, routes, set claim, seven-tool checks at save and listing, allowlist test, set name and version in audit rows | Server, clients | M | [Shared decision record](../../server/docs/design/mcp-tool-sets-decision.md) |
 | C1a | Console Tool sets page: catalog view, set editor, preview per credential, reviewed and audited saves, file-based mode | Server | M | C1 |
-| C2 | Collection and lineage set policy | Server | S | C1 |
-| C3 | `memory` set and capability tokens on ledger handlers | Server, clients | L | C1, C2 |
+| C2 | Collection read policy for tool sets | Server | S | C1 |
+| C3 | `memory` set, lineage limits and capability tokens on ledger handlers | Server, clients | L | C1, C2 |
 | C4 | `analyst` set, class-filtered paged listing, protocol revisions | Matrix | M | None |
 | C5 | Feedback and proposal records, REST routes | Server, clients | S | None |
 | C6 | `curation` set | Server | M | C1, C2, C5 |

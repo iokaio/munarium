@@ -276,6 +276,7 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_MCP_ALLOWED_ORIGINS` | empty | exact origins accepted on MCP requests that carry an `Origin` header (others get 403); requests without one are unaffected |
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | `0` (= half the REST ordinary pool) | MCP requests in flight per replica, inside the REST ceiling (each also takes one ordinary R7 slot). **Provisional** |
 | `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions. Generation still needs the policy file (A2) |
+| `MUNARIUM_MCP_SET_POLICY` | unset | path to the trusted [MCP collection policy](docs/ops/mcp.md#collection-policy) restricting reads by tenant and tool set |
 | `MUNARIUM_MCP_GENERATION_POLICY` | unset | path to the trusted per-collection/index generation policy (budget owner, request and UTC-day token allowances); unset means no MCP generation |
 | `MUNARIUM_MCP_EXECUTION` | `enabled` | `recovery-only` limits `search`, `ask` and `close_session` to receipt recovery (drain before disabling) |
 | `MUNARIUM_MCP_RESULT_MAX_BYTES` / `_INPUT_MAX_BYTES` | `262144` / `1048576` | bounds on a whole MCP response and request body |

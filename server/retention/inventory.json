@@ -3499,11 +3499,12 @@
         "capabilities": "text[]",
         "mcp_generation_policy_sha256": "text",
         "mcp_tool_sets_file_sha256": "text",
+        "mcp_set_policy_sha256": "text",
         "started_at": "timestamptz",
         "last_seen_at": "timestamptz",
         "expires_at": "timestamptz"
       },
-      "content": "Process metadata only: deployment environment, replica and instance ids, build version, deployment plane, configured replica count, capability names, optional MCP generation policy and tool sets file digests and heartbeat times. No policy contents, credentials or corpus content.",
+      "content": "Process metadata only: deployment environment, replica and instance ids, build version, deployment plane, configured replica count, capability names, optional digests of the MCP generation policy, tool sets file and collection policy, and heartbeat times. No policy contents, credentials or corpus content.",
       "json_content": {},
       "owner": "Deployment/environment operator.",
       "policy": "replica_fleet",
@@ -3511,6 +3512,7 @@
         "src/munarium-store-pg/migrations/0087_replica_heartbeats_console_fleet.sql",
         "src/munarium-store-pg/migrations/0088_mcp_generation_policy_digest.sql",
         "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql",
+        "src/munarium-store-pg/migrations/0116_mcp_set_policy.sql",
         "src/munarium-server/src/replica_fleet.rs"
       ]
     },

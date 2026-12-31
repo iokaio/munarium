@@ -1,3 +1,4 @@
+{{- $hasSetPolicy := ne (.Values.mcp | default dict).setPolicy nil -}}
 {{- $mcpPolicy := (.Values.mcp | default dict).generationPolicy -}}
 {{- $tls := include "munarium.tlsEnabled" . -}}
 {{- $console := .Values.console | default dict -}}
@@ -37,8 +38,11 @@ spec:
       # 2026-08-17). Annotation-based scraping covers the common in-cluster
       # setups; a ServiceMonitor is the operator's own choice.
       {{- end }}
-      {{- if or .Values.metrics.scrapeAnnotations $mcpPolicy }}
+      {{- if or .Values.metrics.scrapeAnnotations $hasSetPolicy $mcpPolicy }}
       annotations:
+        {{- if $hasSetPolicy }}
+        checksum/mcp-set-policy: {{ mustToJson .Values.mcp.setPolicy | sha256sum | quote }}
+        {{- end }}
         {{- with $mcpPolicy }}
         checksum/mcp-generation-policy: {{ mustToJson . | sha256sum | quote }}
         {{- end }}
@@ -111,8 +115,11 @@ spec:
             httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
           readinessProbe:
             httpGet: { path: /readyz, port: 8080{{ include "munarium.probeScheme" . }} }
-          {{- if or $mcpPolicy $tls $federated }}
+          {{- if or $hasSetPolicy $mcpPolicy $tls $federated }}
           volumeMounts:
+            {{- if $hasSetPolicy }}
+            - { name: mcp-set-policy, mountPath: /etc/munarium/mcp-sets, readOnly: true }
+            {{- end }}
             {{- if $mcpPolicy }}
             {{- include "munarium.mcpPolicyMount" . | nindent 12 }}
             {{- end }}
@@ -126,6 +133,11 @@ spec:
             {{- end }}
             {{- end }}
       volumes:
+        {{- if $hasSetPolicy }}
+        - name: mcp-set-policy
+          configMap:
+            name: munarium-mcp-set-policy
+        {{- end }}
         {{- if $mcpPolicy }}
         {{- include "munarium.mcpPolicyVolume" . | nindent 8 }}
         {{- end }}

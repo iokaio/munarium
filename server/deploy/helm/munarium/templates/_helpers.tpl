@@ -120,6 +120,9 @@ the builder group appends its role settings.
 {{- end }}
 - { name: MUNARIUM_CONSOLE_PUBLIC_URL, value: {{ . | quote }} }
 {{- end }}
+{{- if ne (.Values.mcp | default dict).setPolicy nil }}
+- { name: MUNARIUM_MCP_SET_POLICY, value: /etc/munarium/mcp-sets/policy.json }
+{{- end }}
 {{- if (.Values.mcp | default dict).generationPolicy }}
 - { name: MUNARIUM_MCP_GENERATION_POLICY, value: /etc/munarium/mcp-generation/policy.json }
 {{- end }}

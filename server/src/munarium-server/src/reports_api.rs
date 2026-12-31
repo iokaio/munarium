@@ -131,6 +131,7 @@ pub async fn op_usage(
            FULL OUTER JOIN
                 (SELECT key, count(*) AS turns, sum(itok) AS itok, sum(otok) AS otok
                    FROM t GROUP BY key) t USING (key)
+          WHERE $4::text[] IS NULL OR COALESCE(i.key,t.key)=ANY($4)
           ORDER BY interactions DESC NULLS LAST, key LIMIT 500"
             .to_string()
     } else {
@@ -160,10 +161,27 @@ pub async fn op_usage(
         )
     };
 
-    let rows: Vec<(String, i64, i64, String, String, Option<f64>)> = sqlx::query_as(&sql)
-        .bind(tenant)
-        .bind(from)
-        .bind(to)
+    let mut query = sqlx::query_as(&sql).bind(tenant).bind(from).bind(to);
+    if group_by == "collection" {
+        // Some historical records use names and others use ids. Apply
+        // the policy before the report limit and before MCP pagination.
+        let keys = if crate::mcp_set_policy::active() {
+            Some(
+                state
+                    .retrieval_for(tenant)?
+                    .list_collections()
+                    .await?
+                    .into_iter()
+                    .filter(|c| c.status == "active")
+                    .flat_map(|c| [c.id, c.name])
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        query = query.bind(keys);
+    }
+    let rows: Vec<(String, i64, i64, String, String, Option<f64>)> = query
         .fetch_all(pool(state)?)
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;

@@ -16,6 +16,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.2 (unreleased)
 
+- **Upgrade impact.** Migration 0116 builds four indexes and blocks writes to
+  the affected tables while it builds them, taking about one second per
+  million rows per index on the test machine.
+
 - Runbooks can [attribute statements to collections](docs/guides/multi-collection.md)
   and report proposed conflicts with two verified quotations. A capability
   holder who loses access to a named collection cannot read or close a

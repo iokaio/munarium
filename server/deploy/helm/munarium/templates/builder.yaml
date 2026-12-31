@@ -1,5 +1,6 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */}}
 {{- if include "munarium.builderEnabled" . }}
+{{- $hasSetPolicy := ne (.Values.mcp | default dict).setPolicy nil -}}
 {{- $mcpPolicy := (.Values.mcp | default dict).generationPolicy -}}
 {{- $tls := include "munarium.tlsEnabled" . -}}
 {{- $b := .Values.builder }}
@@ -36,8 +37,11 @@ spec:
       {{- if .Values.metrics.scrapeAnnotations }}
       # The builder's ops plane carries the build-queue gauges (SCALE-3).
       {{- end }}
-      {{- if or .Values.metrics.scrapeAnnotations $mcpPolicy }}
+      {{- if or .Values.metrics.scrapeAnnotations $hasSetPolicy $mcpPolicy }}
       annotations:
+        {{- if $hasSetPolicy }}
+        checksum/mcp-set-policy: {{ mustToJson .Values.mcp.setPolicy | sha256sum | quote }}
+        {{- end }}
         {{- with $mcpPolicy }}
         checksum/mcp-generation-policy: {{ mustToJson . | sha256sum | quote }}
         {{- end }}
@@ -94,8 +98,11 @@ spec:
             httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
           readinessProbe:
             httpGet: { path: /readyz, port: 8080{{ include "munarium.probeScheme" . }} }
-          {{- if or $staging.sizeLimit $mcpPolicy $tls }}
+          {{- if or $staging.sizeLimit $hasSetPolicy $mcpPolicy $tls }}
           volumeMounts:
+            {{- if $hasSetPolicy }}
+            - { name: mcp-set-policy, mountPath: /etc/munarium/mcp-sets, readOnly: true }
+            {{- end }}
             {{- if $mcpPolicy }}
             {{- include "munarium.mcpPolicyMount" . | nindent 12 }}
             {{- end }}
@@ -107,10 +114,15 @@ spec:
             - { name: scratch, mountPath: /tmp }
             {{- end }}
           {{- end }}
-      {{- if or $staging.sizeLimit $mcpPolicy $tls }}
+      {{- if or $staging.sizeLimit $hasSetPolicy $mcpPolicy $tls }}
       # Build workspace and Tantivy scratch (TMPDIR defaults to /tmp): the
       # root filesystem is read-only. Disk-backed, lost with the pod.
       volumes:
+        {{- if $hasSetPolicy }}
+        - name: mcp-set-policy
+          configMap:
+            name: munarium-mcp-set-policy
+        {{- end }}
         {{- if $mcpPolicy }}
         {{- include "munarium.mcpPolicyVolume" . | nindent 8 }}
         {{- end }}

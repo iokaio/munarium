@@ -274,6 +274,7 @@ pub const DATASTORE_LEXICAL_DOMAIN: &str = "datastore/bm25/munarium-en@1";
 #[derive(Clone)]
 pub struct Retrieval {
     pg: PgRetrieval,
+    collection_filter: Option<std::sync::Arc<CollectionFilter>>,
     mode: RetrievalMode,
     /// Present only in `datastore` mode with the plane's prerequisites met.
     /// Absent, every search forwards to PostgreSQL — which is also what an
@@ -287,7 +288,36 @@ pub struct Retrieval {
     caller: Option<std::sync::Arc<str>>,
 }
 
+type CollectionFilter = dyn Fn(&CollectionInfo) -> bool + Send + Sync;
+
 impl Retrieval {
+    /// Narrow this handle, including its clones. Resolve both names and ids
+    /// against the same view, as if excluded collections did not exist.
+    pub fn with_collection_filter(
+        mut self,
+        allowed: impl Fn(&CollectionInfo) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let previous = self.collection_filter.take();
+        self.collection_filter = Some(std::sync::Arc::new(move |info| {
+            previous.as_ref().is_none_or(|prior| prior(info)) && allowed(info)
+        }));
+        self
+    }
+
+    fn visible(&self, info: CollectionInfo, reference: &str) -> Result<CollectionInfo> {
+        if self
+            .collection_filter
+            .as_ref()
+            .is_some_and(|allows| !allows(&info))
+        {
+            return Err(munarium_core::KernelError::NotFound {
+                kind: "collection",
+                id: reference.to_string(),
+            });
+        }
+        Ok(info)
+    }
+
     /// Build a coordinator over the PostgreSQL reference backend.
     pub fn new(pg: PgRetrieval, mode: RetrievalMode) -> Self {
         Self {
@@ -296,6 +326,7 @@ impl Retrieval {
             serving: None,
             governor: None,
             caller: None,
+            collection_filter: None,
         }
     }
 
@@ -681,15 +712,19 @@ impl Retrieval {
     }
 
     pub async fn collection_by_id(&self, id: &str) -> Result<CollectionInfo> {
-        self.pg.collection_by_id(id).await
+        self.visible(self.pg.collection_by_id(id).await?, id)
     }
 
     pub async fn collection_by_name(&self, name: &str) -> Result<CollectionInfo> {
-        self.pg.collection_by_name(name).await
+        self.visible(self.pg.collection_by_name(name).await?, name)
     }
 
     pub async fn list_collections(&self) -> Result<Vec<CollectionInfo>> {
-        self.pg.list_collections().await
+        let mut rows = self.pg.list_collections().await?;
+        if let Some(allows) = &self.collection_filter {
+            rows.retain(|info| allows(info));
+        }
+        Ok(rows)
     }
 
     pub async fn bind_source(

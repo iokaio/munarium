@@ -108,6 +108,7 @@ pub(crate) struct ResolvedToolSet {
     pub name: String,
     pub version: i64,
     pub source: ToolSetSource,
+    pub policy: Option<std::sync::Arc<crate::mcp_set_policy::Policy>>,
     /// Tool names present in the running catalog, in catalog order.
     pub tools: Vec<&'static str>,
 }
@@ -115,6 +116,7 @@ pub(crate) struct ResolvedToolSet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
 pub(crate) enum UnavailableReason {
+    PolicyMismatch,
     ResearchAlias,
     Unknown,
     Disabled,
@@ -126,6 +128,7 @@ pub(crate) enum UnavailableReason {
 impl UnavailableReason {
     pub(crate) const fn label(self) -> &'static str {
         match self {
+            Self::PolicyMismatch => "policy-mismatch",
             Self::ResearchAlias => "research-alias",
             Self::Unknown => "unknown",
             Self::Disabled => "disabled",
@@ -159,6 +162,7 @@ pub(crate) fn audit_builtin() -> ResolvedToolSet {
         name: AUDIT.into(),
         version: 1,
         source: ToolSetSource::Builtin,
+        policy: None,
         tools: AUDIT_TOOLS.to_vec(),
     }
 }
@@ -168,6 +172,7 @@ pub(crate) fn research_builtin() -> ResolvedToolSet {
         name: DEFAULT_MCP_SET.to_string(),
         version: RESEARCH_VERSION,
         source: ToolSetSource::Builtin,
+        policy: None,
         tools: RESEARCH_TOOLS.to_vec(),
     }
 }
@@ -243,6 +248,7 @@ pub(crate) fn resolve_configured(
                     name: name.to_string(),
                     version: *version,
                     source: ToolSetSource::File,
+                    policy: None,
                     tools,
                 })
             }
@@ -1118,6 +1124,17 @@ pub(crate) async fn resolve_for_request(
     name: &str,
     is_named_route: bool,
 ) -> Result<ResolvedToolSet, ResolveError> {
+    let mut set = resolve_membership(state, tenant, name, is_named_route).await?;
+    set.policy = crate::mcp_set_policy::effective(state, is_named_route).await?;
+    Ok(set)
+}
+
+async fn resolve_membership(
+    state: &crate::state::AppState,
+    tenant: &str,
+    name: &str,
+    is_named_route: bool,
+) -> Result<ResolvedToolSet, ResolveError> {
     let settings = &state.mcp.settings;
     if !is_named_route && !settings.tool_sets_enabled {
         return Ok(research_builtin());
@@ -1185,6 +1202,7 @@ pub(crate) async fn resolve_for_request(
         name: name.to_string(),
         version,
         source: ToolSetSource::Console,
+        policy: None,
         tools,
     })
 }
@@ -1667,6 +1685,7 @@ fn resolve_from_test_backend(
         name: name.to_string(),
         version: set.current_version,
         source: ToolSetSource::Console,
+        policy: None,
         tools,
     })
 }

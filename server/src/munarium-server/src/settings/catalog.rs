@@ -219,6 +219,7 @@ settings! {
         MCP_AUDIT_DEADLINE_MS: Milliseconds, "2000", Value, "Deadline for recording durable MCP admission.";
         MCP_CALL_DEADLINE_SECS: Seconds, "300", Value, "Deadline for an admitted MCP tool call.";
         MCP_KEY_MAX_VALIDITY_SECS: Seconds, "86400", Value, "Maximum lifetime of an MCP operation key.";
+        MCP_SET_POLICY: File, UNSET, File, "Path to the MCP tool set collection policy.";
         MCP_GENERATION_POLICY: File, UNSET, File, "Path to the MCP generation budget policy.";
         MCP_WHOLE_TABLE_READS_TIMEOUT_SECS: Seconds, munarium_limits::Limit::WholeTableTimeout.default_text(), Value, "Time limit of the exact whole-table read totals query on the console.";
     }

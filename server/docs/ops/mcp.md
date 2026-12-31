@@ -89,6 +89,7 @@ audit store (A6).
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | `0` = half the REST ordinary pool, at least 1 | MCP requests in flight per replica. Each MCP request also takes one ordinary REST slot (R7) before its body is read, so MCP can never exceed the REST ceiling or touch the control reserve. **Provisional**: measure against your workload before relying on it. |
 | `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions. Generation still needs the policy below (A2). |
 | `MUNARIUM_MCP_EXECUTION` | `enabled` | `recovery-only` limits `search`, `ask` and `close_session` to receipt recovery. `list`, `get_session` and `get_evidence` remain callable. Use it to drain. |
+| `MUNARIUM_MCP_SET_POLICY` | unset | Trusted [collection policy](#collection-policy) for MCP tool sets. |
 | `MUNARIUM_MCP_GENERATION_POLICY` | unset | Path to the trusted generation policy file (A2/A8/A9). Unset: no collection may generate over MCP. |
 | `MUNARIUM_MCP_RESULT_MAX_BYTES` | `262144` | Bound on the whole serialized tool response. |
 | `MUNARIUM_MCP_INPUT_MAX_BYTES` | `1048576` | Bound on the request body. |
@@ -127,6 +128,60 @@ reading the body. An ungranted set returns 403 `mcp-set-not-granted`. A
 granted set that is unavailable returns 404 `mcp-set-unavailable`. If Server
 cannot read the configured state, it returns 500 `storage-error`. A call for
 a tool outside the set returns the same JSON-RPC `-32602` as an unknown tool.
+
+### Collection policy
+
+Set `MUNARIUM_MCP_SET_POLICY` to the path of a trusted JSON file on every
+replica. In Helm, supply the object as `mcp.setPolicy`. The chart mounts it
+read-only and rolls both serving and builder pods. The generation budget
+and the definitions of the sets remain separate.
+
+```json
+{
+  "version": 1,
+  "collections": [
+    {"tenant": "library", "collection": "manuals", "sets": ["research", "desk"]},
+    {"tenant": "library", "collection": "tickets", "sets": ["desk"]},
+    {"tenant": "library", "collection": "drafts", "sets": []}
+  ]
+}
+```
+
+Without a file, existing collection access stays unchanged. With this file,
+`desk` may read `manuals` and `tickets`. Only `research` may read an unlisted
+collection, including collections in other tenants. No set may read `drafts`.
+Every call still requires the tenant, set grant, tool scope, clearance,
+compartments and applicable runbook access. The policy grants no writes.
+Native REST and gRPC requests keep their existing rules.
+
+Version 1 requires exactly the members shown. Each tenant and collection
+must be nonempty with no surrounding whitespace. Server looks up the
+collection ID first, then the name. Use each tenant and collection pair
+once. List distinct, valid set names. Server checks the file at startup
+even when MCP is disabled. Unknown members, including lineage rules, stop
+startup. A set may be named before it is enabled.
+
+The credential preview on **Tool sets** shows the active collections allowed
+by policy and clearance for collection tools. A refused collection looks
+absent, including in counts, runbooks and search errors. A mixed runbook
+uses only the visible collections. Start a fresh listing after changing
+the policy. Server checks receipts and stored session sources against the
+current view and withholds a session containing a now-hidden source.
+
+Compare `mcp_set_policy_sha256` for each live replica in the scale report.
+The digest covers all file bytes, including whitespace. A missing file
+has no digest. **While replicas disagree**, `mcp_set_policy_mismatch`
+is true and named sets are unavailable. When membership cannot be read,
+named sets return HTTP 500 `storage-error`.
+
+Each replica always applies its own file to `research`, including when
+membership cannot be read. A replica without a file applies the usual
+access checks alone. During a rollout, two replicas may therefore show
+different collection lists. A collection hidden by both the old and new
+files stays hidden throughout. A collection hidden only by the new file
+is hidden everywhere once every replica has the new digest.
+
+Remove the setting everywhere and restart to restore the prior behavior.
 
 ### Give an auditor access
 

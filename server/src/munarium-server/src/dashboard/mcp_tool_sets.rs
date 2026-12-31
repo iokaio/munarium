@@ -654,9 +654,44 @@ async fn preview_listing(
         Ok(caller) => caller,
         Err(refusal) => return refusal.row(&url),
     };
+    let mut visibility = None;
     let result = match mcp::resolve_granted_set(state, caller, name, named).await {
         Ok(set) => {
             let raw = crate::mcp_tools::list(state, caller, &set);
+            if set.policy.is_some()
+                && raw["tools"].as_array().is_some_and(|tools| {
+                    tools
+                        .iter()
+                        .any(|t| matches!(t["name"].as_str(), Some("list" | "search" | "ask")))
+                })
+            {
+                let access = &caller.access;
+                let result = crate::mcp_set_policy::scope(&set, &access.tenant_id, async {
+                    state
+                        .retrieval_for(&access.tenant_id)?
+                        .list_collections()
+                        .await
+                })
+                .await;
+                visibility = Some(match result {
+                    Ok(rows) => {
+                        let names = rows
+                            .iter()
+                            .filter(|c| {
+                                c.status == "active"
+                                    && access.permits(c.access_level, &c.compartments)
+                            })
+                            .map(|c| esc(&c.name))
+                            .collect::<Vec<_>>();
+                        if names.is_empty() {
+                            "none".into()
+                        } else {
+                            names.join(", ")
+                        }
+                    }
+                    Err(_) => "unknown".into(),
+                });
+            }
             let finalized = mcp::finalize_rpc_response(
                 state,
                 revision,
@@ -683,7 +718,13 @@ async fn preview_listing(
             PreviewResult::status(StatusCode::INTERNAL_SERVER_ERROR, Some("storage-error"))
         }
     };
-    result.row(&url)
+    let mut row = result.row(&url);
+    if let Some(names) = visibility {
+        row[2].push_str(&format!(
+            "<p>Collections allowed by policy and clearance: {names}</p>"
+        ));
+    }
+    row
 }
 
 fn private_preview(mut response: Response) -> Response {

@@ -8854,3 +8854,543 @@ async fn audit_set_pg_trace_clearance_and_activity() {
         tonic::Code::Unavailable
     );
 }
+
+fn load_set_policy(value: Value) -> Result<McpSettings, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("policy.json");
+    std::fs::write(&file, value.to_string()).unwrap();
+    McpSettings::from_lookup(|key| match key {
+        "MUNARIUM_MCP_SET_POLICY" => Some(file.to_string_lossy().into_owned()),
+        "MUNARIUM_MCP" | "MUNARIUM_MCP_TOOL_SETS" => Some("enabled".into()),
+        _ => None,
+    })
+}
+
+#[test]
+fn set_policy_rejects_unknown_members_and_early_lineage_rules_at_startup() {
+    let rule = json!({"tenant":"library","collection":"alpha","sets":["desk"]});
+    for (field, value) in [
+        ("lineages", json!(["news"])),
+        ("set", json!("desk")),
+        ("sets", json!(["Bad"])),
+        ("sets", json!(["desk", "desk"])),
+        ("sets", Value::Null),
+    ] {
+        let mut entry = rule.clone();
+        entry[field] = value;
+        let error = load_set_policy(json!({"version":1,"collections":[entry]})).unwrap_err();
+        for part in ["MUNARIUM_MCP_SET_POLICY", "library", "alpha", field] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
+    for bad in [
+        json!({"version":2,"collections":[]}),
+        json!({"version":1,"collections":[],"lineages":[]}),
+        json!({"collections":[]}),
+    ] {
+        assert!(load_set_policy(bad).is_err());
+    }
+    let duplicate = load_set_policy(json!({"version":1,"collections":[rule,rule]})).unwrap_err();
+    for part in ["library", "alpha", "duplicate collection"] {
+        assert!(duplicate.contains(part), "{duplicate}");
+    }
+    load_set_policy(json!({"version":1,"collections":[rule]})).unwrap();
+}
+
+async fn set_policy_fixture() -> Option<(Fixture, String)> {
+    let f = fixture(
+        database()?,
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await;
+    crate::mcp_tool_sets::save_operator_set(
+        &f.a,
+        &f.tenant,
+        "desk",
+        &[
+            "list".into(),
+            "search".into(),
+            "ask".into(),
+            "get_session".into(),
+        ],
+        true,
+        "manager",
+        None,
+    )
+    .await
+    .unwrap();
+    let bearer = token_with_sets(
+        &f.tenant,
+        "reader",
+        &["mcp", "query"],
+        Some(&["research", "desk"]),
+    );
+    Some((f, bearer))
+}
+
+fn split_policy(tenant: &str) -> McpSettings {
+    load_set_policy(json!({"version":1,"collections":[
+        {"tenant":tenant,"collection":"alpha","sets":["desk"]},
+        {"tenant":tenant,"collection":"hidden","sets":["research","desk"]},
+        {"tenant":"another","collection":"beta","sets":["desk"]}
+    ]}))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn set_policy_filters_before_counts_paging_and_runbook_resolution() {
+    let Some((f, tok)) = set_policy_fixture().await else {
+        return;
+    };
+    let mut settings = split_policy(&f.tenant);
+    settings.paid_tools = true;
+    let (_, r) = replica(&f, settings, "split").await;
+    for (path, visible, hidden) in [("/mcp", "beta", "alpha"), ("/mcp/desk", "alpha", "beta")] {
+        let call = |name: &str, args: Value| {
+            rpc_on(
+                &r,
+                path,
+                &tok,
+                "tools/call",
+                json!({"name":name,"arguments":args}),
+            )
+        };
+        let page = call("list", json!({"kind":"collections","limit":1})).await;
+        let data = &page.body["result"]["structuredContent"];
+        assert_eq!(data["total"], 1, "{data}");
+        assert!(!data.to_string().contains("hidden"));
+        assert_eq!(data["collections"][0]["name"], visible);
+        assert!(data["next_cursor"].is_null());
+        let books = call("list", json!({"kind":"runbooks"})).await;
+        let books = &books.body["result"]["structuredContent"]["runbooks"];
+        assert!(!books.to_string().contains(hidden));
+        assert_eq!(
+            books
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["name"] == "handbook")
+                .unwrap()["collections"],
+            json!([visible])
+        );
+        let search = |name: &str| {
+            call(
+                "search",
+                json!({"collection":name,"query":"orchid","operation_key":fresh_key()}),
+            )
+        };
+        let absent = search("missing").await;
+        let hidden_id = if hidden == "alpha" { &f.alpha } else { &f.beta };
+        for refused in [hidden, hidden_id.as_str()] {
+            let reply = search(refused).await;
+            assert_eq!(
+                problem_slug(&reply.body["result"]),
+                problem_slug(&absent.body["result"])
+            );
+            let normalize = |v: &Value, name: &str| {
+                let mut error = v["structuredContent"].clone();
+                if let Some(map) = error.as_object_mut() {
+                    map.remove("request_id");
+                    map.remove("instance");
+                }
+                error.to_string().replace(name, "missing")
+            };
+            assert_eq!(
+                normalize(&reply.body["result"], refused),
+                normalize(&absent.body["result"], "missing")
+            );
+        }
+        assert_eq!(search(visible).await.body["result"]["isError"], false);
+        let turn=call("ask",json!({"runbook":"handbook","query":"orchid","complete":false,"operation_key":fresh_key()})).await;
+        let session = session_of(&turn.body["result"]);
+        let transcript = call("get_session", json!({"session_id":session})).await;
+        assert_eq!(
+            transcript.body["result"]["isError"], false,
+            "{}",
+            transcript.body
+        );
+        for result in [&turn.body, &transcript.body] {
+            assert!(result.to_string().contains(visible));
+            assert!(!result.to_string().contains(hidden));
+        }
+    }
+}
+
+#[tokio::test]
+async fn set_policy_rechecks_old_cursors_receipts_and_sessions() {
+    let Some((f, tok)) = set_policy_fixture().await else {
+        return;
+    };
+    let old = tool(&f.ra, &tok, "list", json!({"kind":"collections","limit":1})).await;
+    assert_eq!(old["structuredContent"]["total"], 2);
+    let cursor = old["structuredContent"]["next_cursor"].as_str().unwrap();
+    let key = fresh_key();
+    let result = tool(
+        &f.ra,
+        &tok,
+        "search",
+        json!({"collection":"alpha","query":"orchid","operation_key":key}),
+    )
+    .await;
+    assert_eq!(result["isError"], false);
+    let (_, open) = replica(&f, paid(), "before").await;
+    let turn = tool(
+        &open,
+        &tok,
+        "ask",
+        json!({"runbook":"handbook","query":"orchid","complete":false,"operation_key":fresh_key()}),
+    )
+    .await;
+    let session = session_of(&turn);
+    let (_, r) = replica(&f, split_policy(&f.tenant), "after").await;
+    let result = tool(
+        &r,
+        &tok,
+        "list",
+        json!({"kind":"collections","cursor":cursor}),
+    )
+    .await;
+    assert_eq!(problem_slug(&result), "invalid-input");
+    let result = tool(&r, &tok, "search", json!({"operation_key":key})).await;
+    assert_eq!(result["structuredContent"]["status"], "not_found");
+    let receipt = rpc_on(
+        &r,
+        "/mcp/desk",
+        &tok,
+        "tools/call",
+        json!({"name":"search","arguments":{"operation_key":key}}),
+    )
+    .await;
+    assert_eq!(
+        receipt.body["result"]["structuredContent"]["status"],
+        "completed"
+    );
+    let result = tool(&r, &tok, "get_session", json!({"session_id":session})).await;
+    assert_eq!(problem_slug(&result), "forbidden");
+}
+
+#[tokio::test]
+async fn set_policy_disagreement_also_stops_a_replica_without_a_file() {
+    let Some((f, tok)) = set_policy_fixture().await else {
+        return;
+    };
+    let (a, ra) = replica(&f, split_policy(&f.tenant), "with-file").await;
+    let (b, rb) = replica(
+        &f,
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+        "without-file",
+    )
+    .await;
+    assert_eq!(
+        rpc_on(&ra, "/mcp/desk", &tok, "tools/list", json!({}))
+            .await
+            .status,
+        200
+    );
+    b.fleet.set_environment(&a.fleet.environment());
+    crate::replica_fleet::beat(&b).await.unwrap();
+    let baseline = tool(&f.ra, &tok, "list", json!({"kind":"collections"})).await;
+    let local = tool(&ra, &tok, "list", json!({"kind":"collections"})).await;
+    assert_eq!(local["structuredContent"]["total"], 1);
+    assert!(!local.to_string().contains("alpha"));
+    assert_eq!(
+        tool(&rb, &tok, "list", json!({"kind":"collections"})).await,
+        baseline
+    );
+    for r in [&ra, &rb] {
+        assert_eq!(
+            rpc_on(r, "/mcp/desk", &tok, "tools/list", json!({}))
+                .await
+                .status,
+            404
+        );
+        assert_eq!(rpc(r, &tok, "tools/list", json!({})).await.status, 200);
+    }
+    let report = crate::scale_diagnostics::op_scale_report(&a, &f.tenant).await;
+    let membership = json!(report.replica_membership);
+    assert_eq!(membership["mcp_set_policy_mismatch"], true);
+    assert!(membership.to_string().contains("mcp_set_policy_sha256"));
+}
+
+#[tokio::test]
+async fn set_policy_research_keeps_both_denials_during_a_rollout() {
+    let Some((f, tok)) = set_policy_fixture().await else {
+        return;
+    };
+    let (_, before) = replica(&f, paid(), "before-rollout").await;
+    let ask = || json!({"runbook":"handbook","query":"orchid","complete":false,"operation_key":fresh_key()});
+    let recorded = tool(&before, &tok, "ask", ask()).await;
+    assert!(recorded.to_string().contains("alpha"));
+    let session = session_of(&recorded);
+    let policy = |beta: Vec<&str>| {
+        let mut settings = load_set_policy(json!({"version":1,"collections":[
+            {"tenant":f.tenant,"collection":"alpha","sets":[]},
+            {"tenant":f.tenant,"collection":"beta","sets":beta}
+        ]}))
+        .unwrap();
+        settings.paid_tools = true;
+        settings
+    };
+    let (a, old) = replica(&f, policy(vec!["research"]), "old-policy").await;
+    let (b, new) = replica(&f, policy(vec![]), "new-policy").await;
+    b.fleet.set_environment(&a.fleet.environment());
+    crate::replica_fleet::beat(&b).await.unwrap();
+    for state in [&a, &b] {
+        let report = crate::scale_diagnostics::op_scale_report(state, &f.tenant).await;
+        assert_eq!(
+            report.replica_membership.mcp_set_policy_mismatch,
+            Some(true)
+        );
+    }
+
+    let mut observations = Vec::new();
+    for r in [&old, &new] {
+        assert_eq!(
+            rpc_on(r, "/mcp/desk", &tok, "tools/list", json!({}))
+                .await
+                .status,
+            404
+        );
+        let list = tool(r, &tok, "list", json!({"kind":"collections"})).await;
+        let search = tool(
+            r,
+            &tok,
+            "search",
+            json!({"collection":"alpha","query":"orchid","operation_key":fresh_key()}),
+        )
+        .await;
+        let turn = tool(r, &tok, "ask", ask()).await;
+        let stored = tool(r, &tok, "get_session", json!({"session_id":session})).await;
+        observations.push(json!({
+            "count":list["structuredContent"]["total"],
+            "listed":list.to_string().contains("alpha"),
+            "search_refused":search["isError"],
+            "answer_has_alpha":turn.to_string().contains("alpha"),
+            "answer_has_beta":turn.to_string().contains("beta"),
+            "stored_refused":stored["_meta"][crate::mcp_tools::PROBLEM_SLUG],
+            "stored_has_alpha":stored.to_string().contains("alpha")
+        }));
+    }
+    let expected = |count: u64| {
+        json!({"count":count,"listed":false,"search_refused":true,
+        "answer_has_alpha":false,"answer_has_beta":count==1,"stored_refused":"forbidden","stored_has_alpha":false})
+    };
+    assert_eq!(observations, [expected(1), expected(0)]);
+}
+
+#[tokio::test]
+async fn set_policy_no_file_listing_bytes() {
+    use sha2::{Digest, Sha256};
+    let file=crate::mcp_tool_sets::ToolSetsFile::parse(br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"desk","enabled":true,"version":1,"tools":["list","search","ask","get_evidence"]}]}"#).unwrap();
+    let r = crate::rest::router(
+        mem_state(McpSettings {
+            tool_sets_enabled: true,
+            tool_sets_file: Some(Arc::new(file)),
+            ..enabled()
+        })
+        .await,
+    );
+    let bearer = token_with_sets(
+        "tenant-m",
+        "reader",
+        &["mcp", "query", "evidence_read", "audit_read"],
+        Some(&["research", "desk", "audit"]),
+    );
+    let mut digests = Vec::new();
+    for path in ["/mcp", "/mcp/desk", "/mcp/audit"] {
+        let reply = rpc_on(&r, path, &bearer, "tools/list", json!({})).await;
+        assert_eq!(reply.status, 200);
+        digests.push(hex::encode(Sha256::digest(&reply.bytes)));
+    }
+    // Captured without collection policy after question.bytes rose to 32,000
+    // and mcp.collections to 64. Only search.query changes here because this
+    // token can recover ask receipts but cannot start an ask.
+    assert_eq!(
+        digests,
+        [
+            "4824c0df50c144b6eedf33a3e5d8a541e67c37748211f28af5ccd8d925ef72a1",
+            "6db98b88863c8eb41b633a886bfca743a369adb85896a66b1539b3cbf2215fde",
+            "d1bd98370a0105fb30dbec63e2cf25c012c09dbcfc9524fcd471c089bfb1921d"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn set_policy_empty_rule_refuses_every_set() {
+    let Some((f, tok)) = set_policy_fixture().await else {
+        return;
+    };
+    let policy = load_set_policy(
+        json!({"version":1,"collections":[{"tenant":f.tenant,"collection":f.alpha,"sets":[]}]}),
+    )
+    .unwrap();
+    let (_, r) = replica(&f, policy, "empty").await;
+    for (path, total) in [("/mcp", 1), ("/mcp/desk", 0)] {
+        let page = rpc_on(
+            &r,
+            path,
+            &tok,
+            "tools/call",
+            json!({"name":"list","arguments":{"kind":"collections"}}),
+        )
+        .await;
+        assert_eq!(page.body["result"]["structuredContent"]["total"], total);
+        assert!(!page.body.to_string().contains("alpha"));
+    }
+}
+
+#[tokio::test]
+async fn set_policy_membership_read_failure_never_widens_the_local_view() {
+    let Some((f, _)) = set_policy_fixture().await else {
+        return;
+    };
+    let (state, _) = replica(&f, split_policy(&f.tenant), "membership-unavailable").await;
+    state.pg_pool().unwrap().close().await;
+    let local = crate::mcp_set_policy::effective(&state, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!local.allows(&f.tenant, "research", &f.alpha, "alpha"));
+    assert!(crate::mcp_set_policy::effective(&state, true)
+        .await
+        .is_err());
+    let report = crate::scale_diagnostics::op_scale_report(&state, &f.tenant).await;
+    assert_eq!(report.replica_membership.status, "unavailable");
+    assert!(report.replica_membership.mcp_set_policy_mismatch.is_none());
+}
+
+#[tokio::test]
+async fn set_policy_combined_audit_reads_apply_collection_policy_before_paging() {
+    let Some(url) = database() else {
+        return;
+    };
+    let tenant = format!("ops-policy-{}", uuid::Uuid::new_v4());
+    let settings = load_set_policy(json!({"version":1,"collections":[
+        {"tenant":tenant,"collection":"allowed","sets":["audit"]},
+        {"tenant":tenant,"collection":"private","sets":["research"]}
+    ]}))
+    .unwrap();
+    let state = AppState::new_with_mcp(
+        broker_config(Some(url), &tenant, "ops-policy", 3600),
+        settings,
+    )
+    .await
+    .unwrap();
+    let router = crate::rest::router(state.clone());
+    let pool = state.pg_pool().unwrap();
+    for name in ["private", "allowed"] {
+        sqlx::query(
+            "INSERT INTO collections (tenant_id,id,name,shape_ref,access_level,compartments)
+             VALUES ($1,$2,$3,'sample',0,'{}')",
+        )
+        .bind(&tenant)
+        .bind(format!("{tenant}-{name}"))
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO sessions(tenant_id,id,uid,runbook_ref,access_level,compartments)
+        VALUES ($1,'s','reader','book@1',0,'{}')",
+    )
+    .bind(&tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (ordinal, name) in [(1, "private"), (2, "allowed")] {
+        sqlx::query("INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope)
+            VALUES ($1,'s',$2,'reader','sample',ARRAY[$3],'[]',$4)").bind(&tenant).bind(ordinal).bind(name)
+            .bind(json!([{"collection":name,"envelope":{"source_ids":[]}}])).execute(pool).await.unwrap();
+    }
+    // Permission to read the collection does not grant access to the
+    // independently classified evidence behind this additional turn.
+    sqlx::query(
+        "INSERT INTO evidence_artifacts
+         (tenant_id,evidence_id,state,manifest,domain_key,logical_result_hash,artifact_hash,
+          bytes_len,media_type,kind,access_level,compartments,blob_path)
+         VALUES ($1,'sealed','committed','{}','domain','hash','fixture',
+                 20,'text/csv','table',3,'{}','fixture')",
+    )
+    .bind(&tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,
+                                   hits,envelope,completion,hierarchy)
+         VALUES ($1,'s',4,'reader','sealed question','{allowed}','[]',$2,$3,$4)",
+    )
+    .bind(&tenant)
+    .bind(json!([{"collection":"allowed","envelope":{"source_ids":[]}}]))
+    .bind(json!({"text":"sealed answer"}))
+    .bind(json!({"layers":[{"evidence_id":"sealed"}]}))
+    .execute(pool)
+    .await
+    .unwrap();
+    let token = token_with_sets(&tenant, "auditor", &["mcp", "audit_read"], Some(&["audit"]));
+    let read = |name: &str, args: Value| {
+        let params = json!({"name":name,"arguments":args});
+        let router = router.clone();
+        let token = token.clone();
+        async move {
+            rpc_on(&router, "/mcp/audit", &token, "tools/call", params)
+                .await
+                .body["result"]
+                .clone()
+        }
+    };
+    let hidden = read("trace_answer", json!({"session_id":"s","ordinal":1})).await;
+    let absent = read("trace_answer", json!({"session_id":"s","ordinal":3})).await;
+    let shown = read("trace_answer", json!({"session_id":"s","ordinal":2})).await;
+    assert_eq!(shown["structuredContent"]["question"], "sample");
+    let sealed = read("trace_answer", json!({"session_id":"s","ordinal":4})).await;
+    assert_eq!(
+        sealed["structuredContent"]["collections"],
+        json!(["allowed"])
+    );
+    for field in ["question", "answer"] {
+        assert_eq!(sealed["structuredContent"][field]["state"], "withheld");
+        assert!(!sealed.to_string().contains(&format!("sealed {field}")));
+    }
+    let usage = read(
+        "usage_report",
+        json!({"report":"usage","group_by":"collection","limit":1}),
+    )
+    .await;
+    assert_eq!(
+        shown["structuredContent"]["collections"],
+        json!(["allowed"])
+    );
+    assert_eq!(usage["structuredContent"]["items"][0]["key"], "allowed");
+    assert!(
+        usage["structuredContent"]["next_cursor"].is_null()
+            && !hidden.to_string().contains("private"),
+        "unexpected continuation {} or hidden trace {}",
+        !usage["structuredContent"]["next_cursor"].is_null(),
+        hidden.to_string().contains("private")
+    );
+    assert_eq!(problem_slug(&hidden), problem_slug(&absent));
+    assert_eq!(
+        hidden["structuredContent"]["detail"],
+        absent["structuredContent"]["detail"]
+    );
+    // Native audit remains governed by its own clearance and retention checks.
+    let native = send_at(
+        &router,
+        "/v1/audit/sessions/s/turns/1",
+        "GET",
+        Some(&token),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(native.status, 200);
+    assert_eq!(native.body["collections"], json!(["private"]));
+}

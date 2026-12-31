@@ -28,6 +28,7 @@ strategy: {}
 # and rolls both deployments when its contents change.
 mcp:
   generationPolicy: null
+  setPolicy: null
 
 # Optional builder group (scale-out.md, SCALE-2). Off by default, which renders
 # exactly the single Server group of v1.4. Enabled, a separate
