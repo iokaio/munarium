@@ -51,6 +51,30 @@ CODE_MODE_TESTS = [
 ]
 
 
+def git_fixture(root):
+    """Commit `root/contract` in a new repository there. Returns the environment used.
+
+    It leaves out every GIT_ variable of the caller: GIT_DIR would send these
+    commands, which write, to the caller's repository instead.
+    """
+    env = {
+        **{name: value for name, value in os.environ.items() if not name.upper().startswith("GIT_")},
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "fixture",
+        "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+        "GIT_COMMITTER_NAME": "fixture",
+        "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+    }
+    for argv in (
+        ["git", "init", "-q"],
+        ["git", "add", "contract"],
+        ["git", "commit", "-q", "--no-gpg-sign", "-m", "fixture"],
+    ):
+        subprocess.run(argv, cwd=root, env=env, check=True, capture_output=True)
+    return env
+
+
 def catalog_step(catalog, step_id):
     return next(step for step in catalog["steps"] if step["id"] == step_id)
 
@@ -581,21 +605,7 @@ class CatalogTests(unittest.TestCase):
         (matrix / "contract/publish.py").write_text(
             "import sys\nsys.exit(0)\n", encoding="utf-8"
         )
-        env = {
-            **os.environ,
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_AUTHOR_NAME": "fixture",
-            "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
-            "GIT_COMMITTER_NAME": "fixture",
-            "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
-        }
-        for argv in (
-            ["git", "init", "-q"],
-            ["git", "add", "contract"],
-            ["git", "commit", "-q", "--no-gpg-sign", "-m", "fixture"],
-        ):
-            subprocess.run(argv, cwd=matrix, env=env, check=True, capture_output=True)
+        env = git_fixture(matrix)
         env["MUNARIUM_MATRIX_PIN_ROOT"] = str(matrix)
         result = subprocess.run(
             [sys.executable, "tools/matrix_pin.py", "--check"],
@@ -605,6 +615,33 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("not the pinned publisher", result.stderr)
         self.assertIn(tracked_values()["publisher_revision"], result.stderr)
         self.assertTrue(PIN_RS.is_file())
+
+    @unittest.skipUnless(shutil.which("git"), "Git unavailable")
+    def test_a_git_fixture_leaves_the_callers_repository_untouched(self):
+        def repository(name):
+            (self.root / name / "contract").mkdir(parents=True)
+            (self.root / name / "contract/file").write_text(name, encoding="utf-8")
+            return self.root / name
+
+        def contents(root):
+            return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+        caller = repository("caller")
+        git_fixture(caller)
+        before = contents(caller)
+        self.assertIn(Path(".git/config"), before)
+        # As in a linked worktree, the files are not beside the repository.
+        # `git init` then writes their place into the repository's config.
+        settings = {"GIT_DIR": str(caller / ".git"), "GIT_WORK_TREE": str(repository("files"))}
+        with patch.dict(os.environ, settings):
+            fixture = repository("fixture")
+            env = git_fixture(fixture)
+        self.assertEqual(contents(caller), before)
+        self.assertTrue(settings.keys().isdisjoint(env))
+        committed = subprocess.run(
+            ["git", "show", "HEAD:contract/file"], cwd=fixture, env=env, check=True, capture_output=True, text=True,
+        )
+        self.assertEqual(committed.stdout, "fixture")
 
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell 7 unavailable")
     def test_local_adapter_retains_commands_and_failure(self):
