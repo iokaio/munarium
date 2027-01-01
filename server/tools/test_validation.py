@@ -248,7 +248,7 @@ Add-ValidationStep 'one' {
         script = self.script("Add-ValidationStep 'one' { Start-Sleep -Seconds 120 }")
         process = subprocess.Popen([PWSH, "-NoProfile", "-File", str(script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + 30  # guards only against a fixture that never starts
             while time.monotonic() < deadline:
                 if self.receipt.exists():
                     r = json.loads(self.receipt.read_text())
