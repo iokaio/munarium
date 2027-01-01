@@ -5,6 +5,75 @@ use axum::http::Request;
 #[path = "reply_tests.rs"]
 mod reply_tests;
 
+#[tokio::test]
+async fn early_ingest_refusal_survives_an_in_flight_http1_upload() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let state = state_with(12, 0, 0, static_auth()).await;
+    let app = crate::rest::router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(crate::rest_socket::RestListener(listener), app)
+            .await
+            .unwrap()
+    });
+    for (chunked, size) in [(true, 1), (false, 1), (true, 4 << 20), (false, 4 << 20)] {
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        // Exercise the larger uploads on a connection already used by a client.
+        if size > 1 {
+            let head = format!("HEAD /version HTTP/1.1\r\nHost: {addr}\r\n\r\n");
+            client.write_all(head.as_bytes()).await.unwrap();
+            let mut reply = Vec::new();
+            while !reply.ends_with(b"\r\n\r\n") {
+                assert!(reply.len() < 8192);
+                reply.push(client.read_u8().await.unwrap());
+            }
+            assert!(reply.starts_with(b"HTTP/1.1 200 "));
+        }
+        let framing = if chunked {
+            "Transfer-Encoding: chunked".to_owned()
+        } else {
+            format!("Content-Length: {size}")
+        };
+        let headers = format!(
+            "POST /v1/ingest HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer r\r\n\
+             X-Munarium-Uid: tester\r\nContent-Type: application/json\r\n{framing}\r\n\r\n"
+        );
+        client.write_all(headers.as_bytes()).await.unwrap();
+        // Synchronize on the early response, leaving it unread like a client
+        // that finishes its send before switching to receive.
+        let mut first = [0; 1];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(2), client.peek(&mut first))
+            .await
+            .expect("refusal must not wait for a body")
+            .unwrap();
+        assert_eq!(n, 1);
+        if chunked {
+            client
+                .write_all(format!("{size:x}\r\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        client.write_all(&vec![b'x'; size]).await.unwrap();
+        if chunked {
+            client.write_all(b"\r\n0\r\n\r\n").await.unwrap();
+        }
+        let mut reply = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.read_to_string(&mut reply),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(reply.starts_with("HTTP/1.1 403 "), "{reply}");
+        assert!(reply.contains("scope-missing"), "{reply}");
+    }
+    server.abort();
+}
+
 fn unread() -> Body {
     Body::from_stream(tokio_stream::iter(std::iter::from_fn(|| {
         panic!("refusal polled the request body");

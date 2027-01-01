@@ -25,6 +25,7 @@ server/mcp_store.rs ACTIVITY_LIMIT
 server/mcp_store.rs MAX_ID
 server/mcp_tool_sets.rs HISTORY_LIMIT
 server/mcp_tool_sets.rs MAX_TOOLS
+server/rest_socket.rs DISCARD_LIMIT
 server/storage_api.rs MAX_ROWS
 server/textdiff.rs MAX_CELLS
 server/tls_init.rs MAX_DAYS

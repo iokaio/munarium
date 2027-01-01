@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Direct mTLS transport. Certificate pins bind peers; forwarding headers are ignored.
+use crate::rest_socket::RestSocket;
 use crate::{
     error::ApiError,
     platform_api::{AuthenticatedPeer, PlatformConfig},
@@ -12,7 +13,7 @@ use axum::{
 };
 use munarium_core::KernelError;
 use std::{io, sync::Arc, time::Duration};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio_rustls::{rustls, server::TlsStream, TlsAcceptor};
 
 #[derive(Clone, Debug)]
@@ -23,7 +24,7 @@ pub struct MtlsListener {
     listener: TcpListener,
     tls: TlsAcceptor,
     config: Arc<PlatformConfig>,
-    pending: tokio::task::JoinSet<Option<(TlsStream<TcpStream>, PeerInfo)>>,
+    pending: tokio::task::JoinSet<Option<(TlsStream<RestSocket>, PeerInfo)>>,
 }
 fn invalid_tls() -> io::Error {
     io::Error::other("invalid platform TLS configuration")
@@ -62,7 +63,7 @@ impl MtlsListener {
     }
 }
 impl axum::serve::Listener for MtlsListener {
-    type Io = TlsStream<TcpStream>;
+    type Io = TlsStream<RestSocket>;
     type Addr = PeerInfo;
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
@@ -71,7 +72,7 @@ impl axum::serve::Listener for MtlsListener {
                     if let Ok((stream, _)) = connection {
                         let tls = self.tls.clone(); let config = self.config.clone();
                         self.pending.spawn(async move {
-                            let stream = tokio::time::timeout(Duration::from_secs(5), tls.accept(stream)).await.ok()?.ok()?;
+                            let stream = tokio::time::timeout(Duration::from_secs(5), tls.accept(RestSocket::new(stream))).await.ok()?.ok()?;
                             let certificate = stream.get_ref().1.peer_certificates()?.first()?;
                             let identity = config.peer(certificate.as_ref()).ok()?;
                             Some((stream, PeerInfo { identity: Some(identity) }))

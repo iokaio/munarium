@@ -134,6 +134,7 @@ mod replica_fleet;
 mod report_page;
 mod reports_api;
 mod rest;
+mod rest_socket;
 mod runbooks_api;
 mod scale_diagnostics;
 mod search_v12;
@@ -655,7 +656,7 @@ impl Listeners {
         } else {
             tracing::info!(%addr, tls = false, "REST plane listening");
             tasks.spawn(async move {
-                let result = axum::serve(listener, app)
+                let result = axum::serve(rest_socket::RestListener(listener), app)
                     .with_graceful_shutdown(shutdown.wait())
                     .await;
                 ("REST", result.map_err(|e| e.to_string()))
