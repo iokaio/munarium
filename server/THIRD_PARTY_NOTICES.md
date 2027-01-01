@@ -5,12 +5,12 @@ Runtime dependencies only. Each component is governed by its own license, which 
 precedence for that component; the texts and copyright statements below are reproduced
 from the components' own license files. Reviewed by: _(name, date)_.
 
-## Summary — 411 components
+## Summary — 412 components
 
 | License | Components |
 |---|---|
 | MIT OR Apache-2.0 | 192 |
-| MIT | 91 |
+| MIT | 92 |
 | Apache-2.0 OR MIT | 36 |
 | Unicode-3.0 | 18 |
 | MIT/Apache-2.0 | 15 |
@@ -90,6 +90,7 @@ from the components' own license files. Reviewed by: _(name, date)_.
 | byteorder | 1.5.0 | Unlicense OR MIT | https://github.com/BurntSushi/byteorder |
 | bytes | 1.12.1 | MIT | https://github.com/tokio-rs/bytes |
 | calamine | 0.39.0 | MIT | https://github.com/tafia/calamine |
+| caseless | 0.2.2 | MIT | https://github.com/unicode-rs/rust-caseless |
 | cbc | 0.1.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-modes |
 | census | 0.4.2 | MIT | https://github.com/quickwit-inc/census |
 | cfb | 0.16.0 | MIT | https://github.com/mdsteele/rust-cfb |
@@ -501,6 +502,7 @@ From each component's own license file, where one carries them.
 - **byteorder 1.5.0**: Copyright (c) 2015 Andrew Gallant
 - **bytes 1.12.1**: Copyright (c) 2018 Carl Lerche
 - **calamine 0.39.0**: Copyright (c) 2016 Johann Tuffe
+- **caseless 0.2.2**: Copyright (c) 2017 Simon Sapin
 - **cbc 0.1.2**: Copyright (c) 2018-2022 RustCrypto Developers · Copyright (c) 2018 Artyom Pavlov
 - **census 0.4.2**: Copyright (c) 2018 by Quickwit, Inc.
 - **cfb 0.16.0**: Copyright (c) 2017 Matthew D. Steele
@@ -1466,9 +1468,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 69539425723b — 30 component(s)
+### Text 69539425723b — 31 component(s)
 
-Used by: array-const-fn-init 0.1.1 (LICENSE-MIT), atoi 2.0.0 (LICENSE), axum-core 0.5.6 (LICENSE), cfb 0.16.0 (LICENSE), crc 3.4.0 (LICENSE-MIT), crc32fast 1.5.0 (LICENSE-MIT), ecb 0.1.2 (LICENSE), email_address 0.2.9 (LICENSE), fluent-uri 0.3.2 (LICENSE), lopdf 0.42.0 (LICENSE), lru 0.12.5 (LICENSE), matchit 0.7.3 (LICENSE), matchit 0.8.4 (LICENSE), miniz_oxide 0.8.9 (LICENSE), miniz_oxide 0.8.9 (LICENSE-MIT.md), moka 0.12.16 (LICENSE-MIT), outref 0.5.2 (LICENSE), pom 1.1.0 (LICENSE), rlimit 0.11.0 (LICENSE), rust-stemmers 1.2.0 (LICENSE), rustls-platform-verifier 0.7.0 (LICENSE-MIT), simd-adler32 0.3.10 (LICENSE.md), tagptr 0.2.0 (LICENSE-MIT), tinyvec_macros 0.1.1 (LICENSE-MIT.md), tokio 1.54.1 (LICENSE), tokio-macros 2.7.2 (LICENSE), tokio-stream 0.1.19 (LICENSE), tokio-util 0.7.19 (LICENSE), web-time 1.1.0 (LICENSE-MIT), whoami 1.6.1 (LICENSE_MIT)
+Used by: array-const-fn-init 0.1.1 (LICENSE-MIT), atoi 2.0.0 (LICENSE), axum-core 0.5.6 (LICENSE), caseless 0.2.2 (LICENSE), cfb 0.16.0 (LICENSE), crc 3.4.0 (LICENSE-MIT), crc32fast 1.5.0 (LICENSE-MIT), ecb 0.1.2 (LICENSE), email_address 0.2.9 (LICENSE), fluent-uri 0.3.2 (LICENSE), lopdf 0.42.0 (LICENSE), lru 0.12.5 (LICENSE), matchit 0.7.3 (LICENSE), matchit 0.8.4 (LICENSE), miniz_oxide 0.8.9 (LICENSE), miniz_oxide 0.8.9 (LICENSE-MIT.md), moka 0.12.16 (LICENSE-MIT), outref 0.5.2 (LICENSE), pom 1.1.0 (LICENSE), rlimit 0.11.0 (LICENSE), rust-stemmers 1.2.0 (LICENSE), rustls-platform-verifier 0.7.0 (LICENSE-MIT), simd-adler32 0.3.10 (LICENSE.md), tagptr 0.2.0 (LICENSE-MIT), tinyvec_macros 0.1.1 (LICENSE-MIT.md), tokio 1.54.1 (LICENSE), tokio-macros 2.7.2 (LICENSE), tokio-stream 0.1.19 (LICENSE), tokio-util 0.7.19 (LICENSE), web-time 1.1.0 (LICENSE-MIT), whoami 1.6.1 (LICENSE_MIT)
 
 ```text
 MIT License
