@@ -346,6 +346,7 @@ impl InferenceRuntime {
     ) -> Arc<dyn InferenceEndpoint> {
         let profile = config.doc.spec.inference.clone().unwrap_or_default();
         Arc::new(Metered {
+            context: munarium_providers::request_context::current(),
             runtime: self.clone(),
             tenant: tenant.to_string(),
             config: config.doc.metadata.name.clone(),
@@ -570,6 +571,9 @@ fn never_sent(f: &InferenceFailure) -> bool {
 
 /// The coordinator's endpoint for one purpose, payer and caller.
 struct Metered {
+    // Retrieval may move a per-call plan into a fan-out or shadow task.
+    // Never attach this to a cached endpoint.
+    context: Option<munarium_providers::request_context::Context>,
     runtime: Arc<InferenceRuntime>,
     tenant: String,
     config: String,
@@ -775,7 +779,8 @@ impl Metered {
                 }
             };
             let started = Instant::now();
-            let result = op().await;
+            let result =
+                munarium_providers::request_context::resume(self.context.clone(), op()).await;
             let latency_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
             drop(permit);
             self.finish(
@@ -863,6 +868,7 @@ impl InferenceEndpoint for Metered {
     /// row naming every collection it served.
     fn shared_by(&self, collections: &[String]) -> Option<Arc<dyn InferenceEndpoint>> {
         Some(Arc::new(Metered {
+            context: self.context.clone(),
             runtime: self.runtime.clone(),
             tenant: self.tenant.clone(),
             config: self.config.clone(),
@@ -1465,6 +1471,7 @@ async fn status_get<T: serde::de::DeserializeOwned>(
     if let Some(credential) = credential {
         request = request.bearer_auth(credential);
     }
+    let request = munarium_providers::request_context::outgoing(request, None);
     let mut response = match request.send().await {
         Ok(response) => response,
         Err(error) => return status_transport(error),
@@ -2756,6 +2763,9 @@ mod tests {
                 "/lens/readyz",
                 get(|headers: HeaderMap| async move {
                     assert_eq!(headers[header::AUTHORIZATION], "Bearer s13-test-bearer");
+                    assert_eq!(headers["x-munarium-request-id"], "req-status");
+                    assert!(headers.contains_key("traceparent"));
+                    assert_eq!(headers["tracestate"], "fixture=one");
                     StatusCode::NOT_FOUND
                 }),
             )
@@ -2763,6 +2773,9 @@ mod tests {
                 "/lens/v1/models",
                 get(|headers: HeaderMap| async move {
                     assert_eq!(headers[header::AUTHORIZATION], "Bearer s13-test-bearer");
+                    assert_eq!(headers["x-munarium-request-id"], "req-status");
+                    assert!(headers.contains_key("traceparent"));
+                    assert_eq!(headers["tracestate"], "fixture=one");
                     Json(json!({"data":[{"id":"fixture","stage":"embedding","dimensions":768}]}))
                 }),
             )
@@ -2807,7 +2820,17 @@ mod tests {
                     .unwrap()
             }
         };
-        let value = call("lens/v1/").await;
+        let mut headers = HeaderMap::new();
+        headers.insert("x-munarium-request-id", "req-status".parse().unwrap());
+        headers.insert(
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+                .parse()
+                .unwrap(),
+        );
+        headers.insert("tracestate", "fixture=one".parse().unwrap());
+        let context = munarium_providers::request_context::Context::read(&headers, true);
+        let value = munarium_providers::request_context::scope(context, call("lens/v1/")).await;
         assert_eq!(value["scheme"], "https");
         assert_eq!(value["inference_enabled"], false);
         assert_eq!(value["readiness"]["state"], "not_offered");

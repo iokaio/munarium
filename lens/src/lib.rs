@@ -608,6 +608,8 @@ async fn require_service_bearer(
     response
 }
 
+mod correlation;
+
 type Loading = tokio::sync::watch::Receiver<Option<Arc<AppState>>>;
 
 /// Existing routes wait for the startup probes, as they did before serving
@@ -631,15 +633,21 @@ impl axum::extract::FromRequestParts<Loading> for Loaded {
 }
 
 #[cfg(test)]
-fn router(state: Arc<AppState>, bearer: Option<service_auth::Bearer>) -> Router {
+fn router(state: Arc<AppState>, bearer: Option<service_auth::Bearer>, trust: bool) -> Router {
     let limit = state.limits.max_body_bytes;
-    loading_router(tokio::sync::watch::channel(Some(state)).1, limit, bearer)
+    loading_router(
+        tokio::sync::watch::channel(Some(state)).1,
+        limit,
+        bearer,
+        trust,
+    )
 }
 
 fn loading_router(
     loading: Loading,
     body_limit: usize,
     bearer: Option<service_auth::Bearer>,
+    trust: bool,
 ) -> Router {
     let service = Router::new()
         .route("/metrics", get(metrics::scrape))
@@ -660,6 +668,7 @@ fn loading_router(
             "/healthz",
             get(|_: Loaded| async { StatusCode::NO_CONTENT }),
         )
+        .layer(middleware::from_fn_with_state(trust, correlation::http))
         .with_state(loading)
 }
 
@@ -673,7 +682,10 @@ pub async fn serve(
 
 /// The listener's transport, loaded from the configuration before the
 /// process binds its port.
-pub struct Transport(TransportKind);
+pub struct Transport {
+    kind: TransportKind,
+    trust_inbound: bool,
+}
 
 enum TransportKind {
     /// `LENS_TLS=disabled`: plain HTTP, opted into explicitly.
@@ -687,10 +699,13 @@ impl Transport {
     /// the certificate, is an error that names the setting. With `tls` unset
     /// the listener serves plain HTTP.
     pub fn load(config: &Config) -> io::Result<Self> {
-        Ok(Self(match &config.tls {
-            None => TransportKind::Plain,
-            Some(files) => TransportKind::Tls(tls::acceptor(files)?),
-        }))
+        Ok(Self {
+            trust_inbound: correlation::trust_inbound()?,
+            kind: match &config.tls {
+                None => TransportKind::Plain,
+                Some(files) => TransportKind::Tls(tls::acceptor(files)?),
+            },
+        })
     }
 }
 
@@ -729,7 +744,7 @@ pub async fn serve_with_transport(
             "a non-loopback listener requires LENS_SERVICE_BEARER_FILE or LENS_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=1",
         ));
     }
-    match &transport.0 {
+    match &transport.kind {
         TransportKind::Plain => {
             eprintln!(
                 "Lens warning: TLS is disabled (LENS_TLS=disabled); the listener serves plain HTTP"
@@ -740,7 +755,12 @@ pub async fn serve_with_transport(
     }
     let owned = config.clone();
     let (publish, loading) = tokio::sync::watch::channel(None);
-    let app = loading_router(loading, config.limits.max_body_bytes, bearer);
+    let app = loading_router(
+        loading,
+        config.limits.max_body_bytes,
+        bearer,
+        transport.trust_inbound,
+    );
     let load = async move {
         let state = tokio::task::spawn_blocking(move || AppState::from_config(&owned))
             .await
@@ -764,7 +784,7 @@ pub async fn serve_with_transport(
         Ok::<_, io::Error>(())
     };
     let serve = async move {
-        match transport.0 {
+        match transport.kind {
             TransportKind::Plain => {
                 axum::serve(listener, app)
                     .with_graceful_shutdown(shutdown)
@@ -865,7 +885,7 @@ mod tests {
         let (publish, loading) = tokio::sync::watch::channel(None);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let app = loading_router(loading, 1024, None);
+        let app = loading_router(loading, 1024, None, false);
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let scrape = || async {
             tokio::time::timeout(

@@ -132,7 +132,10 @@ async fn telemetry_profile() {
             .unwrap();
         return;
     }
-    let (out, err) = capture(&[("MUNARIUM_LOG_FORMAT", "json")]);
+    let (out, err) = capture(&[
+        ("MUNARIUM_LOG_FORMAT", "json"),
+        ("MUNARIUM_TRACE_TRUST_INBOUND", "true"),
+    ]);
     let (default_out, default) = capture(&[]);
     let (filtered_out, filtered) = capture(&[("MUNARIUM_LOG", "off")]);
     let log = [&out, &err, &default_out, &default, &filtered_out, &filtered]
@@ -157,7 +160,12 @@ async fn telemetry_profile() {
             .unwrap(),
     )
     .unwrap();
+    assert!(err.contains("trace_id=4bf92f3577b34da6a3ce929d0e0e4736"));
+    assert!(!err.contains("fixture=one"));
+    assert!(default.contains("link.trace_id=4bf92f3577b34da6a3ce929d0e0e4736"));
+    assert!(!default.contains(" trace_id=4bf92f3577b34da6a3ce929d0e0e4736"));
     let source = concat!(
+        include_str!("../src/correlation.rs"),
         include_str!("../src/lib.rs"),
         include_str!("../src/config.rs"),
         include_str!("../src/main.rs")
@@ -217,7 +225,10 @@ async fn telemetry_profile() {
             ("log.event", field("event.name")),
             ("log.error", field("error.code")),
             ("log.tenant", field("tenant_id")),
-            ("log.trace", field("trace_id") && field("span_id")),
+            (
+                "log.trace",
+                err.contains(" trace_id=") && err.contains(" span_id="),
+            ),
         ],
     );
     let spec: Value = serde_json::from_str(include_str!("../telemetry-profile.json")).unwrap();

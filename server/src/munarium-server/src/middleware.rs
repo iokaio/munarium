@@ -89,7 +89,9 @@ pub fn uid_or_anonymous(uid: Option<&axum::Extension<Uid>>) -> String {
 }
 
 pub fn new_request_id() -> String {
-    format!("req-{}", uuid::Uuid::now_v7().simple())
+    munarium_providers::request_context::current()
+        .map(|context| context.request_id)
+        .unwrap_or_else(|| format!("req-{}", uuid::Uuid::now_v7().simple()))
 }
 
 fn header_uid(headers: &axum::http::HeaderMap) -> Option<String> {
@@ -765,13 +767,13 @@ pub struct GrpcCaptureLayer {
 }
 
 impl<S> tower::Layer<S> for GrpcCaptureLayer {
-    type Service = GrpcCapture<S>;
+    type Service = crate::correlation::Grpc<GrpcCapture<S>>;
 
     fn layer(&self, inner: S) -> Self::Service {
-        GrpcCapture {
+        crate::correlation::Grpc(GrpcCapture {
             inner,
             state: self.state.clone(),
-        }
+        })
     }
 }
 

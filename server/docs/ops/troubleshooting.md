@@ -19,7 +19,7 @@ sources are the guide chapters and script comments cited inline.
 
 | Symptom | Meaning | Fix |
 |---|---|---|
-| 400 `uid-required` | the contract: every /v1 call carries `X-Munarium-Uid` | send the header (no request id on this rejection — it is pre-span, a documented sharp edge) |
+| 400 `uid-required` | the contract: every /v1 call carries `X-Munarium-Uid` | send the header and use the returned request ID to find the refusal in the logs |
 | 403 `uid-mismatch` | JWT `sub` disagrees with the asserted uid | use the token owner's uid |
 | 409 `head-conflict` | NORMAL optimistic concurrency, not an error to page on | read again, decide again, retry with a fresh Idempotency-Key |
 | 422 `idempotency-mismatch` | same key, different body | new key for new work; byte-identical replay returns the recorded response |
@@ -60,7 +60,8 @@ sources are the guide chapters and script comments cited inline.
    non-secret configuration — the fastest way to confirm what the instance
    actually booted with.
 5. **`x-munarium-request-id`** from the failing response → `MUNARIUM_LOG`
-   span → `GET /v1/reports/audit` row (mgmt). One id, three surfaces.
+   span → `GET /v1/reports/audit` row (mgmt) when captured. Early refusals
+   can carry an ID without a row. Check tenant and time for reused IDs.
 6. **`/healthai`** — six PAID model probes; a diagnostic, never a
    monitor loop.
 

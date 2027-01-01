@@ -2008,6 +2008,7 @@ fn build_router(state: Arc<AppState>, with_mcp: bool) -> Router {
             state.clone(),
             crate::platform_tls::admit,
         ))
+        .layer(axum::middleware::from_fn(crate::correlation::http))
         .with_state(state)
 }
 

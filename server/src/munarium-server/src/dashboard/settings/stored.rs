@@ -307,14 +307,14 @@ pub(super) async fn inference(state: &Arc<AppState>, admin: &AdminCtx) -> String
                 let state = Arc::clone(state);
                 let config = config.clone();
                 let tenant = tenant.clone();
-                checks.spawn(async move {
+                checks.spawn(munarium_providers::request_context::inherit(async move {
                     let result = tokio::time::timeout_at(
                         deadline,
                         inference_status_for_config(&state, &tenant, &config),
                     )
                     .await;
                     (config.doc.metadata.name, result)
-                });
+                }));
             }
         }
         let mut results = BTreeMap::new();

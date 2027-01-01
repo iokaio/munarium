@@ -37,7 +37,28 @@ and support procedures to use `request_id`. For an HTTP request, copy
 `x-munarium-request-id` from the response when present. Search for that
 value in the logs and in the tenant's PostgreSQL `interactions` records.
 The matching row still contains the user ID in `uid`. Use the tenant and
-request time to distinguish attempts.
+request time to distinguish attempts. The caller can supply the request ID,
+and the audit row does not record who chose it. Callers can reuse an ID.
+Use the audit record's own identifier to distinguish individual operations.
+A request ID alone proves neither identity nor authorization.
+
+Upgrade Matrix and Lens first, then Server. Older Matrix can journal a
+request ID. Older Lens cannot correlate one, and older Server creates a new
+ID and omits it on the Lens call. Expect gaps until both ends are upgraded.
+For continuous traces, keep public ingress untrusted and set
+`MUNARIUM_TRACE_TRUST_INBOUND=true` only on isolated internal receivers.
+See [Following a request](../../../docs/reference/telemetry-profile.md#following-a-request)
+for header validation and console compatibility.
+
+Check each `openai-compatible` inference endpoint before upgrading. Server
+sends the correlation headers to every configured implementation of the
+[Lens endpoint profile](inference-endpoints.md), including on readiness
+and model inventory reads. Other model providers receive none of them.
+
+To join the logs by `trace_id`, set
+`MUNARIUM_LOG=info,munarium_requests=debug` on Server and Matrix. This
+enables request completion events, including health checks. Refusals
+remain at INFO. Look for the same trace ID in Lens diagnostics.
 
 The memory store discards interaction records. Its debug log keeps the
 request ID, so you can correlate events, but it cannot identify the user.

@@ -341,7 +341,9 @@ pub(crate) async fn verify_data_views_against(
         if let Some(t) = token {
             rb = rb.bearer_auth(t);
         }
-        let outcome = rb.send().await;
+        let outcome = munarium_providers::request_context::outgoing(rb, None)
+            .send()
+            .await;
         match outcome {
             // A 200 is not a pass. Matrix's verify answers 200 with per-question
             // outcomes so a caller can see WHICH question moved, and the first

@@ -46,6 +46,9 @@ pub(super) fn refuse(state: &AppState, reason: &'static str) -> Response {
         ),
     );
     if let Ok(value) = HeaderValue::from_str(&id.to_string()) {
+        response
+            .headers_mut()
+            .insert("x-munarium-request-id", value.clone());
         response.headers_mut().insert("x-request-id", value);
     }
     protect(response)

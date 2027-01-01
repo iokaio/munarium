@@ -775,7 +775,7 @@ async fn search_collections_bounded(
         let filter = filter.cloned();
         let collection_id = info.id.clone();
         let semaphore = semaphore.clone();
-        tasks.spawn(async move {
+        tasks.spawn(munarium_providers::request_context::inherit(async move {
             let _permit = semaphore.acquire_owned().await;
             // Timed per collection so shadow comparisons can report the
             // reference's real latency rather than a fan-out average.
@@ -791,7 +791,7 @@ async fn search_collections_bounded(
                 .await
                 .map(|(result, _)| result);
             (index, result, started.elapsed())
-        });
+        }));
     }
     let mut slots: Vec<Option<(Result<SearchResult>, std::time::Duration)>> =
         (0..infos.len()).map(|_| None).collect();
@@ -2708,7 +2708,7 @@ pub async fn turn_stream(
     });
 
     let state2 = state.clone();
-    tokio::spawn(async move {
+    tokio::spawn(munarium_providers::request_context::inherit(async move {
         let result = op_turn_covered(&state2, &access, &id, req, Some(progress_tx)).await;
         // progress_tx was moved into op_turn and is dropped by now, so the
         // forwarder drains and exits — awaiting it keeps the terminal event
@@ -2745,7 +2745,7 @@ pub async fn turn_stream(
         // time the body wrapper sees end-of-stream the outcome is there.
         let _ = tx.send(event);
         // tx drops here, ending the SSE stream.
-    });
+    }));
 
     let stream = tokio_stream::wrappers::UnboundedReceiverStream::new(rx)
         .map(Ok::<_, std::convert::Infallible>);

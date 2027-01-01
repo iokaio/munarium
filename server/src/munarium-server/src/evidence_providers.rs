@@ -384,7 +384,10 @@ impl EvidenceProvider for MatrixProvider {
         // A client disconnect drops this future, which drops the request and
         // cancels the connection. No detached task keeps spending Matrix
         // budget for an answer nobody will read.
-        let resp = match rb.send().await {
+        let resp = match munarium_providers::request_context::outgoing(rb, None)
+            .send()
+            .await
+        {
             Ok(r) => r,
             Err(e) if e.is_timeout() => {
                 self.breaker.record_failure();

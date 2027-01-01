@@ -267,6 +267,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_LOG` | text | info | no | yes | Tracing filter for Server logs. |
 | `MUNARIUM_LOG_FORMAT` | choice | pretty | no | yes | Use json for structured logs or text (also pretty) for human-readable logs. Images default to json. |
 | `MUNARIUM_LOG_REDACT_TENANT` | boolean | false | no | yes | Use a per-process keyed hash for tenant IDs in logs and spans. |
+| `MUNARIUM_TRACE_TRUST_INBOUND` | boolean | false | no | yes | Follow an inbound W3C trace parent only behind a trusted ingress. |
 
 ## Compatibility and bootstrap
 

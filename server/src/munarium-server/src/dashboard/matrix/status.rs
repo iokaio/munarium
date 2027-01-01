@@ -57,7 +57,7 @@ impl<'a> Page<'a> {
                 &failure(&Error::NotConfigured("MUNARIUM_MATRIX_BASE_URL"), path),
             ));
         };
-        let request_id = uuid::Uuid::new_v4().to_string();
+        let request_id = crate::middleware::new_request_id();
         let version = match client.version(&request_id).await {
             Ok(version) => version,
             Err(error) => {

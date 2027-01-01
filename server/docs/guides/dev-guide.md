@@ -3112,10 +3112,8 @@ stamps a request id, opens the tracing span, and records the interaction.
 Meta routes for health, version, docs, openapi, and healthai pass through
 untouched.
 
-**The request id, live.** Every response that reaches the capture span,
-whether a success or failure, carries `x-munarium-request-id: req-<uuidv7>`
-(middleware.rs:40-42, 137-141). Against the booted server, with the §2
-dev token:
+**The request id, live.** Every HTTP response carries
+`x-munarium-request-id`. This example uses the §2 development token.
 
 ```powershell
 curl.exe -si http://127.0.0.1:18080/v1/versions `
@@ -3132,11 +3130,9 @@ content-length: 54
 {"version_id":"memv-b092812c614b48e58b3e216e11ba047c"}
 ```
 
-The id is a time-ordered uuidv7, so sorted request ids show chronology.
-The *middleware*, not the handler, stamps it. Errors therefore carry it
-too, with one narrow exception. The middleware's own pre-span rejections
-(uid-required, uid-mismatch, body-too-large) occur before the id is
-created. §11's correlation section demonstrates this detail live.
+The middleware keeps a valid upstream ID or creates one before admission.
+That covers uid-required, uid-mismatch and body-too-large responses.
+Use timestamps to order requests.
 
 The same call without `Content-Type: application/json`
 (curl's `-d` defaults to form encoding) produced a problem+json 400
@@ -7048,13 +7044,10 @@ store. The startup checklist is the same wherever those five lines appear.
 
 ### Correlation: one string across three records
 
-Every request that reaches the handler stack gets a request id. It starts
-with `req-` and adds a uuidv7 created by the middleware
-(middleware.rs:118). Sorted ids therefore follow time order. The same
-string goes three places:
-the `x-munarium-request-id` response header (middleware.rs:137-141), the
-`http` tracing span that wraps the handler (middleware.rs:124), and the
-interaction row (§5's middleware-spine section walked the mechanism).
+The [telemetry profile](../../../docs/reference/telemetry-profile.md#following-a-request)
+defines which upstream request IDs Server accepts. Use the same ID in
+the `x-munarium-request-id` response header, the request span and the
+interaction row when one is recorded.
 This creates a useful 2 a.m. habit. When a user sends you a failing
 response, use the header value as a grep key for both the log and the audit
 trail. It matters most for *errors*. Here is a real failing request with its
@@ -7066,14 +7059,8 @@ content-type: application/problem+json
 x-munarium-request-id: req-019ff3eae556766291244204186f57e1
 ```
 
-Running this chapter's examples revealed one important detail. The
-middleware's own rejections happen before it creates the id. These are
-`uid-required`, `uid-mismatch`, and the body-too-large 413. The uid checks
-at middleware.rs:71-89 and the body-size check at 101-116 all run before
-line 118. Those three responses therefore have **no** request id. The
-cookbook below includes a capture. Every request that passes the uid
-contract gets the header, whether it succeeds or fails. Account for this
-exception if your alerting depends on the header.
+Early rejections include a request ID even when the request stops before
+interaction capture. Search the logs for these failures.
 
 **The interaction capture is the flight recorder.** Every `/v1` REST
 request becomes a row: tenant, uid, request id, method and path, HTTP
@@ -7306,9 +7293,8 @@ first-contact walkthrough covers this failure in full. It explains why the
 uid exists and how the capability-JWT bridge lets the token's `sub` stand
 in.
 
-Notice what the transcript leaves out: there is no
-`x-munarium-request-id` header. This is the pre-span exception described in
-the correlation section above. If your first request returns
+The older transcript omits the `x-munarium-request-id` header. Current
+servers return it even on this refusal. If your first request returns
 `invalid-input` instead, check `Content-Type` before the body. Curl's `-d`
 uses form encoding by default, and §5's middleware section captures that
 exact 400.
@@ -7970,9 +7956,7 @@ carries the rule.
 
 ### 13.4 Sharp edges, documented
 
-Two judgment calls belong on this board without being gaps.
-
-The first: **the server has no blend backend.** Nothing in
+**The server has no blend backend.** Nothing in
 `/v1/search` knows the ledger exists. Serving canonical facts beside
 document retrieval requires two application-layer calls:
 `GET /v1/versions/{id}/context` plus `POST /v1/search`, assembled into
@@ -7989,23 +7973,10 @@ member in the search filter may think it was forgotten. If the composition
 becomes a burden across applications, discuss a convenience surface as a
 product change. It is not a bug report.
 
-The second: the middleware's **pre-span rejections carry no request
-id**: `uid-required`, `uid-mismatch`, and body-too-large reject before
-the id is created. Those responses have no `x-munarium-request-id` header.
-Section 5's correlation section states this exception, and §11 shows it
-live by reading what a transcript leaves out.
-
-This is a documented detail, not a missing feature. By design, these
-rejections happen before the instrumented span exists. It appears here
-because it *looks* like a gap when you first try to trace a uid-required
-400 and find nothing to search.
-
-If this causes a real problem, such as a support flow that must trace
-pre-span rejections, move the entry to Open. The fix is small: create the id
-first and reorder the middleware. Until then, documented is the right
-status. This section keeps that difference visible.
-
 ### 13.5 Closed
+
+**Request IDs on early rejections.** Since 1.7.2, Server assigns the ID
+before admission, including uid checks and body size checks.
 
 The ledger records exits too. A closed gap that silently vanishes
 teaches nobody anything. Entries are in number order; three unnumbered

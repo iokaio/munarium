@@ -26,6 +26,7 @@ async fn telemetry_profile_single_execution_refusal() {
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()
         .json()
+        .with_max_level(tracing::Level::DEBUG)
         .event_format(crate::logging::Log::new(true))
         .with_writer(move || writer.clone())
         .finish();
@@ -62,8 +63,11 @@ async fn telemetry_profile_requests() {
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()
         .json()
+        .with_max_level(tracing::Level::DEBUG)
+        .event_format(crate::logging::Log::new(true))
         .with_writer(move || writer.clone())
         .finish();
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let _guard = tracing::subscriber::set_default(subscriber);
     tracing::info!("profile capture started");
     let state = state_with_role(Role::All);
@@ -92,6 +96,33 @@ spec:
     let record = op_record("execute", request_id(req.headers()), VIA_API);
     let response = api.clone().oneshot(req).await.unwrap();
     assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()[id], upstream);
+    let outside = response.headers()["traceparent"].to_str().unwrap();
+    assert!(!outside.contains("4bf92f3577b34da6a3ce929d0e0e4736"));
+    assert!(outside.ends_with("-00") && !response.headers().contains_key("tracestate"));
+    let trusted = axum::Router::new()
+        .route("/", axum::routing::get(|| async {}))
+        .layer(axum::middleware::from_fn(
+            |req: Request<Body>, next: axum::middleware::Next| {
+                crate::correlation::run(true, req, next)
+            },
+        ))
+        .oneshot(
+            Request::get("/")
+                .header(
+                    "traceparent",
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                )
+                .header("tracestate", "fixture=one")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(trusted.headers()["traceparent"]
+        .to_str()
+        .unwrap()
+        .contains("4bf92f3577b34da6a3ce929d0e0e4736"));
     let get = |url| Request::get(url).body(Body::empty()).unwrap();
     let health = api.oneshot(get("/healthz")).await.unwrap();
     assert_eq!(health.status(), 200);
@@ -116,6 +147,19 @@ spec:
     .unwrap();
     let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     assert!(log.contains("profile capture started"));
+    assert!(!log.contains("fixture=one"));
+    let observed = log
+        .lines()
+        .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .any(|line| {
+            line["level"] == "DEBUG"
+                && line["target"] == "munarium_requests"
+                && line["request_id"] == upstream
+                && line["trace_id"] == outside[3..35]
+                && line["span_id"] == outside[36..52]
+                && line["link.trace_id"] == "4bf92f3577b34da6a3ce929d0e0e4736"
+        });
+    profile::verify("matrix", "trace_fields", &[("log.trace", observed)]);
     profile::verify(
         "matrix",
         "safety",
@@ -157,11 +201,11 @@ spec:
             ),
             (
                 "http.state",
-                response.headers().contains_key("tracestate") || log.contains("fixture=one"),
+                trusted.headers()["tracestate"] == "fixture=one",
             ),
             (
                 "http.trust",
-                include_str!("config.rs").contains("TRACE_TRUST_INBOUND"),
+                include_str!("correlation.rs").contains("TRACE_TRUST_INBOUND"),
             ),
         ],
     );

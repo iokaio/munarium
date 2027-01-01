@@ -38,14 +38,14 @@
     "log.event": ["met", "met", "T2"],
     "log.error": ["met", "met", "T2"],
     "log.tenant": ["met", "met", "T2"],
-    "log.trace": ["T4", "T4", "T4"],
-    "http.accept": ["T4", "met", "T4"],
-    "http.return": ["met", "T4", "T4"],
-    "http.all": ["T4", "T4", "T4"],
-    "http.log": ["met", "T4", "T4"],
-    "http.parent": ["T4", "T4", "T4"],
-    "http.state": ["T4", "T4", "T4"],
-    "http.trust": ["T4", "T4", "T4"],
+    "log.trace": ["met", "met", "met"],
+    "http.accept": ["met", "met", "met"],
+    "http.return": ["met", "met", "met"],
+    "http.all": ["met", "met", "met"],
+    "http.log": ["met", "met", "met"],
+    "http.parent": ["met", "met", "met"],
+    "http.state": ["met", "met", "met"],
+    "http.trust": ["met", "met", "met"],
     "metrics.ops": ["met", "met", "T2"],
     "metrics.names": ["met", "T5", "met"],
     "metrics.seconds": ["met", "T5", "met"],
@@ -61,10 +61,10 @@
   },
   "server_only": {
     "console.legacy": "met",
-    "console.standard": "T4",
+    "console.standard": "met",
     "matrix.request": "met",
-    "lens.request": "T4",
-    "matrix.trace": "T4",
-    "lens.trace": "T4"
+    "lens.request": "met",
+    "matrix.trace": "met",
+    "lens.trace": "met"
   }
 }

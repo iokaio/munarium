@@ -34,6 +34,7 @@ async fn telemetry_profile_requests() {
     let logs = tempfile::NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()
         .json()
+        .with_max_level(tracing::Level::DEBUG)
         .event_format(crate::SqlxOptionLogFormat(crate::logging::Log::new(true)))
         .with_writer(Arc::new(logs.reopen().unwrap()))
         .finish();
@@ -63,6 +64,29 @@ async fn telemetry_profile_requests() {
             json!({"model":"r","results":[{"index":0,"relevance_score":0.8}]}),
         ),
     );
+    // A separate provider uses the same outbound transport. It must never
+    // receive the context destined for Matrix and Lens.
+    let other = stubs::Stub::start(&pki, Transport::Plaintext).await;
+    other.set(
+        "GET",
+        "/api/tags",
+        stubs::Reply::Json(200, json!({"models":[{"name":"fixture"}]})),
+    );
+    let local = munarium_providers::parse_provider_config(&format!(
+        "apiVersion: munarium.ioka.io/v1
+kind: ProviderConfig
+metadata: {{name: other}}
+spec:
+  provider: ollama
+  endpoint: {}
+  models:
+    complete: [fixture]
+    fast: fixture
+",
+        other.url()
+    ))
+    .unwrap();
+    let provider = Arc::new(munarium_providers::build_provider(&local).unwrap());
     let mut config = crate::providers_api::usage_tests::test_config(
         None,
         crate::config::AuthMode::Static(vec![(
@@ -121,10 +145,12 @@ spec:
                       Json(body): Json<Value>| {
                     let client = client.clone();
                     let endpoint = endpoint.clone();
+                    let provider = provider.clone();
                     async move {
                         assert!(body["query"] == QUERY && body["documents"][0] == DOC);
                         tracing::info!("profile request");
                         client.version(&id.0).await.unwrap();
+                        assert!(provider.health().await.unwrap().healthy);
                         endpoint
                             .rerank(RerankCall {
                                 model: "r",
@@ -142,15 +168,70 @@ spec:
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::middleware::capture,
+        ))
+        .layer(axum::middleware::from_fn(
+            |req: Request<Body>, next: axum::middleware::Next| async move {
+                let context =
+                    munarium_providers::request_context::Context::read(req.headers(), true);
+                crate::correlation::run(context, req, next).await
+            },
         ));
     let response = app.oneshot(req).await.unwrap();
     assert_eq!(response.status(), 200);
     let id = response.headers()[ID].to_str().unwrap();
+    let parent = response.headers()["traceparent"].to_str().unwrap();
+    assert_eq!(&parent[3..35], &PARENT[3..35]);
+    assert_ne!(&parent[36..52], &PARENT[36..52]);
+    assert_eq!(response.headers()["tracestate"], "fixture=one");
+    let unrelated = other.seen();
+    assert_eq!(unrelated.len(), 1);
+    let carries_context = |headers: &[(String, String)]| {
+        headers.iter().any(|(name, _)| {
+            [ID, "traceparent", "tracestate"]
+                .iter()
+                .any(|key| name.eq_ignore_ascii_case(key))
+        })
+    };
+    assert!(!carries_context(&unrelated[0].headers));
+    // Negative controls for each forbidden header, including an empty value.
+    for name in [ID, "traceparent", "tracestate"] {
+        let mut polluted = unrelated[0].headers.clone();
+        polluted.push((name.into(), String::new()));
+        assert!(carries_context(&polluted), "{name}");
+    }
     let real = crate::rest::router(state.clone());
+    const DISCARDED: &str = "discarded-fixture-750";
+    for req in [
+        Request::get("/healthz")
+            .header(ID, DISCARDED)
+            .header(ID, "other-id"),
+        Request::get("/healthz").header(ID, format!("{DISCARDED} bad")),
+    ] {
+        let rejected = real
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), 200);
+        assert!(rejected.headers()[ID].to_str().unwrap().starts_with("req-"));
+    }
     let get = |url| Request::get(url).body(Body::empty()).unwrap();
     let health = real.clone().oneshot(get("/healthz")).await.unwrap();
     assert_eq!(health.status(), 200);
-    let ordinary = real.oneshot(get("/v1/sessions/fixture")).await.unwrap();
+    let ordinary = real
+        .oneshot(
+            Request::get("/v1/sessions/fixture")
+                .header("traceparent", PARENT)
+                .header("tracestate", "fixture=one")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(!ordinary.status().is_success());
+    let outside = ordinary.headers()["traceparent"].to_str().unwrap();
+    assert_ne!(&outside[3..35], &PARENT[3..35]);
+    assert!(outside.ends_with("-00") && !ordinary.headers().contains_key("tracestate"));
     let console = crate::console_audit::begin(
         &state,
         &tenant,
@@ -200,8 +281,41 @@ spec:
             ),
         ],
     );
+    profile::verify(
+        "server",
+        "trace_fields",
+        &[(
+            "log.trace",
+            event["trace_id"] == parent[3..35] && event["span_id"] == parent[36..52],
+        )],
+    );
+    assert!(!log.contains("fixture=one") && !log.contains(DISCARDED));
+    assert!(log
+        .lines()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+        .any(|line| line["link.trace_id"] == PARENT[3..35]));
+    assert!(log
+        .lines()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+        .any(|line| line["target"] == "munarium_requests"
+            && line["level"] == "DEBUG"
+            && line["request_id"] == UPSTREAM));
+    assert_eq!(console.headers()[ID], console.headers()["x-request-id"]);
     let outbound = |calls: Vec<stubs::Seen>| {
         assert_eq!(calls.len(), 1);
+        for (key, expected) in [
+            (ID, id),
+            ("traceparent", parent),
+            ("tracestate", "fixture=one"),
+        ] {
+            let values: Vec<_> = calls[0]
+                .headers
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert_eq!(values, [expected]);
+        }
         let has = |key: &str| {
             calls[0]
                 .headers
@@ -420,12 +534,21 @@ async fn telemetry_profile_user_attribution_stays_in_audit() {
         Request::post("/mmp.v1.CommandService/CreateVersion")
             .header("authorization", format!("Bearer {KEY}"))
             .header("munarium-uid", CALLER)
+            .header(ID, UPSTREAM)
+            .header("traceparent", PARENT)
+            .header("tracestate", "fixture=one")
             .body(tonic::body::empty_body())
             .unwrap(),
     )
     .await
     .unwrap();
     assert_eq!(reply.headers()["grpc-status"], "7");
+    assert_eq!(reply.headers()[ID], UPSTREAM);
+    assert!(!reply.headers()["traceparent"]
+        .to_str()
+        .unwrap()
+        .contains(&PARENT[3..35]));
+    assert!(!reply.headers().contains_key("tracestate"));
     drop(reply);
 
     const UNKNOWN: &str = "/mmp.v1.CommandService/FictionalCallerPath84";
@@ -441,6 +564,9 @@ async fn telemetry_profile_user_attribution_stays_in_audit() {
         Request::post(UNKNOWN)
             .header("authorization", format!("Bearer {KEY}"))
             .header("munarium-uid", CALLER)
+            .header(ID, UPSTREAM)
+            .header("traceparent", PARENT)
+            .header("tracestate", "fixture=one")
             .body(tonic::body::empty_body())
             .unwrap(),
     )

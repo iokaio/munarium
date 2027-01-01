@@ -296,9 +296,14 @@ async fn serve() {
     }
 }
 
+mod correlation;
 mod logging;
 
 fn init_logging() {
+    if let Err(message) = correlation::configure() {
+        eprintln!("config error: {message}");
+        std::process::exit(2);
+    }
     logging::init();
     settings::warn_unknown();
 }

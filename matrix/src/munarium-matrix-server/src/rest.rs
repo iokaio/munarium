@@ -2532,7 +2532,8 @@ pub fn router(state: Arc<AppState>) -> Router {
             .route("/v1/dataviews/{name}/verify", post(verify_data_view));
     }
 
-    app.with_state(state)
+    app.layer(axum::middleware::from_fn(crate::correlation::http))
+        .with_state(state)
 }
 
 #[cfg(test)]

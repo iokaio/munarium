@@ -11,6 +11,7 @@ const SERVICE: &str = "fixture-service-credential";
 const OPERATOR: &str = "fixture-verified-operator-credential";
 const TYPED: &str = "fixture-typed-action-credential";
 const ID: &str = "console-action-7";
+const REQUEST_ID: &str = "x-munarium-request-id";
 
 fn version() -> Value {
     let mut version: Value = serde_json::from_str(include_str!(

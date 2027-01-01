@@ -21,7 +21,6 @@ use tokio::time::Instant;
 pub(crate) const CONTROL_URL: &str = "MUNARIUM_MATRIX_CONTROL_URL";
 pub(crate) const TOKEN_REF: &str = "MUNARIUM_MATRIX_CONSOLE_TOKEN_REF";
 const SHARED: &str = "MUNARIUM_CONSOLE_MATRIX_SHARED";
-const REQUEST_ID: &str = "x-munarium-request-id";
 const OPERATOR_TOKEN: &str = "x-munarium-operator-token";
 const CONSOLE_SESSION: &str = "x-munarium-console-session";
 const EXPECTED_TENANT: &str = "x-munarium-expected-tenant";
@@ -799,7 +798,6 @@ impl Client {
             .http
             .request(method, url)
             .timeout(call.operation.timeout)
-            .header(REQUEST_ID, id)
             .query(call.query);
         if let Some(review) = call.asset_review {
             request = request
@@ -837,6 +835,7 @@ impl Client {
             Body::Yaml(yaml) => request.header("content-type", "text/yaml").body(yaml),
             Body::Json(value) => request.json(&value),
         };
+        let request = munarium_providers::request_context::outgoing(request, Some(id));
         let response = request.send().await.map_err(|error| {
             if error.is_builder() {
                 return failure(id);

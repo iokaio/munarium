@@ -142,7 +142,7 @@ capability JWT a header that is present must equal the token's `sub`
 → `403 uid-mismatch` otherwise. The uid attributes every log line and every
 row in the interaction audit (requests + responses, bodies capped at
 `MUNARIUM_INTERACTION_BODY_MAX`). Application management and exchange omit
-request bodies and redact responses in interaction records. Responses echo `x-munarium-request-id`.
+request bodies and redact responses in interaction records. Responses echo a valid `x-munarium-request-id` or supply a new one, including on early refusals. See [Following a request](../../../docs/reference/telemetry-profile.md#following-a-request).
 
 Every request is tenant-scoped by its token. There is no cross-tenant read path outside the Admin API.
 

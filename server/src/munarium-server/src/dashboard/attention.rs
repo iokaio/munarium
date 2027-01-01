@@ -767,7 +767,7 @@ async fn observe_inference(
         let state = Arc::clone(state);
         let tenant = tenant.to_owned();
         let config = config.clone();
-        live.spawn(async move {
+        live.spawn(munarium_providers::request_context::inherit(async move {
             let status = inference_status_for_config(&state, &tenant, &config)
                 .await
                 .ok()?;
@@ -778,7 +778,7 @@ async fn observe_inference(
                     .console_status
                     .record(&tenant, &config, &status),
             ))
-        });
+        }));
     }
     while let Ok(Some(result)) = tokio::time::timeout_at(deadline, live.join_next()).await {
         if let Ok(Some((name, observation))) = result {

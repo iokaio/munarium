@@ -257,7 +257,12 @@ async fn resolve_selections(
         if let Some(t) = &token {
             rb = rb.bearer_auth(t);
         }
-        let Ok(resp) = rb.send().await else { continue };
+        let Ok(resp) = munarium_providers::request_context::outgoing(rb, None)
+            .send()
+            .await
+        else {
+            continue;
+        };
         let Ok(bytes) =
             crate::body_budget::remote(&state.memory, resp, crate::body_budget::MATRIX_REPLY_BYTES)
                 .await

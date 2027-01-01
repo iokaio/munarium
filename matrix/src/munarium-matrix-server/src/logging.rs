@@ -186,7 +186,15 @@ where
                 let extensions = span.extensions();
                 if let Some(formatted) = extensions.get::<FormattedFields<JsonFields>>() {
                     if let Ok(values) = serde_json::from_str::<Value>(formatted) {
-                        for key in ["request_id", "tenant_id", "method", "path"] {
+                        for key in [
+                            "request_id",
+                            "tenant_id",
+                            "method",
+                            "path",
+                            "trace_id",
+                            "span_id",
+                            "link.trace_id",
+                        ] {
                             if let Some(v) = values.get(key) {
                                 line[key] = v.clone();
                             }
@@ -202,7 +210,13 @@ where
                 }
             }
         }
-        for key in ["request_id", "error.code"] {
+        for key in [
+            "request_id",
+            "error.code",
+            "trace_id",
+            "span_id",
+            "link.trace_id",
+        ] {
             if let Some(value) = fields.get(key) {
                 line[key] = value.clone();
             }
@@ -218,13 +232,24 @@ where
                 code.as_str().unwrap_or_default(),
                 line["message"].as_str().unwrap_or_default()
             )?;
-            for key in ["request_id", "tenant_id", "method", "path"] {
+            for key in [
+                "request_id",
+                "tenant_id",
+                "method",
+                "path",
+                "trace_id",
+                "span_id",
+                "link.trace_id",
+            ] {
                 if let Some(value) = line.get(key) {
                     write!(out, " {key}={value}")?;
                 }
             }
             for (key, value) in fields {
-                if key != "message" && key != "request_id" {
+                if !matches!(
+                    key.as_str(),
+                    "message" | "request_id" | "trace_id" | "span_id" | "link.trace_id"
+                ) {
                     write!(out, " {key}={value}")?;
                 }
             }

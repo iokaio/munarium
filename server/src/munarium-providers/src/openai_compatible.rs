@@ -478,6 +478,7 @@ impl OpenAiCompatibleEndpoint {
         if let Some(key) = self.credential()? {
             request = request.bearer_auth(key);
         }
+        let request = crate::request_context::outgoing(request, None);
         let mut response = request.send().await.map_err(|e| {
             if e.is_timeout() {
                 InferenceFailure::new(FailureKind::DeadlineExceeded, "timeout")

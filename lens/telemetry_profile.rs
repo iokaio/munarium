@@ -29,6 +29,9 @@ pub fn verify(product: &str, group: &str, observed: &[(&str, bool)]) {
     let expected: std::collections::BTreeMap<_, _> = rules
         .iter()
         .filter(|(name, _)| {
+            if product != "lens" && name.as_str() == "log.trace" {
+                return group == "trace_fields";
+            }
             // Startup has no tenant or client problem. Observe these fields on
             // a captured event in telemetry_profile_tenant_and_problem instead.
             if product != "lens"

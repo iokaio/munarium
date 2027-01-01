@@ -33,6 +33,7 @@ mod author;
 mod bulk_upload_tests;
 pub mod compat;
 pub mod config;
+mod correlation;
 pub mod document_sources;
 pub mod execute;
 pub mod grpc;
@@ -133,6 +134,10 @@ pub async fn run() {
     munarium_matrix_adapter::install_crypto_provider();
 
     // Step 4: tracing.
+    if let Err(message) = correlation::configure() {
+        eprintln!("config error: {message}");
+        std::process::exit(2);
+    }
     logging::init();
 
     if let Some(warning) =

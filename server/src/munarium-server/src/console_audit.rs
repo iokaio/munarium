@@ -437,7 +437,10 @@ impl Attempt {
         if self.finish(state, completion).await.is_err() {
             tracing::error!(request_id = %id, "could not finish console action audit");
         }
-        if let Ok(value) = id.to_string().parse() {
+        if let Ok(value) = id.to_string().parse::<axum::http::HeaderValue>() {
+            response
+                .headers_mut()
+                .insert("x-munarium-request-id", value.clone());
             response.headers_mut().insert("x-request-id", value);
         }
         response

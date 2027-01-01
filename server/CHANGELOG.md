@@ -49,6 +49,12 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.2 (unreleased)
 
+- Server, Matrix and Lens accept and return `x-munarium-request-id` and
+  [W3C trace context](../docs/reference/telemetry-profile.md#following-a-request).
+  Each service starts a new trace unless `MUNARIUM_TRACE_TRUST_INBOUND=true`.
+  The [upgrade guide](docs/guides/server-1.7.md#find-a-request-in-the-audit-trail)
+  explains upgrade order and how to interpret caller-supplied IDs.
+
 - Server and Matrix images default to JSON logs. Set `MUNARIUM_LOG_FORMAT=text`
   for text. Check the [common log settings](../docs/reference/telemetry-profile.md#reading-server-and-matrix-logs)
   before upgrading. Logging errors never stop startup. Invalid filters and

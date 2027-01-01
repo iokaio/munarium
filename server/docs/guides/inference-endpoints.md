@@ -11,7 +11,20 @@ in [airk-analysis.md §8](../design/airk-analysis.md#8-semantic-embedding-and-re
 
 Lens 768-dimensional embeddings require Server 1.5.2 or later; earlier Servers refuse that binding, while Lens reranking works from Server 1.5.1.
 
-Nothing changes on upgrade. Installation alone downloads no model, makes no
+Since 1.7.2 Server sends `x-munarium-request-id` and `traceparent` to every
+configured `openai-compatible` endpoint on the governed inference path,
+including readiness and model inventory reads. Any implementation of the Lens
+profile receives those headers and may ignore them. Server follows no redirects.
+By default Server sends its own fresh trace and discards outside trace state.
+Only `MUNARIUM_TRACE_TRUST_INBOUND=true` lets a valid outside parent continue
+with valid `tracestate`. Set it only on a trusted link.
+
+A caller-supplied request ID that passes the
+[header checks](../../../docs/reference/telemetry-profile.md#following-a-request)
+reaches the endpoint as written. Keep personal data and secrets out of it.
+Other model provider kinds receive none of these correlation headers.
+
+Installation alone downloads no model, makes no
 inference call, rebuilds no corpus and changes no index id. Every collection
 keeps the v1.4 hash path until an operator completes all of the steps
 below.

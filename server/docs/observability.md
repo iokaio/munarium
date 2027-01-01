@@ -143,8 +143,10 @@ reserved for spooled direct builds. The limits page at
 ### 2.2 Correlated requests and structured logs
 
 The server instruments REST and gRPC requests with tracing spans and can emit
-structured JSON lines. Every REST response carries a generated request ID; that
-same identifier appears in the request span and interaction row. The middleware
+structured JSON lines. Every REST response carries a request ID. The same
+identifier appears in the request span and any recorded interaction.
+See [Following a request](../../docs/reference/telemetry-profile.md#following-a-request)
+for the header format, trace trust and upgrade order. The middleware
 measures Server-side latency, including authentication and request-body capture.
 Ordinary REST interaction timing ends when the handler returns, while the RED
 histogram includes subsequent response-body buffering. Streamed measurements

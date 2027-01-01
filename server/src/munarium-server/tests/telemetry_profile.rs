@@ -101,13 +101,16 @@ fn telemetry_profile_startup() {
             ("log.version", field("service.version")),
             ("log.instance", field("service.instance.id")),
             ("log.event", field("event.name")),
-            ("log.trace", field("trace_id") && field("span_id")),
         ],
     );
 }
 
 #[test]
 fn telemetry_profile_invalid_settings() {
+    let out = run(&[("MUNARIUM_TRACE_TRUST_INBOUND", "invalid-trust")]);
+    let diagnostic = String::from_utf8(out.stderr).unwrap();
+    assert!(diagnostic.contains("MUNARIUM_TRACE_TRUST_INBOUND must be true or false"));
+    assert!(!diagnostic.contains("invalid-trust"));
     for (name, invalid, expected) in [
         ("MUNARIUM_LOG", "bad=bogus", "tracing filter"),
         ("MUNARIUM_LOG_FORMAT", "yaml", "json"),

@@ -3,7 +3,7 @@
 
 Use this profile to interpret logs, request identifiers and Prometheus
 scrapes from Server, Matrix and Lens. It records the behavior covered by
-the workspace checks. A request cannot yet be traced end to end.
+the workspace checks. Use the request ID to follow a call across services.
 
 **No content.** Never put request or response bodies, query text, document
 text, prompts, embeddings, credentials, tokens, cookies, connection strings
@@ -43,14 +43,14 @@ respectively. The table covers the current source and image recipes.
 | `log.event` | met | met | T2 | `event.name` is a stable dotted code. Catalog alertable events by code, level, meaning and action. |
 | `log.error` | met | met | T2 | `error.code` identifies the client problem on failures. |
 | `log.tenant` | met | met | T2 | `tenant_id` identifies the tenant on tenant events unless pseudonymized. |
-| `log.trace` | T4 | T4 | T4 | Include `trace_id` and `span_id` when tracing is active. |
-| `http.accept` | T4 | met | T4 | Accept `x-munarium-request-id` from the upstream service. Server currently replaces caller IDs. Matrix can read the incoming header for its journal. |
-| `http.return` | met | T4 | T4 | Return the standard ID on an ordinary API response. Server generates one even if the caller sends none. |
-| `http.all` | T4 | T4 | T4 | Return it on every response, including early refusals and health routes. |
-| `http.log` | met | T4 | T4 | Record `request_id` on request events. Server includes it on the HTTP span. |
-| `http.parent` | T4 | T4 | T4 | Carry W3C `traceparent` over HTTP and, where served, gRPC. Server must create a fresh trace even when export is off. This is still missing. |
-| `http.state` | T4 | T4 | T4 | Carry W3C `tracestate` alongside the parent. |
-| `http.trust` | T4 | T4 | T4 | Trust outside parents only when `MUNARIUM_TRACE_TRUST_INBOUND=true`. By default start a new trace and link to the caller's trace ID. |
+| `log.trace` | met | met | met | Include `trace_id` and `span_id` when tracing is active. |
+| `http.accept` | met | met | met | Accept `x-munarium-request-id` from the upstream service. Matrix records the ID in its journal. |
+| `http.return` | met | met | met | Return the standard ID on an ordinary API response. Server generates one even if the caller sends none. |
+| `http.all` | met | met | met | Return it on every response, including early refusals and health routes. |
+| `http.log` | met | met | met | Record `request_id` on request events. Server includes it on the HTTP span. |
+| `http.parent` | met | met | met | Carry W3C `traceparent` over HTTP and, where served, gRPC. Server must create a fresh trace even when export is off. There is no exporter. |
+| `http.state` | met | met | met | Carry W3C `tracestate` alongside the parent. |
+| `http.trust` | met | met | met | Trust outside parents only when `MUNARIUM_TRACE_TRUST_INBOUND=true`. By default start a new trace and link to the caller's trace ID. |
 | `metrics.ops` | met | met | T2 | Serve Prometheus text at `GET /metrics` on a private ops listener. |
 | `metrics.names` | met | T5 | met | Use `munarium_<product>_<subsystem>_<what>_<unit>` with existing unqualified `munarium_` Server names retained. Matrix execution currently uses `matrix_`. |
 | `metrics.seconds` | met | T5 | met | Use seconds for durations and bytes for sizes. Matrix records execution milliseconds. |
@@ -69,14 +69,48 @@ respectively. The table covers the current source and image recipes.
 | Rule | State | Behavior |
 |---|---|---|
 | console.legacy | met | Keep `x-request-id` for one minor release during the transition. |
-| console.standard | T4 | Also return `x-munarium-request-id` on the audited response. |
+| console.standard | met | Also return `x-munarium-request-id` on the audited response. |
 | matrix.request | met | Send the supplied Munarium ID to Matrix. |
-| lens.request | T4 | Send the same ID to Lens. |
-| matrix.trace | T4 | Forward both W3C headers to Matrix. |
-| lens.trace | T4 | Forward both W3C headers to Lens. |
+| lens.request | met | Send the same ID to Lens. |
+| matrix.trace | met | Forward both W3C headers to Matrix. |
+| lens.trace | met | Forward both W3C headers to Lens. |
 
-The standard header must reach every call. The management test covers the
-Matrix version request. It does not establish propagation for every route.
+### Following a request
+
+Server, Matrix and Lens accept and return `x-munarium-request-id` over
+HTTP and, on Server and Matrix, as gRPC metadata. Send one value of 1 to
+128 ASCII letters, digits, dots, underscores or hyphens. A missing, repeated
+or malformed ID is replaced. The ID grants no access. It can repeat across
+attempts, so check tenant and time when finding the audit record. Strip
+outside IDs at the gateway if callers might include personal data or secrets.
+The console chooses its own audit UUID for an action and returns that value
+in both `x-request-id` and `x-munarium-request-id` for one minor release.
+
+All three services return a [W3C trace parent](https://www.w3.org/TR/trace-context/)
+and carry valid state when following a parent. The default
+`MUNARIUM_TRACE_TRUST_INBOUND=false` starts a new unsampled trace. Only a
+valid caller trace ID appears as `link.trace_id`. Set the option to `true`
+only on isolated receivers or behind a gateway that controls trace headers.
+A trusted receiver continues the trace with a new span and preserves the
+sampling flag and valid `tracestate`. Invalid state is discarded without
+discarding a valid parent. State is never logged.
+
+Upgrade Matrix and Lens before Server. Server sends these headers to Matrix
+and to [configured Lens-compatible inference endpoints](../../server/docs/guides/inference-endpoints.md).
+Every endpoint configured with the `openai-compatible` inference kind can
+receive the headers on readiness, discovery, embedding and reranking calls,
+including another implementation of the Lens protocol. Only configure endpoints
+you trust with those identifiers and any accepted trace state. Other model
+providers receive none of these headers. Keep public ingress untrusted.
+Enable trust at internal receivers to follow the same trace ID.
+
+Set `MUNARIUM_LOG=info,munarium_requests=debug` on Server and Matrix to
+include request completion lines. Search for the same `trace_id` in those
+logs and the Lens diagnostics. Refusal events stay at INFO.
+Older Matrix can journal the supplied request ID. Older Lens cannot correlate
+it. Older Server mints its own ID and omits it on the Lens hop.
+The local profile checks exercise a Matrix version request and Lens rerank.
+They do not exercise every route.
 ### Reading Server and Matrix logs
 
 Use `MUNARIUM_LOG=info,sqlx=warn` to select levels. Set

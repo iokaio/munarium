@@ -42,6 +42,7 @@ mod ollama;
 pub use ollama::OllamaProvider;
 pub mod openai_compatible;
 pub mod outbound;
+pub mod request_context;
 pub use openai_compatible::{InferenceProfile, OpenAiCompatibleEndpoint};
 
 // ---------------------------------------------------------------------------
