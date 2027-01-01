@@ -39,6 +39,10 @@ for registry availability, digests and public signing instructions. The detailed
   embedding endpoint the collections are read again.
 - The lists of collections and runbooks read their collections in one statement,
   however many there are. Before, each collection cost two or three statements.
+- Any number of turns can now run at the same time in one session. Each gets its
+  number from the session in one statement. Before, a turn could end with a
+  storage error after its answer was made, when several took the same number.
+  Migration 0156 adds a column to `sessions`.
 
 - A new version of a collection now builds only the documents that changed in
   the datastore. It keeps the artifacts of the active version for all others,

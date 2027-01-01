@@ -10561,8 +10561,9 @@ So here is the finding, stated as bluntly as the code states it:
 
 The persistence half is real and important. Every turn is appended to
 `session_turns` with its ordinal, query, hits, envelopes, and completion. The
-ordinal is allocated inside the INSERT with a unique-violation retry. This
-makes concurrent turns serialize per session (sessions_api.rs:561-575).
+ordinal comes from the row of the session, in the statement that also writes
+the turn (`session_turns::record` in the store). Turns at the same time in one
+session wait for each other only there.
 
 `GET /v1/sessions/{id}` returns the whole transcript in order. That is your
 audit trail, page-refresh state, and support view. A capability token reads

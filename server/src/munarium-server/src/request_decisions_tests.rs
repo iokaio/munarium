@@ -585,7 +585,7 @@ async fn a_search_and_a_turn_send_few_commands() {
         (
             format!("/v1/sessions/{session}/turns"),
             json!({"query":PHRASE}),
-            25,
+            24,
         ),
     ] {
         // A new connection asks for the vector type and for each plan once.
@@ -621,6 +621,49 @@ async fn a_search_and_a_turn_send_few_commands() {
         }
     }
     assert!(over.is_empty(), "path, commands, limit: {over:?}");
+}
+
+/// Turns at the same time in one session get one number each, without a gap. A
+/// session from before its row kept the number goes on after its last turn.
+#[tokio::test]
+async fn turns_at_once_get_one_number_each() {
+    let Some(url) = database() else { return };
+    let (state, tenant, token) = fixture(url).await;
+    collection(&state, &tenant, "open", 1).await;
+    let session = session(&state, &tenant, &token, "plain", &["open"]).await;
+    let first = turn(&state, &token, &session, PHRASE).await;
+    assert_eq!(
+        (first.0, &first.1["ordinal"]),
+        (200, &json!(1)),
+        "{first:?}"
+    );
+    execute(
+        &state,
+        "UPDATE sessions SET last_ordinal=NULL, last_turn_at=NULL WHERE tenant_id=$1",
+        &tenant,
+    )
+    .await;
+    let mut turns = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let (state, token, session) = (state.clone(), token.clone(), session.clone());
+        turns.spawn(async move { turn(&state, &token, &session, PHRASE).await });
+    }
+    let mut numbers = Vec::new();
+    while let Some(done) = turns.join_next().await {
+        let (status, body) = done.unwrap();
+        assert_eq!(status, 200, "{body}");
+        numbers.push(body["ordinal"].as_u64().unwrap());
+    }
+    numbers.sort_unstable();
+    assert_eq!(numbers, (2..=9).collect::<Vec<u64>>());
+    let kept: (i32, bool) = sqlx::query_as(
+        "SELECT last_ordinal, last_turn_at IS NOT NULL FROM sessions WHERE tenant_id=$1",
+    )
+    .bind(&tenant)
+    .fetch_one(state.pg_pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(kept, (9, true));
 }
 
 /// A list shows of each collection what its own read shows, and a reference

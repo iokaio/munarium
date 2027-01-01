@@ -9,7 +9,7 @@ capabilities.rs 1
 certified.rs 11
 certified/api.rs 8
 certified/evidence.rs 6
-certified/reuse.rs 5
+certified/reuse.rs 3
 collections_api.rs 1
 command_recovery.rs 11
 console_audit.rs 3
@@ -49,7 +49,7 @@ report_page.rs 2
 reports_api.rs 21
 runbooks_api.rs 24
 scale_diagnostics.rs 1
-sessions_api.rs 9
+sessions_api.rs 7
 source_retention_api.rs 2
 state.rs 12
 statement_support.rs 1

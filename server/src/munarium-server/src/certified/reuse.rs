@@ -148,39 +148,28 @@ impl Question {
             {
                 layer["elapsed_ms"] = 0.into();
             }
-            // Never allocate MAX(ordinal)+1 on this path. Even an old replica
-            // racing us can win ordinal 1, in which case we answer normally.
-            let inserted = sqlx::query(
-                "INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,
-                collections_searched,hits,envelope,completion,hierarchy,skipped,mcp_invocation_id,application_jti)
-                SELECT $1,$2,1,$3,$4,$5,$6,$7,$8,$9,'[]'::jsonb,$10,$12
-                FROM sessions WHERE tenant_id=$1 AND id=$2 AND uid=$3 AND state='open'
-                 AND runbook_ref=$11 AND last_turn_at IS NULL
-                 AND NOT EXISTS(SELECT FROM session_turns WHERE tenant_id=$1 AND session_id=$2)
-                ON CONFLICT DO NOTHING",
-            )
-            .bind(tenant)
-            .bind(id)
-            .bind(&a.uid)
-            .bind(&self.question)
-            .bind(&turn.collections_searched)
-            .bind(json!(turn.hits))
-            .bind(json!(turn.envelopes))
-            .bind(json!(turn.completion))
-            .bind(hierarchy)
-            .bind(crate::mcp_generation::current().map(|ctx| ctx.invocation_id.clone()))
-            .bind(&self.runbook)
-            .bind(crate::applications::is_application_token(&a.jti).then_some(&a.jti))
-            .execute(&mut *tx)
-            .await
-            .map_err(database)?
-            .rows_affected();
-            if inserted != 1 {
-                return Ok(None);
-            }
-            let updated=sqlx::query("UPDATE sessions SET last_turn_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND state='open'")
-                .bind(tenant).bind(id).execute(&mut *tx).await.map_err(database)?.rows_affected();
-            if updated != 1 {
+            // Only as turn 1 of an open session that has none. If another turn
+            // is first, we answer normally.
+            let first = session_turns::NewTurn {
+                tenant,
+                session: id,
+                uid: &a.uid,
+                query: &self.question,
+                collections: &turn.collections_searched,
+                hits: json!(turn.hits),
+                envelopes: json!(turn.envelopes),
+                completion: Some(json!(turn.completion)),
+                hierarchy,
+                skipped: json!([]),
+                mcp_invocation: crate::mcp_generation::current()
+                    .map(|ctx| ctx.invocation_id.clone()),
+                application_jti: crate::applications::is_application_token(&a.jti)
+                    .then_some(a.jti.as_str()),
+            };
+            if !session_turns::record_first(&mut tx, &first, self.runbook.as_deref())
+                .await
+                .map_err(database)?
+            {
                 return Ok(None);
             }
             Reused::Turn(Box::new(reply))

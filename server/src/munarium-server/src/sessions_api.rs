@@ -24,6 +24,7 @@ use munarium_core::retrieval::SearchParams;
 use munarium_core::retrieval::SearchResult;
 use munarium_core::{KernelError, Result};
 use munarium_retrieval::decisions::CollectionDecision;
+use munarium_store_pg::session_turns;
 use munarium_store_pg::turn_decisions::TurnDecisions;
 use std::sync::Arc;
 
@@ -2333,11 +2334,7 @@ pub async fn op_turn_covered(
         });
     }
 
-    // Persist the turn: the ordinal is allocated inside the INSERT itself.
-    // Two concurrent turns can still compute the same MAX and collide on the
-    // PK — that unique violation is retried here instead of surfacing as a
-    // 500 storage-error.
-    // Serialized once, before the retry loop. A failure is a storage error:
+    // Persist the turn. A failure to serialize is a storage error:
     // `unwrap_or_default()` stored `null`, and `.ok()` on the hierarchy stored
     // NULL, which reads as "no profile ran" (P15/R32).
     let hits_json = crate::error::to_json(&hits, "turn hits")?;
@@ -2361,62 +2358,32 @@ pub async fn op_turn_covered(
     // explains an empty result after the fact. Every skip today is a member
     // with no active index version (`KernelError::NotFound` above).
     let skipped_json = crate::error::to_json(&skipped_records(&skipped), "turn skipped")?;
-    let mut ordinal: i32 = 0;
-    let attempts = munarium_limits::Limit::RegateAttempts.max();
-    for attempt in 0..attempts {
-        let inserted: std::result::Result<i32, sqlx::Error> = sqlx::query_scalar(
-            "INSERT INTO session_turns
-                (tenant_id, session_id, ordinal, uid, query, collections_searched,
-                 hits, envelope, completion, hierarchy, skipped, mcp_invocation_id, application_jti)
-             VALUES ($1,$2,
-                     (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM session_turns
-                       WHERE tenant_id = $1 AND session_id = $2),
-                     $3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-             RETURNING ordinal",
-        )
-        .bind(tenant)
-        .bind(session_id)
-        .bind(&access.uid)
-        .bind(&req.query)
-        .bind(&searched)
-        .bind(&hits_json)
-        .bind(&envelopes_json)
-        .bind(&completion_audit)
-        // NULL when no profile ran — an empty object would claim a
-        // hierarchy ran and decided nothing.
-        .bind(&hierarchy_json)
-        .bind(&skipped_json)
-        .bind(crate::mcp_generation::current().map(|ctx| ctx.invocation_id.clone()))
-        .bind(crate::applications::is_application_token(&access.jti).then_some(&access.jti))
-        .fetch_one(crate::runbooks_api::pool(state)?)
-        .await;
-        match inserted {
-            Ok(o) => {
-                ordinal = o;
-                break;
-            }
-            Err(e) => {
-                let unique_violation = e
-                    .as_database_error()
-                    .and_then(|d| d.code())
-                    .map(|c| c == "23505")
-                    .unwrap_or(false);
-                if unique_violation {
-                    if attempt + 1 < attempts {
-                        continue;
-                    }
-                    munarium_limits::Limit::RegateAttempts.record();
-                }
-                return Err(ApiError::Mesh(KernelError::Storage(e.to_string())));
-            }
-        }
-    }
-    sqlx::query("UPDATE sessions SET last_turn_at = now() WHERE tenant_id = $1 AND id = $2")
-        .bind(tenant)
-        .bind(session_id)
-        .execute(crate::runbooks_api::pool(state)?)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let ordinal = session_turns::record(
+        crate::runbooks_api::pool(state)?,
+        &session_turns::NewTurn {
+            tenant,
+            session: session_id,
+            uid: &access.uid,
+            query: &req.query,
+            collections: &searched,
+            hits: hits_json,
+            envelopes: envelopes_json,
+            completion: completion_audit,
+            // NULL when no profile ran — an empty object would claim a
+            // hierarchy ran and decided nothing.
+            hierarchy: hierarchy_json,
+            skipped: skipped_json,
+            mcp_invocation: crate::mcp_generation::current().map(|ctx| ctx.invocation_id.clone()),
+            application_jti: crate::applications::is_application_token(&access.jti)
+                .then_some(access.jti.as_str()),
+        },
+    )
+    .await
+    .map_err(|e| KernelError::Storage(e.to_string()))?
+    .ok_or_else(|| KernelError::NotFound {
+        kind: "session",
+        id: session_id.to_string(),
+    })?;
 
     if let Some(problem) = support_refusal {
         return Err(ApiError::Custom(problem));

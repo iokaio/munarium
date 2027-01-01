@@ -1828,14 +1828,16 @@
         "compartments": "text[]",
         "state": "text",
         "created_at": "timestamptz",
-        "last_turn_at": "timestamptz"
+        "last_turn_at": "timestamptz",
+        "last_ordinal": "integer"
       },
-      "content": "Uid/token id, snapshotted clearance, pinned runbook and state; expiry retains row.",
+      "content": "Uid/token id, snapshotted clearance, pinned runbook, state and the number of the last turn; expiry retains row.",
       "json_content": {},
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "sessions",
       "origins": [
-        "src/munarium-store-pg/migrations/0013_sessions.sql"
+        "src/munarium-store-pg/migrations/0013_sessions.sql",
+        "src/munarium-store-pg/migrations/0156_session_turn_numbers.sql"
       ]
     },
     "certified_answer_settings": {
