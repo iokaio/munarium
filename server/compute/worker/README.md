@@ -32,6 +32,11 @@ once can finish. Up to 1,024 more connections wait in the listen queue. A
 caller that was replaced must connect again. A connection whose certificate
 was accepted is never closed to make room.
 
+Measured with 500 silent connections: a caller always got in up to a round trip
+of 40 milliseconds, and almost never at 60. Without the 50 milliseconds above it
+never got in from 10 on. With up to 1,000 silent connections and a short round
+trip, Server always got in within 2 seconds. From 1,080 on it can fail.
+
 The tests hold 500 connections open and renew each one as soon as it ends.
 A new connection of Server then gets through within its limit of 2 seconds,
 and the worker needs at most 80 more descriptors and 32 MiB more memory.
@@ -123,9 +128,9 @@ two slots, a program within every other limit can reach the 10 second limit.
 
 The second command starts the image with these restrictions and amounts on a
 network without a way out. It runs the worked example, a program that reaches
-the work limit, one that reaches the memory limit and two tables of the largest
-size at the same time, while probes run in the container. It then stops the
-container and expects a clean exit.
+the work limit, one that reaches the memory limit, two tables of the largest
+size at the same time and a table of 300 columns and 100,000 rows, while probes
+run in the container. It then stops the container and expects a clean exit.
 
 AMD64 is tested. ARM64 is not offered yet: the Dockerfile accepts it, but no
 ARM64 image has been built or run.
@@ -147,8 +152,9 @@ cargo test --locked -p worker --features test-engine
 
 The first command uses the embedded engine for the worked example, the
 memory limit, 100 mixed runs, two tables of the largest size at the same
-time and a worker that is killed during a run. Without `--release` it leaves
-out the two largest tables, whose time limit holds for optimized code.
+time, an engine that a signal ends and a worker that is killed during a run.
+Without `--release` it leaves out the two largest tables, whose time limit
+holds for optimized code.
 The second uses a debug-only stand-in to exercise process failures,
 cancellation, limits, certificate replacement and 1,000 mixed runs.
 Both build `target/debug/worker` or `target/release/worker`. Do not run two

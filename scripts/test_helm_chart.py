@@ -11,8 +11,10 @@ Service and route, the shared environment and role settings, the replica
 count across both groups, the drain bound and staging volumes. When the
 `v1.4.0` tag is reachable, legacy values must also render byte for byte as
 the v1.4.0 chart renders them, apart from the 1.6.0 transport change: with
-the explicit opt-out `tls.enabled=false`, the only difference is the
-`MUNARIUM_TLS=disabled` entry. The TLS cases cover the 1.6.0 default (the
+the explicit opt-out `tls.enabled=false`, the only differences are the
+`MUNARIUM_TLS=disabled` entry and the dropped capabilities. The Restricted
+cases hold every pod of the chart against the Pod Security Standard of that
+name. The TLS cases cover the 1.6.0 default (the
 certificate Secret, the probes' scheme, the group-readable key, the gateway's
 backend verification), values without a `tls` key, and the opt-out. The
 compute worker cases cover the disabled default, what the worker's pod gets
@@ -382,8 +384,9 @@ class LegacyUpgradeTests(unittest.TestCase):
                 self.skipTest("tag v1.4.0 is not reachable in this checkout")
             # The v1.4.0 tag predates the published-image default, so pin the tag.
             # 1.6.0 serves TLS by default, on Server and on the gateway; the
-            # v1.4 render is reproduced only with both explicit opt-outs, and
-            # Server's opt-out entry and its comment are the only difference.
+            # v1.4 render is reproduced only with both explicit opt-outs. The
+            # only differences are Server's opt-out entry with its comment, and
+            # the dropped capabilities.
             pinned = ["--set", "image.tag=1.4.0"]
             for extra in (
                 pinned,
@@ -398,7 +401,8 @@ class LegacyUpgradeTests(unittest.TestCase):
                 after = render(*extra, "--set", "tls.enabled=false", "--set", "gateway.tls.enabled=false")
                 self.assertEqual(before.returncode, 0, before.stderr)
                 self.assertEqual(after.returncode, 0, after.stderr)
-                self.assertEqual(without_tls_opt_out(after.stdout), before.stdout, extra)
+                expected = without_dropped_capabilities(without_tls_opt_out(after.stdout))
+                self.assertEqual(expected, before.stdout, extra)
                 self.assertNotEqual(render(*extra).stdout, before.stdout, "TLS is the default")
 
 
@@ -413,6 +417,14 @@ def without_tls_opt_out(rendered: str) -> str:
             raise AssertionError(f"expected one {line!r} in the render")
         rendered = rendered.replace(line, "", 1)
     return rendered
+
+
+def without_dropped_capabilities(rendered: str) -> str:
+    """The render without the line that lets Server run in a Restricted namespace."""
+    line = "            capabilities: { drop: [ALL] }\n"
+    if rendered.count(line) != 1:
+        raise AssertionError(f"expected one {line!r} in the render")
+    return rendered.replace(line, "", 1)
 
 
 COMPUTE = ["--set", "compute.enabled=true", "--set", "compute.image.repository=example.invalid/compute"]
@@ -556,6 +568,149 @@ class ComputeWorkerTests(unittest.TestCase):
             out = render(*COMPUTE, *args)
             self.assertNotEqual(out.returncode, 0, args)
             self.assertIn(message, out.stderr, args)
+
+
+POD_RESTRICTED = [
+    "        runAsNonRoot: true",
+    "        seccompProfile: { type: RuntimeDefault }",
+]
+CONTAINER_RESTRICTED = [
+    "            allowPrivilegeEscalation: false",
+    "            capabilities: { drop: [ALL] }",
+]
+# Settings that the standard forbids or limits to some values. The chart needs
+# none of them, so this is stricter: every use is a gap, in block or flow style.
+NEVER = re.compile(
+    r"(?:^|[ {,])(?:host(?:Network|PID|IPC|Port|Path|Users|Process)|privileged|procMount"
+    r"|add|runAsNonRoot: false|runAsUser: 0|sysctls|seLinuxOptions|appArmorProfile)(?::|$|[ ,}])"
+)
+APPARMOR = re.compile(
+    r" *container\.apparmor\.security\.beta\.kubernetes\.io/[^:]+:(?! *(?:runtime/default|localhost/\S+)$)"
+)
+VOLUMES = {"configMap", "csi", "downwardAPI", "emptyDir", "ephemeral",
+           "persistentVolumeClaim", "projected", "secret"}
+
+
+def block(lines: list[str], start: int) -> list[str]:
+    """The lines below `lines[start]` that are indented deeper, or are list items."""
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    for end in range(start + 1, len(lines)):
+        line = lines[end]
+        depth = len(line) - len(line.lstrip())
+        if line.strip() and (depth < indent or (depth == indent and not line.lstrip().startswith("- "))):
+            return lines[start + 1 : end]
+    return lines[start + 1 :]
+
+
+def restricted_gaps(doc: str) -> list[str]:
+    """What keeps this workload's pods out of a namespace that enforces Restricted."""
+    lines = [line for line in doc.splitlines() if not line.lstrip().startswith("#")]
+    gaps = [f"forbidden: {line.strip()}" for line in lines if NEVER.search(line) or APPARMOR.match(line)]
+    # A container may leave the profile out, but not choose a weaker one.
+    allowed = POD_RESTRICTED[1].strip()
+    gaps.extend(f"profile: {line.strip()}" for line in lines
+                if "seccompProfile" in line and line.strip() != allowed)
+    # The lists below are read in block style only.
+    gaps.extend(f"not readable: {line.strip()}" for line in lines
+                if re.match(r" +(?:initContainers|containers|ephemeralContainers|volumes): *\S", line))
+
+    def missing(where: str, indent: int, text: list[str], wanted: list[str]) -> None:
+        key = " " * indent + "securityContext:"
+        found = block(text, text.index(key)) if key in text else []
+        gaps.extend(f"{where}: {line.strip()}" for line in wanted if line not in found)
+
+    missing("pod", 6, lines, POD_RESTRICTED)
+    groups = [n for n, line in enumerate(lines)
+              if re.fullmatch(r"      (initContainers|containers|ephemeralContainers):", line)]
+    containers = 0
+    for group in groups:
+        text = block(lines, group)
+        starts = [n for n, line in enumerate(text) if line.startswith("        - ")]
+        for start, end in zip(starts, [*starts[1:], len(text)]):
+            containers += 1
+            missing(text[start].strip(), 10, text[start:end], CONTAINER_RESTRICTED)
+    if not containers:
+        gaps.append("no container found")
+    for n, line in enumerate(lines):
+        if re.fullmatch(r"      volumes:", line):
+            text = block(lines, n)
+            starts = [n for n, line in enumerate(text) if line.startswith("        - ")]
+            for start, end in zip(starts, [*starts[1:], len(text)]):
+                keys = re.findall(r"^        (?:- (?:\{ name: [\w-]+, )?|  )(\w+):",
+                                  "\n".join(text[start:end]), re.MULTILINE)
+                kinds = set(keys) - {"name"}
+                if not kinds or kinds - VOLUMES:
+                    gaps.append(f"volume: {text[start].strip()}")
+    return gaps
+
+
+@unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
+class RestrictedPodTests(unittest.TestCase):
+    """Every pod that the chart creates itself. CloudNativePG and the gateway's
+    controller create the pods for `Cluster` and `Gateway`."""
+
+    def workloads(self) -> list[str]:
+        docs = documents(*BUILDER, *COMPUTE, "--set", "metrics.scrapeAnnotations=true")
+        return [d for d in docs if "\n      containers:\n" in d]
+
+    def test_every_pod_has_the_settings_that_restricted_asks_for(self):
+        found = self.workloads()
+        names = sorted(re.search(r"^  name: (.+)$", d, re.MULTILINE)[1] for d in found)
+        self.assertEqual(names, ["munarium-builder", "munarium-compute", "munarium-server"])
+        # A template with a pod that these values leave out would escape the check.
+        templates = (CHART / "templates").glob("*.yaml")
+        with_pods = [t.name for t in templates if "containers:" in t.read_text(encoding="utf-8")]
+        self.assertEqual(sorted(with_pods), ["builder.yaml", "compute.yaml", "deployment.yaml"])
+        for name, doc in zip(names, sorted(found, key=lambda d: re.search(r"^  name: (.+)$", d, re.MULTILINE)[1])):
+            with self.subTest(workload=name):
+                self.assertEqual(restricted_gaps(doc), [])
+
+    def test_each_missing_or_forbidden_setting_is_found(self):
+        for doc in self.workloads():
+            for line in POD_RESTRICTED + CONTAINER_RESTRICTED:
+                with self.subTest(removed=line.strip()):
+                    self.assertIn(line + "\n", doc)
+                    self.assertEqual(len(restricted_gaps(doc.replace(line + "\n", "", 1))), 1)
+            head = "      containers:\n"
+            inner = "            allowPrivilegeEscalation: false\n"
+            for weaker in (
+                "            seccompProfile: { type: Unconfined }\n",
+                "            seccompProfile:\n              type: Unconfined\n",
+                "            privileged: true\n",
+                "            runAsUser: 0\n",
+                "            runAsNonRoot: false\n",
+                "            procMount: Unmasked\n",
+                "            appArmorProfile: { type: Unconfined }\n",
+            ):
+                with self.subTest(container=weaker.strip()):
+                    self.assertEqual(len(restricted_gaps(doc.replace(inner, inner + weaker, 1))), 1)
+            notes = "  template:\n    metadata:\n"
+            key = "container.apparmor.security.beta.kubernetes.io/munarium-server"
+            for value, count in (("unconfined", 1), ("runtime/default", 0), ("localhost/munarium", 0)):
+                with self.subTest(apparmor=value):
+                    noted = doc.replace(notes, f"{notes}      annotations:\n        {key}: {value}\n", 1)
+                    self.assertNotEqual(noted, doc)
+                    self.assertEqual(len(restricted_gaps(noted)), count)
+            for volume in (
+                "        - {name: data, nfs: {server: x}}\n",
+                "        - { name: data, nfs: { server: x } }\n",
+                "        - name: data\n          nfs: { server: x }\n",
+                "        - name: data\n          nfs:\n            server: x\n",
+                "        - name: data\n",
+            ):
+                with self.subTest(volume=volume):
+                    self.assertEqual(len(restricted_gaps(f"{doc}\n      volumes:\n{volume}")), 1)
+            for broken in (
+                doc + "\n      volumes: [{ name: data, nfs: { server: x } }]\n",
+                doc.replace(head, "      securityContext: { hostPID: true }\n" + head, 1),
+                doc.replace(head, "      hostNetwork: true\n" + head, 1),
+                doc.replace(head, "      initContainers:\n        - name: extra\n          image: x\n" + head, 1),
+                doc.replace("{ drop: [ALL] }", "{ drop: [NET_RAW] }", 1),
+                doc + "\n      volumes:\n        - name: host\n          hostPath: { path: / }\n",
+                doc.replace(head, "      other:\n", 1),
+            ):
+                self.assertNotEqual(broken, doc)
+                self.assertNotEqual(restricted_gaps(broken), [])
 
 
 @unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")

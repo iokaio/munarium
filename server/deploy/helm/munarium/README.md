@@ -47,6 +47,10 @@ the kind install ran `replicas: 2` against one cell for real.
 - A cluster that can pull `iokaio/munarium` or your own Server image.
   `image.repository` is empty by default and must be supplied explicitly.
 
+The Server, builder and compute worker pods meet the Pod Security Standard
+`restricted`. Their operators create the PostgreSQL and gateway pods; check those
+separately before a namespace enforces it.
+
 ## Install / upgrade
 
 ```bash
@@ -301,8 +305,8 @@ cluster before you turn Code Mode on for a tenant: a pod without the label
 
 Some network plugins apply a policy only shortly after a new pod has started. A
 check on a running pod does not show this. On one k3s v1.34.3 node, another pod
-could connect to a restarted worker for 0.3 to 0.5 seconds although the policy
-already existed. A test pod with the worker's label could open connections to
+could connect to a new worker for up to 2.2 seconds although the policy already
+existed. A test pod with the worker's label could open connections to
 other addresses for about one second, and a connection opened in that time
 stayed open. Mutual TLS protects the worker's port meanwhile: it refuses every
 caller without Server's certificate. The worker itself opens no connection. If

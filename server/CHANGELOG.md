@@ -50,6 +50,10 @@ for registry availability, digests and public signing instructions. The detailed
   default. `tls-init --client <name>` generates the client certificate with
   which Server identifies itself to the worker.
 
+- The Helm chart now drops all Linux capabilities from the serving and builder
+  pods. Until now a namespace that enforces the Pod Security Standard
+  `restricted` refused them. All released charts have this gap.
+
 - [Server metrics](docs/guides/measuring-performance.md) now report cumulative
   wait seconds for PostgreSQL connections, evidence and inference admission,
   and direct build memory reservations. The pool series cover only explicit

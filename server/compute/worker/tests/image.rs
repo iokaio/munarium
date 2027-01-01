@@ -7,9 +7,12 @@ mod common;
 
 use common::*;
 use munarium_compute_wire::{
-    v1::{compute_client::ComputeClient, done::Outcome, DescribeRequest, FailureKind},
+    v1::{
+        compute_client::ComputeClient, done::Outcome, Column, DescribeRequest, FailureKind, Open,
+    },
     validate_done, MAX_REPLY_BYTES,
 };
+use sha2::{Digest, Sha256};
 use std::{path::PathBuf, time::Instant};
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 
@@ -114,7 +117,47 @@ async fn example_limits_and_two_full_tables() {
             done.run_micros, done.peak_memory_bytes
         );
     }
+
+    let (o, table) = wide(300);
+    let done = finish(submit(&mut client("server"), o.clone(), PROGRAM, &table).await).await;
+    validate_done(&o, &done).unwrap();
+    assert_eq!(
+        done.outcome,
+        Some(Outcome::CanonicalJson(
+            br#"{"east":50000,"west":50000}"#.to_vec()
+        ))
+    );
+    eprintln!(
+        "300 columns, {} bytes: run {} us, process peak {} bytes",
+        table.len(),
+        done.run_micros,
+        done.peak_memory_bytes
+    );
+    assert!(done.run_micros < 10_000_000 && done.peak_memory_bytes <= engine::PROCESS_BYTES);
     assert_eq!(describe().await.available_slots, 2);
+}
+
+/// The most rows, with empty cells between the two that the program reads.
+fn wide(columns: usize) -> (Open, Vec<u8>) {
+    let rows = engine::MAX_ROWS as usize;
+    let empty: Vec<String> = (2..columns).map(|n| format!("c{n}")).collect();
+    let mut table = format!("dome,{},state\n", empty.join(",")).into_bytes();
+    for n in 0..rows {
+        table.extend_from_slice(if n % 2 == 0 { b"east" } else { b"west" });
+        table.resize(table.len() + columns - 1, b',');
+        table.extend_from_slice(b"queued\n");
+    }
+    let mut o = example(PROGRAM);
+    let state = o.columns.pop().unwrap();
+    o.columns.extend(empty.into_iter().map(|name| Column {
+        name,
+        nullable: true,
+    }));
+    o.columns.push(state);
+    o.expected_rows = Some(rows as u64);
+    o.table_bytes = table.len() as u64;
+    o.artifact_sha256 = Sha256::digest(&table).to_vec();
+    (o, table)
 }
 
 fn hex(bytes: &[u8]) -> String {

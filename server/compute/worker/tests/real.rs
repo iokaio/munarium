@@ -5,24 +5,23 @@ mod common;
 use common::*;
 use munarium_compute_wire::v1::{Done, FailureKind};
 use munarium_compute_wire::{
-    v1::{done::Outcome, DescribeRequest},
+    v1::{done::Outcome, DescribeRequest, RunReply},
     validate_done,
 };
 use sha2::{Digest, Sha256};
+use tonic::Streaming;
 
 async fn execute(client: &mut Client, program: &[u8]) -> Done {
     finish(submit(client, example(program), program, TABLE).await).await
 }
 
-#[tokio::test]
-async fn killed_worker_leaves_no_engine() {
-    let mut f = Fixture::start().await;
-    let mut c = f.client();
-    // The amount of work grows with the table: two seconds or more for this.
+/// A program that runs until its work is used up. The amount of work grows
+/// with the table: two seconds or more for this. Returns the engine's process.
+async fn endless(f: &Fixture, c: &mut Client) -> (Streaming<RunReply>, i32) {
     let endless = b"rows => { for (;;) {} }";
     let (o, table) = padded(endless, 32 << 20, 1000);
-    let _stream = submit(&mut c, o, endless, &table).await;
-    let run = child(&f).await;
+    let stream = submit(c, o, endless, &table).await;
+    let run = child(f).await;
     // The guest memory is in place, so the engine has set up its process.
     tokio::time::timeout(GUARD, async {
         loop {
@@ -40,7 +39,51 @@ async fn killed_worker_leaves_no_engine() {
     .await
     .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    (stream, run)
+}
+
+#[tokio::test]
+async fn killed_worker_leaves_no_engine() {
+    let mut f = Fixture::start().await;
+    let mut c = f.client();
+    let (_stream, run) = endless(&f, &mut c).await;
     kill_worker_during(&mut f, run, std::time::Duration::from_millis(1500)).await;
+}
+
+/// An engine that a signal ends has sent no reply. The caller gets a failure
+/// at once, and the run gives back its slot, process and memory.
+#[tokio::test]
+async fn an_engine_ended_by_a_signal_gives_everything_back() {
+    let mut f = Fixture::start().await;
+    let mut c = f.client();
+    let want = execute(&mut c, PROGRAM).await.outcome;
+    assert!(matches!(want, Some(Outcome::CanonicalJson(_))));
+    let mut before = None;
+    for _ in 0..3 {
+        for signal in [libc::SIGSEGV, libc::SIGABRT, libc::SIGKILL] {
+            let (stream, run) = endless(&f, &mut c).await;
+            assert!(running(run), "the run is active");
+            let start = std::time::Instant::now();
+            assert_eq!(unsafe { libc::kill(run, signal) }, 0);
+            let Some(Outcome::Failure(failure)) = finish(stream).await.outcome else {
+                panic!("signal {signal}: expected a failure")
+            };
+            eprintln!("signal {signal}: failure after {:?}", start.elapsed());
+            assert_eq!(failure.kind(), FailureKind::ComputeUnavailable);
+            assert!(failure.limit.is_empty(), "{}", failure.limit);
+            assert!(!std::path::Path::new(&format!("/proc/{run}")).exists());
+            let slots = c.describe(DescribeRequest {}).await.unwrap();
+            assert_eq!(slots.into_inner().available_slots, 2);
+            assert_eq!(execute(&mut c, PROGRAM).await.outcome, want);
+        }
+        // The first round fills the worker's own buffers.
+        let now = resources(&f);
+        let first = *before.get_or_insert(now);
+        eprintln!("(fds, files, RSS KiB) {first:?} -> {now:?}");
+        assert_eq!((first.0, first.1), (now.0, now.1));
+        assert!(now.2 <= first.2 + 4096);
+    }
+    f.stop().await;
 }
 
 #[tokio::test]

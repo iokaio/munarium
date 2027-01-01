@@ -75,6 +75,7 @@ spec:
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           # REST stays up for the probes; nothing routes client traffic here.
           ports:
             - { name: rest, containerPort: 8080 }
