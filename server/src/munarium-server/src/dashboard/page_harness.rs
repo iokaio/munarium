@@ -1919,7 +1919,7 @@ mod tests {
         assert_eq!(post(rollback.clone(), form("wrong", &review)).await.0, 422);
         assert_eq!(post(rollback.clone(), form(&id, &review)).await.0, 200);
         assert_eq!(post(rollback, form(&id, &review)).await.0, 409);
-        let binding = crate::inference::describe(&state, &tenant, &id)
+        let binding = crate::inference::describe(&state.inference_for(&tenant).unwrap(), &id)
             .await
             .unwrap();
         assert_eq!(binding.state, "rolled_back");

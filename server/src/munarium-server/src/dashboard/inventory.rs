@@ -709,7 +709,11 @@ async fn collection_inference_panel(
     if state.pg_pool().is_none() {
         return r#"<div class="card" data-state="not-configured">Inference bindings require the PostgreSQL store.</div>"#.into();
     }
-    match crate::inference::describe(state, &admin.tenant.tenant_id, id).await {
+    let binding = match state.inference_for(&admin.tenant.tenant_id) {
+        Ok(scope) => crate::inference::describe(&scope, id).await,
+        Err(e) => Err(e),
+    };
+    match binding {
         Ok(binding) if binding.state == "unbound" => format!(
             r#"<div class="card" data-state="empty">Not bound to an inference endpoint. Use <code>PUT /v1/collections/{id}/inference</code> or <code>mmctl inference bind {id} binding.json</code>.</div>"#,
             id = super::path_segment(id),
@@ -834,7 +838,7 @@ async fn collection_action_plan(
             details,
         ));
     }
-    let binding = crate::inference::describe(state, tenant, id).await?;
+    let binding = crate::inference::describe(&state.inference_for(tenant)?, id).await?;
     let Some(provider) = &binding.provider_config else {
         return Err(KernelError::InvalidInput(
             "This collection has no inference binding.".into(),
@@ -845,7 +849,7 @@ async fn collection_action_plan(
             "The binding is no longer in the state required for this action.".into(),
         ));
     }
-    let probe = crate::inference::current_probe_summary(state, tenant, provider).await?;
+    let probe = crate::inference::current_probe_summary(&state.inference, tenant, provider).await?;
     let probe = match probe {
         Some((at, true)) => format!("passed at {}", states::timestamp(&at)),
         Some((at, false)) => format!("failed at {}", states::timestamp(&at)),
@@ -1078,10 +1082,12 @@ pub(super) async fn collection_action_confirm(
                 }
             }
             (CollectionRequest::Inference(revision), _) => {
-                let change = if matches!(operation, CollectionAction::Enroll) {
-                    crate::inference::op_enroll(&state, tenant, actor, &id, *revision).await
-                } else {
-                    crate::inference::op_rollback(&state, tenant, actor, &id, *revision).await
+                let change = match state.inference_for(tenant) {
+                    Ok(scope) if matches!(operation, CollectionAction::Enroll) => {
+                        crate::inference::op_enroll(&scope, actor, &id, *revision).await
+                    }
+                    Ok(scope) => crate::inference::op_rollback(&scope, actor, &id, *revision).await,
+                    Err(e) => Err(e),
                 };
                 change.map(|result| serde_json::json!(result))
             }

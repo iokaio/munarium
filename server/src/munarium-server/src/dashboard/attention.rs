@@ -768,7 +768,7 @@ async fn observe_inference(
         let tenant = tenant.to_owned();
         let config = config.clone();
         live.spawn(munarium_providers::request_context::inherit(async move {
-            let status = inference_status_for_config(&state, &tenant, &config)
+            let status = inference_status_for_config(&state.inference, &tenant, &config)
                 .await
                 .ok()?;
             Some((

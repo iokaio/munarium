@@ -221,7 +221,7 @@ async fn endpoints(state: &AppState, tenant: &str) -> Option<Value> {
                 continue;
             }
         };
-        match inference::inference_status_for_config(state, tenant, &config).await {
+        match inference::inference_status_for_config(&state.inference, tenant, &config).await {
             Ok(v) if matches!(v.readiness.state, StatusState::Ready) => ready += 1,
             Ok(v) if matches!(v.readiness.state, StatusState::NotReady) => unready += 1,
             _ => missing += 1,

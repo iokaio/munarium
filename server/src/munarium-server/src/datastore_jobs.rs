@@ -170,7 +170,10 @@ async fn execute_job(
             .await?;
             Ok(serde_json::to_value(&built).map_err(|e| KernelError::Storage(e.to_string()))?)
         }
-        JobKind::Semantic => crate::inference::run_semantic_job(state, job, fence, signal).await,
+        JobKind::Semantic => {
+            crate::inference::run_semantic_job(state.inference_for(tenant)?, job, fence, signal)
+                .await
+        }
         JobKind::Direct => {
             let collection = job.scope_id.as_deref().ok_or_else(|| {
                 KernelError::InvalidInput("a direct job names a collection".into())

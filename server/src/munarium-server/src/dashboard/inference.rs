@@ -696,7 +696,7 @@ async fn detail_as(state: &AppState, admin: &AdminCtx, name: &str) -> Response {
     if admin.read_only() {
         body.push_str(r#"<div class="card" data-state="not-yet-available">Live check needs the mgmt role</div>"#);
     } else {
-        match op_inference_status(state, tenant, name).await {
+        match op_inference_status(&state.inference, tenant, name).await {
             Ok(status) => {
                 let observed = state
                     .inference
@@ -1216,7 +1216,7 @@ async fn check(
                     return Completion::from_error(error).respond(operation_error(&admin, error))
                 }
             };
-            match op_inference_status(&state, tenant, &name).await {
+            match op_inference_status(&state.inference, tenant, &name).await {
                 Ok(status) => {
                     let observed = state
                         .inference
@@ -1371,7 +1371,9 @@ async fn probe(
                 .operator
                 .as_ref()
                 .map_or("admin-console", |operator| operator.subject.as_str());
-            match op_probe_with_review(&state, tenant, caller, &name, Some(&revision)).await {
+            match op_probe_with_review(&state.inference, tenant, caller, &name, Some(&revision))
+                .await
+            {
                 Ok(probe) => {
                     let outcome = if probe.passed {
                         Completion::Ok

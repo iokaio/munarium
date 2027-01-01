@@ -44,7 +44,7 @@ use munarium_retrieval::inference::{
     rerank_identity, CollectionPlan, EmbeddingStage, InferenceGovernor, InferenceRecorder,
     RerankStage, SemanticBuildLimits, ShadowComparison, ShadowPlan, StageEndpoint, StageEvent,
 };
-use munarium_retrieval::{SemanticSpace, SEMANTIC_DIMENSIONS};
+use munarium_retrieval::{Retrieval, SemanticSpace, SEMANTIC_DIMENSIONS};
 use sqlx::{PgPool, Row};
 use tokio::sync::Semaphore;
 
@@ -1344,8 +1344,25 @@ fn caller_of(uid: Option<axum::Extension<crate::middleware::Uid>>, role: &str) -
         .unwrap_or_else(|| format!("api:{role}"))
 }
 
-async fn collection_id(state: &AppState, tenant: &str, id_or_name: &str) -> Result<String> {
-    let retrieval = state.retrieval_for(tenant)?;
+/// The inference operations of one tenant. The tenant is fixed together with
+/// its collections, so an operation cannot join two of them.
+pub struct TenantInference {
+    pub(crate) tenant: String,
+    pub(crate) runtime: Arc<InferenceRuntime>,
+    pub(crate) retrieval: Retrieval,
+}
+
+impl AppState {
+    pub fn inference_for(&self, tenant: &str) -> Result<TenantInference> {
+        Ok(TenantInference {
+            tenant: tenant.to_owned(),
+            runtime: self.inference.clone(),
+            retrieval: self.retrieval_for(tenant)?,
+        })
+    }
+}
+
+async fn collection_id(retrieval: &Retrieval, id_or_name: &str) -> Result<String> {
     let info = match retrieval.collection_by_id(id_or_name).await {
         Ok(info) => info,
         Err(KernelError::NotFound { .. }) => retrieval.collection_by_name(id_or_name).await?,
@@ -1537,11 +1554,10 @@ async fn status_get<T: serde::de::DeserializeOwned>(
 
 /// Fresh, uncached management read. No probe, inference attempt or budget admission.
 pub(crate) async fn op_inference_status(
-    state: &AppState,
+    runtime: &InferenceRuntime,
     tenant: &str,
     name: &str,
 ) -> Result<InferenceStatusResponse> {
-    let runtime = &state.inference;
     let config = match load_config(runtime.pool()?, tenant, name).await? {
         Some(Ok(config)) => config,
         Some(Err(_)) => {
@@ -1556,16 +1572,15 @@ pub(crate) async fn op_inference_status(
             })
         }
     };
-    inference_status_for_config(state, tenant, &config).await
+    inference_status_for_config(runtime, tenant, &config).await
 }
 
 /// Checks the same stored revision that a console inventory is displaying.
 pub(crate) async fn inference_status_for_config(
-    state: &AppState,
+    runtime: &InferenceRuntime,
     tenant: &str,
     config: &LoadedConfig,
 ) -> Result<InferenceStatusResponse> {
-    let runtime = &state.inference;
     if let Err(reason) = placement_check(tenant, declared_placement(config), None) {
         return Err(not_qualified(placement_refusal(reason)));
     }
@@ -1679,29 +1694,28 @@ pub(crate) async fn inference_status(
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
     Ok(Json(
-        op_inference_status(&state, &ctx.tenant_id, &name).await?,
+        op_inference_status(&state.inference, &ctx.tenant_id, &name).await?,
     ))
 }
 
 /// IR-1: probe a configuration's declared models and record the result.
 pub async fn op_probe(
-    state: &AppState,
+    runtime: &Arc<InferenceRuntime>,
     tenant: &str,
     caller: &str,
     name: &str,
 ) -> Result<dto::InferenceProbeResponse> {
-    op_probe_with_review(state, tenant, caller, name, None).await
+    op_probe_with_review(runtime, tenant, caller, name, None).await
 }
 
 /// Bind console approval to the exact configuration this probe dispatches.
 pub(crate) async fn op_probe_with_review(
-    state: &AppState,
+    runtime: &Arc<InferenceRuntime>,
     tenant: &str,
     caller: &str,
     name: &str,
     reviewed_revision: Option<&str>,
 ) -> Result<dto::InferenceProbeResponse> {
-    let runtime = &state.inference;
     let pool = runtime.pool()?;
     if !runtime.enabled() {
         return Err(not_qualified(
@@ -1886,14 +1900,16 @@ pub(crate) fn check_rerank_limits(
 
 /// IR-2: create or change a collection's binding (compare-and-set).
 pub async fn op_bind(
-    state: &AppState,
-    tenant: &str,
+    scope: &TenantInference,
     actor: &str,
     id_or_name: &str,
     req: dto::InferenceBindingRequest,
 ) -> Result<dto::CollectionInferenceDto> {
-    let pool = state.inference.pool()?.clone();
-    let collection = collection_id(state, tenant, id_or_name).await?;
+    let tenant = scope.tenant.as_str();
+    let runtime = &scope.runtime;
+    let retrieval = &scope.retrieval;
+    let pool = runtime.pool()?.clone();
+    let collection = collection_id(retrieval, id_or_name).await?;
     let config = match load_config(&pool, tenant, &req.provider_config).await? {
         Some(Ok(c)) => c,
         None => {
@@ -2039,21 +2055,21 @@ pub async fn op_bind(
     };
     write_binding(&mut tx, tenant, &next, "bind", actor).await?;
     tx.commit().await.map_err(storage)?;
-    describe(state, tenant, &collection).await
+    describe(scope, &collection).await
 }
 
 /// IR-4: enroll: verify the probe and the semantic index, then serve.
 pub async fn op_enroll(
-    state: &AppState,
-    tenant: &str,
+    scope: &TenantInference,
     actor: &str,
     id_or_name: &str,
     expected_revision: u64,
 ) -> Result<dto::CollectionInferenceDto> {
-    let runtime = &state.inference;
+    let tenant = scope.tenant.as_str();
+    let runtime = &scope.runtime;
+    let retrieval = &scope.retrieval;
     let pool = runtime.pool()?.clone();
-    let collection = collection_id(state, tenant, id_or_name).await?;
-    let retrieval = state.retrieval_for(tenant)?;
+    let collection = collection_id(retrieval, id_or_name).await?;
     let b = load_binding(&pool, tenant, &collection, false)
         .await?
         .ok_or_else(|| not_qualified("the collection has no inference binding"))?;
@@ -2140,21 +2156,22 @@ pub async fn op_enroll(
     };
     write_binding(&mut tx, tenant, &next, "enroll", actor).await?;
     tx.commit().await.map_err(storage)?;
-    describe(state, tenant, &collection).await
+    describe(scope, &collection).await
 }
 
 /// IR-4: roll back to the prior approved index. Calls no endpoint, so it
 /// works with the endpoint down and with inference disabled.
 pub async fn op_rollback(
-    state: &AppState,
-    tenant: &str,
+    scope: &TenantInference,
     actor: &str,
     id_or_name: &str,
     expected_revision: u64,
 ) -> Result<dto::CollectionInferenceDto> {
-    let pool = state.inference.pool()?.clone();
-    let collection = collection_id(state, tenant, id_or_name).await?;
-    let retrieval = state.retrieval_for(tenant)?;
+    let tenant = scope.tenant.as_str();
+    let runtime = &scope.runtime;
+    let retrieval = &scope.retrieval;
+    let pool = runtime.pool()?.clone();
+    let collection = collection_id(retrieval, id_or_name).await?;
     let mut tx = pool.begin().await.map_err(storage)?;
     let b = load_binding(&mut *tx, tenant, &collection, true)
         .await?
@@ -2192,7 +2209,7 @@ pub async fn op_rollback(
     };
     write_binding(&mut tx, tenant, &next, "rollback", actor).await?;
     tx.commit().await.map_err(storage)?;
-    describe(state, tenant, &collection).await
+    describe(scope, &collection).await
 }
 
 async fn current_probe(
@@ -2218,11 +2235,11 @@ async fn current_probe(
 
 /// Metadata for the same current probe the inference readiness check uses.
 pub(crate) async fn current_probe_summary(
-    state: &AppState,
+    runtime: &InferenceRuntime,
     tenant: &str,
     name: &str,
 ) -> Result<Option<(chrono::DateTime<chrono::Utc>, bool)>> {
-    let pool = state.inference.pool()?;
+    let pool = runtime.pool()?;
     match load_config(pool, tenant, name).await? {
         Some(Ok(config)) => current_probe(pool, tenant, name, &config).await,
         _ => Ok(None),
@@ -2232,13 +2249,13 @@ pub(crate) async fn current_probe_summary(
 /// The binding, its stages' readiness (no endpoint call), the semantic
 /// index's coverage and today's usage by purpose.
 pub async fn describe(
-    state: &AppState,
-    tenant: &str,
+    scope: &TenantInference,
     collection: &str,
 ) -> Result<dto::CollectionInferenceDto> {
-    let runtime = &state.inference;
+    let tenant = scope.tenant.as_str();
+    let runtime = &scope.runtime;
+    let retrieval = &scope.retrieval;
     let pool = runtime.pool()?;
-    let retrieval = state.retrieval_for(tenant)?;
     let active = retrieval.active_collection_index(collection).await?;
     let Some(b) = load_binding(pool, tenant, collection, false).await? else {
         return Ok(dto::CollectionInferenceDto {
@@ -2361,13 +2378,17 @@ pub async fn describe(
 /// tenant-owned budget as build work attributed to the initiating caller,
 /// and records it on the binding. Never activates anything.
 pub async fn run_semantic_job(
-    state: &AppState,
+    scope: TenantInference,
     job: &munarium_store_pg::jobs::BuildJob,
     fence: Option<&munarium_store_pg::jobs::JobFence>,
     signal: Option<&munarium_store_pg::jobs::JobSignal>,
 ) -> Result<serde_json::Value> {
-    let tenant = job.tenant_id.as_str();
-    let runtime = &state.inference;
+    let TenantInference {
+        tenant,
+        runtime,
+        retrieval,
+    } = scope;
+    let tenant = tenant.as_str();
     let pool = runtime.pool()?.clone();
     let collection = job
         .scope_id
@@ -2416,7 +2437,6 @@ pub async fn run_semantic_job(
     };
     let space = space_for(&settings, &config, &fingerprint)
         .map_err(|f| KernelError::InvalidInput(format!("semantic index build: {f}")))?;
-    let retrieval = state.retrieval_for(tenant)?;
     let (retrieval, max_chars, exact) = crate::datastore_jobs::job_build_recipe(retrieval, job)?;
     let mut timer = retrieval.semantic_build_timer();
     let measured: Result<_> = async {
@@ -2520,7 +2540,7 @@ pub async fn probe_provider(
     ctx.require_mgmt()?;
     let caller = caller_of(uid, ctx.role.as_str());
     Ok(Json(
-        op_probe(&state, &ctx.tenant_id, &caller, &name).await?,
+        op_probe(&state.inference, &ctx.tenant_id, &caller, &name).await?,
     ))
 }
 
@@ -2536,8 +2556,9 @@ pub async fn get_inference(
 ) -> ApiResult<Json<dto::CollectionInferenceDto>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let collection = collection_id(&state, &ctx.tenant_id, &id).await?;
-    Ok(Json(describe(&state, &ctx.tenant_id, &collection).await?))
+    let scope = state.inference_for(&ctx.tenant_id)?;
+    let collection = collection_id(&scope.retrieval, &id).await?;
+    Ok(Json(describe(&scope, &collection).await?))
 }
 
 /// PUT /v1/collections/{id}/inference
@@ -2560,7 +2581,7 @@ pub async fn put_inference(
     ctx.require_mgmt()?;
     let actor = caller_of(uid, ctx.role.as_str());
     Ok(Json(
-        op_bind(&state, &ctx.tenant_id, &actor, &id, req).await?,
+        op_bind(&state.inference_for(&ctx.tenant_id)?, &actor, &id, req).await?,
     ))
 }
 
@@ -2584,7 +2605,13 @@ pub async fn enroll_inference(
     ctx.require_mgmt()?;
     let actor = caller_of(uid, ctx.role.as_str());
     Ok(Json(
-        op_enroll(&state, &ctx.tenant_id, &actor, &id, req.expected_revision).await?,
+        op_enroll(
+            &state.inference_for(&ctx.tenant_id)?,
+            &actor,
+            &id,
+            req.expected_revision,
+        )
+        .await?,
     ))
 }
 
@@ -2608,7 +2635,13 @@ pub async fn rollback_inference(
     ctx.require_mgmt()?;
     let actor = caller_of(uid, ctx.role.as_str());
     Ok(Json(
-        op_rollback(&state, &ctx.tenant_id, &actor, &id, req.expected_revision).await?,
+        op_rollback(
+            &state.inference_for(&ctx.tenant_id)?,
+            &actor,
+            &id,
+            req.expected_revision,
+        )
+        .await?,
     ))
 }
 
@@ -3299,7 +3332,9 @@ mod tests {
         let yaml = yaml.replace(&addr.to_string(), &untrusted_addr.to_string());
         state.providers.apply(&tenant, &yaml).await.unwrap();
         state.inference.set_enabled(true);
-        let probe = op_probe(&state, &tenant, "operator", "s13").await.unwrap();
+        let probe = op_probe(&state.inference, &tenant, "operator", "s13")
+            .await
+            .unwrap();
         assert!(!probe.passed);
         assert_eq!(probe.checks.len(), 2);
         assert!(probe.checks.iter().all(|check| {

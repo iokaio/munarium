@@ -405,6 +405,12 @@ struct Harness {
     reader: &'static str,
 }
 
+impl Harness {
+    fn scope(&self) -> crate::inference::TenantInference {
+        self.state.inference_for(&self.tenant).unwrap()
+    }
+}
+
 async fn call(
     router: &Router,
     method: &str,
@@ -740,7 +746,7 @@ async fn semantic_metrics_attribute_endpoint_wait_and_reconcile_failures_and_can
         configure_semantic(&h, &stub, 32, 64 * 1024).await;
         bind_embedding(&h, 0, EMBED_MODEL, "").await;
         let job = enqueue_semantic(&h).await;
-        let build = crate::inference::run_semantic_job(&h.state, &job, None, None);
+        let build = crate::inference::run_semantic_job(h.scope(), &job, None, None);
         if outcome == "failed" {
             stub.set(Mode::Down);
             assert!(build.await.is_err());
@@ -874,7 +880,7 @@ async fn semantic_metrics_count_cache_hits_and_exclude_resumed_chunks_from_goodp
     let job = enqueue_semantic(&h).await;
     stub.set(Mode::Down);
     assert!(
-        crate::inference::run_semantic_job(&h.state, &job, None, None)
+        crate::inference::run_semantic_job(h.scope(), &job, None, None)
             .await
             .is_err()
     );
@@ -899,7 +905,7 @@ async fn semantic_metrics_count_cache_hits_and_exclude_resumed_chunks_from_goodp
     let before = goodput();
 
     stub.set(Mode::Healthy);
-    let resumed = crate::inference::run_semantic_job(&h.state, &job, None, None)
+    let resumed = crate::inference::run_semantic_job(h.scope(), &job, None, None)
         .await
         .unwrap();
     assert_eq!(resumed["index_version_id"], pending_index);
@@ -979,7 +985,7 @@ async fn pg_semantic_index_build_metrics_overhead() {
         for arm in [pair % 2, 1 - pair % 2] {
             let (h, job) = &builds[arm];
             let start = Instant::now();
-            let result = crate::inference::run_semantic_job(&h.state, job, None, None)
+            let result = crate::inference::run_semantic_job(h.scope(), job, None, None)
                 .await
                 .unwrap();
             times[arm] = start.elapsed().as_secs_f64() * 1000.0;
@@ -1299,7 +1305,7 @@ async fn semantic_inference_refuses_one_oversized_input_before_recording_an_atte
     let attempts = "SELECT count(*) FROM inference_attempts WHERE tenant_id = $1";
     let before_attempts = scalar_i64(&h, attempts).await;
 
-    let error = crate::inference::run_semantic_job(&h.state, &job, None, None)
+    let error = crate::inference::run_semantic_job(h.scope(), &job, None, None)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("(request_bytes)"), "{error}");
@@ -1452,7 +1458,7 @@ async fn check_semantic_draining_signal(url: String) {
     let signal = JobSignal::new();
     let pause = stub.pause_embedding_after(0);
     let (result, ()) = tokio::join!(
-        crate::inference::run_semantic_job(&h.state, &job, Some(&fence), Some(&signal)),
+        crate::inference::run_semantic_job(h.scope(), &job, Some(&fence), Some(&signal)),
         async {
             tokio::time::timeout(Duration::from_secs(30), pause.received.notified())
                 .await
