@@ -313,7 +313,7 @@ impl Extraction {
         // Capture the proposed profile in the same startup environment. An
         // invalid proposal must not prevent serving the current profile.
         let proposed_pdf =
-            crate::config::pdf_extraction_for(|k| std::env::var(k).ok(), true, cpus, pool).ok();
+            crate::config::proposed_pdf_extraction(|k| std::env::var(k).ok(), cpus, pool).ok();
         let worker_default = match pdf_extraction {
             crate::config::PdfExtractionConfig::Isolated(limits, _) if defaults.larger_workers => {
                 limits.worker_count(cpus, pool)

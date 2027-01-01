@@ -46,6 +46,11 @@ for registry availability, digests and public signing instructions. The detailed
   Allow at least 60 seconds for client and proxy timeouts. A download that
   times out waiting for capacity or staging returns 503 with `Retry-After`.
 
+- [Isolated workers](docs/guides/document-intelligence.md#isolated-pdf-extraction)
+  now use smaller defaults when the process pool cannot hold one full job.
+  This keeps small workbooks and PDFs searchable on fresh installations
+  with the 1 GiB fallback pool. Explicit settings still take precedence.
+
 - Database operators can [preview and accept document defaults](docs/guides/document-intelligence.md#review-document-defaults)
   one at a time. Server checks live replicas and records the reviewed effect.
   After a worker change, processes keep serving but leave builds queued until

@@ -221,10 +221,10 @@ and cache access draw from the same process pool as preparation, with
 separate reservations. Upgraded databases keep two workers with a 512 MiB
 address space limit each until adoption. Fresh or adopted deployments
 default to one worker per available CPU, up to 16 and subject to memory.
-Each child has a 2 GiB address space limit. Its reservation also includes
-response buffers and the input, so the 2 GiB pool in this example cannot
-admit that profile. Increase the pool to cover both the preparation
-reservation and the isolated extraction, or configure smaller workers.
+With no explicit worker limits the 2 GiB pool in this example selects
+the smaller 512 MiB child limit at startup. The larger defaults need
+2,816 MiB plus 8 KiB for one full PDF including its input and buffers.
+Allow room for both preparation and extraction when sizing the pool.
 The ordinary seal collects all chunks.
 Measure peak memory with your own extractors and documents before rollout.
 

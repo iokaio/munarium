@@ -92,11 +92,35 @@ async fn document_defaults_console_only_shows_choices_and_restarts() {
     let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
         return;
     };
-    let state = crate::providers_api::usage_tests::test_state_with_auth(
+    let mut state = crate::providers_api::usage_tests::test_state_with_auth(
         Some(url),
         crate::config::AuthMode::Disabled,
     )
     .await;
+    for (capacity, expected) in [
+        (
+            1_u64 << 30,
+            "512 MiB memory, 30 CPU seconds, 60 seconds elapsed, 64 MiB output",
+        ),
+        (
+            3_u64 << 30,
+            "2048 MiB memory, 300 CPU seconds, 600 seconds elapsed, 256 MiB output",
+        ),
+    ] {
+        let profile = crate::config::pdf_extraction_for(
+            |key| (key == "MUNARIUM_PDF_EXTRACTION").then(|| "isolated".to_string()),
+            true,
+            4,
+            capacity,
+        )
+        .unwrap();
+        std::sync::Arc::get_mut(&mut state)
+            .unwrap()
+            .extraction
+            .pdf_extraction = profile;
+        let html = document_defaults(state.pg_pool().unwrap(), &state).await;
+        assert!(html.contains(expected), "{html}");
+    }
     let env = format!("adoption-{}", uuid::Uuid::new_v4());
     state.fleet.set_environment(&env);
     crate::replica_fleet::beat(&state).await.unwrap();
@@ -148,6 +172,18 @@ async fn document_defaults(pool: &sqlx::PgPool, state: &AppState) -> String {
          <code>larger_workers</code> {workers}. This process runs with cache {}, workers {}.</p>",
         state.extraction.larger_cache, state.extraction.larger_workers
     );
+    if let crate::config::PdfExtractionConfig::Isolated(limits, _) = state.extraction.pdf_extraction
+    {
+        let _ = write!(
+            html,
+            "<p>Isolated worker limits on this process: {} MiB memory, {} CPU seconds, {} seconds elapsed, {} MiB output. Worker slots: {}.</p>",
+            limits.memory_bytes / 1_048_576,
+            limits.cpu_seconds,
+            limits.wall_clock.as_secs(),
+            limits.max_output_bytes / 1_048_576,
+            limits.max_concurrent,
+        );
+    }
     if (cache, workers)
         != (
             state.extraction.larger_cache,

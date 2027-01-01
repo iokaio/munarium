@@ -95,6 +95,17 @@ impl IsolatedPdfLimits {
     pub const DEFAULT_PROFILE: Self = Self::profile(true);
     pub const LEGACY_PROFILE: Self = Self::profile(false);
 
+    /// Select defaults for the isolated PDF and workbook worker. The
+    /// caller reapplies explicit settings even when the defaults shrink.
+    pub fn defaults_for_pool(self, pool: u64) -> Self {
+        let input = munarium_limits::Limit::UploadBytes.default_value() as usize;
+        if self.reservation(input) as u64 <= pool {
+            self
+        } else {
+            Self::LEGACY_PROFILE
+        }
+    }
+
     const fn profile(larger: bool) -> Self {
         use munarium_limits::Limit;
         Self {

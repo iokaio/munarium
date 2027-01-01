@@ -217,9 +217,10 @@ It first exceeds the pool at 402,653,185 input bytes. On a 64-bit server
 CSV reserves the input size, up to three times 64 MiB for text and space
 for up to ten million cell coordinates. It first exceeds the pool at
 392,415,233 input bytes. Both thresholds exceed the 256 MiB upload limit.
-With the larger worker defaults an isolated workbook reserves 2,560 MiB
-plus the input, so even an empty workbook exceeds a 1 GiB pool. Size the
-pool before adopting the new limits. CSV uses the same reservation as before.
+With the larger worker limits an isolated workbook reserves 2,560 MiB
+plus the input. A 1 GiB pool therefore selects the smaller defaults
+[described below](#isolated-pdf-extraction). Explicit worker limits can
+still exceed the pool. CSV uses the same reservation as before.
 If the reservation exceeds the entire pool, Server immediately reports
 `request.memory_bytes` with the required and configured byte counts.
 Reduce the document size or worker limits, or increase
@@ -328,11 +329,21 @@ The bounds and both policies are read only under `isolated`; an invalid value
 is a startup error. The default concurrency uses one slot per available
 CPU, up to 16 and the number of full-size uploads the pool can hold.
 A smaller pool still has one slot for checking actual document sizes.
-The new PDF reservation is 2,560 MiB plus 8 KiB and input bytes. A 3 GiB
-pool fits one full-size upload. If available memory cannot support it,
-set smaller worker limits or keep the previous profile. A shortage waits
-within the queue deadline. A reservation above the whole pool reports
-`request.memory_bytes` immediately.
+On fresh databases and after worker adoption, Server checks at startup
+whether the pool can admit one full 256 MiB PDF with the proposed limits.
+The larger defaults above require 2,816 MiB plus 8 KiB in total. Below
+that threshold, the worker defaults to 512 MiB of memory, 30 CPU seconds,
+60 seconds elapsed and 64 MiB of output. Each explicit worker setting
+still wins, even if the resulting job cannot fit. The 1 GiB fallback
+pool fits one full job with the smaller defaults.
+
+Check **Stored records** in the console for this process's running limits
+and slots. Changing the pool and restarting can select different limits.
+The extraction identity includes all four limits, so a subsequent build
+with different limits cannot reuse the old identity. Existing indexes
+stay available. A temporary shortage waits within the queue deadline.
+A reservation above the whole pool reports `request.memory_bytes`
+immediately.
 
 **Before upgrading**, check `MUNARIUM_REQUEST_MEMORY_BYTES` even if you
 plan to keep the previous worker settings. Isolated PDFs and Word files
@@ -349,8 +360,8 @@ choose `fail` to stop the build instead of publishing an incomplete index.
 on databases with existing collections, sources, versions or cache rows.
 The prior defaults are 512 MiB, 30 CPU seconds, 60 seconds elapsed, 64 MiB
 of output and two workers. Existing environment overrides still apply.
-Keep these bounds during rollout. Fresh databases use the new defaults
-immediately. On an existing database, follow the
+Keep these bounds during rollout. A fresh database enables the startup
+check above immediately. On an existing database, follow the
 [operator review procedure](#review-document-defaults) for `larger_workers`.
 The [cache choice](datastore.md#choose-extraction-cache-sizes) is independent.
 

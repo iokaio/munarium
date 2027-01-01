@@ -965,6 +965,44 @@ pub(crate) fn pdf_extraction_for(
     cpus: usize,
     pool: u64,
 ) -> Result<PdfExtractionConfig, String> {
+    use munarium_extract::IsolatedPdfLimits as Limits;
+    if !larger {
+        return pdf_with_defaults(var, Limits::LEGACY_PROFILE, false, cpus, pool);
+    }
+    let proposed = proposed_pdf_extraction(&var, cpus, pool)?;
+    if let PdfExtractionConfig::Isolated(limits, _) = proposed {
+        let defaults = limits.defaults_for_pool(pool);
+        if defaults != limits {
+            // Reapply every explicit setting and size slots for the limits
+            // that will actually run on this process.
+            return pdf_with_defaults(var, defaults, true, cpus, pool);
+        }
+    }
+    Ok(proposed)
+}
+
+/// Adoption must still check the larger reservation before accepting it.
+pub(crate) fn proposed_pdf_extraction(
+    var: impl Fn(&str) -> Option<String>,
+    cpus: usize,
+    pool: u64,
+) -> Result<PdfExtractionConfig, String> {
+    pdf_with_defaults(
+        var,
+        munarium_extract::IsolatedPdfLimits::DEFAULT_PROFILE,
+        true,
+        cpus,
+        pool,
+    )
+}
+
+fn pdf_with_defaults(
+    var: impl Fn(&str) -> Option<String>,
+    d: munarium_extract::IsolatedPdfLimits,
+    auto_slots: bool,
+    cpus: usize,
+    pool: u64,
+) -> Result<PdfExtractionConfig, String> {
     const MIB: u64 = 1024 * 1024;
     let number = |key: &str, default: u64| -> Result<u64, String> {
         match var(key) {
@@ -983,11 +1021,6 @@ pub(crate) fn pdf_extraction_for(
     {
         "inline" | "" => Ok(PdfExtractionConfig::Inline),
         "isolated" => {
-            let d = if larger {
-                munarium_extract::IsolatedPdfLimits::DEFAULT_PROFILE
-            } else {
-                munarium_extract::IsolatedPdfLimits::LEGACY_PROFILE
-            };
             let mut limits = munarium_extract::IsolatedPdfLimits {
                 memory_bytes: mebibytes("MUNARIUM_PDF_EXTRACTION_MEMORY_MIB", d.memory_bytes)?,
                 cpu_seconds: number("MUNARIUM_PDF_EXTRACTION_CPU_SECS", d.cpu_seconds)?,
@@ -1010,7 +1043,7 @@ pub(crate) fn pdf_extraction_for(
                     d.queue_wait.as_secs(),
                 )?),
             };
-            if larger && var("MUNARIUM_PDF_EXTRACTION_CONCURRENCY").is_none() {
+            if auto_slots && var("MUNARIUM_PDF_EXTRACTION_CONCURRENCY").is_none() {
                 limits.max_concurrent = limits.worker_count(cpus, pool);
             }
             limits
@@ -1522,6 +1555,65 @@ mod pdf_extraction_tests {
         for larger in [false, true] {
             assert_eq!(profile(larger, 1, 1024, Some("64")).max_concurrent, 64);
         }
+    }
+
+    #[test]
+    fn isolated_identity_tracks_the_pool_without_replacing_explicit_limits() {
+        use munarium_extract::IsolatedPdfLimits as Limits;
+        let full = Limits::DEFAULT_PROFILE
+            .reservation(munarium_limits::Limit::UploadBytes.default_value() as usize)
+            as u64;
+        let profile = |pool, overrides: &[(&str, &str)]| {
+            let PdfExtractionConfig::Isolated(limits, _) = pdf_extraction_for(
+                |key| match key {
+                    "MUNARIUM_PDF_EXTRACTION" => Some("isolated".into()),
+                    _ => overrides
+                        .iter()
+                        .find(|(k, _)| key == *k)
+                        .map(|(_, v)| v.to_string()),
+                },
+                true,
+                4,
+                pool,
+            )
+            .unwrap() else {
+                panic!("worker disabled")
+            };
+            limits
+        };
+        assert_eq!(
+            profile(full - 1, &[]).identity(),
+            Limits::LEGACY_PROFILE.identity()
+        );
+        assert_eq!(
+            profile(full, &[]).identity(),
+            Limits::DEFAULT_PROFILE.identity()
+        );
+        assert_eq!(profile(2 << 30, &[]).max_concurrent, 2);
+        let PdfExtractionConfig::Isolated(proposed, _) = proposed_pdf_extraction(
+            |key| (key == "MUNARIUM_PDF_EXTRACTION").then(|| "isolated".to_owned()),
+            4,
+            1 << 30,
+        )
+        .unwrap() else {
+            panic!("worker disabled")
+        };
+        assert_eq!(proposed.identity(), Limits::DEFAULT_PROFILE.identity());
+        let explicit = profile(
+            1 << 30,
+            &[
+                ("MUNARIUM_PDF_EXTRACTION_MEMORY_MIB", "2048"),
+                ("MUNARIUM_PDF_EXTRACTION_CPU_SECS", "47"),
+                ("MUNARIUM_PDF_EXTRACTION_TIMEOUT_SECS", "98"),
+                ("MUNARIUM_PDF_EXTRACTION_MAX_OUTPUT_MIB", "80"),
+                ("MUNARIUM_PDF_EXTRACTION_CONCURRENCY", "3"),
+            ],
+        );
+        assert_eq!(explicit.memory_bytes, 2 << 30);
+        assert_eq!(explicit.cpu_seconds, 47);
+        assert_eq!(explicit.wall_clock.as_secs(), 98);
+        assert_eq!(explicit.max_output_bytes, 80 << 20);
+        assert_eq!(explicit.max_concurrent, 3);
     }
 
     #[test]
