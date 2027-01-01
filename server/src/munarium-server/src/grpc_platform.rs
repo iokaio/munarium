@@ -200,10 +200,14 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 }),
         };
         crate::limit_notice::turn_top_k(dto_req.top_k);
+        let decided = crate::request_decisions::turn(&self.state, &access, &inner.session_id)
+            .await
+            .map_err(|e| e.into_status())?;
         let (covered, meta) = crate::sessions_api::op_turn_covered(
             &self.state,
             &access,
             &inner.session_id,
+            decided,
             dto_req,
             None,
         )

@@ -33,6 +33,10 @@ for registry availability, digests and public signing instructions. The detailed
   collection with its access level, its retention, the index version, the
   vocabulary revision and the inference binding are now read in one statement,
   on every request and on the primary. Refusals and their order are the same.
+- A session turn sends fewer commands to PostgreSQL too. One statement reads the
+  token, the session, its runbook and the retention of earlier turns, and one
+  more reads all collections of the runbook. After a wait for a model or an
+  embedding endpoint the collections are read again.
 
 - A new version of a collection now builds only the documents that changed in
   the datastore. It keeps the artifacts of the active version for all others,

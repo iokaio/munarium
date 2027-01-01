@@ -29,6 +29,7 @@ pub struct SearchDecisions {
     pub collections: Vec<Vec<CollectionDecision>>,
 }
 
+#[derive(Clone)]
 pub struct CollectionDecision {
     pub info: CollectionInfo,
     pub index: IndexDecision,
@@ -58,6 +59,7 @@ impl VocabularyState {
 /// They stay apart: the one for the collection takes the exclusions of the
 /// active version and holds without any version, the one for a supplied
 /// version takes that version's exclusions and holds only if it exists.
+#[derive(Clone)]
 pub struct IndexDecision {
     collection_id: String,
     scope_denied: bool,
@@ -150,6 +152,13 @@ impl PgRetrieval {
         .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
+        // Each reference has a row, found or not. Without any reference there is
+        // no row, and the token is then not decided.
+        if rows.is_empty() && ask.token.is_some() {
+            return Err(KernelError::Storage(
+                "the decisions of the request were not read".into(),
+            ));
+        }
         let mut decisions = SearchDecisions {
             token_withdrawn: false,
             collections: ask.references.iter().map(|_| Vec::new()).collect(),

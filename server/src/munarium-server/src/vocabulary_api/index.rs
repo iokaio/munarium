@@ -270,6 +270,12 @@ impl Expansion {
         decided: &munarium_retrieval::decisions::CollectionDecision,
     ) -> Result<(i64, Vec<QueryExpansionRule>)> {
         decided.index.assert_scope_readable()?;
+        if decided.info.status != "active" {
+            return Err(KernelError::NotFound {
+                kind: "collection",
+                id: decided.info.id.clone(),
+            });
+        }
         if decided.vocabulary.has_no_phrases() {
             return Ok((decided.vocabulary.revision, Vec::new()));
         }

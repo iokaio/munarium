@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The refusals of a search and their order, what it asks the index for, and
-//! the number of commands it sends to PostgreSQL.
+//! The refusals of a search and of a session turn and their order, what a
+//! search asks the index for, and the number of commands each sends to
+//! PostgreSQL.
 use crate::config::{AuthMode, StaticRole};
 use crate::middleware::Uid;
 use crate::state::{AppState, Principal};
@@ -51,23 +52,71 @@ async fn send(state: &Arc<AppState>, path: &str, bearer: &str, body: Value) -> (
     answer(router.oneshot(request).await.unwrap()).await
 }
 
-/// The handler alone. The router looks the token up before it accepts a body
-/// as well, and that look-up would hide the decision of the handler.
-async fn ask(state: &Arc<AppState>, bearer: &str, body: Value) -> (u16, Value) {
+/// The caller's identity for a handler that runs alone. The router looks the
+/// token up before it accepts a body as well, and that look-up would hide the
+/// decision of the handler.
+fn caller(state: &AppState, bearer: &str) -> (axum::http::HeaderMap, Option<Extension<Uid>>) {
     let Ok(Principal::Access(access)) = state.authenticate_principal(Some(bearer)) else {
         panic!("not a capability token");
     };
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("authorization", format!("Bearer {bearer}").parse().unwrap());
+    (headers, Some(Extension(Uid(access.uid))))
+}
+
+async fn ask(state: &Arc<AppState>, bearer: &str, body: Value) -> (u16, Value) {
+    let (headers, uid) = caller(state, bearer);
     let response = crate::search_v12::search(
         State(state.clone()),
         headers,
-        Some(Extension(Uid(access.uid))),
+        uid,
         crate::rest::ProblemJson(serde_json::from_value(body).unwrap()),
     )
     .await
     .into_response();
     answer(response).await
+}
+
+async fn turn(state: &Arc<AppState>, bearer: &str, session: &str, query: &str) -> (u16, Value) {
+    let (headers, uid) = caller(state, bearer);
+    let response = crate::sessions_api::turn(
+        State(state.clone()),
+        axum::extract::Path(session.to_owned()),
+        headers,
+        uid,
+        crate::rest::ProblemJson(serde_json::from_value(json!({"query":query})).unwrap()),
+    )
+    .await
+    .into_response();
+    answer(response).await
+}
+
+/// Store a runbook over these collections and open a session of it.
+async fn session(
+    state: &Arc<AppState>,
+    tenant: &str,
+    bearer: &str,
+    name: &str,
+    collections: &[&str],
+) -> String {
+    let collections: Vec<Value> = collections
+        .iter()
+        .map(|name| json!({"name":name,"shape":"none@1"}))
+        .collect();
+    let book = json!({"apiVersion":"munarium.ioka.io/v1","kind":"Runbook",
+        "metadata":{"name":name,"version":1},
+        "spec":{"collections":collections,"steps":[{"buildIndex":{}}]}});
+    sqlx::query("INSERT INTO runbooks(tenant_id,runbook_ref,yaml) VALUES($1,$2,$3)")
+        .bind(tenant)
+        .bind(format!("{name}@1"))
+        .bind(book.to_string())
+        .execute(state.pg_pool().unwrap())
+        .await
+        .unwrap();
+    let path = format!("/v1/runbooks/{name}/sessions");
+    let (status, opened) = send(state, &path, bearer, json!({})).await;
+    assert_eq!(status, 200, "{opened}");
+    opened["session_id"].as_str().unwrap().to_owned()
 }
 
 async fn answer(response: axum::response::Response) -> (u16, Value) {
@@ -218,6 +267,135 @@ async fn a_search_keeps_its_refusals_and_their_order() {
 }
 
 #[tokio::test]
+async fn a_turn_keeps_its_refusals_and_their_order() {
+    let Some(url) = database() else { return };
+    let (state, tenant, token) = fixture(url).await;
+    for (name, level) in [("open", 1), ("second", 2), ("held", 1), ("raised", 1)] {
+        collection(&state, &tenant, name, level).await;
+    }
+    let plain = session(
+        &state,
+        &tenant,
+        &token,
+        "plain",
+        &["second", "open", "none"],
+    )
+    .await;
+    let closed = session(&state, &tenant, &token, "closed", &["open"]).await;
+    let removed = session(&state, &tenant, &token, "removed", &["held"]).await;
+    let held = session(&state, &tenant, &token, "held", &["open", "held"]).await;
+    let raised = session(&state, &tenant, &token, "raised", &["raised"]).await;
+    let other = session(&state, &tenant, &token, "other", &["open"]).await;
+    let earlier = session(&state, &tenant, &token, "earlier", &["open"]).await;
+
+    let answered = turn(&state, &token, &plain, PHRASE).await;
+    assert_eq!(answered.0, 200, "{}", answered.1);
+    assert_eq!(
+        answered.1["collections_searched"],
+        json!(["second", "open"])
+    );
+    assert_eq!(answered.1["hits"].as_array().unwrap().len(), 2);
+    for sql in [
+        "INSERT INTO source_retention(tenant_id,source_id,path,denied)
+         SELECT tenant_id,source_id,filename,true FROM sources
+          WHERE tenant_id=$1 AND filename IN ('held','raised')",
+        "UPDATE collections SET access_level=3 WHERE tenant_id=$1 AND name='raised'",
+        "UPDATE runbooks SET status='removed' WHERE tenant_id=$1
+            AND runbook_ref IN ('removed@1','closed@1')",
+        "UPDATE sessions SET state='closed' WHERE tenant_id=$1 AND runbook_ref='closed@1'",
+        "UPDATE sessions SET uid='kim' WHERE tenant_id=$1 AND runbook_ref='other@1'",
+        "INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope)
+         SELECT s.tenant_id,s.id,1,'jo','q','{}',jsonb_build_array(jsonb_build_object('source_id',r.source_id)),'[]'
+           FROM sessions s JOIN source_retention r USING (tenant_id)
+          WHERE s.tenant_id=$1 AND s.runbook_ref='earlier@1' AND r.path='held'",
+    ] {
+        execute(&state, sql, &tenant).await;
+    }
+    let withheld = (410, "source-denied");
+    for (reference, query, expected) in [
+        ("none", PHRASE, (404, "not-found")),
+        (&other, PHRASE, (403, "forbidden")),
+        // Closed, and its runbook is removed.
+        (&closed, PHRASE, (409, "session-not-open")),
+        // Nothing was asked, and the runbook is removed.
+        (&removed, " ", (400, "invalid-input")),
+        // Removed, and its collection is withheld.
+        (&removed, PHRASE, (410, "runbook-removed")),
+        (&held, PHRASE, withheld),
+        (&earlier, PHRASE, withheld),
+        // Nothing is refused here. The collection is above the session's
+        // level, so that it is withheld does not matter.
+        (&raised, PHRASE, (200, "")),
+    ] {
+        let refused = turn(&state, &token, reference, query).await;
+        let (status, slug, _) = refusal(&refused);
+        assert_eq!((status, slug), expected, "{}", refused.1);
+    }
+
+    execute(
+        &state,
+        "UPDATE access_tokens SET revoked_at=now() WHERE tenant_id=$1",
+        &tenant,
+    )
+    .await;
+    for reference in ["none", "a\u{0}b", &plain, &closed] {
+        let refused = turn(&state, &token, reference, PHRASE).await;
+        assert_eq!(refusal(&refused).1, "token-revoked");
+    }
+}
+
+/// A retention decision made while a model expands the question applies to the
+/// search that follows.
+#[tokio::test]
+async fn a_turn_reads_its_decisions_again_after_a_model() {
+    let Some(url) = database() else { return };
+    let (state, tenant, token) = fixture(url).await;
+    collection(&state, &tenant, "open", 1).await;
+    let session = session(&state, &tenant, &token, "expanded", &["open"]).await;
+    let pool = state.pg_pool().unwrap().clone();
+    let owner = tenant.clone();
+    let model = axum::Router::new().route(
+        "/api/chat",
+        axum::routing::post(move || async move {
+            sqlx::query(
+                "INSERT INTO source_retention(tenant_id,source_id,path,denied)
+                 SELECT tenant_id,source_id,filename,true FROM sources WHERE tenant_id=$1",
+            )
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+            axum::Json(json!({"model":"m","done":true,"done_reason":"stop",
+                "message":{"role":"assistant","content":"[\"journey\"]"},
+                "prompt_eval_count":1,"eval_count":1}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let served = tokio::spawn(async move { axum::serve(listener, model).await.unwrap() });
+    let provider = format!(
+        "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: local}}\nspec: {{provider: ollama, endpoint: '{endpoint}', models: {{complete: [m], fast: m, capable: m}}}}\n"
+    );
+    state
+        .providers
+        .apply(&state, &tenant, &provider)
+        .await
+        .unwrap();
+    execute(
+        &state,
+        "UPDATE runbooks SET yaml=jsonb_set(jsonb_set(yaml::jsonb,
+            '{spec,retrieval}','{\"modelQueryExpansion\":{\"maxTerms\":4,\"maxTokens\":64,\"required\":true}}'),
+            '{spec,models}','{\"tasks\":{\"query_expansion\":{\"provider\":\"local\",\"tier\":\"fast\"}}}')::text
+          WHERE tenant_id=$1",
+        &tenant,
+    )
+    .await;
+    let refused = turn(&state, &token, &session, PHRASE).await;
+    served.abort();
+    assert_eq!(refusal(&refused).1, "source-denied", "{}", refused.1);
+}
+
+#[tokio::test]
 async fn a_supplied_or_restored_version_asks_for_the_exact_comparison() {
     let Some(url) = database() else { return };
     let (state, tenant, _) = fixture(url).await;
@@ -260,6 +438,25 @@ async fn a_supplied_or_restored_version_asks_for_the_exact_comparison() {
         .unwrap();
         assert_eq!(exact(None).await, expected, "{state_name} {prior}");
     }
+}
+
+/// A token passes only on a row of the statement that decided it.
+#[tokio::test]
+async fn a_statement_without_a_row_lets_no_token_pass() {
+    let Some(url) = database() else { return };
+    let (state, tenant, _) = fixture(url).await;
+    let question = |token| munarium_retrieval::decisions::SearchQuestion {
+        token,
+        references: &[],
+        pin: None,
+    };
+    let retrieval = state.retrieval_for(&tenant).unwrap();
+    assert!(retrieval
+        .search_decisions(question(Some("any")))
+        .await
+        .is_err());
+    let none = retrieval.search_decisions(question(None)).await.unwrap();
+    assert!(none.collections.is_empty());
 }
 
 #[tokio::test]
@@ -328,7 +525,7 @@ async fn count_commands(client: tokio::net::TcpStream, host: String, commands: A
 }
 
 #[tokio::test]
-async fn a_search_of_one_collection_sends_few_commands() {
+async fn a_search_and_a_turn_send_few_commands() {
     let Some(url) = database() else { return };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -350,6 +547,8 @@ async fn a_search_of_one_collection_sends_few_commands() {
     });
     let (state, tenant, token) = fixture(counted.into()).await;
     collection(&state, &tenant, "open", 1).await;
+    collection(&state, &tenant, "second", 1).await;
+    let session = session(&state, &tenant, &token, "plain", &["open", "second"]).await;
     // The audit record of a request may be written after its answer.
     let settled = || async {
         let mut last = usize::MAX;
@@ -359,25 +558,41 @@ async fn a_search_of_one_collection_sends_few_commands() {
         }
         last
     };
-    for (path, request) in [
-        ("/v1.2/search", json!({"collection":"open","query":PHRASE})),
+    // Two of the commands of each request are the audit records of admission
+    // and of the answer.
+    let mut over = Vec::new();
+    for (path, request, most) in [
         (
-            "/v1/search",
+            "/v1.2/search".to_owned(),
+            json!({"collection":"open","query":PHRASE}),
+            12,
+        ),
+        (
+            "/v1/search".to_owned(),
             json!({"filter":{"collections":["open"]},"query":PHRASE}),
+            12,
+        ),
+        // Two collections, each with eight commands for its data.
+        (
+            format!("/v1/sessions/{session}/turns"),
+            json!({"query":PHRASE}),
+            25,
         ),
     ] {
         // A new connection asks for the vector type and for each plan once.
         for _ in 0..12 {
-            assert_eq!(send(&state, path, &token, request.clone()).await.0, 200);
+            assert_eq!(send(&state, &path, &token, request.clone()).await.0, 200);
         }
         let mut fewest = usize::MAX;
         for _ in 0..4 {
             let before = settled().await;
-            assert_eq!(send(&state, path, &token, request.clone()).await.0, 200);
+            assert_eq!(send(&state, &path, &token, request.clone()).await.0, 200);
             fewest = fewest.min(settled().await - before);
         }
         println!("{path}: {fewest} commands");
-        // Two of them are the audit records of admission and of the answer.
-        assert!(fewest <= 12, "{path} sends {fewest} commands");
+        if fewest > most {
+            over.push((path, fewest, most));
+        }
     }
+    assert!(over.is_empty(), "path, commands, limit: {over:?}");
 }

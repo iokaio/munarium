@@ -302,8 +302,12 @@ async fn application_lifecycle() {
         tonic::Code::PermissionDenied
     );
     let turn = serde_json::from_value(json!({"query":"manuals"})).unwrap();
+    let decided = crate::request_decisions::turn(&second, &access, &session_id)
+        .await
+        .unwrap_or_else(|_| panic!("the token is valid"));
     assert!(matches!(
-        crate::sessions_api::op_turn_covered(&second, &access, &session_id, turn, None).await,
+        crate::sessions_api::op_turn_covered(&second, &access, &session_id, decided, turn, None)
+            .await,
         Err(crate::error::ApiError::Mesh(
             munarium_core::KernelError::Forbidden(_)
         ))

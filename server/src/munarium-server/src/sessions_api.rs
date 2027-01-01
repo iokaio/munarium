@@ -11,6 +11,7 @@
 
 use crate::error::{ApiError, CustomError};
 use crate::interactions::InteractionMeta;
+use crate::request_decisions::Collections;
 use crate::state::AppState;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -22,6 +23,8 @@ use munarium_api_types as dto;
 use munarium_core::retrieval::SearchParams;
 use munarium_core::retrieval::SearchResult;
 use munarium_core::{KernelError, Result};
+use munarium_retrieval::decisions::CollectionDecision;
+use munarium_store_pg::turn_decisions::TurnDecisions;
 use std::sync::Arc;
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
@@ -387,6 +390,18 @@ async fn auth_query(state: &AppState, headers: &HeaderMap, uid: &str) -> ApiResu
     crate::rest::data_plane_access(state, headers, uid, munarium_access::SCOPE_QUERY).await
 }
 
+/// The caller of a turn, with the token decided, and the first decisions.
+async fn turn_decisions(
+    state: &AppState,
+    headers: &HeaderMap,
+    uid: &str,
+    session_id: &str,
+) -> ApiResult<(AccessCtx, Option<TurnDecisions>)> {
+    let access = crate::rest::data_plane_caller(state, headers, uid, munarium_access::SCOPE_QUERY)?;
+    let decided = crate::request_decisions::turn(state, &access, session_id).await?;
+    Ok((access, decided))
+}
+
 fn no_visible_collections() -> ApiError {
     ApiError::Mesh(KernelError::Forbidden(
         "no collections in this runbook are visible at your access level".into(),
@@ -402,6 +417,18 @@ async fn permitted_collections(
     level: i32,
     compartments: &[String],
 ) -> Result<Vec<munarium_core::retrieval::CollectionInfo>> {
+    let decided = decided_collections(state, tenant, doc, level, compartments).await?;
+    Ok(decided.into_iter().map(|c| c.info).collect())
+}
+
+/// [`permitted_collections`] with the decisions about each, in one statement.
+async fn decided_collections(
+    state: &AppState,
+    tenant: &str,
+    doc: &munarium_runbooks::RunbookDoc,
+    level: i32,
+    compartments: &[String],
+) -> Result<Vec<CollectionDecision>> {
     let retrieval = state.retrieval_for(tenant)?;
     // The probe carries the SESSION's snapshotted clearance exactly: it
     // clears only the compartments the session recorded (never all).
@@ -416,21 +443,18 @@ async fn permitted_collections(
         mcp_sets: None,
         jti: String::new(),
     };
-    let mut out = Vec::new();
-    for spec in doc.spec.effective_collections() {
-        match retrieval.collection_by_name(&spec.name).await {
-            Ok(info) => {
-                if info.status == "active" && probe.permits(info.access_level, &info.compartments) {
-                    out.push(info);
-                }
-            }
-            // Unapplied collection: judge by the spec, but it cannot be
-            // searched (no partition) — skip.
-            Err(KernelError::NotFound { .. }) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(out)
+    let specs = doc.spec.effective_collections();
+    let names: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+    // Unapplied collection: judge by the spec, but it cannot be searched (no
+    // partition) — skip.
+    Ok(crate::request_decisions::named(&retrieval, &names)
+        .await?
+        .into_iter()
+        .flatten()
+        .filter(|c| {
+            c.info.status == "active" && probe.permits(c.info.access_level, &c.info.compartments)
+        })
+        .collect())
 }
 
 /// Apply runbook-owned query routing after access filtering. Matching is
@@ -540,12 +564,30 @@ struct SessionRow {
     runbook_ref: String,
     access_level: i32,
     compartments: Vec<String>,
-    state: String,
+}
+
+/// The runbook of a session from the decision statement, with the refusals of
+/// [`session_runbook`].
+fn decided_runbook(
+    stored: Option<(String, String)>,
+    name_or_ref: &str,
+) -> ApiResult<munarium_runbooks::RunbookDoc> {
+    let (yaml, status) = stored.ok_or_else(|| KernelError::NotFound {
+        kind: "runbook",
+        id: name_or_ref.to_string(),
+    })?;
+    let doc = munarium_runbooks::parse_runbook(&yaml).map_err(KernelError::InvalidInput)?;
+    if status == "removed" {
+        return Err(ApiError::Custom(CustomError::runbook_removed(
+            &doc.runbook_ref(),
+        )));
+    }
+    Ok(doc)
 }
 
 async fn load_session(state: &AppState, tenant: &str, session_id: &str) -> Result<SessionRow> {
-    let row: Option<(String, String, i32, Vec<String>, String)> = sqlx::query_as(
-        "SELECT uid, runbook_ref, access_level, compartments, state
+    let row: Option<(String, String, i32, Vec<String>)> = sqlx::query_as(
+        "SELECT uid, runbook_ref, access_level, compartments
            FROM sessions WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tenant)
@@ -553,7 +595,7 @@ async fn load_session(state: &AppState, tenant: &str, session_id: &str) -> Resul
     .fetch_optional(crate::runbooks_api::pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let (uid, runbook_ref, access_level, compartments, session_state) =
+    let (uid, runbook_ref, access_level, compartments) =
         row.ok_or_else(|| KernelError::NotFound {
             kind: "session",
             id: session_id.to_string(),
@@ -563,7 +605,6 @@ async fn load_session(state: &AppState, tenant: &str, session_id: &str) -> Resul
         runbook_ref,
         access_level,
         compartments,
-        state: session_state,
     })
 }
 
@@ -747,6 +788,14 @@ pub(crate) fn coverage_notice(coverage: &dto::TurnCoverageDto) -> Option<String>
     ))
 }
 
+/// What a fan-out knows about its collections.
+struct Decided<'a> {
+    scope: (&'a AppState, &'a str),
+    /// As read earlier in this request, with no wait for a model or an
+    /// endpoint and no search since. Otherwise the fan-out reads them.
+    before: Option<&'a Collections>,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn search_collections_bounded(
     retrieval: &munarium_retrieval::Retrieval,
@@ -756,6 +805,7 @@ async fn search_collections_bounded(
     filter: Option<&munarium_retrieval::inference::DocumentFilter>,
     params_for: &(dyn Fn(&munarium_core::retrieval::CollectionInfo) -> SearchParams + Sync),
     concurrency: usize,
+    decided: Decided<'_>,
     mut on_done: impl FnMut(&munarium_core::retrieval::CollectionInfo, &Result<SearchResult>) + Send,
 ) -> Result<Vec<(Result<SearchResult>, std::time::Duration)>> {
     // IR-3: one query embedding per compatible group of enrolled members,
@@ -769,31 +819,53 @@ async fn search_collections_bounded(
         .zip(&scoped)
         .map(|(info, p)| (info.id.as_str(), None, p))
         .collect();
-    retrieval.prepare_fan_out(read, &members).await;
+    // If a read of the decisions fails, each search reads its own and reports
+    // the failure for its collection.
+    let ids: Vec<&str> = infos.iter().map(|info| info.id.as_str()).collect();
+    let now = || async { Collections::read(retrieval, &ids).await.ok() };
+    let (state, tenant) = decided.scope;
+    let mut fresh = match decided.before {
+        Some(_) => None,
+        None => now().await,
+    };
+    let planned = match decided.before.or(fresh.as_ref()) {
+        Some(decided) => decided.plans(state, tenant, retrieval),
+        None => retrieval.clone(),
+    };
+    let mut before = decided.before;
+    if planned.prepare_fan_out(read, &members).await {
+        before = None;
+        fresh = now().await;
+    }
+    let decided = before.or(fresh.as_ref());
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency.max(1)));
     let mut tasks = tokio::task::JoinSet::new();
-    for ((index, info), prepared) in infos.iter().enumerate().zip(scoped) {
-        let retrieval = retrieval.clone();
+    for ((position, info), prepared) in infos.iter().enumerate().zip(scoped) {
+        let retrieval = planned.clone();
         let read = read.clone();
         let filter = filter.cloned();
         let collection_id = info.id.clone();
+        let index = decided.and_then(|d| d.index(&collection_id));
         let semaphore = semaphore.clone();
         tasks.spawn(munarium_providers::request_context::inherit(async move {
             let _permit = semaphore.acquire_owned().await;
             // Timed per collection so shadow comparisons can report the
             // reference's real latency rather than a fan-out average.
             let started = std::time::Instant::now();
-            let result = retrieval
-                .search_documents(
-                    &collection_id,
-                    &prepared,
-                    None,
-                    Some(&read),
-                    filter.as_ref(),
-                )
-                .await
-                .map(|(result, _)| result);
-            (index, result, started.elapsed())
+            let (id, filter) = (&collection_id, filter.as_ref());
+            let result = match &index {
+                Some(index) => {
+                    retrieval
+                        .search_decided(id, &prepared, None, Some(&read), index, filter)
+                        .await
+                }
+                None => {
+                    retrieval
+                        .search_documents(id, &prepared, None, Some(&read), filter)
+                        .await
+                }
+            };
+            (position, result.map(|(r, _)| r), started.elapsed())
         }));
     }
     let mut slots: Vec<Option<(Result<SearchResult>, std::time::Duration)>> =
@@ -866,6 +938,7 @@ pub(crate) async fn retrieve_documents(
     req: &dto::TurnRequest,
     progress: &Option<TurnProgressTx>,
     caller: &str,
+    decided: Option<Vec<CollectionDecision>>,
 ) -> ApiResult<DocumentRetrieval> {
     let filter = crate::metadata_filter::parse(
         req.filter.as_ref(),
@@ -879,11 +952,19 @@ pub(crate) async fn retrieve_documents(
     let read_order: Vec<String> = permitted.iter().map(|info| info.name.clone()).collect();
     let mut members: std::collections::HashMap<String, dto::CollectionOutcomeDto> =
         std::collections::HashMap::new();
+    let retrieval = state.retrieval_for(tenant)?.with_caller(caller);
+    let decided = match decided {
+        Some(decided) => Collections::new(decided),
+        None => {
+            let ids: Vec<&str> = permitted.iter().map(|info| info.id.as_str()).collect();
+            Collections::read(&retrieval, &ids).await?
+        }
+    };
     for info in &permitted {
-        state
-            .retrieval_for(tenant)?
-            .assert_scope_readable("collection", &info.id)
-            .await?;
+        // One that is gone is refused below, with its vocabulary.
+        if let Ok(collection) = decided.get(&info.id) {
+            collection.index.assert_scope_readable()?;
+        }
     }
     let mut expansion_shortened = false;
     let mut pairs_shortened = false;
@@ -899,7 +980,6 @@ pub(crate) async fn retrieve_documents(
     // `select_collection_indices`), and run the full expanded search only
     // over the strongest. No collection names or query vocabulary are
     // compiled into this path.
-    let retrieval = state.retrieval_for(tenant)?.with_caller(caller);
     // One multi-collection read: its members' plans, shared query vectors
     // and stage receipts (IR-3). Inert when no member is enrolled.
     let read = munarium_retrieval::inference::FanOutRead::default();
@@ -943,7 +1023,8 @@ pub(crate) async fn retrieve_documents(
     let mut expansion = crate::vocabulary_api::Expansion::new(&effective_query);
     let mut vocabulary_rules = Vec::new();
     for collection in &permitted {
-        vocabulary_rules.extend(expansion.rules(state, tenant, &collection.id).await?.1);
+        let decided = decided.get(&collection.id)?;
+        vocabulary_rules.extend(expansion.decided_rules(state, tenant, decided).await?.1);
     }
     let effective_query = munarium_retrieval::expand_query(&effective_query, &vocabulary_rules);
     let mut skipped = Vec::new();
@@ -990,6 +1071,10 @@ pub(crate) async fn retrieve_documents(
             filter.documents.as_ref(),
             &|info| scoped_params(&probe_params, &retrieval_spec, &info.name),
             retrieval_spec.search_concurrency,
+            Decided {
+                scope: (state, tenant),
+                before: Some(&decided),
+            },
             |info, result| {
                 let (hits, skipped) = match result {
                     Ok(result) => (result.hits.len() as u32, false),
@@ -1176,6 +1261,12 @@ pub(crate) async fn retrieve_documents(
         filter.documents.as_ref(),
         &|info| scoped_params(&params, &retrieval_spec, &info.name),
         retrieval_spec.search_concurrency,
+        Decided {
+            scope: (state, tenant),
+            before: (retrieval_spec.collection_selection.is_none()
+                && retrieval_spec.model_query_expansion.is_none())
+            .then_some(&decided),
+        },
         |info, result| {
             let (hits, skipped) = match result {
                 Ok(result) => (result.hits.len() as u32, false),
@@ -1401,7 +1492,8 @@ pub async fn op_turn(
     req: dto::TurnRequest,
     progress: Option<TurnProgressTx>,
 ) -> ApiResult<(dto::TurnResponse, InteractionMeta)> {
-    op_turn_covered(state, access, session_id, req, progress)
+    let decided = crate::request_decisions::turn(state, access, session_id).await?;
+    op_turn_covered(state, access, session_id, decided, req, progress)
         .await
         .map(|(response, meta)| (response.turn, meta))
 }
@@ -1432,11 +1524,23 @@ pub async fn op_turn_covered(
     state: &AppState,
     access: &AccessCtx,
     session_id: &str,
+    decided: Option<TurnDecisions>,
     req: dto::TurnRequest,
     progress: Option<TurnProgressTx>,
 ) -> ApiResult<(dto::CoveredTurnResponse, InteractionMeta)> {
     let tenant = &access.tenant_id;
-    let session = load_session(state, tenant, session_id).await?;
+    let decided = match decided {
+        Some(decided) => decided,
+        None => {
+            // Only a Server without PostgreSQL reads nothing. This refuses.
+            crate::runbooks_api::pool(state)?;
+            return Err(KernelError::Storage("the turn was not read".into()).into());
+        }
+    };
+    let session = decided.session.ok_or_else(|| KernelError::NotFound {
+        kind: "session",
+        id: session_id.to_string(),
+    })?;
     if session.uid != access.uid {
         return Err(ApiError::Mesh(KernelError::Forbidden(
             "session belongs to a different uid".into(),
@@ -1460,7 +1564,7 @@ pub async fn op_turn_covered(
             "query is required".into(),
         )));
     }
-    let doc = session_runbook(state, tenant, &session.runbook_ref).await?;
+    let doc = decided_runbook(decided.runbook, &session.runbook_ref)?;
     let multi = doc
         .spec
         .completion
@@ -1474,7 +1578,7 @@ pub async fn op_turn_covered(
     }
     // Apply both clearances before scope checks, certified reuse and routing.
     // Dropped collections must never reach progress or coverage reporting.
-    let mut permitted = permitted_collections(
+    let mut collections = decided_collections(
         state,
         tenant,
         &doc,
@@ -1483,18 +1587,16 @@ pub async fn op_turn_covered(
     )
     .await?;
 
-    if !permitted.is_empty() {
-        permitted.retain(|info| access.permits(info.access_level, &info.compartments));
-        if permitted.is_empty() {
+    if !collections.is_empty() {
+        collections.retain(|c| access.permits(c.info.access_level, &c.info.compartments));
+        if collections.is_empty() {
             return Err(no_visible_collections());
         }
     }
-    munarium_store_pg::source_retention::assert_session(
-        crate::runbooks_api::pool(state)?,
-        tenant,
-        session_id,
-    )
-    .await?;
+    let permitted: Vec<_> = collections.iter().map(|c| c.info.clone()).collect();
+    if decided.session_denied {
+        return Err(munarium_store_pg::source_retention::denied().into());
+    }
 
     // Reject invalid or disallowed selections before retrieval can spend on
     // query expansion, including when expansion is optional.
@@ -1513,11 +1615,8 @@ pub async fn op_turn_covered(
     if multi && permitted.is_empty() {
         return Err(crate::multi_collection::denied().into());
     }
-    for info in &permitted {
-        state
-            .retrieval_for(tenant)?
-            .assert_scope_readable("collection", &info.id)
-            .await?;
+    for collection in &collections {
+        collection.index.assert_scope_readable()?;
     }
     let support_mode = doc
         .spec
@@ -1701,6 +1800,7 @@ pub async fn op_turn_covered(
                 &req,
                 &progress,
                 &session.uid,
+                Some(collections),
             )
             .await?;
             // C1-T1 under `report`: when no visible member completed, every
@@ -1779,7 +1879,10 @@ pub async fn op_turn_covered(
                                 .filter(|c| layer.sources.iter().any(|s| s == &c.name))
                                 .collect()
                         };
-                        retrieve_documents(state, tenant, doc, scoped, req, progress, caller).await
+                        // A model may have chosen the plan since, so the
+                        // layer reads the decisions about its collections.
+                        retrieve_documents(state, tenant, doc, scoped, req, progress, caller, None)
+                            .await
                     }
                 },
                 |event| emit(&progress, event),
@@ -2654,9 +2757,9 @@ pub async fn turn(
     crate::rest::ProblemJson(req): crate::rest::ProblemJson<dto::TurnRequest>,
 ) -> ApiResult<axum::response::Response> {
     let uid = uid_of(uid.as_ref());
-    let access = auth_query(&state, &headers, &uid).await?;
+    let (access, decided) = turn_decisions(&state, &headers, &uid, &id).await?;
     crate::limit_notice::turn_top_k(req.top_k);
-    let (resp, meta) = op_turn_covered(&state, &access, &id, req, None).await?;
+    let (resp, meta) = op_turn_covered(&state, &access, &id, decided, req, None).await?;
     let mut response = Json(resp).into_response();
     response.extensions_mut().insert(meta);
     Ok(response)
@@ -2699,7 +2802,7 @@ pub async fn turn_stream(
     use axum::response::sse::{Event, KeepAlive, Sse};
     use tokio_stream::StreamExt;
     let uid = uid_of(uid.as_ref());
-    let access = auth_query(&state, &headers, &uid).await?;
+    let (access, decided) = turn_decisions(&state, &headers, &uid, &id).await?;
     crate::limit_notice::turn_top_k(req.top_k);
 
     // End-of-stream attribution for the capture middleware (see the doc
@@ -2734,7 +2837,7 @@ pub async fn turn_stream(
 
     let state2 = state.clone();
     tokio::spawn(munarium_providers::request_context::inherit(async move {
-        let result = op_turn_covered(&state2, &access, &id, req, Some(progress_tx)).await;
+        let result = op_turn_covered(&state2, &access, &id, decided, req, Some(progress_tx)).await;
         // progress_tx was moved into op_turn and is dropped by now, so the
         // forwarder drains and exits — awaiting it keeps the terminal event
         // strictly AFTER every progress event.

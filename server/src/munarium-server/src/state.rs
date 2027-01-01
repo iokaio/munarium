@@ -1642,7 +1642,7 @@ impl AppState {
                 .with_inference(Arc::new(crate::inference::Governor {
                     runtime: self.inference.clone(),
                     tenant: tenant_id.to_string(),
-                    decided: None,
+                    decided: Default::default(),
                 }));
         if self.retrieval.capabilities.effective_mode
             == munarium_retrieval::RetrievalMode::Datastore

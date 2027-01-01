@@ -1089,9 +1089,9 @@ fn unresolved_space() -> SemanticSpace {
 pub struct Governor {
     pub runtime: Arc<InferenceRuntime>,
     pub tenant: String,
-    /// A collection and its binding as the decision statement of this request
-    /// read them. Any other collection is read when its plan is made.
-    pub decided: Option<(String, Option<serde_json::Value>)>,
+    /// Collections and their bindings as the decision statement of this
+    /// request read them. Any other one is read when its plan is made.
+    pub decided: HashMap<String, Option<serde_json::Value>>,
 }
 
 struct StagePieces {
@@ -1214,9 +1214,9 @@ impl StagePieces {
 impl InferenceGovernor for Governor {
     async fn plan(&self, collection_id: &str, caller: &str) -> Result<Option<CollectionPlan>> {
         let pool = self.runtime.pool()?;
-        let binding = match &self.decided {
-            Some((id, row)) if id == collection_id => json_field(row.clone())?,
-            _ => load_binding(pool, &self.tenant, collection_id, false).await?,
+        let binding = match self.decided.get(collection_id) {
+            Some(row) => json_field(row.clone())?,
+            None => load_binding(pool, &self.tenant, collection_id, false).await?,
         };
         let Some(b): Option<Binding> = binding else {
             return Ok(None);

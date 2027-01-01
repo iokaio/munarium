@@ -85,6 +85,7 @@ pub mod session;
 pub mod session_turns;
 pub mod source_retention;
 pub mod sources;
+pub mod turn_decisions;
 pub mod upkeep;
 pub use artifacts::{ArtifactCatalog, ArtifactState, BindingSlot, InsertOutcome};
 pub use attempts::{AttemptMode, AttemptState, BuildAttempts, ClaimOutcome};

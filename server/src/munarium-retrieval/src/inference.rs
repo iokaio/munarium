@@ -569,7 +569,7 @@ impl crate::Retrieval {
             .await
     }
 
-    /// One search of one collection with the decisions that
+    /// [`Self::search_documents`] with the decisions that
     /// [`Self::search_decisions`] read for this request. A read that waits for
     /// an inference endpoint reads the retention of its version again.
     pub async fn search_decided(
@@ -577,13 +577,17 @@ impl crate::Retrieval {
         collection: &str,
         prepared: &PreparedSearchQuery,
         pin: Option<&str>,
+        read: Option<&FanOutRead>,
         decided: &IndexDecision,
         filter: Option<&DocumentFilter>,
     ) -> Result<(SearchResult, crate::SearchExecution)> {
-        let kind = ReadKind::Single;
+        let kind = match read {
+            Some(_) => ReadKind::FanOut,
+            None => ReadKind::Single,
+        };
         let Some(filter) = filter else {
             return self
-                .search_scoped(collection, prepared, pin, kind, None, None, Some(decided))
+                .search_scoped(collection, prepared, pin, kind, read, None, Some(decided))
                 .await;
         };
         let (version, _, _) = decided.resolve()?;
@@ -592,7 +596,7 @@ impl crate::Retrieval {
             prepared,
             version,
             kind,
-            None,
+            read,
             filter,
             Some(decided),
         )
@@ -1614,13 +1618,16 @@ impl crate::Retrieval {
     /// Nothing here fails the read: a member whose preparation cannot
     /// complete is searched (and refused, or falls back) exactly as an
     /// unprepared member is. Unenrolled members are untouched.
+    ///
+    /// True when it waited for an endpoint. Decisions of this request about
+    /// the members are then read again before their search.
     pub async fn prepare_fan_out(
         &self,
         read: &FanOutRead,
         members: &[(&str, Option<&str>, &PreparedSearchQuery)],
-    ) {
+    ) -> bool {
         let Some(governor) = &self.governor else {
-            return;
+            return false;
         };
         let caller = self.caller.as_deref().unwrap_or("unattributed");
         struct Group {
@@ -1707,6 +1714,7 @@ impl crate::Retrieval {
                 }),
             }
         }
+        let waited = !groups.is_empty();
         let mut calls = tokio::task::JoinSet::new();
         for (i, g) in groups.iter().enumerate() {
             let mut collections: Vec<String> = g.members.iter().map(|(c, _)| c.clone()).collect();
@@ -1737,6 +1745,7 @@ impl crate::Retrieval {
                 );
             }
         }
+        waited
     }
 
     /// Search one member of a prepared multi-collection read. The hits are
