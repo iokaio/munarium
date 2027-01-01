@@ -132,6 +132,11 @@ for registry availability, digests and public signing instructions. The detailed
   [migration and restore notes](docs/ops/backup-restore.md#upgrading-and-restoring-gate-findings)
   before upgrading a large findings table.
 
+- The [runbook planner](docs/guides/console.md#plan-a-frozen-evaluation)
+  calculates a call bound and prepares commands for a frozen evaluation.
+  [mmctl eval](docs/guides/evaluation-cli.md) shows progress in the terminal
+  and can write an offline HTML report that includes expected answers.
+
 ## 1.7.1 (unreleased)
 
 - [Original downloads](docs/ops/admission.md#temporary-disk-for-original-downloads)

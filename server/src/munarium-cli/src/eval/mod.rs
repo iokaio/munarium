@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Frozen evaluations. The network layer never receives a case or a key file.
 mod grade;
+mod html;
 mod input;
 mod journal;
 mod records;
@@ -73,34 +74,44 @@ fn read(path: impl AsRef<Path>) -> Result<Value> {
 }
 
 const USAGE: &str = "usage: mmctl eval grade KEY RAW | run|resume SET BOOK@VERSION DIR \
-    --max-calls N --extra-calls-per-turn N [--passages] | report SET DIR | \
+    --max-calls N --extra-calls-per-turn N [--passages] | report SET DIR [--html] | \
     export RESULT SHEET | import RESULT SHEET GRADES";
 
-fn command(args: &[String]) -> Result<Value> {
+fn command(args: &[String]) -> Result<i32> {
+    let mut html_set = None;
     let value = match args {
         [cmd, key, raw] if cmd == "grade" => grade::offline(&read(key)?, &read(raw)?)?,
         [cmd, key, book, dir, options @ ..] if cmd == "run" || cmd == "resume" => {
-            journal::run(key, dir, Some((book, options, cmd == "resume")))?
+            journal::run(&read(key)?, dir, Some((book, options, cmd == "resume")))?
         }
-        [cmd, key, dir] if cmd == "report" => journal::run(key, dir, None)?,
+        [cmd, key, dir] if cmd == "report" => journal::run(&read(key)?, dir, None)?,
+        [cmd, key, dir, flag] if cmd == "report" && flag == "--html" => {
+            // Render the same bytes the journal checked against the plan.
+            let set = read(key)?;
+            let report = journal::run(&set, dir, None)?;
+            html_set = Some(set);
+            report
+        }
         [cmd, path, sheet] if cmd == "export" => records::expert(path, sheet, None)?,
         [cmd, path, sheet, grades] if cmd == "import" => {
             records::expert(path, sheet, Some(grades))?
         }
         _ => return Err(USAGE.into()),
     };
-    if value["kind"] == "result" {
-        report::display(&value)?;
+    if let Some(set) = html_set {
+        println!("{}", html::render(&value, &set)?);
+    } else {
+        if value["kind"] == "result" {
+            report::display(&value)?;
+        }
+        println!("{value}");
     }
-    Ok(value)
+    Ok(value["exit_code"].as_i64().unwrap_or(0) as i32)
 }
 
 pub(super) fn dispatch(args: &[String]) -> ! {
     let code = match command(args) {
-        Ok(report) => {
-            println!("{report}");
-            report["exit_code"].as_i64().unwrap_or(0) as i32
-        }
+        Ok(code) => code,
         Err(message) => {
             eprintln!("mmctl eval: {message}");
             2

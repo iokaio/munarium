@@ -2717,6 +2717,7 @@ mod tests {
     use super::*;
     mod approval_tests;
     mod direct_tests;
+    mod evaluation;
     use crate::config::{AuthMode, Config, DocIntelConfig, SourceStoreConfig, StoreKind};
     use tower::ServiceExt;
 

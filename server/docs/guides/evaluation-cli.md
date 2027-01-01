@@ -46,6 +46,13 @@ runs, separate cases by caller and use the matching credential.
 
 ## Bound the calls first
 
+To plan in the [console](console.md#plan-a-frozen-evaluation), open the
+runbook version and enter the three numbers. Replace the file and directory
+placeholders locally. Configure your own same-tenant API credential in the
+environment. A console sign-in grants no API credential. The planner uses
+your count and the displayed runbook settings. The command checks the actual
+file and runbook and enforces the calculated bound before asking a question.
+
 For three questions with no model query expansion or intent model, assume an
 external limit of 12 additional physical attempts per question.
 
@@ -71,6 +78,10 @@ when no such calls can occur. If you cannot establish a bound, do not run.
 The CLI does not authorize paid work or estimate currency costs.
 
 ## Inspect or resume a run
+
+Follow the question numbers in the terminal. Closing the console page or
+signing out does not stop the command. If the command stops, wait for it
+to release the run directory before requesting a report.
 
 Use a new directory for each run. JSON goes to stdout and a readable summary
 to stderr. The plan records the question-set digest, settings and caller UID
@@ -110,6 +121,25 @@ A stopped run may have a
 digest covers compact UTF-8 JSON without its own `id` field. Digests check
 consistency and do not authenticate the writer. These records are separate
 from the [P13 pilot format](frozen-evaluation.md).
+
+### Open the report offline
+
+Choose a new filename in your private directory. Shell redirection can
+overwrite a file even when the command fails. Never redirect to the question
+file or a run record.
+
+```console
+mmctl eval report questions.json trial --html > trial-report.html
+```
+
+Open the file locally in your browser. It contains the questions, **expected
+answers**, results and evidence references. Keep it out of the corpus,
+uploads, searchable paths and Server mounts. The command reads the local
+set and journal without contacting Server. It writes one script-free page
+and uses the [usual exit codes](../ops/mmctl.md#exit-codes).
+Check the heading before comparing results. An incomplete run can include
+interrupted or unexecuted rows. A change in the pins invalidates the run.
+An expert grade can still be pending after all questions have run.
 
 ## Read the measures
 

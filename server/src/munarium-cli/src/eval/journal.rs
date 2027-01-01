@@ -2,7 +2,7 @@
 //! A plan exists before session creation. A durable start marker precedes every
 //! turn POST. Only an ordinal with neither a marker nor a row can spend.
 use super::{
-    grade, questions, read,
+    grade, questions,
     records::{digest, save, seal, verified},
     report, required,
     server::{self, Server},
@@ -205,6 +205,7 @@ fn execute(
             dir.join(format!("{i}.started")),
             &seal(json!({"schema_version":1,"kind":"start","manifest":manifest["id"],"ordinal":i})),
         )?;
+        eprintln!("Question {} of {}", i + 1, cases.len());
         let start = Instant::now();
         let raw = client.turn(&session, required(&case["ask"])?);
         let elapsed = start.elapsed().as_millis();
@@ -267,12 +268,11 @@ fn execute(
 }
 
 pub(super) fn run(
-    key: &str,
+    set: &Value,
     output: &str,
     invocation: Option<(&str, &[String], bool)>,
 ) -> Result<Value> {
-    let set = read(key)?;
-    let cases = questions(&set, true)?;
+    let cases = questions(set, true)?;
     let dir = Path::new(output);
     let plan_path = dir.join("plan.json");
     let path = dir.join("result.json");
@@ -300,7 +300,7 @@ pub(super) fn run(
         fs::create_dir(dir).map_err(|_| "run directory must be new")?;
         let plan = seal(
             json!({"kind":"plan","schema_version":1,"run_id":uuid::Uuid::new_v4().to_string(),
-            "questions":digest(&set),"settings":settings,"started_unix":std::time::SystemTime::now()
+            "questions":digest(set),"settings":settings,"started_unix":std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH).map_err(|_|"invalid clock")?.as_secs()}),
         );
         fs::File::create_new(dir.join("run.lock")).map_err(|_| "cannot create lock")?;
@@ -309,8 +309,7 @@ pub(super) fn run(
     let lock = fs::File::open(dir.join("run.lock")).map_err(|_| "missing run plan")?;
     lock.try_lock().map_err(|_| "run is busy")?;
     let plan = verified(&plan_path, "plan")?;
-    if plan["questions"] != digest(&set)
-        || settings.as_ref().is_some_and(|s| s != &plan["settings"])
+    if plan["questions"] != digest(set) || settings.as_ref().is_some_and(|s| s != &plan["settings"])
     {
         return Err("question set or settings changed".into());
     }

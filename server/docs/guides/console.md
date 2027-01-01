@@ -98,6 +98,19 @@ ID, and enter a same-tenant Server `rw` credential for that submission.
 Use the API or `mmctl` to create collections, ingest
 documents, or apply Server definitions. [REST API](../api/rest.md)
 
+### Plan a frozen evaluation
+
+With `runbooks.read`, open a version in **Runbooks** and find **Plan a frozen
+evaluation**. Enter the number of questions, the externally enforced extra
+calls per turn and the maximum calls for the whole set. **Calculate** shows
+the bound and the commands for that version. The three numbers appear in
+the page address. Keep the question file and results on your computer.
+
+Run [mmctl eval](evaluation-cli.md) locally with your own API credential
+for this tenant. Follow progress in the terminal and open the offline HTML
+report locally. The console neither runs questions nor reads the report.
+Closing the page or signing out leaves the local process running.
+
 ### Collections
 
 Open **Retrieval → Collections** and choose a collection. Under **Index versions**,
