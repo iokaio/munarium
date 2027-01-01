@@ -5,16 +5,17 @@ environment and pipes for input and output. It checks the artifact and program
 SHA-256 digests, validates the header order and counts the records with the
 [strict paging reader](../../src/munarium-core/src/evidence_csv.rs). A mismatch
 stops the run. The host indexes the records, copies the original CSV bytes once
-into WebAssembly and releases its input buffer. The guest decodes cells as the
-program reads a row. Each row is a frozen object with no prototype. Rows share
-their property layout but have independent values.
+into WebAssembly and releases its input buffer. The guest decodes a cell when
+the program reads it. Each row is a frozen object with no prototype. All rows
+share one layout of names. A row keeps the values that the program read from it
+and no others, so work and memory follow the cells in use and not the width.
 
 ## Versions and limits
 
 The [guest image build](../guest/Dockerfile) pins QuickJS-ng 0.19.0 (MIT),
 WASI SDK 35 and the source helper image. The import-free guest occupies
-1,006,329 bytes, SHA-256
-`3b11889c9547d265a8c717dc5a53e9d08e9601279ce9a29af2713b194f637287`.
+1,025,089 bytes, SHA-256
+`ab87982066d5f6a9120c04ec04d62bf06df5fffefeabb08252b40c76bab5450a`.
 An independent build without the cache reproduced those bytes.
 See the [third-party notices](../guest/THIRD-PARTY-NOTICES.txt).
 Wasmtime 52.0.1 precompiles that module for the target at build time.
@@ -44,7 +45,12 @@ The container enforces resident memory. The engine waits for both internal
 threads to finish starting before installing a syscall allowlist across all
 three threads. The trial checks the additional seccomp filter on each thread
 before handing over input. The child cannot open a file, create a socket or
-process, or make an executable mapping after preparation. A per-run epoch
+process, or make an executable mapping after preparation. The kernel's limit on
+data memory does not count shared mappings and mappings that grow like a stack,
+so the allowlist refuses both. The handlers for a fault in native code restore
+the default action with `rt_sigaction`. That call ends the process, so a fault
+ends the run at once as `compute-unavailable` and not at the deadline. Native
+code gains no call from this. A per-run epoch
 interrupt backs up the deterministic fuel budget. The supervisor must enforce
 the whole process deadline, discard late output and reject a signalled child
 even if it already wrote a response.
@@ -104,7 +110,7 @@ capabilities, user 65532, no new privileges and the default Docker seccomp
 profile in addition to the child filter.
 
 All four sets of 100 worked examples and 100 endless loops on two containers
-before and after restart agreed. The worked example used 4,169,409 fuel and
+before and after restart agreed. The worked example used 4,694,705 fuel and
 returned `{"east":1,"west":2}`. Its program SHA-256 was
 `60cd22e058d3d4824fea2f9608807111ccd8b2bc2a315f8e8bc7794bd05e1f42`
 and its RFC 8785 result SHA-256 was
@@ -136,16 +142,79 @@ groups by region, sorts numbers for the median and counts distinct values.
 The last cell pads each record. Additional fields have two characters through
 40 columns and one character at larger widths.
 
-The ratio of budget to measured fuel for grouping was 4.68 at four columns,
-3.99 at ten, 2.29 at forty and 1.24 at 100 columns. At 131 columns the
-ratio was 1.006. The program completed one pass over 13.1 million cells
-using 9,532,721,469 fuel. At 132 and 160 columns it exhausted all
-9,589,934,592 fuel. This boundary varies with the data and the program.
-The 65,536-column admission limit does not guarantee enough work for
-a full scan.
-Every visited row decodes all columns even if the function uses only two.
-Sorting 100,000 strings and converting both operands inside each comparison
-exhausted the budget. Converting each cell once, before sorting, succeeded.
+The ratio of budget to measured fuel for grouping was 9.1 at every width from
+four to 160 columns. For the analysis it was 6.0. Sorting 100,000 strings and
+converting both operands inside each comparison exhausted the budget.
+Converting each cell once, before sorting, succeeded.
+
+## Tables with many columns
+
+The cases in [wide.rs](tests/trial/wide.rs) fill 32 MiB with up to 100,000 rows
+of 10 to 65,536 columns. The columns in use are the first, the middle or the
+last ones. The table gives the least reserve and the longest time at any of
+these widths and places. The cases fail if less than a factor of 3 remains,
+2.5 for `Object.keys` in each row and 1.5 for the set of names.
+
+| Program | Budget to fuel | Time (ms) |
+| --- | ---: | ---: |
+| Group over two columns | 7.0 | 900 |
+| Analysis over four columns | 5.0 | 1,074 |
+| Keep 100,000 rows of 300 columns, then read three cells of each | 5.0 | 875 |
+| The same after one row of which every cell was read | 5.5 | 817 |
+| Sort 100,000 rows of 300 columns by one, converted once | 4.3 | 896 |
+| `name in r` twice in each row, 10 columns in 12 MB | 6.2 | 486 |
+| The same, 300 columns | 13.1 | 540 |
+| `Object.keys(r)` in each row, 10 columns in 12 MB | 5.1 | 512 |
+| The same, 300 columns | 2.7 | 1,786 |
+| Add each name of `Object.keys(r)` to a set in each row, 10 columns in 12 MB | 1.8 | 1,002 |
+
+The names are kept once for the table. `Object.keys(r)` still makes a new array
+for each row, and a loop over it is work for each column of each row. At 300
+columns and 100,000 rows such a loop exhausts the budget. Take the names once
+from the first row instead.
+
+The guest finds a cell from the nearest place it already knows in the record.
+It counts separators eight bytes at a time and notes every 32nd cell, so a
+later read scans at most 32 cells again. A read near the end of a long record
+therefore costs more than one near its start.
+
+### Reading every cell
+
+A full pass over a table with very many cells is the limit that remains. The
+budget grows with the bytes of a table, so short cells are the hard case. A
+table of 32 MiB holds at most 16.7 million cells of one character. The second
+column shows how many of them one pass completed in 100,000 rows, unless it
+names another number. "All" is 168 columns and 99,862 rows. With more cells the
+run ends with `program-limit` and the limit `work`. The last column shows the
+least number of characters in each cell with which 168 columns fit at 32 MiB.
+
+| One pass over every cell | One-character cells | Cell length |
+| --- | --- | ---: |
+| The length of `Object.values(r)` | all, factor 3.74 | 1 |
+| `Object.values(r).includes(text)` | all, factor 1.82 | 1 |
+| `Object.values(r).join()` | all, factor 1.11 | 1 |
+| `for (const v of Object.values(r))`, counting the nulls | all, factor 1.18 | 1 |
+| The same, counting the cells that are not null | all, factor 1.03 | 1 |
+| `r[name]` with the names taken once, counting the nulls | all, factor 1.01 | 1 |
+| The same, counting the cells that are not null | 14.8 million | 2 |
+| `for (const name in r)` and `r[name]` | 13.6 million | 2 |
+| `r[names[i]]` with an index | 7.6 million | 5 |
+| `{...r}` | 5.0 million | 7 |
+| `Object.entries(r)` | 1.9 million | 17 |
+| `JSON.stringify(r)` | 0.34 million in 1,000 rows | 24 |
+
+An empty cell adds only its separator, one byte and 256 fuel. Object.values and
+the length of its result took all 33.5 million cells of 335 empty columns with
+a factor of 1.8. In 10,000 rows, a loop over the values completed 4.2 million
+empty cells and `r[name]` completed 2.7 million. The cases `columns index v 168`
+and `columns names empty 335` are beyond these limits and end with
+`program-limit`. More work for each cell lowers them all.
+
+A value that a row keeps takes eight bytes and its text. Keeping every cell of
+100,000 rows of 300 columns exhausts the memory. Keep the values that are needed,
+or keep the rows and read a few columns.
+
+## ARM64
 
 The release build also cross-compiled to an ELF64 AArch64 executable using
 the Rust target `aarch64-unknown-linux-gnu`, the GNU cross compiler and
@@ -156,8 +225,8 @@ pass before enabling the tool.
 
 ## Measurements
 
-All 154 checks passed. The slowest mix was the same spread read, at 6,495 ms
-in this extended run.
+All 270 checks passed. The slowest mix was the same spread read, at 5,987 ms
+in this run.
 
 Each line is one fresh child on the reference CPU allocation. Time includes
 preparation and construction of the synthetic input. Peak RSS comes from
@@ -171,159 +240,275 @@ each limit, the worked example digests and the exact work budget on exhaustion.
 
 | Case | Outcome | Fuel | Time (ms) | Peak RSS (KiB) |
 | --- | --- | ---: | ---: | ---: |
-| worked example | success | 4169409 | 129 | 142764 |
-| form / comma | ProgramInvalid | 3974664 | 197 | 142676 |
-| form / joined | ProgramInvalid | 3982812 | 180 | 142704 |
-| form / call | ProgramInvalid | 3976479 | 134 | 142636 |
-| form / function | ProgramInvalid | 3973379 | 191 | 142772 |
-| form / class | ProgramInvalid | 3974308 | 188 | 142656 |
-| form / zero parameters | ProgramInvalid | 3978462 | 176 | 142772 |
-| form / two parameters | ProgramInvalid | 3987643 | 133 | 142644 |
-| form / rest | ProgramInvalid | 3984783 | 184 | 142796 |
-| form / async | ProgramInvalid | 3973315 | 198 | 142696 |
-| form / nested async | ProgramInvalid | 3986188 | 174 | 142696 |
-| form / nested generator | ProgramInvalid | 3984018 | 128 | 142668 |
-| form / generator method | ProgramInvalid | 3991182 | 186 | 142668 |
-| form / await | ProgramInvalid | 3978994 | 193 | 142732 |
-| form / import call | ProgramInvalid | 3977747 | 123 | 142660 |
-| form / import meta | ProgramInvalid | 3977747 | 178 | 142656 |
-| form / import | ProgramInvalid | 3973339 | 173 | 142776 |
-| form / export | ProgramInvalid | 3973339 | 128 | 142632 |
-| form / empty | ProgramInvalid | 3973612 | 168 | 142780 |
-| form / two statements | ProgramInvalid | 3983593 | 198 | 142784 |
-| form / not run before the check | ProgramInvalid | 3975238 | 139 | 142712 |
-| parameter named async | success | 3998096 | 186 | 144692 |
-| comments around | success | 3997689 | 181 | 142648 |
-| write to a row | ProgramFailed | 4034778 | 121 | 142632 |
-| new property on a row | ProgramFailed | 4022646 | 119 | 142712 |
-| write to rows | ProgramFailed | 4009588 | 207 | 142684 |
-| undeclared name | ProgramFailed | 4011369 | 199 | 142692 |
-| this is undefined | success | 4029992 | 198 | 144660 |
-| absent / eval | success | 3999342 | 184 | 142772 |
-| absent / Function | success | 3999468 | 186 | 142688 |
-| absent / Date | success | 3999321 | 197 | 142632 |
-| absent / WeakRef | success | 3999602 | 186 | 142692 |
-| absent / FinalizationRegistry | success | 4000026 | 134 | 142732 |
-| absent / Promise | success | 3999601 | 186 | 142696 |
-| absent / Atomics | success | 3999625 | 178 | 142764 |
-| absent / SharedArrayBuffer | success | 4000010 | 188 | 142712 |
-| absent / performance | success | 3999778 | 144 | 142772 |
-| absent / setTimeout | success | 4000494 | 148 | 142720 |
-| absent / queueMicrotask | success | 4000008 | 138 | 142640 |
-| absent / Intl | success | 3999970 | 193 | 142796 |
-| absent / WebAssembly | success | 4000543 | 183 | 142760 |
-| absent / require | success | 4000254 | 185 | 142692 |
-| absent / process | success | 4000210 | 136 | 142816 |
-| absent / std | success | 4000007 | 135 | 142636 |
-| absent / os | success | 3999887 | 206 | 144772 |
-| absent / print | success | 4000094 | 185 | 142660 |
-| absent / console | success | 4000210 | 184 | 142704 |
-| absent / globalThis.gc | success | 4002554 | 182 | 142696 |
-| absent / Math.random | success | 4001907 | 193 | 142732 |
-| code from text through arrow | ProgramFailed | 4024457 | 131 | 142764 |
-| code from text through prototype of arrow | ProgramFailed | 4034071 | 182 | 144872 |
-| code from text through method | ProgramFailed | 4014051 | 195 | 142792 |
-| code from text through prototype of method | ProgramFailed | 4023558 | 181 | 142676 |
-| code from text through class | ProgramFailed | 4045537 | 135 | 142688 |
-| code from text through prototype of class | ProgramFailed | 4053492 | 201 | 142636 |
-| code from text through rows method | ProgramFailed | 4011880 | 185 | 142740 |
-| code from text through prototype of rows method | ProgramFailed | 4021627 | 189 | 142700 |
-| locale methods | success | 4115952 | 183 | 142708 |
-| rows members | success | 4089717 | 198 | 142680 |
-| at edges | success | 4072666 | 142 | 142640 |
-| iterate twice | success | 4123988 | 132 | 142652 |
-| methods | success | 4372195 | 185 | 142692 |
-| column names are data | success | 4112253 | 192 | 142648 |
-| cells | success | 4074668 | 128 | 142640 |
-| result / undefined | ProgramFailed | 3992018 | 191 | 142728 |
-| result / no return | ProgramFailed | 3986963 | 184 | 142724 |
-| result / Map | ProgramFailed | 4021659 | 189 | 144720 |
-| result / Set | ProgramFailed | 4010428 | 187 | 142740 |
-| result / NaN | ProgramFailed | 3995479 | 136 | 142640 |
-| result / nested infinity | ProgramFailed | 4023808 | 205 | 142640 |
-| result / nested undefined | ProgramFailed | 4010722 | 133 | 142732 |
-| result / function | ProgramFailed | 4004150 | 137 | 142620 |
-| result / symbol | ProgramFailed | 3998167 | 179 | 144884 |
-| result / bigint | ProgramFailed | 3989876 | 195 | 142872 |
-| result / hole | ProgramFailed | 4004614 | 194 | 142684 |
-| result / rows itself | ProgramFailed | 4010552 | 141 | 142800 |
-| result / regexp | ProgramFailed | 3997111 | 148 | 142688 |
-| result / half a character | ProgramFailed | 4001454 | 175 | 142660 |
-| result / half a character in a key | ProgramFailed | 4026247 | 188 | 142720 |
-| result / cycle | ProgramFailed | 4016121 | 189 | 142656 |
-| depth 64 | success | 4252379 | 192 | 142636 |
-| depth 65 | ProgramFailed | 4234978 | 134 | 142684 |
-| same object twice is no cycle | success | 4027426 | 189 | 142740 |
-| numbers | success | 5223024 | 204 | 142732 |
-| key order by UTF-16 | success | 4128540 | 191 | 142660 |
-| output 32768 | success | 9823373 | 192 | 142728 |
-| output 32769 | ProgramLimit output | 9790444 | 187 | 144796 |
-| syntax position | ProgramInvalid | 3983194 | 121 | 142800 |
-| throw on line 1 | ProgramFailed | 4004837 | 128 | 142824 |
-| throw after non-ASCII | ProgramFailed | 4011809 | 184 | 144680 |
-| message of one million | ProgramFailed | 98197066 | 191 | 142684 |
-| thrown value with a loop in message | ProgramFailed | 4022999 | 131 | 142736 |
-| thrown value with a loop in toString | ProgramFailed | 4019904 | 125 | 142784 |
-| thrown proxy | ProgramFailed | 4054093 | 176 | 142668 |
-| thrown text | ProgramFailed | 3994274 | 139 | 142644 |
-| thrown plain object | ProgramFailed | 4003608 | 179 | 142692 |
-| thrown subclass | ProgramFailed | 4053924 | 184 | 142732 |
-| error name kept | ProgramFailed | 4002221 | 129 | 142668 |
-| result / accessor | ProgramFailed | 4025478 | 131 | 142660 |
-| result / proxy | ProgramFailed | 4029826 | 180 | 142644 |
-| thrown null | ProgramFailed | 3992325 | 130 | 142764 |
-| work / endless | ProgramLimit work | 1000019456 | 407 | 142788 |
-| work / regular expression | ProgramLimit work | 1000019456 | 414 | 142672 |
-| work / copy | ProgramLimit work | 1000019456 | 482 | 142824 |
-| work / fill | ProgramLimit work | 1000019456 | 399 | 142632 |
-| work / copyWithin | ProgramLimit work | 1000019456 | 387 | 142736 |
-| work / catch in a loop | ProgramLimit work | 1000019456 | 414 | 142660 |
-| work / sort comparison | ProgramLimit work | 1000019456 | 502 | 142700 |
-| memory / array | ProgramLimit work | 1000019456 | 588 | 144724 |
-| memory / caught | ProgramLimit work | 1000019456 | 523 | 142660 |
-| memory / buffer | ProgramLimit memory | 134855564 | 210 | 142664 |
-| text that triples | ProgramFailed | 4099612 | 138 | 142688 |
-| memory / recursion | ProgramLimit memory | 4773549 | 186 | 143776 |
-| memory / deep JSON.parse | ProgramLimit memory | 90327947 | 206 | 150540 |
-| header order | EvidenceIncomplete | 0 | 191 | 142648 |
-| row count | EvidenceIncomplete | 0 | 183 | 142708 |
-| malformed | EvidenceNotComputable | 0 | 181 | 142620 |
-| duplicate names | EvidenceNotComputable | 0 | 132 | 142816 |
-| prototype graph | success | 44850418 | 199 | 142628 |
-| allowed globals | success | 4472479 | 184 | 142728 |
-| full group | success | 2049750768 | 877 | 176232 |
-| full analysis | success | 2614039527 | 1029 | 176368 |
-| full group 10 | success | 2404644566 | 985 | 176024 |
-| full group 40 | success | 4187022378 | 1586 | 176144 |
-| full group 100 | success | 7758797777 | 2912 | 176076 |
-| full group 131 | success | 9532721469 | 3504 | 176136 |
-| full group 132 | ProgramLimit work | 9589934592 | 3502 | 176016 |
-| full group 160 | ProgramLimit work | 9589934592 | 3577 | 176036 |
-| full analysis 10 | success | 2968134590 | 1191 | 176228 |
-| full analysis 40 | success | 4748428475 | 1721 | 176192 |
-| recursion 1000 | success | 4831700 | 188 | 143204 |
-| full epoch | ComputeTimeout | 2793811275 | 1016 | 176244 |
-| full sort | ProgramLimit work | 9589934592 | 2809 | 176192 |
-| full convert once | success | 3014662341 | 1107 | 176096 |
-| full keep once | success | 1842051984 | 880 | 176168 |
-| full division | ProgramLimit work | 9589934592 | 3407 | 176124 |
-| full reads | ProgramLimit work | 9589934592 | 6495 | 176132 |
-| full bulk | ProgramLimit work | 9589934592 | 1831 | 176148 |
-| full strings | ProgramLimit work | 9589934592 | 3253 | 176220 |
-| full loop | ProgramLimit work | 9589934592 | 2715 | 176212 |
-| full copy | ProgramLimit work | 9589934592 | 3218 | 176092 |
-| full retain | ProgramLimit memory | 3138546981 | 1204 | 176112 |
-| full grow | ProgramLimit memory | 94680750 | 357 | 176096 |
-| full extra byte | EvidenceNotComputable table_bytes | 0 | 217 | 175404 |
-| extra row | EvidenceNotComputable rows | 0 | 177 | 143320 |
-| wide table | success | 77983173 | 219 | 153976 |
-| extra column | EvidenceNotComputable | 0 | 192 | 148164 |
-| wrong table hash | EvidenceHashMismatch | 0 | 179 | 142696 |
-| wrong program hash | ComputeUnavailable | 0 | 127 | 142676 |
-| program at limit | success | 4278101 | 185 | 142668 |
-| program above limit | ProgramLimit program_bytes | 0 | 180 | 142664 |
-| deadline | ComputeTimeout | 0 | 126 | 142688 |
-| bulk copy | success | 64192774 | 189 | 142744 |
-| bulk fill | success | 64189459 | 192 | 142688 |
+| worked example | success | 4694705 | 399 | 143092 |
+| form / comma | ProgramInvalid | 3927476 | 187 | 143092 |
+| form / joined | ProgramInvalid | 3936091 | 191 | 143096 |
+| form / call | ProgramInvalid | 3929759 | 188 | 143092 |
+| form / function | ProgramInvalid | 3926659 | 188 | 143076 |
+| form / class | ProgramInvalid | 3927120 | 140 | 143096 |
+| form / zero parameters | ProgramInvalid | 3931273 | 126 | 143140 |
+| form / two parameters | ProgramInvalid | 3940454 | 187 | 143008 |
+| form / rest | ProgramInvalid | 3937594 | 189 | 143032 |
+| form / async | ProgramInvalid | 3926595 | 187 | 143104 |
+| form / nested async | ProgramInvalid | 3940794 | 136 | 143004 |
+| form / nested generator | ProgramInvalid | 3938624 | 196 | 143104 |
+| form / generator method | ProgramInvalid | 3944461 | 179 | 143108 |
+| form / await | ProgramInvalid | 3932273 | 188 | 145144 |
+| form / import call | ProgramInvalid | 3931027 | 190 | 142992 |
+| form / import meta | ProgramInvalid | 3931027 | 188 | 143180 |
+| form / import | ProgramInvalid | 3926619 | 192 | 143012 |
+| form / export | ProgramInvalid | 3926619 | 138 | 143100 |
+| form / empty | ProgramInvalid | 3926424 | 188 | 143008 |
+| form / two statements | ProgramInvalid | 3936872 | 181 | 145224 |
+| form / not run before the check | ProgramInvalid | 3929845 | 193 | 143112 |
+| parameter named async | success | 3951312 | 178 | 143120 |
+| comments around | success | 3952268 | 140 | 143084 |
+| write to a row | ProgramFailed | 4557499 | 138 | 143084 |
+| new property on a row | ProgramFailed | 4546540 | 189 | 143160 |
+| write to rows | ProgramFailed | 3964186 | 263 | 143184 |
+| undeclared name | ProgramFailed | 3965975 | 140 | 143020 |
+| this is undefined | success | 3983551 | 141 | 143092 |
+| absent / eval | success | 3952558 | 136 | 143092 |
+| absent / Function | success | 3952684 | 130 | 143104 |
+| absent / Date | success | 3952537 | 195 | 143024 |
+| absent / WeakRef | success | 3952818 | 189 | 143144 |
+| absent / FinalizationRegistry | success | 3954605 | 192 | 143100 |
+| absent / Promise | success | 3952817 | 193 | 143104 |
+| absent / Atomics | success | 3952841 | 179 | 143024 |
+| absent / SharedArrayBuffer | success | 3954589 | 195 | 142996 |
+| absent / performance | success | 3952994 | 141 | 143016 |
+| absent / setTimeout | success | 3953710 | 128 | 143096 |
+| absent / queueMicrotask | success | 3953224 | 191 | 142988 |
+| absent / Intl | success | 3953186 | 188 | 143168 |
+| absent / WebAssembly | success | 3953759 | 187 | 143080 |
+| absent / require | success | 3953470 | 189 | 143092 |
+| absent / process | success | 3953426 | 138 | 143020 |
+| absent / std | success | 3953223 | 128 | 143020 |
+| absent / os | success | 3953103 | 189 | 143072 |
+| absent / print | success | 3953310 | 189 | 143068 |
+| absent / console | success | 3953426 | 211 | 143364 |
+| absent / globalThis.gc | success | 3955774 | 186 | 143100 |
+| absent / Math.random | success | 3955127 | 195 | 143092 |
+| code from text through arrow | ProgramFailed | 3979083 | 196 | 143056 |
+| code from text through prototype of arrow | ProgramFailed | 3986744 | 198 | 143012 |
+| code from text through method | ProgramFailed | 3968681 | 198 | 143100 |
+| code from text through prototype of method | ProgramFailed | 3976235 | 191 | 143088 |
+| code from text through class | ProgramFailed | 4000172 | 197 | 143172 |
+| code from text through prototype of class | ProgramFailed | 4006174 | 199 | 145052 |
+| code from text through rows method | ProgramFailed | 3966501 | 188 | 145244 |
+| code from text through prototype of rows method | ProgramFailed | 3974322 | 186 | 143132 |
+| locale methods | success | 4069461 | 192 | 143196 |
+| rows members | success | 4043892 | 137 | 143076 |
+| at edges | success | 4595043 | 187 | 143136 |
+| iterate twice | success | 4639444 | 194 | 143096 |
+| methods | success | 4883503 | 192 | 143096 |
+| column names are data | success | 4633215 | 180 | 143092 |
+| cells | success | 4603803 | 201 | 143120 |
+| result / undefined | ProgramFailed | 3945243 | 182 | 143092 |
+| result / no return | ProgramFailed | 3939702 | 191 | 143100 |
+| result / Map | ProgramFailed | 3974849 | 190 | 143036 |
+| result / Set | ProgramFailed | 3963636 | 142 | 143184 |
+| result / NaN | ProgramFailed | 3948204 | 139 | 143016 |
+| result / nested infinity | ProgramFailed | 3977082 | 178 | 143044 |
+| result / nested undefined | ProgramFailed | 3963981 | 192 | 143040 |
+| result / function | ProgramFailed | 3956863 | 193 | 145120 |
+| result / symbol | ProgramFailed | 3951392 | 194 | 143024 |
+| result / bigint | ProgramFailed | 3942615 | 188 | 143192 |
+| result / hole | ProgramFailed | 3957853 | 194 | 143024 |
+| result / rows itself | ProgramFailed | 3963329 | 188 | 143104 |
+| result / regexp | ProgramFailed | 3949842 | 195 | 143048 |
+| result / half a character | ProgramFailed | 3954670 | 139 | 143088 |
+| result / half a character in a key | ProgramFailed | 3979503 | 195 | 143096 |
+| result / cycle | ProgramFailed | 3970762 | 178 | 143076 |
+| depth 64 | success | 4202934 | 189 | 143100 |
+| depth 65 | ProgramFailed | 4185472 | 186 | 143168 |
+| same object twice is no cycle | success | 3982137 | 186 | 143088 |
+| numbers | success | 5176618 | 139 | 143028 |
+| key order by UTF-16 | success | 4082445 | 190 | 143168 |
+| output 32768 | success | 9776580 | 189 | 143092 |
+| output 32769 | ProgramLimit output | 9743649 | 186 | 143016 |
+| syntax position | ProgramInvalid | 3936474 | 196 | 143112 |
+| throw on line 1 | ProgramFailed | 3959462 | 181 | 143092 |
+| throw after non-ASCII | ProgramFailed | 3966406 | 190 | 143224 |
+| message of one million | ProgramFailed | 98152918 | 201 | 143020 |
+| thrown value with a loop in message | ProgramFailed | 3976602 | 138 | 142992 |
+| thrown value with a loop in toString | ProgramFailed | 3974547 | 139 | 143032 |
+| thrown proxy | ProgramFailed | 4008222 | 195 | 143092 |
+| thrown text | ProgramFailed | 3947512 | 180 | 143172 |
+| thrown plain object | ProgramFailed | 3958234 | 190 | 143092 |
+| thrown subclass | ProgramFailed | 4006600 | 195 | 145152 |
+| error name kept | ProgramFailed | 3955473 | 188 | 143012 |
+| result / accessor | ProgramFailed | 3980098 | 203 | 143068 |
+| result / proxy | ProgramFailed | 3983433 | 177 | 142988 |
+| thrown null | ProgramFailed | 3945588 | 140 | 143112 |
+| work / endless | ProgramLimit work | 1000019456 | 418 | 143044 |
+| work / regular expression | ProgramLimit work | 1000019456 | 418 | 143112 |
+| work / copy | ProgramLimit work | 1000019456 | 482 | 143216 |
+| work / fill | ProgramLimit work | 1000019456 | 366 | 143032 |
+| work / copyWithin | ProgramLimit work | 1000019456 | 303 | 142940 |
+| work / catch in a loop | ProgramLimit work | 1000019456 | 421 | 143020 |
+| work / sort comparison | ProgramLimit work | 1000019456 | 404 | 143004 |
+| memory / array | ProgramLimit work | 1000019456 | 566 | 143000 |
+| memory / caught | ProgramLimit work | 1000019456 | 587 | 145128 |
+| memory / buffer | ProgramLimit memory | 134815417 | 214 | 143020 |
+| text that triples | ProgramFailed | 4054635 | 177 | 143028 |
+| memory / recursion | ProgramLimit memory | 4727101 | 200 | 144424 |
+| memory / deep JSON.parse | ProgramLimit memory | 90293389 | 199 | 151328 |
+| header order | EvidenceIncomplete | 0 | 188 | 143012 |
+| row count | EvidenceIncomplete | 0 | 210 | 145108 |
+| malformed | EvidenceNotComputable | 0 | 181 | 143260 |
+| duplicate names | EvidenceNotComputable | 0 | 202 | 143124 |
+| prototype graph | success | 45382674 | 187 | 142988 |
+| allowed globals | success | 4429590 | 140 | 143176 |
+| full group | success | 1053461181 | 645 | 176428 |
+| full analysis | success | 1591599613 | 809 | 176452 |
+| full group 10 | success | 1052374396 | 688 | 176600 |
+| full group 40 | success | 1053935706 | 709 | 176424 |
+| full group 100 | success | 1053761336 | 685 | 176472 |
+| full group 131 | success | 1053308990 | 711 | 176452 |
+| full group 132 | success | 1053310512 | 684 | 176556 |
+| full group 160 | success | 1053761365 | 690 | 176516 |
+| full analysis 10 | success | 1590614749 | 806 | 176396 |
+| full analysis 40 | success | 1593529335 | 790 | 176376 |
+| recursion 1000 | success | 4786354 | 190 | 145452 |
+| full epoch | ComputeTimeout | 2879116364 | 1017 | 176572 |
+| full sort | ProgramLimit work | 9589934592 | 2786 | 176628 |
+| full convert once | success | 1991146065 | 823 | 176624 |
+| full keep once | success | 579625853 | 516 | 176452 |
+| full division | ProgramLimit work | 9589934592 | 2626 | 176656 |
+| full reads | ProgramLimit work | 9589934592 | 5987 | 176500 |
+| full bulk | ProgramLimit work | 9589934592 | 1574 | 176504 |
+| full strings | ProgramLimit work | 9589934592 | 3199 | 176444 |
+| full loop | ProgramLimit work | 9589934592 | 2696 | 176504 |
+| full copy | ProgramLimit work | 9589934592 | 3199 | 176532 |
+| full retain | ProgramLimit memory | 7263740266 | 2971 | 176580 |
+| full grow | ProgramLimit memory | 94640936 | 325 | 176432 |
+| full extra byte | EvidenceNotComputable table_bytes | 0 | 271 | 175852 |
+| extra row | EvidenceNotComputable rows | 0 | 134 | 143816 |
+| wide table | success | 77940588 | 208 | 152168 |
+| extra column | EvidenceNotComputable | 0 | 189 | 148768 |
+| wrong table hash | EvidenceHashMismatch | 0 | 132 | 143116 |
+| wrong program hash | ComputeUnavailable | 0 | 186 | 143120 |
+| program at limit | success | 4232201 | 184 | 142972 |
+| program above limit | ProgramLimit program_bytes | 0 | 123 | 143108 |
+| deadline | ComputeTimeout | 0 | 131 | 143036 |
+| bulk copy | success | 64148684 | 188 | 143044 |
+| bulk fill | success | 64145369 | 190 | 143156 |
+| columns group first 4 | success | 914814061 | 708 | 177176 |
+| columns group first 10 | success | 914827687 | 705 | 177116 |
+| columns analysis first 10 | success | 1483417866 | 883 | 177096 |
+| columns group middle 10 | success | 1288026072 | 879 | 177316 |
+| columns analysis middle 10 | success | 1850016200 | 1010 | 177096 |
+| columns group last 10 | success | 1300925848 | 900 | 177204 |
+| columns analysis last 10 | success | 1861565976 | 1074 | 177072 |
+| columns group first 40 | success | 916185022 | 715 | 177268 |
+| columns analysis first 40 | success | 1482625021 | 887 | 177176 |
+| columns group middle 40 | success | 1320881939 | 873 | 177092 |
+| columns analysis middle 40 | success | 1882721887 | 1019 | 177124 |
+| columns group last 40 | success | 1199297724 | 731 | 177192 |
+| columns analysis last 40 | success | 1757787600 | 907 | 177224 |
+| columns group first 100 | success | 917114457 | 708 | 177332 |
+| columns analysis first 100 | success | 1483550635 | 883 | 177104 |
+| columns group middle 100 | success | 1207575315 | 705 | 177236 |
+| columns analysis middle 100 | success | 1767411442 | 909 | 177256 |
+| columns group last 100 | success | 1222975397 | 780 | 177212 |
+| columns analysis last 100 | success | 1781661524 | 892 | 177092 |
+| columns group first 132 | success | 916665607 | 692 | 177112 |
+| columns analysis first 132 | success | 1484900016 | 820 | 177204 |
+| columns group middle 132 | success | 1156725403 | 768 | 177252 |
+| columns analysis middle 132 | success | 1718559761 | 896 | 177100 |
+| columns group last 132 | success | 1241125292 | 720 | 179276 |
+| columns analysis last 132 | success | 1801609650 | 968 | 177152 |
+| columns group first 200 | success | 919582494 | 640 | 177116 |
+| columns analysis first 200 | success | 1486916141 | 822 | 177300 |
+| columns group middle 200 | success | 1158485301 | 694 | 177084 |
+| columns analysis middle 200 | success | 1719218863 | 810 | 177180 |
+| columns group last 200 | success | 1293689739 | 761 | 177232 |
+| columns analysis last 200 | success | 1853073335 | 822 | 177152 |
+| columns group first 300 | success | 918966730 | 676 | 177228 |
+| columns analysis first 300 | success | 1486297939 | 813 | 177248 |
+| columns group middle 300 | success | 1205720598 | 704 | 177220 |
+| columns analysis middle 300 | success | 1768451756 | 881 | 177264 |
+| columns group last 300 | success | 1365120473 | 692 | 177172 |
+| columns analysis last 300 | success | 1924501613 | 803 | 177228 |
+| columns group first 500 | success | 615472075 | 507 | 176840 |
+| columns analysis first 500 | success | 979984764 | 660 | 176624 |
+| columns group middle 500 | success | 886617800 | 597 | 176652 |
+| columns analysis middle 500 | success | 1245538638 | 695 | 176676 |
+| columns group last 500 | success | 1088461072 | 613 | 176840 |
+| columns analysis last 500 | success | 1446483215 | 693 | 176648 |
+| columns group first 1000 | success | 315406755 | 475 | 176316 |
+| columns analysis first 1000 | success | 478519449 | 439 | 176392 |
+| columns group middle 1000 | success | 555032209 | 478 | 176540 |
+| columns analysis middle 1000 | success | 715906218 | 517 | 176376 |
+| columns group last 1000 | success | 760534534 | 501 | 176488 |
+| columns analysis last 1000 | success | 920957454 | 514 | 176360 |
+| columns group first 2000 | success | 164838568 | 379 | 176552 |
+| columns analysis first 2000 | success | 242606540 | 391 | 176488 |
+| columns group middle 2000 | success | 389918922 | 400 | 176404 |
+| columns analysis middle 2000 | success | 466416035 | 417 | 176536 |
+| columns group last 2000 | success | 612868866 | 419 | 176568 |
+| columns analysis last 2000 | success | 689307376 | 439 | 176540 |
+| columns group first 5000 | success | 79126409 | 330 | 176608 |
+| columns analysis first 5000 | success | 106810531 | 479 | 176572 |
+| columns group middle 5000 | success | 300817801 | 397 | 176724 |
+| columns analysis middle 5000 | success | 327938677 | 414 | 176764 |
+| columns group last 5000 | success | 521898170 | 405 | 176664 |
+| columns analysis last 5000 | success | 548928569 | 411 | 176596 |
+| columns group first 65536 | success | 138789685 | 412 | 184444 |
+| columns analysis first 65536 | success | 140297396 | 405 | 184440 |
+| columns group middle 65536 | success | 357613193 | 420 | 184640 |
+| columns analysis middle 65536 | success | 359046153 | 409 | 184532 |
+| columns group last 65536 | success | 575747303 | 487 | 184560 |
+| columns analysis last 65536 | success | 577211821 | 498 | 184608 |
+| columns keep first 300 | success | 1414221023 | 790 | 177108 |
+| columns keep-after first 300 | success | 1262483584 | 774 | 177264 |
+| columns sort first 300 | success | 1815634656 | 829 | 177228 |
+| columns keep last 300 | success | 1928874285 | 875 | 177256 |
+| columns keep-after last 300 | success | 1734933188 | 817 | 177240 |
+| columns sort last 300 | success | 2255188348 | 896 | 177248 |
+| columns names v 168 | success | 9483478739 | 3367 | 208580 |
+| columns values v 168 | success | 9295406970 | 3401 | 208476 |
+| columns names v 5000 | success | 8718866993 | 3227 | 209164 |
+| columns values v 5000 | success | 8318936915 | 3029 | 209296 |
+| columns names vw 84 | success | 5994304302 | 2313 | 194068 |
+| columns values vw 84 | success | 6000429876 | 2320 | 194632 |
+| columns names vwx 84 | success | 7614374976 | 2899 | 208492 |
+| columns values vwx 84 | success | 7595324274 | 2790 | 208916 |
+| columns names "v" 84 | success | 5978609245 | 2310 | 208848 |
+| columns values "v" 84 | success | 5984725428 | 2392 | 208704 |
+| columns names é 84 | success | 5994304413 | 2413 | 194244 |
+| columns values é 84 | success | 6000429987 | 2343 | 193516 |
+| columns names éa 84 | success | 8973310680 | 2943 | 208588 |
+| columns values éa 84 | success | 8954259978 | 2845 | 208932 |
+| columns names 日 84 | success | 8771986872 | 2922 | 208736 |
+| columns values 日 84 | success | 8752936170 | 2896 | 208632 |
+| columns names 😀 84 | success | 7508422603 | 2495 | 208588 |
+| columns values 😀 84 | success | 7493167768 | 2394 | 208860 |
+| columns names """" 84 | success | 5582424188 | 2179 | 208672 |
+| columns values """" 84 | success | 5587303546 | 2139 | 208804 |
+| columns count empty 335 | success | 5429175888 | 2239 | 208708 |
+| columns each "abcdefghi" 10 | success | 2256979931 | 1002 | 167128 |
+| columns keys "abcdefghi" 10 | success | 799524159 | 512 | 167296 |
+| columns present "abcdefghi" 10 | success | 655423666 | 486 | 167996 |
+| columns keys empty 300 | success | 3255101737 | 1786 | 203372 |
+| columns present empty 300 | success | 663563433 | 540 | 202452 |
+| columns index v 168 | ProgramLimit work | 9589916672 | 3028 | 208684 |
+| columns names empty 335 | ProgramLimit work | 9576400640 | 3272 | 210720 |
+| columns rules small 7 | success | 5494865 | 204 | 143132 |
+| columns agree 0 1 | success | 38886202 | 212 | 143168 |
+| columns agree 1 2 | success | 51558680 | 200 | 143148 |
+| columns agree 2 5 | success | 79586493 | 267 | 142972 |
+| columns agree 3 31 | success | 402179885 | 329 | 143168 |
+| columns agree 4 32 | success | 434602002 | 379 | 143060 |
+| columns agree 5 33 | success | 430529929 | 321 | 143088 |
+| columns agree 6 64 | success | 583782421 | 405 | 143100 |
+| columns agree 7 65 | success | 570527548 | 349 | 143176 |
+| columns agree 8 100 | success | 592463985 | 342 | 143016 |
+| columns agree 9 300 | success | 570238891 | 336 | 143236 |
+| columns cells memory 300 | ProgramLimit memory | 7254893496 | 2900 | 177128 |
+| columns texts memory 300 | ProgramLimit memory | 1380946639 | 785 | 208640 |
+| columns names memory 300 | ProgramLimit memory | 1723855821 | 883 | 203340 |
+| columns plain memory 300 | ProgramLimit memory | 3913987848 | 1382 | 177224 |
 
 </details>

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::io;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 fn denied(code: i32) {
     assert_eq!(code, -1);
@@ -47,6 +50,23 @@ pub fn check() {
         );
         assert_eq!(executable, libc::MAP_FAILED);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EPERM));
+        // RLIMIT_DATA does not count these, so the call list refuses them.
+        for flags in [
+            libc::MAP_SHARED,
+            libc::MAP_SHARED_VALIDATE,
+            libc::MAP_PRIVATE | libc::MAP_GROWSDOWN,
+        ] {
+            let uncounted = libc::mmap(
+                std::ptr::null_mut(),
+                engine::PROCESS_BYTES as usize,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_ANONYMOUS | flags,
+                -1,
+                0,
+            );
+            assert_eq!(uncounted, libc::MAP_FAILED, "flags {flags:#x}");
+            assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EPERM));
+        }
         let allocation = libc::mmap(
             std::ptr::null_mut(),
             engine::PROCESS_BYTES as usize,
@@ -60,6 +80,42 @@ pub fn check() {
             io::Error::last_os_error().raw_os_error(),
             Some(libc::ENOMEM)
         );
+    }
+}
+
+/// Fail in native code after preparation, in the way that the name says.
+pub fn fail(kind: &str) {
+    assert!(engine::prepare_process().is_ok());
+    // SAFETY: none. Both end a process that holds nothing.
+    unsafe {
+        match kind {
+            "read" => (std::hint::black_box(0usize) as *const u8).read_volatile(),
+            _ => libc::abort(),
+        }
+    };
+}
+
+/// A native failure must end the child by a signal at once, not at the
+/// deadline. Its parent then reports compute-unavailable.
+pub fn check_failures() {
+    for kind in ["read", "abort"] {
+        let start = Instant::now();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .args(["fail", kind])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        while child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let elapsed = start.elapsed();
+        let _ = child.kill();
+        let status = child.wait().unwrap();
+        println!("native {kind}: {status} ms={}", elapsed.as_millis());
+        assert!(elapsed < Duration::from_secs(3), "{kind} went on");
+        assert!(status.signal().is_some(), "{kind}: {status}");
     }
 }
 

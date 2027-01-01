@@ -13,6 +13,7 @@ fn main() {
 mod trial {
     mod isolation;
     mod limits;
+    mod wide;
     use engine::*;
     use serde_json::Value;
     use sha2::{Digest, Sha256};
@@ -23,6 +24,7 @@ mod trial {
     fn cases() -> Vec<Value> {
         let mut cases = serde_json::from_str(include_str!("cases.json")).unwrap();
         limits::extend(&mut cases);
+        wide::extend(&mut cases);
         cases
     }
 
@@ -69,9 +71,14 @@ mod trial {
             std::io::stdin().read_exact(&mut [0]).unwrap();
         }
         let case = &cases()[index];
+        let name = case["name"].as_str().unwrap();
         let mut input = request(case);
-        limits::adjust(case["name"].as_str().unwrap(), &mut input);
-        let want = &case["want"];
+        let want = if name.starts_with("columns ") {
+            &wide::setup(name, &mut input)
+        } else {
+            &case["want"]
+        };
+        limits::adjust(name, &mut input);
         if index == 0 {
             assert_eq!(
                 format!("{:x}", Sha256::digest(input.program.as_bytes())),
@@ -80,12 +87,13 @@ mod trial {
         }
         let budget = BASE_FUEL + FUEL_PER_BYTE * input.table.len() as u64;
         let out = run(input);
-        let fuel_ok = match case["name"].as_str().unwrap() {
-            "full group" | "full group 10" | "full analysis" => out.fuel_used * 3 <= budget,
+        let fuel_ok = match name {
             "full loop" | "full copy" | "full strings" | "full reads" | "full division"
-            | "full bulk" | "full sort" | "full group 132" | "full group 160" | "work: endless" => {
-                out.fuel_used == budget
+            | "full bulk" | "full sort" | "work: endless" => out.fuel_used == budget,
+            n if n.starts_with("full group") || n.starts_with("full analysis") => {
+                out.fuel_used * 3 <= budget
             }
+            n if n.starts_with("columns ") => out.fuel_used * wide::reserve(n) <= budget * 100,
             "full epoch" => out.fuel_used > 0 && out.fuel_used < budget,
             "bulk fill" | "bulk copy" => out.fuel_used >= 60_000_000,
             _ => true,
@@ -144,6 +152,12 @@ mod trial {
             } else {
                 1
             });
+        }
+        if args.get(1).is_some_and(|s| s == "fail") {
+            return isolation::fail(&args[2]);
+        }
+        if args.len() == 1 {
+            isolation::check_failures();
         }
         assert!(matches!(
             run(request(&cases()[0])).result,

@@ -79,15 +79,31 @@ pub fn install() -> Result<(), Failure> {
             deny,
         ]);
     }
-    for call in [libc::SYS_mmap, libc::SYS_mprotect] {
-        code.extend([
-            op(EQ, call as u32, 0, 4),
-            op(LOAD, 32, 0, 0),
-            op(SET, libc::PROT_EXEC as u32, 1, 0),
-            allow,
-            deny,
-        ]);
-    }
+    // RLIMIT_DATA counts neither shared mappings nor those that grow like a
+    // stack. The engine needs none of them after preparation.
+    let uncounted = libc::MAP_SHARED | libc::MAP_GROWSDOWN;
+    code.extend([
+        op(EQ, libc::SYS_mmap as u32, 0, 6),
+        op(LOAD, 32, 0, 0),
+        op(SET, libc::PROT_EXEC as u32, 3, 0),
+        op(LOAD, 40, 0, 0),
+        op(SET, uncounted as u32, 1, 0),
+        allow,
+        deny,
+        op(EQ, libc::SYS_mprotect as u32, 0, 4),
+        op(LOAD, 32, 0, 0),
+        op(SET, libc::PROT_EXEC as u32, 1, 0),
+        allow,
+        deny,
+    ]);
+    // After a fault in native code the signal handlers call rt_sigaction to
+    // restore the default action, and return to the fault. An error here would
+    // repeat it until the deadline. Nothing else calls rt_sigaction now, so
+    // end the process.
+    code.extend([
+        op(EQ, libc::SYS_rt_sigaction as u32, 0, 1),
+        op(RET, libc::SECCOMP_RET_KILL_PROCESS, 0, 0),
+    ]);
     for call in [
         libc::SYS_brk,
         libc::SYS_munmap,
