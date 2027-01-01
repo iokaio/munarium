@@ -29,7 +29,34 @@ arrangements agreed before a run.
 
 ## Source plan and key isolation
 
-Run locally from the repository root with Python 3.10 or later:
+Before preparing a source folder, run both checks from the repository root
+with Python 3.10 or later. Keep the checked files unchanged through delivery.
+
+```console
+python scripts/qa1_evidence.py
+```
+
+The [isolation check](../../scripts/qa1_evidence.py) compares the entire
+corpus directory, the inventory and the seven source digests in the
+[reviewed support key](answer-keys/citation-support.json). This catches
+unlisted files, links, renamed keys and pasted fragments, even in files
+whose names look ordinary. Review the sources and the passages together
+before changing any digest. The check trusts that reviewed key. An answer
+such as a date can legitimately appear in the sources.
+
+The check runs the offline QA2 search for all eight questions with the
+specified caller permissions. Each search must return evidence. Every hit
+must be a literal excerpt from a listed source the caller can read. The
+report identifies the corpus and retrieval recipe and counts queries and
+hits. Only the grader reads the keys. Search receives the checked source
+bytes, question, caller and recipe. With `--bundle PATH`, check a local copy
+of this bundle. A second check looks for question text, case IDs
+(including Code Mode) and distinctive key fields in the sources even
+when their digests have been updated. It folds case and whitespace and
+cannot rule out paraphrases. This test covers these files and this search. It cannot
+inspect a separate Server index, mount or upload.
+
+Then list the paths for delivery.
 
 ```console
 python scripts/qa1_benchmark.py plan --corpus docs/benchmark/corpus --inventory docs/benchmark/inventory.json --key docs/benchmark/answer-keys/answer-key.json
@@ -85,7 +112,9 @@ with saved completions and their references. Both operations are local:
 
 ```console
 python scripts/qa1_benchmark.py grade --key docs/benchmark/answer-keys/answer-key.json --raw saved-results.json
+python scripts/qa1_evidence.py --raw saved-results.json
 python -m unittest discover -s scripts -p "test_qa1_benchmark.py"
+python -m unittest discover -s scripts -p "test_qa1_evidence.py"
 ```
 
 The raw file is a JSON object with `schema_version: 1` and a nonempty `run_id`.
@@ -122,10 +151,50 @@ The CLI limits each JSON input to 2 MiB and plan entries, rows, hits, and
 references to 512 each. The number check allows 512 distinct numeric tokens per
 answer text or cited hit text after normalization. A larger count returns exit 2.
 
+### Citation support for short answers
+
+Use `qa1_evidence.py --raw` for the combined report. It repeats the isolation
+check and checks every saved hit against the same sources and caller rules.
+If present, `source_content_hash` must be the source's SHA-256 in lowercase
+hex. This catches a saved excerpt from a key even if the corpus has since
+been cleaned. It says nothing about documents that a separate search
+never returned. Preserve the original run inputs alongside the saved hits.
+
+The report includes the original scorecard under `qa1`. Its `pending_c11`
+fields remain for compatibility with the CLI. Read the two top-level
+measures for this benchmark. The separate C11 check tests relevance.
+Here each of the six answerable questions expects one short statement.
+For example, a citation for the feed-guide clearance must show the rule for
+revision B. The number alone is insufficient. For a table lookup the saved
+evidence must include the relevant header, row and context.
+
+For an accepted answer, a cited path earns support when its saved hits
+contain all the listed passages after folding whitespace. Each passage
+must occur within one hit. References identify paths, so repeated paths
+count once per answer and hits on the same path can supply different
+passages. A listed wrong answer earns no support, even when it quotes
+a value elsewhere in the same table. An explicit empty citation list
+leaves a known statement unsupported. Missing references, unlisted prose,
+missing answers and unavailable turns remain unjudged. A canonical refusal
+makes no statement. Any citations on it remain unjudged.
+
+Both shares divide supported by judged, with `null` for zero judged.
+Check the counts and case reasons alongside each share. A missing turn
+has no observable citation count. An invented answer to an unanswerable question can
+leave both shares at 100% while QA1 fails the answer. Isolation errors,
+including a hit outside the caller's scope, stop grading with exit 2
+before a scorecard can be issued. Diagnostics identify the case and,
+for a known source, the path. Otherwise the combined command preserves
+QA1 failures and exits 1 for any unsupported verdict, 2 for invalid input
+including an isolation failure and 3 for incomplete coverage without a
+failure. This heuristic measures agreement with the listed passages for
+these answers. It cannot establish general semantic support or grade
+paraphrases and multiple claims.
+
 | Q1 measure | What this grader can report |
 | --- | --- |
-| Citation accuracy | The semantic share of citations supporting their statements awaits C11 or a reviewed grading method. QA1 reports resolved references out of provided references as a separate path-level check. It can resolve a path to more than one saved hit. |
-| Supported statements | The share of claims supported by evidence awaits C11 or a reviewed grading method. No statement-support score is computed. |
+| Citation accuracy | Share of judged cited paths that support the short answer. QA1 also counts resolved references separately. |
+| Supported statements | Share of judged short answers with at least one supporting citation. |
 | Unsupported numbers | A lexical check reports answers containing at least one unmatched numeric token out of answers checked. It compares digit forms against only the saved text of resolved cited hits. It cannot verify units, the correct row, arithmetic, approximate values, or spelled-out numbers. Omitted references or missing cited text can leave a row unscored. |
 | Correct refusals | Counts canonical `Insufficient evidence.` refusals out of planned unanswerable cases, with or without the final period. Evidence hard-fail or a failed citation or number check excludes the case from the numerator. Additional answer text fails the refusal check. A separate evidence check can still fail the whole case. |
 | Answer correctness | Counts matching whole answers out of planned exact-answer cases. Evidence hard-fail excludes a case from the numerator. Other failed evidence checks or failed citation or number checks can fail the whole case while the exact answer still counts. Leading and trailing whitespace is ignored, and the key lists accepted variants. The comparison cannot establish semantic correctness. |
