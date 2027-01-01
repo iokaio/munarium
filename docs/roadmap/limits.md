@@ -29,7 +29,7 @@ stop one tenant from using it all. Raising limits safely needs all three.
 | Rows in one MCP evidence page | 200 | 1,000 | 10,000 |
 | Evidence sealed in one call | 1 MiB | 8 MiB | 32 MiB |
 | Cells in one spreadsheet's used area | 1,000,000 | 10,000,000 | 50,000,000 |
-| Pages read by local OCR | 50 | 1,000 | 10,000 |
+| Pages read by the local OCR library | 50 | 1,000 | 10,000 |
 | Documents in one bulk upload session | 100,000 | 1,000,000 | 10,000,000 |
 | Size of one uploaded document | 256 MiB | 1 GiB | 5 GiB |
 
@@ -51,11 +51,13 @@ which need work first.
    [Admission](../../server/docs/ops/admission.md) allows 512 requests per
    plane, whatever their size. With larger requests, Server also needs a
    memory budget.
-3. **Some limits are part of a document's identity.** Server records the
+3. **Some limits are part of a document's identity.** Server includes the
    [isolated PDF limits](../../server/src/munarium-extract/src/isolated/mod.rs)
-   and the [OCR page limit](../../server/src/munarium-extract/src/ocr.rs) with
-   the text they produced. After a change, stored text no longer matches, and
-   documents are read again at the next build.
+   in the extraction identity. Changing those limits makes the next build
+   read the documents again. The library's OCR extractor includes its
+   [page limit](../../server/src/munarium-extract/src/ocr.rs) in its own reuse
+   identity. Server does not run that extractor or record its page limit
+   with indexed text.
 4. **Some limits control spending.** More context, more output tokens and
    more reranked candidates cost more on every paid call. They must not rise
    silently during an upgrade.
@@ -141,7 +143,7 @@ mark limits that need a decision as well as code:
 | Isolated PDF extraction: CPU and total time | 30 s and 60 s, settings | 300 s and 600 s | Operator's choice | Identity |
 | Isolated PDF extraction: text produced | 64 MiB, setting | 256 MiB | 1 GiB | Identity |
 | Isolated PDF extraction: documents at once | 2, range 1–64 | One per CPU core, up to 16 | 256 | Memory budget |
-| Pages read by local OCR | 50, fixed | 1,000 | 10,000 | Identity. Run as a job |
+| Pages read by the local OCR library | 50, fixed | 1,000 | 10,000 | Identity. Run as a job |
 | Spreadsheet used area | 1,000,000 cells, fixed | 10,000,000 | 50,000,000 | A reader that does not load the whole grid |
 | Spreadsheet file: legacy XLS, or unpacked archive | 32 MiB, or 128 MiB, fixed | 128 MiB, or 1 GiB | 512 MiB, or 4 GiB | Same reader |
 | Word document body, unpacked | 128 MiB, fixed | 512 MiB | 2 GiB | Streaming XML |

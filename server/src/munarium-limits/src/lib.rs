@@ -245,7 +245,7 @@ limits! {
     PdfWall, "pdf.wall_ms", "milliseconds", Identity, Deployment, 10, 600 * 1_000, None, "Isolated PDF worker elapsed time";
     PdfOutput, "pdf.output_bytes", "bytes", Identity, Deployment, 1, 256 * 1_048_576, None, "Isolated worker output";
     PdfWorkers, "pdf.workers", "requests", SharedResource, Deployment, 1, 16, Some(64), "Isolated extractions in parallel";
-    OcrPages, "ocr.pages", "pages", Identity, Deployment, 1, 1000, Some(1000), "Local OCR pages per document";
+    OcrPages, "ocr.pages", "pages", Identity, Deployment, 1, 1000, Some(1000), "Pages per document in the OCR library only. Server does not run local OCR.";
     WorkbookCells, "workbook.cells", "cells", Acceptance, Fixed, 0, 10_000_000, Some(10_000_000), "Combined worksheet used area and nonempty cells";
     WorkbookText, "workbook.text_bytes", "bytes", Acceptance, Fixed, 0, 67_108_864, Some(67_108_864), "Flattened table text including separators";
     XlsBytes, "workbook.xls_bytes", "bytes", Acceptance, Fixed, 0, 134_217_728, Some(134_217_728), "Legacy XLS file";

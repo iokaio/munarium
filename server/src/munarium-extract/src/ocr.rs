@@ -24,8 +24,7 @@ pub struct OcrModels {
 }
 
 impl OcrModels {
-    /// Load from `.rten` model files on disk. The caller fetches them (from
-    /// the blob container in production) and hands over the paths.
+    /// Load local `.rten` model files. The caller supplies both paths.
     pub fn load(detection: &Path, recognition: &Path) -> Result<Self> {
         let load = |path: &Path| -> Result<_> {
             use sha2::{Digest, Sha256};

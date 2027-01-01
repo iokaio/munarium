@@ -412,7 +412,8 @@ impl Default for ExtractorRegistry {
 }
 
 impl ExtractorRegistry {
-    /// DOCX + PDF text layer. OCR is added by `with_ocr` (feature `ocr`).
+    /// DOCX and PDF text layers. Library callers with the `ocr` feature
+    /// can register an `OcrExtractor` for TIFF, PNG and JPEG images.
     pub fn new() -> Self {
         Self {
             extractors: vec![Box::new(DocxExtractor), Box::new(PdfTextExtractor)],

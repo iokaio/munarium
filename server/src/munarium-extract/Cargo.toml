@@ -74,7 +74,7 @@ sha2 = { workspace = true, optional = true }
 
 [features]
 default = []
-# OCR for scanned PDFs and TIFFs. Off by default: it adds ~10 MB of model
+# OCR for TIFF, PNG and JPEG images. Off by default: it adds ~10 MB of model
 # runtime to the image and is CPU-expensive, so it is an explicit choice.
 ocr = ["dep:ocrs", "dep:rten", "dep:image", "dep:tiff", "dep:lopdf", "dep:sha2"]
 

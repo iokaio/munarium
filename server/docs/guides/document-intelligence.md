@@ -1,9 +1,9 @@
 # Document intelligence: the escalation path
 
-Some documents cannot be read locally. A scanned court filing has no text
-layer; a fax-derived TIFF is pixels; a PDF whose page images are JBIG2-encoded
-has no pure-Rust decoder at all. Those land in the index as `extraction_status
-= 'empty'` — present, findable, and contributing nothing.
+Server reads the text layer in a PDF. It does not recognize text in
+page images locally. A scanned court filing without a text layer can
+therefore appear in a collection with `extraction_status = 'empty'`
+and contribute no searchable text.
 
 A **document intelligence** provider is the escalation for exactly those
 documents: a hosted or on-premises analyzer that reads what local extraction
@@ -81,7 +81,7 @@ build index
        │    empty   ↓
        │    failed  ↓
        └─ document intelligence (only if configured AND supports the type)
-            text    → index it, method = ocr, fingerprint recorded
+            text    → index the provider's text, method = ocr, fingerprint recorded
             empty   → keep the local result; the service read it and found nothing
             error   → keep the local result; log it and CONTINUE
 ```
@@ -243,7 +243,7 @@ Both local PDF text-layer extractors process pages independently in this
 profile. A blank page preserves its original page number and contributes
 an extraction gap. The isolated worker's configured output bound also
 limits the page coordinates returned with its text. Legacy extraction
-keeps its existing PDF normalization. The local raster OCR profile reports
+keeps its existing PDF normalization. The library's raster OCR profile reports
 coverage as incomplete because it returns coordinates only for pages that
 yield text. Provider-extracted text supplies global text offsets when its
 page boundaries are unknown.
@@ -271,13 +271,16 @@ paragraphs and output. Allow 3,328 MiB for a 256 MiB input with a full
 keep Word bodies at or below 128 MiB. Stop ongoing jobs before replacing
 their binary and restart interrupted jobs after the upgrade.
 
-The optional local raster OCR library reads one page at a time. Its
-`ocr.pages` default is 1,000 pages per document, or 50 before adoption.
-Use `OcrExtractor::for_deployment` with the deployment's `larger_workers`
-flag. Pass the process pool, cancellation token and a progress callback
-to `run_job`. A later page error preserves earlier text and identifies
-the missing pages. The local OCR option neither configures a provider
-nor raises a paid OCR allowance.
+Server does not load local OCR models. The `ocr.pages` row in the console
+and `GET /v1/limits` describes the optional `munarium-extract` library
+profile. It has no effect on Server extraction or paid provider limits.
+
+Library callers can enable the `ocr` feature for TIFF, PNG and JPEG
+images. It does not rasterize PDFs. Supply local models and pass the
+deployment's `larger_workers` flag to `OcrExtractor::for_deployment` for
+a limit of 50 pages before adoption or 1,000 afterwards. Pass the process
+pool, cancellation token and a progress callback to `run_job`. A later
+page error preserves earlier text and identifies the missing pages.
 
 ## Isolated PDF extraction
 

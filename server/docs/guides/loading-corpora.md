@@ -193,24 +193,22 @@ a re-upload. `GET /v1/sources/{id}` reports which path a document took:
 | `text` | already text (markdown, plain, JSON…) |
 | `docx` | unzipped `word/document.xml` |
 | `pdf-text` | the PDF's embedded text layer |
-| `ocr` | recognized from page images (feature `ocr`) |
+| `ocr` | text returned by the configured document intelligence provider |
 
 `extraction_status` is `ok`, `empty`, or `failed`. **`empty` is the one to
 watch**: it means the document contributed zero chunks. A scanned PDF with no
-text layer reads `empty`, and without OCR enabled it is in the index in name
-only.
+text layer can be present in the collection yet contribute no searchable text.
 
 ### The honest PDF limit
 
-Local OCR covers JPEG and Flate-encoded scans. **JBIG2 and CCITT pages have no
-pure-Rust decoder** and read as `empty` locally — and those encodings are
-common in older court filings, which is exactly what legal-appeal reads.
+Server does not run local OCR. It reads the PDF text layer. A scan without
+one stays `empty` unless [document intelligence](document-intelligence.md)
+is enabled and returns text. The optional `munarium-extract` library
+feature reads TIFF, PNG and JPEG images. It cannot read PDF pages.
 
-That is what the [document-intelligence
-escalation](document-intelligence.md) exists for: a hosted analyzer handles
-those encodings natively. It is **off by default** because it bills per page
-and sends documents outside the cluster — read that guide before turning it
-on.
+The hosted analyzer can read scanned PDFs. It is **off by default**
+because it bills per page and sends documents outside the cluster.
+Read the guide before turning it on.
 
 Still worth measuring before committing to a corpus like legal-appeal: sample
 a dozen of its PDFs and see how many carry a real text layer. That decides

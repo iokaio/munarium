@@ -59,7 +59,7 @@ extracted text, including for documents stored in binary formats.
 | DOCX and Markdown | `unit: paragraph`, `numbers` | One-based DOCX extracted paragraphs or Markdown blocks separated by blank lines. A long paragraph can span multiple chunks. |
 | Code | `unit: line`, `line`, `numbers` | Inclusive one-based line ranges. `numbers` carries the endpoints. Multiple chunks from a long line share its line number. |
 | CSV, XLSX, XLS and ODS | `unit: cell`, `cell` | Sheet name, one-based `row` and `column`, and an A1 `address`. CSV uses the logical sheet name `CSV` and counts records, including multiline quoted fields. |
-| PDF text layer and locally extracted OCR with page spans | `unit: page`, `numbers`, `page` | One-based page number and zero-based UTF-8 byte and scalar spans relative to that page's extracted text. |
+| PDF text layer and library OCR results with page spans | `unit: page`, `numbers`, `page` | One-based page number and zero-based UTF-8 byte and scalar spans relative to that page's extracted text. |
 | Plain text and extraction without format coordinates | `unit: null` | Only the global extracted-text offsets are available. |
 
 The original's indexed hash and source ID pin the file. Workbook cells
@@ -104,7 +104,8 @@ check. A legacy hit can still carry its original optional locator.
   unknown. [Offset and block calculation](../../src/munarium-retrieval-pg/src/provenance.rs)
 - Only DOCX extraction and the feature-gated local `OcrExtractor` populate
   `numbers`. DOCX records one-based extracted paragraph numbers with
-  `unit: "paragraph"`. Local OCR records one-based raster page numbers with
+  `unit: "paragraph"`. Server does not register the local OCR extractor.
+  Library callers can use it to record one-based raster page numbers with
   `unit: "page"`. The list contains the blocks that overlap the chunk's span.
   [DOCX extractor](../../src/munarium-extract/src/docx.rs) ·
   [Local OCR extractor](../../src/munarium-extract/src/ocr.rs) ·

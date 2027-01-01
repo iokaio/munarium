@@ -117,7 +117,7 @@ server/
 │   ├── munarium-store-pg/        # PostgreSQL StorageBackend (sqlx), partitioning, additive migrations
 │   ├── munarium-azure-auth/      # managed-identity tokens (endpoint/IMDS), expiry-skew cached
 │   ├── munarium-store-objects/   # SourceStore over object_store: S3 / Az Blob / GCS / local file
-│   ├── munarium-extract/         # local DOCX/PDF text extraction; OCR behind the `ocr` feature
+│   ├── munarium-extract/         # local DOCX/PDF text extraction, optional image OCR for library callers only
 │   ├── munarium-docintel-az/     # Azure Document Intelligence: the paid, off-by-default OCR escalation
 │   ├── munarium-retrieval-pg/    # in-Postgres hybrid: tsvector lexical + pgvector ANN, RRF fusion
 │   ├── munarium-retrieval/       # retrieval coordinator: engine selection, query preparation, facade

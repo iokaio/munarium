@@ -28,7 +28,7 @@ its source. The running record of limitations is the
 | The source store keeps only the current bytes for each path | Uploading changed bytes to the same path replaces the source. Earlier text survives only in retained index versions, until retirement reclaims them. Keep your own copies or backups of anything you must reproduce | [developer guide](../../server/docs/guides/dev-guide.md), [retention inventory](../../server/docs/ops/retention-inventory.md) |
 | Changing the source store does not move documents | Choose `MUNARIUM_SOURCE_STORE` before loading a corpus | [source stores](../../server/docs/guides/source-stores.md) |
 | No native OpenTelemetry export | Scrape Prometheus metrics from port 9090 and collect structured logs | [observability](../../server/docs/observability.md) |
-| Local extraction does not read every PDF | Pages in some scan encodings extract as empty. Paid OCR escalation is available and off by default | [changelog, 1.0.0 accepted limitations](../../server/CHANGELOG.md#accepted-limitations), [document intelligence](../../server/docs/guides/document-intelligence.md) |
+| Local extraction does not read every PDF | Server reads PDF text layers. Scans without one are empty unless the optional paid provider returns text | [changelog, 1.0.0 accepted limitations](../../server/CHANGELOG.md#accepted-limitations), [document intelligence](../../server/docs/guides/document-intelligence.md) |
 | Only `munarium-datastore` is a supported Rust library | Do not depend on other Server crates from application code. Use the client libraries | [embedded support](../../server/docs/embedded-support.md) |
 
 ## Qualification limits of the 1.6.0 image

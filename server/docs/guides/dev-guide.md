@@ -388,8 +388,8 @@ Cloud credentials come from each platform's ambient identity, and recorded
 URIs never contain a credential.
 
 **Retrieval as versioned infrastructure.** At index time, the system extracts
-DOCX and PDF text layers locally. It can also use optional OCR or a paid
-document-intelligence service for scans that local tools cannot read. The
+DOCX and PDF text layers locally. It can use a paid document-intelligence
+service for scans that local tools cannot read. The
 system chunks and embeds documents per a declarative *shape*. It then indexes them into
 *collections*. Each has an access level and optional compartments, so
 retrieval is filtered by clearance before ranking, not after.
@@ -2471,16 +2471,13 @@ They cannot link at all," because the image is a static musl binary on
 distroless. The crate-level `EXTRACTOR_SET_VERSION` ("bump when any
 extractor changes its output for the same bytes") joins the index
 identity, so improving an extractor correctly invalidates and rebuilds
-(recipe 7). The `ocr` feature is off by default. OCR pulls model
-weights and real compute into a build that is otherwise instant.
+(recipe 7). The library's optional `ocr` feature requires the caller to
+load local detection and recognition models. Server does not load them.
 
 **`munarium-docintel-az`** is the escalation seam behind the kernel's
-`DocumentIntelligence` trait, for "documents the local extractors cannot
-read: scanned PDFs, TIFF faxes, and the case that motivated it, PDFs
-whose page images are JBIG2 or CCITT encoded, for which no pure-Rust
-decoder exists." Its posture is the point: "**It is off unless
-configured.** Every call costs money per page and leaves the cluster,"
-so nothing runs by default.
+`DocumentIntelligence` trait for documents the local extractors cannot
+read, such as scanned PDFs and TIFF faxes. It is off by default. Each
+call sends the document outside the cluster and incurs a per-page charge.
 
 It is hand-rolled over the Analyze Document
 REST surface on the workspace's existing rustls `reqwest`, with no Azure
@@ -3918,8 +3915,9 @@ the trait implementation, registration, and dependency story in miniature.
    page or block. Downstream retrieval cites these provenance locations, so
    populate them honestly or not at all.
 2. **Register it.** `ExtractorRegistry::new()` ships DOCX and PDF text
-   layers. OCR arrives through `with_ocr` behind the `ocr` feature. Yours
-   goes through `registry.register(Box::new(...))` (lib.rs:163-165).
+   layers. Library callers with the `ocr` feature can add an `OcrExtractor`
+   for TIFF, PNG and JPEG images. Add an extractor with
+   `registry.register(Box::new(...))`.
 3. **Understand what `version()` does for you** (lib.rs:167-173): every
    extractor id, sorted, joins the string that feeds **index identity**.
    This means "an extractor change forces a rebuild rather than serving stale
@@ -10227,8 +10225,7 @@ your corpus is made of:
 | Born-digital text (markdown, plain, CSV, JSON) | `text` | free, exact |
 | DOCX | `docx` | free, local |
 | PDF with an embedded text layer | `pdf-text` | free, local |
-| Scanned PDF, JPEG/Flate-encoded pages | `ocr` (feature-gated) | free, local, quality varies |
-| Scanned PDF, **JBIG2/CCITT**-encoded pages | none | the wall: no pure-Rust decoder exists |
+| Scanned PDF without a text layer | `pdf-text` with empty text by default, `ocr` when a provider returns text | paid escalation is off by default |
 
 Every source row records how extraction went. Here is the demonstration
 corpus's valuation memo, read back after the build:
@@ -10252,10 +10249,9 @@ for `empty` before you trust a single answer. An invisible document is the
 failure mode nobody reports, because every query about it returns a
 confident answer from everything else.
 
-The wall row is real and measured: JBIG2 and CCITT encodings are common in
-older court filings, and legal-appeal's 358 Juliana PDFs are the committed
-example ([loading-corpora.md](loading-corpora.md) tables the per-corpus
-realities).
+Server does not recognize text in page images locally. Check for a text
+layer before indexing a scanned corpus such as the Juliana court filings
+in [loading-corpora.md](loading-corpora.md).
 
 For exactly those documents there is the **document-intelligence
 escalation**. Read [document-intelligence.md](document-intelligence.md)
