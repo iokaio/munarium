@@ -17,6 +17,13 @@ no support from Ioka LLC**, and nothing in this repository is a support commitme
 Issues are read and triaged by a small team. There is no response-time commitment here, and a
 defect may be closed as "recorded, not scheduled" — a truthful answer rather than a dismissal.
 
+## Versions
+
+Server 1.7 is one release, and that release is the supported 1.7 version. The
+[publication record](server/CONTAINER.md#versions-and-verification) gives its number once it is
+published. This names a version. It promises no support window and no long-term support. Before
+something is removed, its deprecation is announced in the changelog and in a log line.
+
 ## What is not
 
 A production support relationship. If you need one — a response target, a supported-version window,
