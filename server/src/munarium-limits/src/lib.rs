@@ -113,6 +113,20 @@ impl Limit {
         self.definition().default
     }
 
+    /// Preserve identity-bearing settings and the cache descriptor until
+    /// the deployment operator adopts the new worker profile.
+    pub const fn worker_default(self, larger: bool) -> u64 {
+        match (self, larger) {
+            (Self::PdfMemory, false) => 512 * 1_048_576,
+            (Self::PdfCpu, false) => 30,
+            (Self::PdfWall, false) => 60_000,
+            (Self::PdfOutput, false) => 64 * 1_048_576,
+            (Self::PdfWorkers, false) => 2,
+            (Self::OcrPages, false) => 50,
+            _ => self.default_value(),
+        }
+    }
+
     /// Database-wide cache adoption is independent of extractor identity.
     /// Keep the storage bounds of migration 0090 on an unapproved upgrade.
     pub const fn cache_bound(self, larger_cache: bool) -> u64 {
@@ -225,17 +239,17 @@ limits! {
     RequestBytes, "request.bytes", "bytes", Acceptance, Fixed, 0, 8_388_608, Some(8_388_608), "Ordinary JSON request body";
     BatchFiles, "upload.batch_files", "files", Acceptance, Fixed, 1, 500, Some(500), "Files per batch or bulk chunk";
     BulkDocuments, "upload.bulk_documents", "documents", Acceptance, Fixed, 1, 100_000, Some(100_000), "Entries in one bulk manifest";
-    PdfMemory, "pdf.memory_bytes", "bytes", Identity, Deployment, 16_777_216, 512 * 1_048_576, None, "Isolated PDF worker address space";
-    PdfCpu, "pdf.cpu_seconds", "seconds", Identity, Deployment, 1, 30, None, "Isolated PDF worker CPU time";
-    PdfWall, "pdf.wall_ms", "milliseconds", Identity, Deployment, 10, 60 * 1_000, None, "Isolated PDF worker elapsed time";
-    PdfOutput, "pdf.output_bytes", "bytes", Identity, Deployment, 1, 64 * 1_048_576, None, "Isolated worker output";
-    PdfWorkers, "pdf.workers", "requests", SharedResource, Deployment, 1, 2, Some(64), "Isolated extractions in parallel";
-    OcrPages, "ocr.pages", "pages", Identity, Fixed, 0, 50, Some(50), "Local OCR pages per document";
+    PdfMemory, "pdf.memory_bytes", "bytes", Identity, Deployment, 16_777_216, 2048 * 1_048_576, None, "Isolated PDF worker address space";
+    PdfCpu, "pdf.cpu_seconds", "seconds", Identity, Deployment, 1, 300, None, "Isolated PDF worker CPU time";
+    PdfWall, "pdf.wall_ms", "milliseconds", Identity, Deployment, 10, 600 * 1_000, None, "Isolated PDF worker elapsed time";
+    PdfOutput, "pdf.output_bytes", "bytes", Identity, Deployment, 1, 256 * 1_048_576, None, "Isolated worker output";
+    PdfWorkers, "pdf.workers", "requests", SharedResource, Deployment, 1, 16, Some(64), "Isolated extractions in parallel";
+    OcrPages, "ocr.pages", "pages", Identity, Deployment, 1, 1000, Some(1000), "Local OCR pages per document";
     WorkbookCells, "workbook.cells", "cells", Acceptance, Fixed, 0, 10_000_000, Some(10_000_000), "Combined worksheet used area and nonempty cells";
     WorkbookText, "workbook.text_bytes", "bytes", Acceptance, Fixed, 0, 67_108_864, Some(67_108_864), "Flattened table text including separators";
     XlsBytes, "workbook.xls_bytes", "bytes", Acceptance, Fixed, 0, 134_217_728, Some(134_217_728), "Legacy XLS file";
     WorkbookArchive, "workbook.archive_bytes", "bytes", Acceptance, Fixed, 0, 1_073_741_824, Some(1_073_741_824), "Unpacked workbook archive";
-    DocxXml, "docx.xml_bytes", "bytes", Acceptance, Fixed, 0, 134_217_728, Some(134_217_728), "Unpacked Word document XML";
+    DocxXml, "docx.xml_bytes", "bytes", Acceptance, Fixed, 0, 536_870_912, Some(536_870_912), "Unpacked Word document XML";
     CacheText, "extraction.text_bytes", "bytes", SharedResource, Deployment, 0, 134_217_728, Some(134_217_728), "Text per extraction cache entry";
     CacheCoordinates, "extraction.coordinate_bytes", "bytes", SharedResource, Deployment, 0, 16_777_216, Some(16_777_216), "Coordinates per extraction cache entry";
     DocIntel, "document_intelligence.bytes", "bytes", Spending, Deployment, 0, 104857600, None, "Document sent for paid extraction";

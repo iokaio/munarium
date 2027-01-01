@@ -159,7 +159,7 @@ settings! {
         PDF_EXTRACTION_CPU_SECS: Seconds, munarium_limits::Limit::PdfCpu.default_text(), Value, "CPU time ceiling for the isolated PDF child process.";
         PDF_EXTRACTION_TIMEOUT_SECS: Seconds, munarium_limits::Limit::PdfWall.default_text(), Value, "Wall-clock time ceiling for isolated PDF extraction.";
         PDF_EXTRACTION_MAX_OUTPUT_MIB: UnsignedInteger, munarium_limits::Limit::PdfOutput.default_text(), Value, "Maximum size in MiB of the child process's extraction output.";
-        PDF_EXTRACTION_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PdfWorkers.default_text(), Value, "Maximum number of isolated PDF extractions running at once.";
+        PDF_EXTRACTION_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PdfWorkers.default_text(), Value, "Concurrent isolated PDF and workbook extractions. The default is bounded by available CPUs and the memory pool. Existing deployments keep two workers until adoption.";
         PDF_EXTRACTION_QUEUE_SECS: Seconds, "120", Value, "Maximum wait for an isolated PDF extraction slot.";
         PDF_EXTRACTION_ESCALATE_OVER_BUDGET: Boolean, "false", Value, "Allows a configured OCR provider to handle PDF extraction over the local budget.";
         PDF_EXTRACTION_DEFERRED: Choice, "skip", Value, "Action when isolated extraction defers a PDF.";

@@ -8,10 +8,12 @@
 //! the `para@1` chunker splits on — come out exactly where Word put them.
 
 use crate::{extract_err, Extracted, ExtractionMethod, PageSpan, TextExtractor};
+use crate::{Cancellation, ExtractionMemory, FailureClass};
 use munarium_core::Result;
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use std::io::{Cursor, Read};
+use std::io::{BufReader, Cursor, Read};
+use std::time::Duration;
 
 pub const DOCX_MEDIA: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -33,6 +35,21 @@ impl TextExtractor for DocxExtractor {
     }
 
     fn extract(&self, bytes: &[u8]) -> Result<Extracted> {
+        self.extract_cancellable(bytes, &Cancellation::new())
+    }
+
+    fn extract_cancellable(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
+        self.extract_admitted(bytes, cancel, false, None, Duration::ZERO)
+    }
+
+    fn extract_admitted(
+        &self,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        _located: bool,
+        memory: Option<&ExtractionMemory>,
+        wait: Duration,
+    ) -> Result<Extracted> {
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
             .map_err(|e| extract_err("docx is not a readable zip", e))?;
         let entry = archive
@@ -53,27 +70,47 @@ impl TextExtractor for DocxExtractor {
         // declared size, so today that entry is refused after 101 bytes, with
         // zip's error under the read label below. The `take` stays so the
         // ceiling holds on our side whatever the zip reader enforces.
-        let mut xml = String::new();
+        // A single token or paragraph can span nearly the whole body.
+        // Include their growing buffers, output and paragraph coordinates.
+        let charge = bytes
+            .len()
+            .saturating_add((entry.size() as usize).saturating_mul(6));
+        let _guard = match memory
+            .map(|pool| pool.acquire(charge, ExtractionMethod::Docx, wait, cancel))
+            .transpose()
+        {
+            Ok(guard) => guard,
+            Err(failure) => return Ok(failure),
+        };
         let mut bounded = entry.take(MAX_DOCUMENT_XML + 1);
-        bounded
-            .read_to_string(&mut xml)
-            .map_err(|e| extract_err("docx document.xml is not valid UTF-8", e))?;
-        if xml.len() as u64 > MAX_DOCUMENT_XML {
-            return Err(extract_err(
-                "docx document.xml is implausibly large",
-                munarium_limits::Limit::DocxXml.refusal(MAX_DOCUMENT_XML, None),
+        let parsed = parse_document_xml(BufReader::new(&mut bounded), cancel);
+        if cancel.is_cancelled() {
+            return Ok(Extracted::failed(
+                ExtractionMethod::Docx,
+                FailureClass::Cancelled,
+                "cancelled during Word extraction",
             ));
         }
-
-        let (text, pages) = parse_document_xml(&xml)?;
+        if bounded.limit() == 0 {
+            return Err(extract_err(
+                "docx document.xml is implausibly large",
+                munarium_limits::Limit::DocxXml
+                    .refusal(MAX_DOCUMENT_XML, Some(MAX_DOCUMENT_XML + 1)),
+            ));
+        }
+        let (text, pages) = parsed?;
         Ok(Extracted::ok(text, ExtractionMethod::Docx, pages))
     }
 }
 
 /// Walk the body, emitting one blank-line-separated block per `<w:p>` so the
 /// paragraph structure survives into the chunker.
-fn parse_document_xml(xml: &str) -> Result<(String, Vec<PageSpan>)> {
-    let mut reader = Reader::from_str(xml);
+fn parse_document_xml(
+    xml: impl std::io::BufRead,
+    cancel: &Cancellation,
+) -> Result<(String, Vec<PageSpan>)> {
+    let mut reader = Reader::from_reader(xml);
+    let mut buffer = Vec::new();
     reader.config_mut().trim_text(false);
 
     let mut out = String::new();
@@ -84,10 +121,17 @@ fn parse_document_xml(xml: &str) -> Result<(String, Vec<PageSpan>)> {
     let mut in_instr = false;
 
     loop {
-        match reader
-            .read_event()
-            .map_err(|e| extract_err("docx xml", e))?
-        {
+        if cancel.is_cancelled() {
+            break;
+        }
+        buffer.clear();
+        let event = reader
+            .read_event_into(&mut buffer)
+            .map_err(|e| extract_err("docx xml", e))?;
+        // Preserve the old UTF-8 check for markup and ignored text too.
+        std::str::from_utf8(&event)
+            .map_err(|e| extract_err("docx document.xml is not valid UTF-8", e))?;
+        match event {
             Event::Start(e) => match local_name(e.name().as_ref()) {
                 b"t" => in_text_run = true,
                 b"instrText" => in_instr = true,
@@ -97,16 +141,17 @@ fn parse_document_xml(xml: &str) -> Result<(String, Vec<PageSpan>)> {
                 b"t" => in_text_run = false,
                 b"instrText" => in_instr = false,
                 b"p" => {
-                    let block = para.trim_end().to_string();
-                    para.clear();
-                    if block.trim().is_empty() {
+                    let block = para.trim_end();
+                    if block.is_empty() {
+                        para.clear();
                         continue;
                     }
                     if !out.is_empty() {
                         out.push_str("\n\n");
                     }
                     let para_start = out.len();
-                    out.push_str(&block);
+                    out.push_str(block);
+                    para.clear();
                     pages.push(PageSpan {
                         number: pages.len() + 1,
                         start: para_start,
@@ -292,6 +337,39 @@ mod tests {
             }
         }
         assert_eq!(patched, 2, "expected one local and one central header");
+    }
+
+    #[test]
+    fn word_body_at_512_mib_and_one_more_byte() {
+        let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .compression_level(Some(1));
+        zw.start_file("word/document.xml", opts).unwrap();
+        let start = b"<w:document><w:p><w:t>Pier</w:t></w:p>";
+        let end = b"<w:p><w:t>Open</w:t></w:p></w:document>";
+        let size = 512 * 1024 * 1024;
+        zw.write_all(start).unwrap();
+        let mut pad = vec![b' '; 65536];
+        pad[..4].copy_from_slice(b"<!--");
+        pad[65533..].copy_from_slice(b"-->");
+        let mut remaining = size - start.len() - end.len();
+        while remaining >= pad.len() {
+            zw.write_all(&pad).unwrap();
+            remaining -= pad.len();
+        }
+        zw.write_all(&vec![b' '; remaining]).unwrap();
+        zw.write_all(end).unwrap();
+        let mut file = zw.finish().unwrap().into_inner();
+        let result = DocxExtractor.extract(&file).unwrap();
+        assert_eq!(result.text, "Pier\n\nOpen");
+        assert_eq!(result.pages.len(), 2);
+        set_declared_size(&mut file, size as u32 + 1);
+        let err = DocxExtractor.extract(&file).unwrap_err().to_string();
+        assert!(
+            err.contains("docx.xml_bytes") && err.contains("536870913"),
+            "{err}"
+        );
     }
 
     #[test]

@@ -133,6 +133,14 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                         crate::vocabulary_api::LEGACY_PHRASES
                     })
                 }
+                OcrPages => {
+                    source = if state.extraction.larger_workers {
+                        "default"
+                    } else {
+                        "upgrade"
+                    };
+                    Some(id.worker_default(state.extraction.larger_workers))
+                }
                 PdfMemory => pdf.map(|p| p.memory_bytes),
                 PdfCpu => pdf.map(|p| p.cpu_seconds),
                 PdfWall => pdf.map(|p| u64::try_from(p.wall_clock.as_millis()).unwrap_or(u64::MAX)),
@@ -212,6 +220,8 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 used: quota.filter(|_| value.is_some()).map(|q| q.used as u64),
                 default: if id == Limit::RequestMemory {
                     Some(state.memory.default)
+                } else if id == Limit::PdfWorkers {
+                    Some(state.extraction.worker_default as u64)
                 } else {
                     id.fallback()
                 },
@@ -220,7 +230,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                     _ => d.minimum,
                 },
                 maximum: match id {
-                    CacheText | CacheCoordinates => value,
+                    CacheText | CacheCoordinates | OcrPages => value,
                     VocabularyGroups | VocabularyPhrases if legacy_vocabulary => value,
                     BuildMemory if spool.is_some() => {
                         Some(id.max().min(state.memory.build_limit()))

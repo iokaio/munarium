@@ -103,10 +103,14 @@ waiter. The reservation ends when the last worker releases it, including
 blocking extraction or spool writes that finish after cancellation.
 Disabling the spool leaves request admission unchanged.
 
-[Spreadsheet extraction](../guides/document-intelligence.md) is a separate
-charge, even during a spooled build. It can exceed half the pool because
-the isolated child alone can use 512 MiB. The worker reserves all its bytes
-at once before parsing. A running extraction can leave too little room for
+[Document extraction](../guides/document-intelligence.md#large-document-jobs)
+has a separate charge, even during a spooled build. It can exceed half
+the pool. The previous isolated child alone can use 512 MiB and the new
+default is 2 GiB. A 1 GiB pool cannot admit the larger isolated profile.
+Budget at least 3 GiB for a full-size isolated PDF or workbook and
+3,328 MiB for a full-size Word body and input. Keep room for concurrent
+requests and the rest of the process. The worker takes its entire
+reservation before parsing. A running extraction can leave too little room for
 a large request, which receives `overloaded` until capacity returns.
 A waiting extraction holds no partial reservation and can finish before a
 new builder takes a preparation slot.

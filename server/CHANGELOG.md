@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- [Large document jobs](docs/guides/document-intelligence.md#large-document-jobs)
+  stream Word bodies up to 512 MiB and support up to 1,000 local OCR pages.
+  Existing databases keep the previous isolated PDF and local OCR defaults
+  until the operator opts in. Size the process pool before switching.
+
 - The [extraction cache](docs/guides/datastore.md#choose-extraction-cache-sizes)
   accepts up to 128 MiB of text and 16 MiB of coordinates. Existing deployments
   keep their previous limits until the database operator accepts the change.

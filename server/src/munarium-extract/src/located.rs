@@ -145,7 +145,7 @@ impl ExtractorRegistry {
         cancel: &Cancellation,
         memory: Option<&crate::ExtractionMemory>,
     ) -> Located {
-        let memory = memory.and_then(|pool| {
+        let spreadsheet = memory.and_then(|pool| {
             self.spreadsheet_memory(media_type, path, bytes.len())
                 .map(|size| (pool, size))
         });
@@ -163,11 +163,11 @@ impl ExtractorRegistry {
                         "spreadsheet_isolation_unavailable",
                     )
                 },
-                |worker| worker.run_workbook(format, bytes, cancel, memory),
+                |worker| worker.run_workbook(format, bytes, cancel, spreadsheet),
             );
         }
         if table == "csv" {
-            let _guard = match memory
+            let _guard = match spreadsheet
                 .map(|(pool, size)| {
                     pool.acquire(size, ExtractionMethod::Table, self.queue_wait, cancel)
                 })
@@ -202,7 +202,7 @@ impl ExtractorRegistry {
         } else {
             &media
         };
-        let mut extracted = self.extract_profile(parse_media, bytes, cancel, true);
+        let mut extracted = self.extract_profile(parse_media, bytes, cancel, true, memory);
         let coordinates = match extracted.method {
             ExtractionMethod::Docx => Coordinates::Paragraph,
             ExtractionMethod::PdfTextLayer | ExtractionMethod::Ocr
@@ -220,6 +220,7 @@ impl ExtractorRegistry {
         // The raster OCR profile can skip unreadable pages or stop at its
         // page limit. Its legacy result lists only the pages that yielded text.
         let partial = extracted.method == ExtractionMethod::Ocr
+            || (extracted.note.is_some() && !extracted.pages.is_empty())
             || (matches!(coordinates, Coordinates::Page)
                 && extracted.pages.iter().any(|p| p.start == p.end))
             || (extracted.method == ExtractionMethod::Text && std::str::from_utf8(bytes).is_err());
@@ -1030,7 +1031,7 @@ mod tests {
     #[test]
     fn workbook_memory_includes_child_and_shared_input_before_dispatch() {
         let mut registry = ExtractorRegistry::new();
-        let profile = crate::IsolatedPdfLimits::DEFAULT_PROFILE;
+        let profile = crate::IsolatedPdfLimits::LEGACY_PROFILE;
         registry.workbook_worker =
             Some(crate::IsolatedPdfExtractor::new("unused".into(), profile).unwrap());
         let input = 128 * 1024 * 1024;

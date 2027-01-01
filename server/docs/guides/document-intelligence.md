@@ -211,12 +211,15 @@ CSV uses the same memory wait without a child. A waiting extraction holds
 no partial reservation. Cancellation ends the wait. On timeout, Server
 defers the document without calling a paid provider.
 
-With a 1 GiB pool and the default worker settings, an isolated workbook
+With a 1 GiB pool and the previous worker settings, an isolated workbook
 reserves the input size plus 640 MiB for the child and response buffers.
 It first exceeds the pool at 402,653,185 input bytes. On a 64-bit server
 CSV reserves the input size, up to three times 64 MiB for text and space
 for up to ten million cell coordinates. It first exceeds the pool at
 392,415,233 input bytes. Both thresholds exceed the 256 MiB upload limit.
+With the larger worker defaults an isolated workbook reserves 2,560 MiB
+plus the input, so even an empty workbook exceeds a 1 GiB pool. Size the
+pool before adopting the new limits. CSV uses the same reservation as before.
 If the reservation exceeds the entire pool, Server immediately reports
 `request.memory_bytes` with the required and configured byte counts.
 Reduce the document size or worker limits, or increase
@@ -244,6 +247,36 @@ coverage as incomplete because it returns coordinates only for pages that
 yield text. Provider-extracted text supplies global text offsets when its
 page boundaries are unknown.
 [Citation locators](../reference/citation-locators.md#enable-exact-document-locators)
+
+## Large document jobs
+
+Use a [queued index build](datastore.md#progress-and-event-history) for
+long extractions. Follow source progress with
+`GET /v1/index-build-jobs/{job_id}/progress` and request cancellation with
+`POST /v1/index-build-jobs/{job_id}/cancel`. Cancelling stops admission,
+signals the parser and prevents publication of the cancelled build.
+After worker adoption, if PDF parsing fails after a completed page,
+the local parser keeps the completed text, logs the first unread page
+and marks located results partial. Before adoption it reports the page
+and retains the previous failure and provider fallback decision. Partial results are excluded from extraction reuse. A killed
+worker cannot return pages. Its failure names the exhausted budget or
+the isolation failure.
+
+Word extraction streams `word/document.xml` and checks the declared and
+observed length against `docx.xml_bytes` (512 MiB). The memory reservation
+includes the input plus six times the declared XML size for buffers,
+paragraphs and output. Allow 3,328 MiB for a 256 MiB input with a full
+512 MiB XML body. Until all replicas and build workers are upgraded,
+keep Word bodies at or below 128 MiB. Stop ongoing jobs before replacing
+their binary and restart interrupted jobs after the upgrade.
+
+The optional local raster OCR library reads one page at a time. Its
+`ocr.pages` default is 1,000 pages per document, or 50 before adoption.
+Use `OcrExtractor::for_deployment` with the deployment's `larger_workers`
+flag. Pass the process pool, cancellation token and a progress callback
+to `run_job`. A later page error preserves earlier text and identifies
+the missing pages. The local OCR option neither configures a provider
+nor raises a paid OCR allowance.
 
 ## Isolated PDF extraction
 
@@ -282,18 +315,54 @@ gap. [Isolated worker design](../design/airk-analysis.md#r3)
 | Var | Default | Notes |
 |---|---|---|
 | `MUNARIUM_PDF_EXTRACTION` | `inline` | `inline` runs PDF extraction in process. `isolated` uses the child worker for PDFs and enables `exact@1` workbook extraction on 64-bit Linux. Other values are startup errors. |
-| `MUNARIUM_PDF_EXTRACTION_MEMORY_MIB` | `512` | child memory limit: address space on Linux, including the mapped binary; not enforced by development builds on other platforms beyond refusing a larger input |
-| `MUNARIUM_PDF_EXTRACTION_CPU_SECS` | `30` | child CPU time (user and system) on Linux; not enforced on other platforms |
-| `MUNARIUM_PDF_EXTRACTION_TIMEOUT_SECS` | `60` | wall clock from spawn to exit |
-| `MUNARIUM_PDF_EXTRACTION_MAX_OUTPUT_MIB` | `64` | PDF text limit with a framing allowance, or the complete workbook response limit |
-| `MUNARIUM_PDF_EXTRACTION_CONCURRENCY` | `2` | children per process (1–64), shared by PDF and workbook extraction |
+| `MUNARIUM_PDF_EXTRACTION_MEMORY_MIB` | `2048` | child memory limit: address space on Linux, including the mapped binary; not enforced by development builds on other platforms beyond refusing a larger input |
+| `MUNARIUM_PDF_EXTRACTION_CPU_SECS` | `300` | child CPU time (user and system) on Linux; not enforced on other platforms |
+| `MUNARIUM_PDF_EXTRACTION_TIMEOUT_SECS` | `600` | wall clock from spawn to exit |
+| `MUNARIUM_PDF_EXTRACTION_MAX_OUTPUT_MIB` | `256` | PDF text limit with a framing allowance, or the complete workbook response limit |
+| `MUNARIUM_PDF_EXTRACTION_CONCURRENCY` | up to 16 | children per process (1–64), shared by PDF and workbook extraction |
 | `MUNARIUM_PDF_EXTRACTION_QUEUE_SECS` | `120` | admission wait before a document is deferred |
 | `MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET` | `false` | `true` \| `false`; whether an over-budget document may escalate to document intelligence (see below) |
 | `MUNARIUM_PDF_EXTRACTION_DEFERRED` | `skip` | `skip` \| `fail`; what a build does with a deferred document (see below) |
 
 The bounds and both policies are read only under `isolated`; an invalid value
-is a startup error. The [B4 measurements](../design/pdf-isolation-measurements.md)
-record the basis for the frozen production defaults.
+is a startup error. The default concurrency uses one slot per available
+CPU, up to 16 and the number of full-size uploads the pool can hold.
+A smaller pool still has one slot for checking actual document sizes.
+The new PDF reservation is 2,560 MiB plus 8 KiB and input bytes. A 3 GiB
+pool fits one full-size upload. If available memory cannot support it,
+set smaller worker limits or keep the previous profile. A shortage waits
+within the queue deadline. A reservation above the whole pool reports
+`request.memory_bytes` immediately.
+
+**Before upgrading**, check `MUNARIUM_REQUEST_MEMORY_BYTES` even if you
+plan to keep the previous worker settings. Isolated PDFs and Word files
+now reserve process memory before extraction. With the previous defaults
+each isolated PDF needs 640 MiB plus 8 KiB and the input size. A 1 GiB
+pool can run only one of the two previous workers at a time. Each Word
+file needs its input size plus six times the declared XML size. A document
+that cannot fit even in the entire configured pool is deferred immediately.
+The default `MUNARIUM_PDF_EXTRACTION_DEFERRED=skip` leaves that document
+out of the index. Increase the pool within the host's available memory or
+choose `fail` to stop the build instead of publishing an incomplete index.
+
+**Upgrade.** Migration 0125 keeps the [previous profile](../design/pdf-isolation-measurements.md)
+on databases with existing collections, sources, versions or cache rows.
+The prior defaults are 512 MiB, 30 CPU seconds, 60 seconds elapsed, 64 MiB
+of output and two workers. Existing environment overrides still apply.
+Keep these bounds during rollout. After all serving replicas and build
+workers run the new binary, stop active extraction jobs and have the
+deployment administrator apply the following change to adopt the new
+identity defaults.
+
+```sql
+UPDATE document_defaults SET larger_workers = true WHERE singleton;
+```
+
+Restart all replicas and workers before resuming jobs. This setting is
+independent of `larger_cache`. It does not rebuild existing indexes or
+repeat a paid call. Review the cost of rebuilding with a new identity
+before starting a build. Fresh databases use the new defaults immediately.
+
 The PDF worker's response limit adds 4 KiB to the configured output cap for
 framing. The workbook response must fit within the configured cap, including
 text, cell coordinates and framing.

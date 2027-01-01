@@ -92,15 +92,42 @@ pub struct IsolatedPdfLimits {
 }
 
 impl IsolatedPdfLimits {
-    /// Default isolated extraction profile frozen after B4-T1 measurements.
-    pub const DEFAULT_PROFILE: Self = Self {
-        memory_bytes: munarium_limits::Limit::PdfMemory.default_value(),
-        cpu_seconds: munarium_limits::Limit::PdfCpu.default_value(),
-        wall_clock: Duration::from_millis(munarium_limits::Limit::PdfWall.default_value()),
-        max_output_bytes: munarium_limits::Limit::PdfOutput.default_value() as usize,
-        max_concurrent: munarium_limits::Limit::PdfWorkers.default_value() as usize,
-        queue_wait: Duration::from_secs(120),
-    };
+    pub const DEFAULT_PROFILE: Self = Self::profile(true);
+    pub const LEGACY_PROFILE: Self = Self::profile(false);
+
+    const fn profile(larger: bool) -> Self {
+        use munarium_limits::Limit;
+        Self {
+            memory_bytes: Limit::PdfMemory.worker_default(larger),
+            cpu_seconds: Limit::PdfCpu.worker_default(larger),
+            wall_clock: Duration::from_millis(Limit::PdfWall.worker_default(larger)),
+            max_output_bytes: Limit::PdfOutput.worker_default(larger) as usize,
+            max_concurrent: Limit::PdfWorkers.worker_default(larger) as usize,
+            queue_wait: Duration::from_secs(120),
+        }
+    }
+
+    // The child exits before decoding. Include the input, and the larger of
+    // the child plus receiving buffer or the frame plus decoded allocations.
+    fn reservation(&self, input: usize) -> usize {
+        let frame = self.max_output_bytes.saturating_add(FRAME_OVERHEAD);
+        let child = usize::try_from(self.memory_bytes).unwrap_or(usize::MAX);
+        input.saturating_add(
+            child
+                .saturating_add(frame.saturating_mul(2))
+                .max(frame.saturating_mul(4)),
+        )
+    }
+
+    /// Pick slots for full-size uploads. Keep a slot on a small host so
+    /// admission can report the exact shortfall for the actual input.
+    pub fn worker_count(&self, cpus: usize, pool: u64) -> usize {
+        let full = self.reservation(munarium_limits::Limit::UploadBytes.default_value() as usize);
+        let fit = usize::try_from(pool).unwrap_or(usize::MAX) / full;
+        cpus.min(Self::DEFAULT_PROFILE.max_concurrent)
+            .min(fit)
+            .max(1)
+    }
 
     pub fn validate(&self) -> std::result::Result<(), String> {
         use munarium_limits::Limit;
@@ -275,10 +302,16 @@ impl IsolatedPdfExtractor {
     /// Extract one PDF in a child process. Never panics and never fails: every
     /// outcome is an [`Extracted`] with a [`FailureClass`] when it has no text.
     pub fn run(&self, bytes: &[u8], cancel: &Cancellation) -> IsolatedRun {
-        self.run_profile(bytes, cancel, false)
+        self.run_profile(bytes, cancel, false, None)
     }
 
-    fn run_profile(&self, bytes: &[u8], cancel: &Cancellation, located: bool) -> IsolatedRun {
+    fn run_profile(
+        &self,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        located: bool,
+        memory: Option<&crate::ExtractionMemory>,
+    ) -> IsolatedRun {
         let started = Instant::now();
         let mut report = RunReport::default();
         let extracted = match self.run_admitted(
@@ -287,7 +320,7 @@ impl IsolatedPdfExtractor {
             started,
             &mut report,
             Document::Pdf { located },
-            None,
+            memory.map(|pool| (pool, self.limits.reservation(bytes.len()))),
         ) {
             Ok((output, _memory)) => output.classify(&self.limits),
             Err(extracted) => extracted,
@@ -353,8 +386,12 @@ impl IsolatedPdfExtractor {
         document: Document,
         memory: Option<(&crate::ExtractionMemory, usize)>,
     ) -> std::result::Result<AdmittedOutput, Extracted> {
+        let method = match document {
+            Document::Pdf { .. } => ExtractionMethod::PdfTextLayer,
+            Document::Workbook(_) => ExtractionMethod::Table,
+        };
         if let Some((pool, size)) = memory {
-            pool.check(size, ExtractionMethod::Table)?;
+            pool.check(size, method)?;
         }
         // The child must hold the whole document before it parses; one that
         // cannot fit is over budget without spending a process on it.
@@ -395,7 +432,7 @@ impl IsolatedPdfExtractor {
             .map(|(pool, size)| {
                 pool.acquire(
                     size,
-                    ExtractionMethod::Table,
+                    method,
                     self.limits.queue_wait.saturating_sub(started.elapsed()),
                     cancel,
                 )
@@ -557,7 +594,18 @@ impl TextExtractor for IsolatedPdfExtractor {
     }
 
     fn extract_located(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
-        Ok(self.run_profile(bytes, cancel, true).extracted)
+        Ok(self.run_profile(bytes, cancel, true, None).extracted)
+    }
+
+    fn extract_admitted(
+        &self,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        located: bool,
+        memory: Option<&crate::ExtractionMemory>,
+        _wait: Duration,
+    ) -> Result<Extracted> {
+        Ok(self.run_profile(bytes, cancel, located, memory).extracted)
     }
 }
 
@@ -746,6 +794,16 @@ fn classify(
         ),
         Observed::WaitFailed(e) => isolation_failed(format!("waiting for the child failed: {e}")),
         Observed::Exited { success: true, .. } => match decode(stdout) {
+            Ok(Frame::Text { ref text, .. } | Frame::Located { ref text, .. })
+                if text.len() > limits.max_output_bytes =>
+            {
+                over_budget(
+                    limits,
+                    Some(text.len() as u64),
+                    Budget::Output,
+                    "PDF text exceeded the output limit",
+                )
+            }
             Ok(Frame::Text { status, note, text }) => Extracted {
                 text,
                 status,
@@ -754,8 +812,15 @@ fn classify(
                 note,
                 failure: None,
             },
-            Ok(Frame::Located { text, pages }) => {
-                Extracted::ok(text, ExtractionMethod::PdfTextLayer, pages)
+            Ok(Frame::Located {
+                text,
+                pages,
+                partial,
+            }) => {
+                let note = partial.then(|| crate::pdf::page_failure_note(pages.len()));
+                let mut result = Extracted::ok(text, ExtractionMethod::PdfTextLayer, pages);
+                result.note = note;
+                result
             }
             Ok(Frame::Parser(message)) => Extracted::failed(
                 ExtractionMethod::PdfTextLayer,
@@ -1004,6 +1069,7 @@ enum Frame {
         text: String,
     },
     Located {
+        partial: bool,
         text: String,
         pages: Vec<crate::PageSpan>,
     },
@@ -1040,8 +1106,12 @@ fn encode(frame: &Frame) -> Vec<u8> {
             out.extend_from_slice(&(m.len() as u32).to_le_bytes());
             out.extend_from_slice(m.as_bytes());
         }
-        Frame::Located { text, pages } => {
-            out.push(b'L');
+        Frame::Located {
+            text,
+            pages,
+            partial,
+        } => {
+            out.push(if *partial { b'I' } else { b'L' });
             out.extend_from_slice(&(text.len() as u64).to_le_bytes());
             out.extend_from_slice(text.as_bytes());
             for page in pages {
@@ -1094,7 +1164,7 @@ fn decode(bytes: &[u8]) -> std::result::Result<Frame, String> {
             let n = r.u32()? as usize;
             Frame::Parser(r.utf8(n)?)
         }
-        b'L' => {
+        kind @ (b'L' | b'I') => {
             let len = usize::try_from(r.u64()?).map_err(|_| "text length overflows")?;
             let text = r.utf8(len)?;
             let mut pages = Vec::new();
@@ -1115,7 +1185,11 @@ fn decode(bytes: &[u8]) -> std::result::Result<Frame, String> {
             if pages.is_empty() || previous_end != text.len() {
                 return Err("located PDF frame omits pages".into());
             }
-            Frame::Located { text, pages }
+            Frame::Located {
+                text,
+                pages,
+                partial: kind == b'I',
+            }
         }
         b'M' => Frame::OverMemory,
         other => return Err(format!("unknown frame kind {other}")),
@@ -1277,6 +1351,7 @@ pub fn run_child(args: &[OsString]) -> i32 {
             PdfTextExtractor.extract(&input)
         } {
             Ok(e) if !e.pages.is_empty() => Frame::Located {
+                partial: e.note.is_some(),
                 text: e.text,
                 pages: e.pages,
             },

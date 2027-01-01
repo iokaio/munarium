@@ -259,11 +259,18 @@ pub(crate) struct Extraction {
     extractors: Arc<munarium_extract::ExtractorRegistry>,
     extraction_reuse: bool,
     pub(crate) larger_cache: bool,
+    pub(crate) larger_workers: bool,
+    pub(crate) worker_default: usize,
     pub(crate) pdf_extraction: crate::config::PdfExtractionConfig,
 }
 
 impl Extraction {
-    fn initialize(config: &Config, extraction_reuse: bool, larger_cache: bool) -> Result<Self> {
+    fn initialize(
+        config: &Config,
+        extraction_reuse: bool,
+        defaults: munarium_store_pg::document_defaults::DocumentDefaults,
+        pool: u64,
+    ) -> Result<Self> {
         let doc_intel = build_doc_intel(config)?;
         match &doc_intel {
             Some(p) => tracing::info!(provider = p.id(), "document intelligence enabled"),
@@ -271,9 +278,21 @@ impl Extraction {
                 "document intelligence disabled (MUNARIUM_DOCINTEL=none) — local extraction only"
             ),
         }
-        let pdf_extraction =
-            crate::config::pdf_extraction_from_env().map_err(KernelError::InvalidInput)?;
-        let extractors = build_extractors(pdf_extraction)?;
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let pdf_extraction = crate::config::pdf_extraction_for(
+            |k| std::env::var(k).ok(),
+            defaults.larger_workers,
+            cpus,
+            pool,
+        )
+        .map_err(KernelError::InvalidInput)?;
+        let worker_default = match pdf_extraction {
+            crate::config::PdfExtractionConfig::Isolated(limits, _) if defaults.larger_workers => {
+                limits.worker_count(cpus, pool)
+            }
+            _ => munarium_extract::IsolatedPdfLimits::DEFAULT_PROFILE.worker_count(cpus, pool),
+        };
+        let extractors = build_extractors(pdf_extraction, defaults.larger_workers)?;
         match pdf_extraction {
             crate::config::PdfExtractionConfig::Inline => {}
             crate::config::PdfExtractionConfig::Isolated(limits, policy) => tracing::info!(
@@ -292,7 +311,9 @@ impl Extraction {
             doc_intel,
             extractors,
             extraction_reuse,
-            larger_cache,
+            larger_cache: defaults.larger_cache,
+            larger_workers: defaults.larger_workers,
+            worker_default,
             pdf_extraction,
         })
     }
@@ -834,8 +855,9 @@ fn build_source_store(config: &Config, stores: &StoreRegistry) -> Result<Arc<dyn
 /// identity is verified and activated.
 fn build_extractors(
     pdf_extraction: crate::config::PdfExtractionConfig,
+    larger_workers: bool,
 ) -> Result<Arc<munarium_extract::ExtractorRegistry>> {
-    let registry = munarium_extract::ExtractorRegistry::new();
+    let registry = munarium_extract::ExtractorRegistry::new().with_pdf_recovery(larger_workers);
     let registry = match pdf_extraction {
         crate::config::PdfExtractionConfig::Inline => registry,
         crate::config::PdfExtractionConfig::Isolated(limits, policy) => {
@@ -1113,15 +1135,15 @@ impl AppState {
         );
         ledger.start(&config, &workers);
         let documents = Documents::initialize(&config, stores, &workers)?;
-        let larger_cache = match ledger.pg_pool() {
-            Some(pool) => {
-                munarium_store_pg::document_defaults::load(pool)
-                    .await?
-                    .larger_cache
-            }
-            None => true,
+        let defaults = match ledger.pg_pool() {
+            Some(pool) => munarium_store_pg::document_defaults::load(pool).await?,
+            None => munarium_store_pg::document_defaults::DocumentDefaults {
+                larger_cache: true,
+                larger_workers: true,
+            },
         };
-        let extraction = Extraction::initialize(&config, extraction_reuse, larger_cache)?;
+        let (matrix, memory) = Matrix::initialize(&config)?;
+        let extraction = Extraction::initialize(&config, extraction_reuse, defaults, memory.limit)?;
         let admission = crate::admission::Admission::new(admission);
         let inference_settings =
             crate::inference::InferenceSettings::from_env().map_err(KernelError::InvalidInput)?;
@@ -1131,6 +1153,7 @@ impl AppState {
             proxy.as_ref(),
             &inference_settings,
             metrics.index_build_enabled(),
+            extraction.pdf_extraction,
             |name| std::env::var(name).ok(),
         );
         let inference_concurrency = inference_settings.concurrency;
@@ -1144,7 +1167,6 @@ impl AppState {
         // governed clients take it explicitly; the provider kinds outside the
         // rule read only its trust anchors from the installed copy.
         log_outbound_policy(&config.outbound);
-        let (matrix, memory) = Matrix::initialize(&config)?;
         let download_disk = crate::body_budget::Budget::disk(
             std::env::var(crate::settings::DOWNLOAD_DISK_BYTES.name)
                 .ok()

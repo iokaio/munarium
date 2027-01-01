@@ -22,6 +22,7 @@ impl StartupSettings {
         proxy: Option<&ProxySignIn>,
         inference: &InferenceSettings,
         index_build_metrics: bool,
+        pdf_extraction: crate::config::PdfExtractionConfig,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Self {
         let mut effective: BTreeMap<&str, String> = BTreeMap::new();
@@ -73,6 +74,15 @@ impl StartupSettings {
             "MAX_TOKENS_HIERARCHY_INTENT" => cfg.max_tokens.hierarchy_intent,
             "MAX_TOKENS_RUNBOOK_ADVISORY" => cfg.max_tokens.runbook_advisory,
             "MAX_TOKENS_AUTHORING_ASSIST" => cfg.max_tokens.authoring_assist,
+        }
+        if let crate::config::PdfExtractionConfig::Isolated(limits, _) = pdf_extraction {
+            config_values! {
+                "PDF_EXTRACTION_MEMORY_MIB"=>limits.memory_bytes/1_048_576,
+                "PDF_EXTRACTION_CPU_SECS"=>limits.cpu_seconds,
+                "PDF_EXTRACTION_TIMEOUT_SECS"=>limits.wall_clock.as_secs(),
+                "PDF_EXTRACTION_MAX_OUTPUT_MIB"=>limits.max_output_bytes/1_048_576,
+                "PDF_EXTRACTION_CONCURRENCY"=>limits.max_concurrent,
+            }
         }
         if let SourceStoreConfig::S3 {
             region,
@@ -359,6 +369,7 @@ mod tests {
             None,
             &InferenceSettings::default(),
             false,
+            crate::config::PdfExtractionConfig::Inline,
             lookup,
         )
     }
@@ -372,6 +383,7 @@ mod tests {
             None,
             &InferenceSettings::default(),
             true,
+            crate::config::PdfExtractionConfig::Inline,
             |name| (name == "MUNARIUM_PG_INDEX_BUILD_METRICS").then(|| "true".to_owned()),
         );
         assert!(snapshot.html(&cfg, "tenant-a", None).contains(

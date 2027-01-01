@@ -177,11 +177,11 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | Setting | Type | Default | Secret | Restart | Description |
 |---|---|---|---|---|---|
 | `MUNARIUM_PDF_EXTRACTION` | choice | inline | no | yes | Selects inline PDF extraction or a resource-limited child process. |
-| `MUNARIUM_PDF_EXTRACTION_MEMORY_MIB` | unsigned integer | 512 | no | yes | Memory ceiling in MiB for the isolated PDF child process. |
-| `MUNARIUM_PDF_EXTRACTION_CPU_SECS` | seconds | 30 | no | yes | CPU time ceiling for the isolated PDF child process. |
-| `MUNARIUM_PDF_EXTRACTION_TIMEOUT_SECS` | seconds | 60 | no | yes | Wall-clock time ceiling for isolated PDF extraction. |
-| `MUNARIUM_PDF_EXTRACTION_MAX_OUTPUT_MIB` | unsigned integer | 64 | no | yes | Maximum size in MiB of the child process's extraction output. |
-| `MUNARIUM_PDF_EXTRACTION_CONCURRENCY` | unsigned integer | 2 | no | yes | Maximum number of isolated PDF extractions running at once. |
+| `MUNARIUM_PDF_EXTRACTION_MEMORY_MIB` | unsigned integer | 2048 | no | yes | Memory ceiling in MiB for the isolated PDF child process. |
+| `MUNARIUM_PDF_EXTRACTION_CPU_SECS` | seconds | 300 | no | yes | CPU time ceiling for the isolated PDF child process. |
+| `MUNARIUM_PDF_EXTRACTION_TIMEOUT_SECS` | seconds | 600 | no | yes | Wall-clock time ceiling for isolated PDF extraction. |
+| `MUNARIUM_PDF_EXTRACTION_MAX_OUTPUT_MIB` | unsigned integer | 256 | no | yes | Maximum size in MiB of the child process's extraction output. |
+| `MUNARIUM_PDF_EXTRACTION_CONCURRENCY` | unsigned integer | 16 | no | yes | Concurrent isolated PDF and workbook extractions. The default is bounded by available CPUs and the memory pool. Existing deployments keep two workers until adoption. |
 | `MUNARIUM_PDF_EXTRACTION_QUEUE_SECS` | seconds | 120 | no | yes | Maximum wait for an isolated PDF extraction slot. |
 | `MUNARIUM_PDF_EXTRACTION_ESCALATE_OVER_BUDGET` | boolean | false | no | yes | Allows a configured OCR provider to handle PDF extraction over the local budget. |
 | `MUNARIUM_PDF_EXTRACTION_DEFERRED` | choice | skip | no | yes | Action when isolated extraction defers a PDF. |

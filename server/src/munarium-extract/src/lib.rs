@@ -365,6 +365,22 @@ pub trait TextExtractor: Send + Sync {
     fn extract_located(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
         self.extract_cancellable(bytes, cancel)
     }
+
+    /// A handler with a bounded working set reserves it before allocation.
+    fn extract_admitted(
+        &self,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        located: bool,
+        _memory: Option<&ExtractionMemory>,
+        _wait: std::time::Duration,
+    ) -> Result<Extracted> {
+        if located {
+            self.extract_located(bytes, cancel)
+        } else {
+            self.extract_cancellable(bytes, cancel)
+        }
+    }
 }
 
 /// Media types treated as already-text: decoded UTF-8 (lossy), no handler.
@@ -380,6 +396,7 @@ const TEXT_MEDIA_EXACT: &[&str] = &[
 /// Dispatches a source to the right extractor.
 pub struct ExtractorRegistry {
     extractors: Vec<Box<dyn TextExtractor>>,
+    recover_pdf_pages: bool,
     workbook_worker: Option<IsolatedPdfExtractor>,
     queue_wait: std::time::Duration,
     /// How builds treat the isolated profile's refusals. The default unless
@@ -399,6 +416,7 @@ impl ExtractorRegistry {
     pub fn new() -> Self {
         Self {
             extractors: vec![Box::new(DocxExtractor), Box::new(PdfTextExtractor)],
+            recover_pdf_pages: true,
             workbook_worker: None,
             queue_wait: IsolatedPdfLimits::DEFAULT_PROFILE.queue_wait,
             isolated_policy: IsolatedPdfPolicy::default(),
@@ -410,6 +428,7 @@ impl ExtractorRegistry {
     pub fn with_extractors(extractors: Vec<Box<dyn TextExtractor>>) -> Self {
         Self {
             extractors,
+            recover_pdf_pages: true,
             workbook_worker: None,
             queue_wait: IsolatedPdfLimits::DEFAULT_PROFILE.queue_wait,
             isolated_policy: IsolatedPdfPolicy::default(),
@@ -418,6 +437,13 @@ impl ExtractorRegistry {
 
     pub fn register(&mut self, extractor: Box<dyn TextExtractor>) {
         self.extractors.push(extractor);
+    }
+
+    /// Before worker adoption, retain the original parser failure and
+    /// escalation decision when a page after the first cannot be read.
+    pub fn with_pdf_recovery(mut self, enabled: bool) -> Self {
+        self.recover_pdf_pages = enabled;
+        self
     }
 
     /// The opt-in isolated PDF profile: replaces the in-process
@@ -488,7 +514,17 @@ impl ExtractorRegistry {
         bytes: &[u8],
         cancel: &Cancellation,
     ) -> Extracted {
-        self.extract_profile(&normalized_media(media_type), bytes, cancel, false)
+        self.extract_with_memory(media_type, bytes, cancel, None)
+    }
+
+    pub fn extract_with_memory(
+        &self,
+        media_type: &str,
+        bytes: &[u8],
+        cancel: &Cancellation,
+        memory: Option<&ExtractionMemory>,
+    ) -> Extracted {
+        self.extract_profile(&normalized_media(media_type), bytes, cancel, false, memory)
     }
 
     fn extract_profile(
@@ -497,6 +533,7 @@ impl ExtractorRegistry {
         bytes: &[u8],
         cancel: &Cancellation,
         located: bool,
+        memory: Option<&ExtractionMemory>,
     ) -> Extracted {
         if is_text_media(media) {
             return Extracted::ok(
@@ -508,13 +545,30 @@ impl ExtractorRegistry {
 
         for extractor in &self.extractors {
             if extractor.media_types().contains(&media) {
-                let result = if located {
-                    extractor.extract_located(bytes, cancel)
-                } else {
-                    extractor.extract_cancellable(bytes, cancel)
-                };
+                let result =
+                    extractor.extract_admitted(bytes, cancel, located, memory, self.queue_wait);
                 return match result {
-                    Ok(extracted) => extracted,
+                    Ok(extracted) => {
+                        if let (ExtractionMethod::PdfTextLayer, ExtractionStatus::Ok, Some(note)) = (
+                            extracted.method,
+                            extracted.status,
+                            extracted.note.as_deref(),
+                        ) {
+                            tracing::warn!(
+                                note,
+                                recovered = self.recover_pdf_pages,
+                                "incomplete PDF text layer"
+                            );
+                            if !self.recover_pdf_pages {
+                                return Extracted::failed(
+                                    extracted.method,
+                                    FailureClass::ParserFailed,
+                                    note,
+                                );
+                            }
+                        }
+                        extracted
+                    }
                     Err(e) => Extracted {
                         text: String::new(),
                         status: ExtractionStatus::Failed,

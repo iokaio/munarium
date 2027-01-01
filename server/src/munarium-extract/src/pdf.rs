@@ -32,74 +32,99 @@ impl TextExtractor for PdfTextExtractor {
     }
 
     fn extract(&self, bytes: &[u8]) -> Result<Extracted> {
-        // pdf-extract can panic on malformed input; a caller-uploaded PDF
-        // must never take the indexer down, so contain it here.
-        let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pdf_extract::extract_text_from_mem(bytes)
-        }));
-
-        let text = match extracted {
-            Ok(Ok(text)) => text,
-            Ok(Err(e)) => return Err(extract_err("pdf text extraction", e)),
-            Err(_) => {
-                return Err(extract_err(
-                    "pdf text extraction",
-                    "the parser panicked on this document",
-                ))
-            }
-        };
-
-        let meaningful = text.chars().filter(|c| !c.is_whitespace()).count();
-        if meaningful < MIN_MEANINGFUL_CHARS {
-            return Ok(Extracted::empty(
-                ExtractionMethod::PdfTextLayer,
-                "pdf has no usable text layer (likely a scan) — OCR is the path for this document",
-            ));
-        }
-
-        Ok(Extracted::ok(
-            normalize(&text),
-            ExtractionMethod::PdfTextLayer,
-            Vec::new(),
-        ))
+        self.extract_cancellable(bytes, &Cancellation::new())
     }
 
-    fn extract_located(&self, bytes: &[u8], _: &Cancellation) -> Result<Extracted> {
-        let (text, spans) = std::panic::catch_unwind(|| located_text(bytes))
-            .map_err(|_| {
-                extract_err(
-                    "pdf text extraction",
-                    "the parser panicked on this document",
-                )
-            })?
-            .map_err(|e| extract_err("pdf text extraction", e))?;
-        let meaningful = text.chars().filter(|c| !c.is_whitespace()).count();
-        if meaningful < MIN_MEANINGFUL_CHARS {
-            return Ok(Extracted::empty(
-                ExtractionMethod::PdfTextLayer,
-                "pdf has no usable text layer (likely a scan) — OCR is the path for this document",
-            ));
-        }
+    fn extract_cancellable(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
+        read_pages(bytes, cancel, false)
+    }
 
-        Ok(Extracted::ok(text, ExtractionMethod::PdfTextLayer, spans))
+    fn extract_located(&self, bytes: &[u8], cancel: &Cancellation) -> Result<Extracted> {
+        read_pages(bytes, cancel, true)
     }
 }
 
-fn located_text(bytes: &[u8]) -> std::result::Result<(String, Vec<PageSpan>), OutputError> {
-    let mut document = pdf_extract::Document::load_mem(bytes)?;
-    if document.is_encrypted() {
-        document.decrypt("")?;
+pub(crate) fn page_failure_note(completed: usize) -> String {
+    format!(
+        "PDF extraction stopped at page {}. Only the first {completed} pages were read.",
+        completed + 1
+    )
+}
+
+fn read_pages(bytes: &[u8], cancel: &Cancellation, located: bool) -> Result<Extracted> {
+    let cancelled = || {
+        Extracted::failed(
+            ExtractionMethod::PdfTextLayer,
+            crate::FailureClass::Cancelled,
+            "PDF extraction cancelled",
+        )
+    };
+    if cancel.is_cancelled() {
+        return Ok(cancelled());
     }
     let page_text = RefCell::new(String::new());
     let mut output = Pages {
         page_text: &page_text,
         writer: PlainTextOutput::new(PageWriter(&page_text)),
+        cancel,
+        located,
+        completed: 0,
+        last_end: 0,
         number: 0,
         text: String::new(),
         spans: Vec::new(),
     };
-    pdf_extract::output_doc(&document, &mut output)?;
-    Ok((output.text, output.spans))
+    // Keep the output outside the parser's unwind boundary. Discard only
+    // the unfinished page if reading a later page fails.
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut document = pdf_extract::Document::load_mem(bytes)?;
+        if document.is_encrypted() {
+            document.decrypt("")?;
+        }
+        pdf_extract::output_doc(&document, &mut output)
+    }))
+    .map_err(|_| {
+        extract_err(
+            "pdf text extraction",
+            "the parser panicked on this document",
+        )
+    })
+    .and_then(|result| result.map_err(|e| extract_err("pdf text extraction", e)));
+    if cancel.is_cancelled() {
+        return Ok(cancelled());
+    }
+    let note = if let Err(err) = parsed {
+        if output.completed == 0 {
+            return Err(err);
+        }
+        Some(page_failure_note(output.completed))
+    } else {
+        None
+    };
+    let text = if located {
+        output.text
+    } else {
+        normalize(&page_text.borrow()[..output.last_end])
+    };
+    if text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .take(MIN_MEANINGFUL_CHARS)
+        .count()
+        < MIN_MEANINGFUL_CHARS
+        && (note.is_none() || text.is_empty())
+    {
+        return Ok(Extracted::empty(
+            ExtractionMethod::PdfTextLayer,
+            note.unwrap_or_else(|| {
+                "pdf has no usable text layer (likely a scan) — OCR is the path for this document"
+                    .into()
+            }),
+        ));
+    }
+    let mut result = Extracted::ok(text, ExtractionMethod::PdfTextLayer, output.spans);
+    result.note = note;
+    Ok(result)
 }
 
 struct PageWriter<'a>(&'a RefCell<String>);
@@ -121,6 +146,10 @@ impl pdf_extract::ConvertToFmt for PageWriter<'_> {
 struct Pages<'a> {
     page_text: &'a RefCell<String>,
     writer: PlainTextOutput<PageWriter<'a>>,
+    cancel: &'a Cancellation,
+    located: bool,
+    completed: usize,
+    last_end: usize,
     number: u32,
     text: String,
     spans: Vec<PageSpan>,
@@ -133,14 +162,24 @@ impl OutputDev for Pages<'_> {
         media: &MediaBox,
         art: Option<(f64, f64, f64, f64)>,
     ) -> std::result::Result<(), OutputError> {
+        if self.cancel.is_cancelled() {
+            return Err(OutputError::IoError(std::io::ErrorKind::Interrupted.into()));
+        }
         self.number = number;
-        self.writer = PlainTextOutput::new(PageWriter(self.page_text));
+        if self.located {
+            self.writer = PlainTextOutput::new(PageWriter(self.page_text));
+        }
         self.writer.begin_page(number, media, art)
     }
 
     fn end_page(&mut self) -> std::result::Result<(), OutputError> {
         self.writer.end_page()?;
         let mut page = self.page_text.borrow_mut();
+        if !self.located {
+            self.last_end = page.len();
+            self.completed += 1;
+            return Ok(());
+        }
         let block = normalize(&page);
         page.clear();
         if !block.is_empty() && !self.text.is_empty() {
@@ -153,6 +192,7 @@ impl OutputDev for Pages<'_> {
             start,
             end: self.text.len(),
         });
+        self.completed += 1;
         Ok(())
     }
 
@@ -257,6 +297,54 @@ mod tests {
             objects.len() + 1
         ));
         pdf.into_bytes()
+    }
+
+    #[test]
+    fn completed_pdf_page_survives_a_later_unreadable_page() {
+        let mut bytes = pdf_with_pages(&[
+            "Fictional lake records and other material for the open pier.",
+            "Missing geometry",
+        ]);
+        let offset = bytes
+            .windows(9)
+            .rposition(|chunk| chunk == b"/MediaBox")
+            .unwrap();
+        bytes[offset..offset + 9].copy_from_slice(b"/OtherBox");
+        let registry = crate::ExtractorRegistry::new().with_pdf_recovery(false);
+        let before_adoption = registry.extract(PDF_MEDIA, &bytes);
+        assert_eq!(
+            before_adoption.failure,
+            Some(crate::FailureClass::ParserFailed)
+        );
+        assert!(before_adoption.text.is_empty());
+        assert!(before_adoption.escalation_eligible(&crate::IsolatedPdfPolicy::default()));
+        assert!(before_adoption.note.unwrap().contains("page 2"));
+        let ordinary = PdfTextExtractor.extract(&bytes).unwrap();
+        assert!(ordinary.text.contains("Fictional lake"));
+        assert!(ordinary.note.unwrap().contains("page 2"));
+        let result = crate::ExtractorRegistry::new().extract_located(
+            PDF_MEDIA,
+            "pier.pdf",
+            &bytes,
+            &Cancellation::new(),
+        );
+        assert!(result.extracted.text.contains("Fictional lake"));
+        assert_eq!(result.extracted.pages.len(), 1);
+        assert!(result.partial);
+        assert!(result.extracted.note.unwrap().contains("page 2"));
+    }
+
+    #[test]
+    fn page_job_stops_when_cancelled_before_parsing() {
+        let cancel = Cancellation::new();
+        cancel.cancel();
+        let result = PdfTextExtractor
+            .extract_located(
+                &pdf_with_text("Fictional lake notes and weather records."),
+                &cancel,
+            )
+            .unwrap();
+        assert_eq!(result.failure, Some(crate::FailureClass::Cancelled));
     }
 
     #[test]

@@ -8,6 +8,40 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn document_limits_report_the_active_profile_and_the_word_bound() {
+    use munarium_extract::IsolatedPdfLimits;
+    for (larger, profile, ocr) in [
+        (false, IsolatedPdfLimits::LEGACY_PROFILE, 50),
+        (true, IsolatedPdfLimits::DEFAULT_PROFILE, 1000),
+    ] {
+        let mut state = test_state_with_auth(
+            None,
+            AuthMode::Static(vec![("read".into(), "fixture".into(), StaticRole::Ro)]),
+        )
+        .await;
+        let extraction = &mut std::sync::Arc::get_mut(&mut state).unwrap().extraction;
+        extraction.larger_workers = larger;
+        extraction.pdf_extraction =
+            crate::config::PdfExtractionConfig::Isolated(profile, Default::default());
+        let (status, body) = fetch(&crate::rest::router(state), Some("read")).await;
+        assert_eq!(status, StatusCode::OK);
+        let rows = body["limits"].as_array().unwrap();
+        for (key, expected) in [
+            ("pdf.memory_bytes", profile.memory_bytes),
+            ("pdf.cpu_seconds", profile.cpu_seconds),
+            ("pdf.wall_ms", profile.wall_clock.as_millis() as u64),
+            ("pdf.output_bytes", profile.max_output_bytes as u64),
+            ("pdf.workers", profile.max_concurrent as u64),
+            ("ocr.pages", ocr),
+            ("docx.xml_bytes", 536_870_912),
+        ] {
+            let row = rows.iter().find(|row| row["name"] == key).unwrap();
+            assert_eq!(row["value"], expected, "{key}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn spreadsheet_limits_match_the_report_and_uploads_stay_unchanged() {
     let state = test_state_with_auth(
         None,

@@ -215,11 +215,16 @@ and operating system fit in 6 GiB, allocate 2 GiB to the pool. The following
 settings allow eight sources, each with the same 128 MiB slot as the default
 pair. A source can occupy 32 MiB plus its extraction copy. The other 64 MiB
 covers retained text and metadata. Allow extra memory outside the pool for
-the source inventory, extractor working sets, cache and database buffers,
-overlapping frames, and sealing. On Linux, budget separately for
-[isolated PDF extraction](document-intelligence.md#isolated-pdf-extraction).
-The default allows up to two workers outside the preparation reservation,
-each with a 512 MiB address space limit.
+the source inventory, database buffers, overlapping frames and sealing.
+[Isolated PDF extraction](document-intelligence.md#isolated-pdf-extraction)
+and cache access draw from the same process pool as preparation, with
+separate reservations. Upgraded databases keep two workers with a 512 MiB
+address space limit each until adoption. Fresh or adopted deployments
+default to one worker per available CPU, up to 16 and subject to memory.
+Each child has a 2 GiB address space limit. Its reservation also includes
+response buffers and the input, so the 2 GiB pool in this example cannot
+admit that profile. Increase the pool to cover both the preparation
+reservation and the isolated extraction, or configure smaller workers.
 The ordinary seal collects all chunks.
 Measure peak memory with your own extractors and documents before rollout.
 

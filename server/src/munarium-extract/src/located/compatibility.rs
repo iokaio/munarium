@@ -222,11 +222,8 @@ fn ods_rich_text_dates_error_annotations_and_merged_cells_match_calamine() {
 fn default_pool_fits_all_upload_sizes() {
     let mut registry = ExtractorRegistry::new();
     registry.workbook_worker = Some(
-        crate::IsolatedPdfExtractor::new(
-            "unused".into(),
-            crate::IsolatedPdfLimits::DEFAULT_PROFILE,
-        )
-        .unwrap(),
+        crate::IsolatedPdfExtractor::new("unused".into(), crate::IsolatedPdfLimits::LEGACY_PROFILE)
+            .unwrap(),
     );
     for path in ["lake.csv", "lake.xls", "lake.xlsx", "lake.ods"] {
         let needed = registry

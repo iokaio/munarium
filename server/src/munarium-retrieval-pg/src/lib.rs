@@ -614,7 +614,7 @@ impl PgRetrieval {
         // A blocking task cannot be cancelled, but the isolated PDF profile
         // (R3/B4) can stop its child: dropping this future drops the guard,
         // which cancels, and the child is killed and reaped. The in-process
-        // v1.4 extractors ignore the flag.
+        // extractors check the flag between pages or XML events.
         //
         // The per-source cancellation is a child of `stop`, so the drop guard
         // ends only this source while a job stop ends every source.
@@ -639,7 +639,12 @@ impl PgRetrieval {
                     memory.as_ref(),
                 )
             } else {
-                Located::unknown(extractors.extract_cancellable(&media, &owned, &cancel))
+                Located::unknown(extractors.extract_with_memory(
+                    &media,
+                    &owned,
+                    &cancel,
+                    memory.as_ref(),
+                ))
             }
         })
         .await

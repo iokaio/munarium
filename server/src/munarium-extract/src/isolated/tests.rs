@@ -21,6 +21,101 @@ fn exited(success: bool, code: Option<i32>, signal: Option<i32>) -> Observed {
 }
 
 #[test]
+fn pdf_text_cannot_use_the_framing_allowance() {
+    let configured = IsolatedPdfLimits {
+        max_output_bytes: 5,
+        ..limits()
+    };
+    for text in ["12345", "123456"] {
+        let frame = Frame::Text {
+            status: ExtractionStatus::Ok,
+            note: None,
+            text: text.to_string(),
+        };
+        let result = successful_worker_output(encode(&frame)).classify(&configured);
+        if text.len() == 5 {
+            assert_eq!(result.text, text);
+        } else {
+            assert_eq!(
+                result.failure,
+                Some(FailureClass::OverBudget(Budget::Output))
+            );
+            assert!(result.note.unwrap().contains("pdf.output_bytes"));
+        }
+    }
+}
+
+#[test]
+fn pdf_output_at_256_mib_and_one_byte_over() {
+    let profile = limits();
+    for length in [268_435_456, 268_435_457] {
+        let output = successful_worker_output(encode(&Frame::Text {
+            status: ExtractionStatus::Ok,
+            note: None,
+            text: "a".repeat(length),
+        }));
+        let result = output.classify(&profile);
+        if length == 268_435_456 {
+            assert_eq!(result.text.len(), length);
+        } else {
+            assert_eq!(
+                result.failure,
+                Some(FailureClass::OverBudget(Budget::Output))
+            );
+            assert!(result.note.unwrap().contains("pdf.output_bytes"));
+        }
+    }
+}
+
+#[test]
+fn located_worker_reports_a_later_page_failure() {
+    let result = successful_worker_output(encode(&Frame::Located {
+        text: "pier records".into(),
+        pages: vec![crate::PageSpan {
+            number: 1,
+            start: 0,
+            end: 12,
+        }],
+        partial: true,
+    }))
+    .classify(&limits());
+    assert_eq!(result.text, "pier records");
+    assert!(result.note.unwrap().contains("page 2"));
+}
+
+#[test]
+fn pdf_process_pool_covers_input_child_and_frame_before_spawn() {
+    let profile = limits();
+    let charge = profile.reservation(1);
+    let pool = crate::ExtractionMemory::new(charge - 1, |_, _| Err::<(), _>("full".into()));
+    let worker = IsolatedPdfExtractor::new("unused".into(), profile).unwrap();
+    let result = worker.run_profile(b"a", &Cancellation::new(), false, Some(&pool));
+    assert_eq!(result.extracted.failure, Some(FailureClass::Deferred));
+    let note = result.extracted.note.unwrap();
+    assert!(note.contains("request.memory_bytes") && note.contains(&charge.to_string()));
+    assert_eq!(worker.peak_running(), 0);
+    assert_eq!(profile.worker_count(32, u64::MAX), 16);
+    assert_eq!(profile.worker_count(3, u64::MAX), 3);
+    assert_eq!(profile.worker_count(16, 6 * 1024 * 1024 * 1024), 2);
+}
+
+#[test]
+fn larger_pdf_profile_uses_the_document_defaults() {
+    let profile = IsolatedPdfLimits::DEFAULT_PROFILE;
+    assert_eq!(profile.memory_bytes, 2 * 1024 * 1024 * 1024);
+    assert_eq!(profile.cpu_seconds, 300);
+    assert_eq!(profile.wall_clock, std::time::Duration::from_secs(600));
+    assert_eq!(profile.max_output_bytes, 256 * 1024 * 1024);
+    assert_eq!(munarium_limits::Limit::PdfWorkers.max(), 64);
+    assert!(profile.validate().is_ok());
+    let mut explicit = profile;
+    explicit.max_concurrent = 64;
+    assert!(explicit.validate().is_ok());
+    explicit.max_concurrent += 1;
+    assert!(explicit.validate().unwrap_err().contains("pdf.workers"));
+}
+
+#[test]
 fn default_profile_is_valid_and_bad_limits_are_refused() {
     assert_eq!(limits().validate(), Ok(()));
     let mut l = limits();
@@ -98,6 +193,7 @@ fn frames_round_trip() {
             text: String::new(),
         },
         Frame::Located {
+            partial: true,
             text: "écho".into(),
             pages: vec![
                 crate::PageSpan {
@@ -138,6 +234,7 @@ fn damaged_frames_are_refused() {
     huge.extend_from_slice(&u64::MAX.to_le_bytes());
     assert!(decode(&huge).is_err());
     let invalid_page = encode(&Frame::Located {
+        partial: false,
         text: "écho".into(),
         pages: vec![crate::PageSpan {
             number: 1,
@@ -177,6 +274,7 @@ fn workbook_result_rejects_pdf_frames() {
             text: "text".into(),
         },
         Frame::Located {
+            partial: false,
             text: "text".into(),
             pages: vec![crate::PageSpan {
                 number: 1,
@@ -295,6 +393,13 @@ fn each_budget_is_classified() {
             "{out:?}"
         );
         assert_eq!(out.status_label(), "over_budget");
+        let key = match budget {
+            Budget::Input | Budget::Memory => "pdf.memory_bytes",
+            Budget::Cpu => "pdf.cpu_seconds",
+            Budget::WallClock => "pdf.wall_ms",
+            Budget::Output => "pdf.output_bytes",
+        };
+        assert!(out.note.as_deref().unwrap().contains(key));
         assert!(out.text.is_empty());
     }
 }

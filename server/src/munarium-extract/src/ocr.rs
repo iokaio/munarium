@@ -1,25 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! OCR for scanned PDFs and TIFFs (feature `ocr`).
-//!
-//! ## Why rasterization is the hard part
-//!
-//! OCR needs page bitmaps, and pure-Rust PDF *rendering* is weak — the usual
-//! engines (pdfium, mupdf) are native and cannot exist in a static-musl
-//! distroless build. The path around it: a scanned PDF is almost always a
-//! thin container holding **one full-page image XObject per page**, which
-//! `lopdf` can pull out directly as an already-encoded stream. Decode that
-//! image and OCR it; no rasterizer required.
-//!
-//! ## The honest coverage limit
-//!
-//! JPEG (`DCTDecode`) and raw/Flate bitmaps work. **JBIG2 does not** — there
-//! is no pure-Rust decoder, and it is common in older court filings. CCITT
-//! G4 (`CCITTFaxDecode`) is likewise not decoded here. Those pages come back
-//! `empty` with a note naming the filter, so the gap is visible in the data
-//! rather than looking like a blank document.
-//!
-//! Models are `.rten` files fetched at startup (see `OcrEngine::load`), not
-//! embedded: they are tens of MB against a <30 MB image target.
+//! Local OCR for TIFF, PNG and JPEG images (feature `ocr`).
+//! Callers provide detection and recognition models from local files.
+//! This handler does not rasterize PDFs.
 
 use crate::{extract_err, Extracted, ExtractionMethod, PageSpan, TextExtractor};
 use munarium_core::Result;
@@ -97,7 +79,7 @@ impl OcrModels {
     }
 }
 
-/// OCR over rasters and scanned PDFs.
+/// Local OCR over raster images.
 pub struct OcrExtractor {
     models: Arc<OcrModels>,
     max_pages: usize,
@@ -105,9 +87,14 @@ pub struct OcrExtractor {
 
 impl OcrExtractor {
     pub fn new(models: Arc<OcrModels>) -> Self {
+        Self::for_deployment(models, true)
+    }
+
+    /// Supply the deployment's worker adoption flag on an upgrade.
+    pub fn for_deployment(models: Arc<OcrModels>, larger_workers: bool) -> Self {
         Self {
             models,
-            max_pages: DEFAULT_MAX_PAGES,
+            max_pages: munarium_limits::Limit::OcrPages.worker_default(larger_workers) as usize,
         }
     }
 
@@ -116,35 +103,24 @@ impl OcrExtractor {
         self
     }
 
-    /// OCR every page image, joining pages as blank-line-separated blocks so
-    /// the `para@1` chunker sees page boundaries.
-    fn ocr_images(&self, images: Vec<image::DynamicImage>) -> (String, Vec<PageSpan>) {
-        let mut out = String::new();
-        let mut pages = Vec::new();
-        for (i, img) in images.into_iter().take(self.max_pages).enumerate() {
-            let text = match self.models.recognize(&img) {
-                Ok(t) => t,
-                Err(e) => {
-                    // One unreadable page must not lose the other 49.
-                    tracing::warn!(page = i + 1, error = %e, "ocr failed for a page");
-                    continue;
-                }
-            };
-            if text.trim().is_empty() {
-                continue;
-            }
-            if !out.is_empty() {
-                out.push_str("\n\n");
-            }
-            let start = out.len();
-            out.push_str(text.trim());
-            pages.push(PageSpan {
-                number: i + 1,
-                start,
-                end: out.len(),
-            });
+    /// Run one cancellable document job. The callback receives completed
+    /// and total page counts, including pages with a reported failure.
+    pub fn run_job(
+        &self,
+        bytes: &[u8],
+        cancel: &crate::Cancellation,
+        memory: &crate::ExtractionMemory,
+        wait: std::time::Duration,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<Extracted> {
+        RasterJob {
+            bytes,
+            max_pages: self.max_pages,
+            cancel,
+            memory: Some(memory),
+            wait,
         }
-        (out, pages)
+        .run(|page| self.models.recognize(page), progress)
     }
 }
 
@@ -168,61 +144,225 @@ impl TextExtractor for OcrExtractor {
     }
 
     fn extract(&self, bytes: &[u8]) -> Result<Extracted> {
-        let images = decode_raster_pages(bytes)?;
-        if images.is_empty() {
-            return Ok(Extracted::empty(
+        self.extract_cancellable(bytes, &crate::Cancellation::new())
+    }
+    fn extract_cancellable(&self, bytes: &[u8], cancel: &crate::Cancellation) -> Result<Extracted> {
+        self.extract_admitted(bytes, cancel, false, None, std::time::Duration::ZERO)
+    }
+    fn extract_admitted(
+        &self,
+        bytes: &[u8],
+        cancel: &crate::Cancellation,
+        _located: bool,
+        memory: Option<&crate::ExtractionMemory>,
+        wait: std::time::Duration,
+    ) -> Result<Extracted> {
+        RasterJob {
+            bytes,
+            max_pages: self.max_pages,
+            cancel,
+            memory,
+            wait,
+        }
+        .run(
+            |page| self.models.recognize(page),
+            |done, total| tracing::info!(done, total, "local OCR progress"),
+        )
+    }
+}
+
+/// A job checks the page count and largest raster without decoding any
+/// image. Work then advances one page at a time, retaining only the text.
+struct RasterJob<'a> {
+    bytes: &'a [u8],
+    max_pages: usize,
+    cancel: &'a crate::Cancellation,
+    memory: Option<&'a crate::ExtractionMemory>,
+    wait: std::time::Duration,
+}
+
+impl RasterJob<'_> {
+    fn run(
+        &self,
+        mut recognize: impl FnMut(&image::DynamicImage) -> Result<String>,
+        mut progress: impl FnMut(usize, usize),
+    ) -> Result<Extracted> {
+        use crate::FailureClass;
+        use munarium_limits::Limit;
+        let cancelled = |done: usize| {
+            Extracted::failed(
                 ExtractionMethod::Ocr,
-                "no decodable page images",
+                FailureClass::Cancelled,
+                format!("OCR cancelled after {done} pages, results not published"),
+            )
+        };
+        if self.cancel.is_cancelled() {
+            return Ok(cancelled(0));
+        }
+        let bound = Limit::OcrPages;
+        if self.max_pages > DEFAULT_MAX_PAGES {
+            return Err(extract_err(
+                "ocr",
+                bound.refusal(bound.max(), Some(self.max_pages as u64)),
             ));
         }
-        let (text, pages) = self.ocr_images(images);
-        Ok(Extracted::ok(text, ExtractionMethod::Ocr, pages))
-    }
-}
-
-/// Decode a raster to pages. Multi-page TIFF yields one image per frame —
-/// scanned faxes and court exhibits are routinely multi-page, and taking only
-/// the first would silently lose the rest of the document.
-fn decode_raster_pages(bytes: &[u8]) -> Result<Vec<image::DynamicImage>> {
-    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| extract_err("image format", e))?;
-
-    if reader.format() == Some(image::ImageFormat::Tiff) {
-        if let Ok(pages) = decode_tiff_pages(bytes) {
-            if !pages.is_empty() {
-                return Ok(pages);
+        let reader = || {
+            image::ImageReader::new(std::io::Cursor::new(self.bytes))
+                .with_guessed_format()
+                .map_err(|e| extract_err("image format", e))
+        };
+        let tiff = reader()?.format() == Some(image::ImageFormat::Tiff);
+        let open = || {
+            tiff::decoder::Decoder::new(std::io::Cursor::new(self.bytes))
+                .map_err(|e| extract_err("tiff decode", e))
+        };
+        let pixels = |(w, h): (u32, u32)| (w as usize).saturating_mul(h as usize);
+        let mut total = 1usize;
+        let largest = if tiff {
+            let mut decoder = open()?;
+            let mut largest = 0;
+            loop {
+                if self.cancel.is_cancelled() {
+                    return Ok(cancelled(0));
+                }
+                largest = largest.max(pixels(
+                    decoder
+                        .dimensions()
+                        .map_err(|e| extract_err("tiff dimensions", e))?,
+                ));
+                if !decoder.more_images() {
+                    break;
+                }
+                total += 1;
+                if total > self.max_pages {
+                    return Err(extract_err(
+                        "tiff",
+                        bound.refusal(self.max_pages as u64, Some(total as u64)),
+                    ));
+                }
+                decoder
+                    .next_image()
+                    .map_err(|e| extract_err("tiff page directory", e))?;
+            }
+            largest
+        } else {
+            pixels(
+                reader()?
+                    .into_dimensions()
+                    .map_err(|e| extract_err("image dimensions", e))?,
+            )
+        };
+        // Allow for the decoded raster, RGB conversion and intermediate
+        // floating-point images. Loaded model weights are shared.
+        let charge = self
+            .bytes
+            .len()
+            .saturating_add(largest.saturating_mul(64))
+            .saturating_add(total.saturating_mul(2 * size_of::<PageSpan>()));
+        let _guard = match self
+            .memory
+            .map(|m| m.acquire(charge, ExtractionMethod::Ocr, self.wait, self.cancel))
+            .transpose()
+        {
+            Ok(guard) => guard,
+            Err(error) => return Ok(error),
+        };
+        let mut decoder = if tiff { Some(open()?) } else { None };
+        let mut text = String::new();
+        let mut spans = Vec::new();
+        let mut missing = Vec::new();
+        let mut text_guards = Vec::new();
+        let mut reserved_text = 0;
+        let mut stopped = None;
+        for number in 1..=total {
+            if self.cancel.is_cancelled() {
+                return Ok(cancelled(number - 1));
+            }
+            let page = (|| {
+                let image = if let Some(decoder) = decoder.as_mut() {
+                    if number > 1 {
+                        decoder
+                            .next_image()
+                            .map_err(|e| extract_err("tiff next page", e))?;
+                    }
+                    let (w, h) = decoder
+                        .dimensions()
+                        .map_err(|e| extract_err("tiff dimensions", e))?;
+                    let data = decoder
+                        .read_image()
+                        .map_err(|e| extract_err("tiff read", e))?;
+                    tiff_frame_to_image(data, w, h)
+                        .ok_or_else(|| extract_err("tiff", "unsupported raster"))?
+                } else {
+                    reader()?
+                        .decode()
+                        .map_err(|e| extract_err("image decode", e))?
+                };
+                recognize(&image)
+            })();
+            match page {
+                Ok(block) if !block.trim().is_empty() => {
+                    // Never wait while holding a page reservation. Acquire
+                    // additional output space only when the buffer grows.
+                    let end = text
+                        .len()
+                        .saturating_add(block.trim().len())
+                        .saturating_add(2);
+                    if let Some(pool) = self.memory.filter(|_| end > reserved_text) {
+                        let next = end.checked_next_power_of_two().unwrap_or(usize::MAX);
+                        match pool.reserve((next - reserved_text).saturating_mul(2)) {
+                            Ok(guard) => {
+                                text_guards.push(guard);
+                                reserved_text = next;
+                            }
+                            Err(detail) => {
+                                let note=format!("request.memory_bytes: OCR stopped before retaining page {number} of {total}. {detail}");
+                                if text.is_empty() {
+                                    return Ok(Extracted::failed(
+                                        ExtractionMethod::Ocr,
+                                        crate::FailureClass::Deferred,
+                                        note,
+                                    ));
+                                }
+                                stopped = Some(note);
+                                break;
+                            }
+                        }
+                    }
+                    if !text.is_empty() {
+                        text.push_str("\n\n");
+                    }
+                    let start = text.len();
+                    text.push_str(block.trim());
+                    spans.push(PageSpan {
+                        number,
+                        start,
+                        end: text.len(),
+                    });
+                }
+                Ok(_) => (),
+                Err(error) => {
+                    tracing::warn!(page=number,error=%error,"OCR failed for a page");
+                    missing.push(number);
+                }
+            }
+            progress(number, total);
+            if self.cancel.is_cancelled() {
+                return Ok(cancelled(number));
             }
         }
-    }
-    let img = reader
-        .decode()
-        .map_err(|e| extract_err("image decode", e))?;
-    Ok(vec![img])
-}
-
-fn decode_tiff_pages(bytes: &[u8]) -> Result<Vec<image::DynamicImage>> {
-    let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(bytes))
-        .map_err(|e| extract_err("tiff decode", e))?;
-    let mut pages = Vec::new();
-    loop {
-        let (w, h) = decoder
-            .dimensions()
-            .map_err(|e| extract_err("tiff dimensions", e))?;
-        let img = decoder
-            .read_image()
-            .map_err(|e| extract_err("tiff read", e))?;
-        if let Some(dynamic) = tiff_frame_to_image(img, w, h) {
-            pages.push(dynamic);
+        let mut result = Extracted::ok(text, ExtractionMethod::Ocr, spans);
+        if !missing.is_empty() {
+            result.note = Some(format!("OCR failed on pages {missing:?} of {total}"));
         }
-        if !decoder.more_images() {
-            break;
+        if let Some(stopped) = stopped {
+            result.note = Some(match result.note {
+                Some(missing) => format!("{missing}. {stopped}"),
+                None => stopped,
+            });
         }
-        decoder
-            .next_image()
-            .map_err(|e| extract_err("tiff next page", e))?;
+        Ok(result)
     }
-    Ok(pages)
 }
 
 fn tiff_frame_to_image(
@@ -233,7 +373,7 @@ fn tiff_frame_to_image(
     match result {
         tiff::decoder::DecodingResult::U8(buf) => {
             // Infer channel count from the buffer; scans are commonly gray.
-            let px = (w as usize) * (h as usize);
+            let px = (w as usize).checked_mul(h as usize)?;
             if px == 0 {
                 return None;
             }
@@ -267,9 +407,109 @@ mod tests {
         assert!(identity.contains("ocr@1"));
         assert_ne!(extractor("c", "b").reuse_identity(), identity);
         assert_ne!(extractor("a", "c").reuse_identity(), identity);
+        assert!(identity.ends_with("max_pages=1000"));
+        let upgraded = OcrExtractor::for_deployment(base.models.clone(), false);
+        assert!(upgraded.reuse_identity().ends_with("max_pages=50"));
         let changed_limit = base.with_max_pages(DEFAULT_MAX_PAGES + 1);
         assert_ne!(changed_limit.reuse_identity(), identity);
         assert_eq!(changed_limit.identity(), "ocr@1");
+    }
+
+    fn job<'a>(bytes: &'a [u8], cancel: &'a crate::Cancellation) -> RasterJob<'a> {
+        RasterJob {
+            bytes,
+            cancel,
+            max_pages: DEFAULT_MAX_PAGES,
+            memory: None,
+            wait: std::time::Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn raster_job_reports_memory_pressure_on_a_later_page() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let pool = crate::ExtractionMemory::new(1024 * 1024, move |_, _| {
+            if calls.fetch_add(1, Ordering::Relaxed) == 2 {
+                Err("busy".into())
+            } else {
+                Ok(())
+            }
+        });
+        let cancel = crate::Cancellation::new();
+        let bytes = tiff(3);
+        let mut raster = job(&bytes, &cancel);
+        raster.memory = Some(&pool);
+        let result = raster.run(|_| Ok("Pier".to_owned()), |_, _| {}).unwrap();
+        assert_eq!(result.text, "Pier");
+        let note = result.note.unwrap();
+        assert!(note.contains("request.memory_bytes") && note.contains("page 2"));
+    }
+
+    #[test]
+    fn page_errors_keep_earlier_text_and_cancellation_stops_the_job() {
+        let bytes = tiff(3);
+        let cancel = crate::Cancellation::new();
+        let mut calls = 0;
+        let mut progress = Vec::new();
+        let result = job(&bytes, &cancel)
+            .run(
+                |_| {
+                    calls += 1;
+                    if calls == 2 {
+                        Err(extract_err("page", "fictional unreadable page"))
+                    } else {
+                        Ok(format!("Pier {calls}"))
+                    }
+                },
+                |done, total| progress.push((done, total)),
+            )
+            .unwrap();
+        assert_eq!(progress, [(1, 3), (2, 3), (3, 3)]);
+        assert_eq!(result.text, "Pier 1\n\nPier 3");
+        assert_eq!(result.pages[1].number, 3);
+        assert!(result.note.unwrap().contains("[2]"));
+        let mut done = 0;
+        let result = job(&bytes, &cancel)
+            .run(
+                |_| Ok("Pier".to_owned()),
+                |n, _| {
+                    done = n;
+                    cancel.cancel()
+                },
+            )
+            .unwrap();
+        assert_eq!(done, 1);
+        assert_eq!(result.failure, Some(crate::FailureClass::Cancelled));
+        assert!(result.note.unwrap().contains("after 1"));
+    }
+
+    fn tiff(count: usize) -> Vec<u8> {
+        use tiff::encoder::{colortype::Gray8, TiffEncoder};
+        let mut file = std::io::Cursor::new(Vec::new());
+        {
+            let mut encoder = TiffEncoder::new(&mut file).unwrap();
+            for _ in 0..count {
+                encoder
+                    .write_image::<Gray8>(2, 2, &[0, 64, 128, 255])
+                    .unwrap();
+            }
+        }
+        file.into_inner()
+    }
+
+    #[test]
+    fn local_ocr_limit_and_extra_page() {
+        assert_eq!(DEFAULT_MAX_PAGES, 1000);
+        let cancel = crate::Cancellation::new();
+        let pages = job(&tiff(1000), &cancel)
+            .run(|_| Ok("Pier".into()), |_, _| {})
+            .unwrap();
+        assert_eq!(pages.pages.len(), 1000);
+        let err = job(&tiff(1001), &cancel)
+            .run(|_| panic!("above the limit"), |_, _| {})
+            .unwrap_err();
+        assert!(err.to_string().contains("ocr.pages"));
     }
 
     #[test]
@@ -282,13 +522,22 @@ mod tests {
             enc.write_image(img.as_raw(), 8, 8, image::ExtendedColorType::Rgb8)
                 .expect("encode");
         }
-        let pages = decode_raster_pages(&buf).expect("decode");
-        assert_eq!(pages.len(), 1);
-        assert_eq!((pages[0].width(), pages[0].height()), (8, 8));
+        let result = job(&buf, &crate::Cancellation::new())
+            .run(
+                |page| {
+                    assert_eq!((page.width(), page.height()), (8, 8));
+                    Ok("Pier".into())
+                },
+                |_, _| {},
+            )
+            .unwrap();
+        assert_eq!(result.pages.len(), 1);
     }
 
     #[test]
     fn undecodable_bytes_error_rather_than_panic() {
-        assert!(decode_raster_pages(b"not an image").is_err());
+        assert!(job(b"not an image", &crate::Cancellation::new())
+            .run(|_| panic!("invalid"), |_, _| {})
+            .is_err());
     }
 }
