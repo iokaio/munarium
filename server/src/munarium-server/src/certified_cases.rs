@@ -64,24 +64,13 @@ impl Fixture {
     }
 }
 
-macro_rules! database {
-    () => {
-        match std::env::var("MUNARIUM_TEST_DATABASE_URL") {
-            Ok(url) => url,
-            Err(_) => {
-                eprintln!("not run: MUNARIUM_TEST_DATABASE_URL is unset");
-                return;
-            }
-        }
-    };
-}
-
 #[path = "certified_current_tests.rs"]
 mod current;
 
 #[tokio::test]
 async fn current_access_and_no_hint() {
-    let f = Fixture::new(database!()).await;
+    database!(url);
+    let f = Fixture::new(url).await;
     f.change("UPDATE collections SET compartments=ARRAY['blue'] WHERE tenant_id=$1")
         .await;
     let id = f.certified_query().await;
@@ -152,14 +141,16 @@ async fn current_access_and_no_hint() {
 
 #[tokio::test]
 async fn filter_switch_and_identity() {
-    let f = Fixture::new(database!()).await;
+    database!(url);
+    let f = Fixture::new(url.clone()).await;
     let id = f.certified_query().await;
     let result=f.call("POST",QUERY,"reader","pat",json!({"question":QUESTION,"collections":["manuals"],"filter":{"source_path_prefixes":["manuals/"]}}),200).await;
     assert!(result.get("certification").is_none());
     assert_eq!(f.count(), 2);
     // Use a real application exchange against this tenant and a second
     // replica. Its query cannot consume a personal certification.
-    let (app_state, bearer) = crate::application_tests::query_application(&f.tenant).await;
+    let (app_state, bearer) =
+        crate::application_tests::query_application_at(&f.tenant, Some(url)).await;
     let app_id: String = sqlx::query_scalar(
         "SELECT application_id FROM application_registrations WHERE tenant_id=$1",
     )
@@ -203,7 +194,7 @@ async fn filter_switch_and_identity() {
 
 #[tokio::test]
 async fn source_and_statement_lifetimes() {
-    let url = database!();
+    database!(url);
     for action in [
         "INSERT INTO source_retention(tenant_id,source_id,path,hold) SELECT tenant_id,source_id,filename,true FROM sources WHERE tenant_id=$1",
         "INSERT INTO source_retention(tenant_id,source_id,path,denied,cleanup_state) SELECT tenant_id,source_id,filename,true,'completed' FROM sources WHERE tenant_id=$1",
@@ -245,7 +236,8 @@ async fn source_and_statement_lifetimes() {
 
 #[tokio::test]
 async fn lookup_at_two_catalogue_sizes() {
-    let f = Fixture::new(database!()).await;
+    database!(url);
+    let f = Fixture::new(url).await;
     let id = f.certified_query().await;
     for (start, end) in [(2_i64, 10_i64), (11, 10000)] {
         sqlx::query("INSERT INTO certified_answers(tenant_id,author,collections,source_ids,claim_ids,rule,match_key,contents,state,reviewer,reviewed_at)
@@ -284,7 +276,8 @@ async fn lookup_at_two_catalogue_sizes() {
 async fn facts_require_live_claims_and_static_authority() {
     use munarium_core::{storage::NewClaim, types::ClaimStatus};
     for (disputed, concurrent) in [(false, false), (true, false), (false, true), (true, true)] {
-        let f = Fixture::new(database!()).await;
+        database!(url);
+        let f = Fixture::new(url).await;
         let store = f.state.store_for(&f.tenant).await.unwrap();
         let v = store.create_version(None, None).await.unwrap();
         let fact = NewClaim::fact("orders", "approver", "supervisor");
@@ -349,16 +342,30 @@ async fn facts_require_live_claims_and_static_authority() {
 
 #[tokio::test]
 async fn same_ordinal_and_new_runbook() {
-    let f = Fixture::new(database!()).await;
+    database!(url);
+    let f = Fixture::new(url).await;
     f.enable().await;
     f.turn(&f.session("pat").await, "pat", QUESTION).await;
     let id = f.list().await["items"][0]["id"].clone();
     f.certify(&id, "lee", 200).await;
     let session = f.session("joe").await;
-    let (one, two) = tokio::join!(
-        f.turn(&session, "joe", QUESTION),
-        f.turn(&session, "joe", QUESTION)
-    );
+    // Both requests race for the same certified answer. A contender can time
+    // out and take the ordinary path. Hold only the model's reply so that it
+    // cannot take ordinal 1 before the certified transaction commits.
+    let hold = f.model_reply.write().await;
+    let one = f.turn(&session, "joe", QUESTION);
+    let two = f.turn(&session, "joe", QUESTION);
+    tokio::pin!(one, two);
+    let (one, two) = tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+        tokio::select! {
+            first = &mut one => (first, two),
+            first = &mut two => (first, one),
+        }
+    })
+    .await
+    .expect("neither turn completed while the model reply was held");
+    drop(hold);
+    let two = two.await;
     let mut turns = [one, two];
     turns.sort_by_key(|t| t["ordinal"].as_u64());
     assert_eq!(turns[0]["completion"]["certification"]["id"], id);
@@ -371,33 +378,45 @@ async fn same_ordinal_and_new_runbook() {
     assert_eq!(f.count(), 3);
 }
 
+// Observe in the owner's backend. The client runtime can be descheduled for
+// the entire 250 ms lock wait. Refresh activity for newly opened connections,
+// and require this fixture's FOR UPDATE on certified_answers, not a later
+// capture that can also wait for evidence after reuse has given up.
+async fn wait_for_certified_request(owner: &mut sqlx::PgConnection, seconds: u32) {
+    sqlx::raw_sql(&format!(
+        "DO $wait$
+         DECLARE deadline timestamptz := clock_timestamp() + interval '{seconds} seconds';
+         BEGIN
+           LOOP
+             PERFORM pg_stat_clear_snapshot();
+             EXIT WHEN EXISTS (
+               SELECT FROM pg_stat_activity a JOIN pg_locks l USING (pid)
+               WHERE a.application_name = current_setting('application_name')
+                 AND l.relation = 'certified_answers'::regclass
+                 AND l.mode = 'RowShareLock' AND l.granted
+                 AND pg_backend_pid() = ANY(pg_blocking_pids(a.pid))
+             );
+             IF clock_timestamp() >= deadline THEN
+               RAISE EXCEPTION 'certified request did not wait for this owner';
+             END IF;
+             PERFORM pg_sleep(0.005);
+           END LOOP;
+         END $wait$"
+    ))
+    .execute(owner)
+    .await
+    .unwrap();
+}
+
 async fn concurrent_question(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     ask: impl std::future::Future<Output = Value>,
 ) -> Value {
     // Wait for the request's row lock, not for a guessed network delay.
     tokio::pin!(ask);
-    let blocked = async {
-        tokio::time::timeout(std::time::Duration::from_secs(15), async {
-            loop {
-                let waiting: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT FROM pg_stat_activity
-                    WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
-                )
-                .fetch_one(&mut *tx)
-                .await
-                .unwrap();
-                if waiting {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("question never reached the concurrent write");
-    };
     tokio::select! {
-        _ = blocked => {},
+        biased;
+        _ = wait_for_certified_request(&mut tx, 15) => {},
         early = &mut ask => panic!("question completed before the evidence transaction: {early}"),
     }
     tx.commit().await.unwrap();
@@ -406,7 +425,7 @@ async fn concurrent_question(
 
 #[tokio::test]
 async fn evidence_change_while_question_is_running() {
-    let url = database!();
+    database!(url);
     for (action,status) in [
         ("UPDATE sources SET content_hash='new-version' WHERE tenant_id=$1",200),
         ("DELETE FROM collection_sources WHERE tenant_id=$1",200),
@@ -442,7 +461,8 @@ async fn evidence_change_while_question_is_running() {
 
 #[tokio::test]
 async fn changed_statement_while_question_is_running() {
-    let f = Fixture::new(database!()).await;
+    database!(url);
+    let f = Fixture::new(url).await;
     f.enable().await;
     let first = f.session("pat").await;
     f.turn(&first, "pat", QUESTION).await;
@@ -461,7 +481,8 @@ async fn changed_statement_while_question_is_running() {
 
 #[tokio::test]
 async fn publication_member_access_and_collection_set() {
-    let f = Fixture::new(database!()).await;
+    database!(url);
+    let f = Fixture::new(url).await;
     f.change("UPDATE collections SET compartments=ARRAY['blue'] WHERE tenant_id=$1")
         .await;
     let retrieval = f.state.retrieval_for(&f.tenant).unwrap();
@@ -539,7 +560,8 @@ async fn publication_member_access_and_collection_set() {
 #[tokio::test]
 async fn named_rpc_review_and_usage() {
     use munarium_proto::mmp::v1::{self as pb, server_api_service_server::ServerApiService};
-    let f = Fixture::new(database!()).await;
+    database!(url);
+    let f = Fixture::new(url).await;
     let grpc = crate::grpc_api::ServerApiSvc::new(f.state.clone());
     let rpc = |token: &str, user: &str, body: Value, item: Option<&str>| {
         let mut r = tonic::Request::new(pb::ServerApiRequest {
@@ -662,7 +684,8 @@ impl Fixture {
 
 #[tokio::test]
 async fn console_review_needs_confirmation_and_writes_once() {
-    let f = Fixture::new(database!()).await;
+    database!(url);
+    let f = Fixture::new(url).await;
     f.enable().await;
     f.query(QUESTION).await;
     let id = f.list().await["items"][0]["id"].as_i64().unwrap();
@@ -718,7 +741,8 @@ async fn console_review_needs_confirmation_and_writes_once() {
 async fn complete_and_truncated_external_tables_always_require_a_fresh_answer() {
     use crate::certified::{Pins, Question};
     use munarium_core::hierarchy::{EvidenceBlock, TableBlock};
-    let f = Fixture::new(database!()).await;
+    database!(url);
+    let f = Fixture::new(url).await;
     f.enable().await;
     let first = f.turn(&f.session("pat").await, "pat", QUESTION).await;
     let reply: munarium_api_types::CoveredTurnResponse = serde_json::from_value(first).unwrap();
@@ -818,7 +842,8 @@ async fn reused_answers_consume_one_request_each() {
 // report and must use the same database snapshot as all the other groups.
 #[tokio::test]
 async fn certified_usage_pages_preserve_the_opening_population() {
-    let f = Fixture::new(database!()).await;
+    database!(url);
+    let f = Fixture::new(url).await;
     let id = f.certified_query().await;
     let add = async |session: &str| {
         sqlx::query(

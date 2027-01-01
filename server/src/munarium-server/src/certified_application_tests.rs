@@ -153,18 +153,20 @@ async fn application_history(url: String, delegated: bool) {
 
 #[tokio::test]
 async fn application_query_turn_and_audit() {
-    application_history(database!(), false).await;
+    database!(url);
+    application_history(url, false).await;
 }
 
 #[tokio::test]
 async fn delegated_query_turn_and_audit() {
-    application_history(database!(), true).await;
+    database!(url);
+    application_history(url, true).await;
 }
 
 #[tokio::test]
 async fn delegated_authority_is_checked_again_after_admission() {
     use crate::certified::Question;
-    let url = database!();
+    database!(url);
     for change in [
         "UPDATE application_grant_policies SET revision=revision+1 WHERE tenant_id=$1",
         "UPDATE application_registrations SET revision=revision+1 WHERE tenant_id=$1",
@@ -242,14 +244,7 @@ async fn policy_change_during_request(url: String, turn: bool) {
         .await
         .unwrap();
     let edit = async {
-        tokio::time::timeout(Duration::from_secs(5),async {
-            loop{
-                let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))")
-                        .fetch_one(&mut *owner).await.unwrap();
-                if waiting {break;}
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        }).await.expect("reuse did not reach the review row");
+        wait_for_certified_request(&mut owner, 5).await;
         sqlx::query("UPDATE application_grant_policies SET revision=revision+1 WHERE tenant_id=$1")
             .bind(&f.tenant)
             .execute(&mut *owner)
@@ -257,7 +252,7 @@ async fn policy_change_during_request(url: String, turn: bool) {
             .unwrap();
         owner.commit().await.unwrap();
     };
-    let (_, reply) = tokio::join!(edit, f.call("POST", &path, token, uid, body, 403));
+    let (_, reply) = tokio::join!(biased; edit, f.call("POST", &path, token, uid, body, 403));
     assert!(!reply.to_string().contains(TEXT));
     assert!(!reply.to_string().contains("certification"));
     assert_eq!(f.count(), 1);
@@ -271,9 +266,11 @@ async fn policy_change_during_request(url: String, turn: bool) {
 }
 #[tokio::test]
 async fn grant_change_during_query() {
-    policy_change_during_request(database!(), false).await;
+    database!(url);
+    policy_change_during_request(url, false).await;
 }
 #[tokio::test]
 async fn grant_change_during_turn() {
-    policy_change_during_request(database!(), true).await;
+    database!(url);
+    policy_change_during_request(url, true).await;
 }

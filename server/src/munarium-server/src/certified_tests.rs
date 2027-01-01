@@ -19,9 +19,41 @@ const LIST: &str = "/v1/certified-answers";
 const QUERY: &str = "/v1.2/query";
 const TEXT: &str = "A supervisor approves purchase orders.";
 const QUESTION: &str = "Who approves purchase orders?";
-// Optional SERIALIZABLE captures can legitimately lose a predicate lock
-// conflict even across tenants in a small test database. Isolate independent
-// fixtures while keeping all concurrent callers inside a case concurrent.
+// SERIALIZABLE capture reads a tenant's population. Even a different tenant's
+// write can conflict on the same page. Keep these tests off the library's
+// database, and serialize fixtures here without serializing their requests.
+// Only live tests own the scratch database. The last one drops its guard.
+struct TestDatabase {
+    url: String,
+    _guard: Box<dyn Send + Sync>,
+}
+
+async fn test_database() -> Option<Arc<TestDatabase>> {
+    use std::sync::Weak;
+    static DATABASE: tokio::sync::Mutex<Weak<TestDatabase>> =
+        tokio::sync::Mutex::const_new(Weak::new());
+    let mut slot = DATABASE.lock().await;
+    if let Some(db) = slot.upgrade() {
+        return Some(db);
+    }
+    let (guard, url) = crate::quota_tests::isolated_database().await?;
+    let db = Arc::new(TestDatabase {
+        url,
+        _guard: Box::new(guard),
+    });
+    *slot = Arc::downgrade(&db);
+    Some(db)
+}
+
+macro_rules! database {
+    ($url:ident) => {
+        let Some(db) = test_database().await else {
+            return;
+        };
+        let $url = db.url.clone();
+    };
+}
+
 static FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 struct Fixture {
     _guard: tokio::sync::MutexGuard<'static, ()>,
@@ -31,6 +63,7 @@ struct Fixture {
     collection: String,
     source: String,
     calls: Arc<AtomicUsize>,
+    model_reply: Arc<tokio::sync::RwLock<()>>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Fixture {
@@ -45,8 +78,12 @@ impl Fixture {
     async fn configured(url: String, applications: bool) -> Self {
         let guard = FIXTURE.lock().await;
         let tenant = format!("certified-{}", uuid::Uuid::new_v4());
+        // Identify connections from this fixture even on a shared test server.
+        let mut url = reqwest::Url::parse(&url).unwrap();
+        url.query_pairs_mut()
+            .append_pair("application_name", &tenant);
         let mut config = crate::providers_api::usage_tests::test_config(
-            Some(url),
+            Some(url.into()),
             AuthMode::Static(vec![
                 ("owner".into(), tenant.clone(), StaticRole::Rw),
                 ("reviewer".into(), tenant.clone(), StaticRole::Mgmt),
@@ -71,9 +108,13 @@ impl Fixture {
         let state = AppState::new(config).await.unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
+        let model_reply = Arc::new(tokio::sync::RwLock::new(()));
+        let replies = model_reply.clone();
         let service=axum::Router::new().route("/api/chat",axum::routing::post(move |Json(body):Json<Value>|{
             seen.fetch_add(1,Ordering::SeqCst);
+            let replies = replies.clone();
             async move {
+                let _reply = replies.read().await;
                 let reply=if body.get("format").is_some() {
                     json!({"status":"supported","answer":TEXT,"citations":[{"id":"p1","quote":TEXT}]}).to_string()
                 }else{TEXT.to_string()};
@@ -134,6 +175,7 @@ spec:
             collection,
             source,
             calls,
+            model_reply,
             task,
         };
         let path = "/v1.2/vocabulary-settings";
@@ -227,10 +269,7 @@ spec:
 
 #[tokio::test]
 async fn certified_query_lifecycle() {
-    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
-        eprintln!("not run: MUNARIUM_TEST_DATABASE_URL is unset");
-        return;
-    };
+    database!(url);
     let f = Fixture::new(url).await;
     let raw = f.ordinary_bytes().await;
     assert_eq!(raw, f.ordinary_bytes().await);
@@ -354,10 +393,7 @@ impl Fixture {
 }
 #[tokio::test]
 async fn certified_first_turn_and_withdrawal() {
-    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
-        eprintln!("not run: MUNARIUM_TEST_DATABASE_URL is unset");
-        return;
-    };
+    database!(url);
     let f = Fixture::new(url).await;
     f.enable().await;
     let original = f.session("pat").await;

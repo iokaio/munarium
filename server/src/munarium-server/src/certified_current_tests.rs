@@ -46,7 +46,7 @@ impl Fixture {
 // close handlers, plus the authority and projection used for an MCP report.
 #[tokio::test]
 async fn history_survives_retirement_under_the_same_retention_rules() {
-    let url = database!();
+    database!(url);
     for event in [
         "rebuild",
         "withdraw",
@@ -146,7 +146,7 @@ async fn history_survives_retirement_under_the_same_retention_rules() {
 // Its shorter detector interval makes the old cycle choose the owner.
 #[tokio::test]
 async fn evidence_writer_wins_the_two_connection_cycle() {
-    let url = database!();
+    database!(url);
     for operation in ["review", "reuse", "review", "reuse"] {
         let f = Fixture::new(url.clone()).await;
         let id = f.certified_query().await;
@@ -184,14 +184,7 @@ async fn evidence_writer_wins_the_two_connection_cycle() {
             .unwrap();
         let request = f.router.clone().oneshot(req);
         let change = async {
-            tokio::time::timeout(Duration::from_secs(5),async {
-                loop {
-                    let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))")
-                        .fetch_one(&mut *writer).await.unwrap();
-                    if waiting {break;}
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            }).await.expect("certified transaction did not wait for owner");
+            wait_for_certified_request(&mut writer, 5).await;
             let write =
                 sqlx::query("UPDATE collections SET access_level=access_level WHERE tenant_id=$1")
                     .bind(&f.tenant)
@@ -204,7 +197,7 @@ async fn evidence_writer_wins_the_two_connection_cycle() {
             }
             write
         };
-        let (write, response) = tokio::join!(change, request);
+        let (write, response) = tokio::join!(biased; change, request);
         let response = response.unwrap();
         assert_eq!(
             write
@@ -229,7 +222,8 @@ async fn evidence_writer_wins_the_two_connection_cycle() {
 
 #[tokio::test]
 async fn capture_abandons_a_busy_collection() {
-    let f = Fixture::new(database!()).await;
+    database!(url);
+    let f = Fixture::new(url).await;
     f.enable().await;
     let mut owner = f.pool().begin().await.unwrap();
     sqlx::query("SELECT id FROM collections WHERE tenant_id=$1 FOR UPDATE")

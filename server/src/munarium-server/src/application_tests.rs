@@ -100,9 +100,18 @@ pub(crate) fn registration() -> Value {
 /// A real exchange for the audit fixture, with clearance for both the
 /// collections and evidence, but only the query scope.
 pub(crate) async fn query_application(tenant: &str) -> (Arc<AppState>, String) {
-    let state = AppState::new(configuration(tenant).expect("requires PostgreSQL"))
-        .await
-        .unwrap();
+    query_application_at(tenant, None).await
+}
+
+pub(crate) async fn query_application_at(
+    tenant: &str,
+    url: Option<String>,
+) -> (Arc<AppState>, String) {
+    let mut config = configuration(tenant).expect("requires PostgreSQL");
+    if let Some(url) = url {
+        config.database_url = Some(url);
+    }
+    let state = AppState::new(config).await.unwrap();
     let mut request = registration();
     request["registration"]["access_level"] = json!(3);
     request["registration"]["compartments"] = json!(["green", "blue"]);
