@@ -908,7 +908,13 @@ python server/tools/capacity_suite.py limits --server "$SERVER_BIN" \
 - `default` expects the new defaults on a fresh database. For `upgrade`,
   supply a disposable database upgraded with existing data and retained
   cache and worker defaults. The driver checks those effective settings.
-  It never switches the database's adoption state.
+  With one live replica it previews both document switches and checks the
+  cache growth estimate, the running worker identity and a refusal when
+  two replicas are expected. It checks the retained limits again after
+  preview. The receipt includes refusal counts and a digest of the running
+  identity. The runner never accepts a change. Item 0128 stays open for
+  operator acceptance, restart, and comparison of actual extraction and
+  provider activity.
 - `highest` requires one `--highest` argument. Use `-h` for the supported
   load settings. For example, `--size highest --highest evidence.rows`
   varies only the evidence page size. The active ceiling can be lower than

@@ -657,3 +657,65 @@ class Manifest(unittest.TestCase):
         ]
         with self.assertRaisesRegex(cap.Broken, "bulk part replay"):
             suite.limits.bulk_manifest(tenant, 100)
+
+
+class Adoption(unittest.TestCase):
+    def test_upgrade_previews_reject_an_incomplete_fleet(self):
+        from unittest.mock import Mock, patch
+
+        limits = suite.limits
+        server = Mock(env={"MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID": "example"})
+        compiled = limits.snapshot()
+        old = limits.upgrade_defaults()
+        growth = sum(
+            compiled[k]["default"] - old[k] for k in old if k.startswith("extraction.")
+        )
+
+        def response(switch, count, refusals):
+            effect = {
+                "environment": "example",
+                "switch": switch,
+                "expected": count,
+                "live": 1,
+                "larger_cache": False,
+                "larger_workers": False,
+                "refusals": refusals,
+                "replicas": [
+                    {
+                        "current_identity": "retained",
+                        "restart_required": False,
+                        "capable": True,
+                        "running_larger_cache": False,
+                        "running_larger_workers": False,
+                    }
+                ],
+                "impact": {
+                    "extra_bytes_per_revision": growth
+                    if switch == "larger_cache"
+                    else 0
+                },
+            }
+            return Mock(stdout=cap.canonical({"result": "preview", "effect": effect}))
+
+        cache = response("larger_cache", 1, [])
+        worker = response("larger_workers", 1, [])
+        missing = response(
+            "larger_workers", 2, ["replica shortfall: 1 live, 2 expected"]
+        )
+        with patch("subprocess.run", side_effect=[cache, worker, missing]) as run:
+            receipt = limits.adoption_preview(server, compiled)
+        self.assertEqual(receipt["cache_growth_per_revision"], growth)
+        self.assertTrue(
+            all(
+                c.args[0][1:3] == ["document-defaults", "preview"]
+                for c in run.call_args_list
+            )
+        )
+        with (
+            patch(
+                "subprocess.run",
+                side_effect=[cache, worker, response("larger_workers", 2, [])],
+            ),
+            self.assertRaisesRegex(cap.Broken, "missing replica"),
+        ):
+            limits.adoption_preview(server, compiled)

@@ -295,6 +295,95 @@ def upgrade_defaults():
     return kept
 
 
+def adoption_preview(server, compiled):
+    """Exercise both operator previews, without accepting either proposal."""
+    import json
+    import subprocess
+
+    def preview(switch, count):
+        try:
+            result = subprocess.run(
+                [
+                    str(server.exe),
+                    "document-defaults",
+                    "preview",
+                    "--switch",
+                    switch,
+                    "--expected-replicas",
+                    str(count),
+                ],
+                env=server.env,
+                cwd=server.root,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=60,
+                check=True,
+            )
+        except subprocess.SubprocessError as error:
+            raise cap.Broken("document defaults preview failed") from error
+        report = json.loads(result.stdout)
+        effect = report["effect"]
+        require(
+            report["result"] == "preview"
+            and effect["switch"] == switch
+            and effect["environment"]
+            == server.env["MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID"]
+            and effect["expected"] == count
+            and effect["live"] == 1
+            and len(effect["replicas"]) == 1
+            and isinstance(effect["refusals"], list)
+            and effect["larger_cache"] is False
+            and effect["larger_workers"] is False,
+            "unexpected adoption state",
+        )
+        replica = effect["replicas"][0]
+        require(
+            replica["capable"] is True
+            and replica["restart_required"] is False
+            and replica["running_larger_cache"] is False
+            and replica["running_larger_workers"] is False,
+            "running adoption state differs",
+        )
+        return effect
+
+    old = upgrade_defaults()
+    extra = sum(
+        compiled[k]["default"] - old[k]
+        for k in ("extraction.text_bytes", "extraction.coordinate_bytes")
+    )
+    cache = preview("larger_cache", 1)
+    workers = preview("larger_workers", 1)
+    missing = preview("larger_workers", 2)
+    require(
+        "replica shortfall: 1 live, 2 expected" in missing["refusals"],
+        "missing replica not reported",
+    )
+    identity = workers["replicas"][0]["current_identity"]
+    require(
+        isinstance(identity, str)
+        and identity
+        and all(
+            item["replicas"][0]["current_identity"] == identity
+            for item in (cache, missing)
+        ),
+        "preview changed worker identity",
+    )
+    require(
+        cache["impact"]["extra_bytes_per_revision"] == extra
+        and workers["impact"]["extra_bytes_per_revision"] == 0,
+        "unexpected cache impact",
+    )
+    # Omit the review token, replica and job names, tenant data and free text.
+    return {
+        "cache_growth_per_revision": extra,
+        "worker_identity_sha256": cap.sha(identity.encode()),
+        "cache_refusals": len(cache["refusals"]),
+        "worker_refusals": len(workers["refusals"]),
+        "missing_replica_refused": True,
+    }
+
+
 def select(rows, size, highest):
     require(
         size in {"default", "upgrade", "highest"}
@@ -1373,6 +1462,15 @@ def run(args, data, server, pairs):
             )
         data["cases"] = plan
         values = {k: v["selected"] for k, v in plan.items()}
+        if args.size == "upgrade":
+            data["stage"] = "adoption preview"
+            data["adoption_preview"] = adoption_preview(server, compiled)
+            # Compare the effective values again after the read-only previews.
+            after = select(fetch(), "upgrade", None)
+            require(
+                all(after[k]["effective"] == values[k] for k in upgrade_defaults()),
+                "preview changed retained limits",
+            )
         data["stage"] = "small collections"
         busy, neighbor = cap.setup(cap.load("smoke"), pairs, client, fixture, data)
         owner = args.tenant_prefix + "0"
