@@ -12,6 +12,10 @@ deploy/
 conformance/fixtures/
 **/*.md
 !THIRD_PARTY_NOTICES.md
+# The MCP operator tools embed the error registry with include_str! at COMPILE
+# time (src/munarium-server/src/mcp_operator.rs). It must follow docs/ and
+# **/*.md, because the last matching line decides.
+!docs/api/errors.md
 .sqlx-cache/
 
 # contract/ is NOT excluded, and must not be (S-1.0). It holds the vendored
