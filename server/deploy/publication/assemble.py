@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Assemble two native OCI archives without a registry or credentials."""
+"""Assemble native OCI archives without a registry or credentials."""
 import argparse
 import hashlib
 import json
@@ -7,17 +7,17 @@ import sys
 import tarfile
 from pathlib import Path
 
-from evidence import audit_archive, require
+from evidence import PLATFORMS, audit_archive, require
 
 
-def assemble(inputs, destination, version, revision):
-    require(len(inputs) == 2, 'two native archives required')
+def assemble(inputs, destination, version, revision, platforms=PLATFORMS, entrypoint='/munarium-server'):
+    require(len(inputs) == len(platforms), 'one native archive for each platform required')
     require(all(p.resolve() != destination.resolve() for p in inputs), 'output must differ from input')
     blob_sources = {}
     descriptors = []
     opened = []
     try:
-        for path, expected_arch in zip(inputs, ('amd64', 'arm64')):
+        for path, expected_arch in zip(inputs, platforms):
             tar = tarfile.open(path, 'r:*')
             opened.append(tar)
             entries = tar.getmembers()
@@ -38,8 +38,8 @@ def assemble(inputs, destination, version, revision):
                 payload = tar.extractfile(files[name]).read()
                 require(len(payload) == nested['size'] and hashlib.sha256(payload).hexdigest() == digest[7:], 'nested index integrity mismatch')
                 candidates = json.loads(payload)['manifests']
-            platforms = [item.get('platform', {}).get('architecture') for item in candidates if item.get('platform', {}).get('os') == 'linux']
-            require(platforms == [expected_arch], f'{expected_arch}: input must contain exactly its native platform')
+            actual = [item.get('platform', {}).get('architecture') for item in candidates if item.get('platform', {}).get('os') == 'linux']
+            require(actual == [expected_arch], f'{expected_arch}: input must contain exactly its native platform')
             descriptors.extend(candidates)
             for name, member in files.items():
                 if name.startswith('blobs/sha256/'):
@@ -63,7 +63,7 @@ def assemble(inputs, destination, version, revision):
                 info = tarfile.TarInfo(name)
                 info.size = member.size
                 out.addfile(info, stream)
-        return audit_archive(destination, version, revision)
+        return audit_archive(destination, version, revision, platforms, entrypoint)
     finally:
         for tar in opened:
             tar.close()

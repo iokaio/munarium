@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from evidence import DIGEST, REVISION, VERSION, PLATFORM_CHECKS, require, tag_on_main, validate
+from evidence import DIGEST, PLATFORMS, PLATFORM_CHECKS, REVISION, VERSION, require, tag_on_main, validate
 from source import get_checks
 
 IMAGE = 'docker.io/iokaio/munarium'
@@ -17,6 +17,8 @@ NUMERIC = re.compile(r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?$'
 
 
 class Registry:
+    image = IMAGE
+
     def __init__(self, binary):
         self.binary = str(binary)
 
@@ -24,7 +26,7 @@ class Registry:
         return subprocess.run([self.binary, *args], check=True, capture_output=True, text=True).stdout.strip()
 
     def tags(self):
-        return set(self.run('tag', 'ls', IMAGE, '--format', '{{range .Tags}}{{println .}}{{end}}').splitlines())
+        return set(self.run('tag', 'ls', self.image, '--format', '{{range .Tags}}{{println .}}{{end}}').splitlines())
 
     def digest(self, reference):
         result = self.run('image', 'digest', reference, '--require-list')
@@ -32,7 +34,7 @@ class Registry:
         return result
 
     def copy(self, source, tag):
-        self.run('image', 'copy', source, IMAGE + ':' + tag)
+        self.run('image', 'copy', source, self.image + ':' + tag)
 
 
 def check_targets(registry, version, revision, candidate_number, digest=None, publish_run=False):
@@ -46,7 +48,7 @@ def check_targets(registry, version, revision, candidate_number, digest=None, pu
         if tag in tags:
             require(publish_run, f'{tag}: tag already exists')
             if digest is not None:
-                require(registry.digest(IMAGE + ':' + tag) == digest, f'{tag}: existing digest mismatch')
+                require(registry.digest(registry.image + ':' + tag) == digest, f'{tag}: existing digest mismatch')
     return tags
 
 
@@ -55,43 +57,43 @@ def publish(registry, archive, version, revision, candidate_number, digest):
     tags = check_targets(registry, version, revision, candidate_number, digest, True)
     rc = version + '-rc.' + candidate_number
     if rc not in tags:
-        registry.run('image', 'import', IMAGE + ':' + rc, str(archive))
-    require(registry.digest(IMAGE + ':' + rc) == digest, 'registry changed imported index')
+        registry.run('image', 'import', registry.image + ':' + rc, str(archive))
+    require(registry.digest(registry.image + ':' + rc) == digest, 'registry changed imported index')
 
 
 def tag_signed(registry, version, revision, candidate_number, digest):
     tags = check_targets(registry, version, revision, candidate_number, digest, True)
     rc = version + '-rc.' + candidate_number
-    require(rc in tags and registry.digest(IMAGE + ':' + rc) == digest, 'candidate missing or changed')
+    require(rc in tags and registry.digest(registry.image + ':' + rc) == digest, 'candidate missing or changed')
     sha = 'sha-' + revision
     if sha not in tags:
-        registry.copy(IMAGE + '@' + digest, sha)
-    require(registry.digest(IMAGE + ':' + sha) == digest, 'source tag digest mismatch')
+        registry.copy(registry.image + '@' + digest, sha)
+    require(registry.digest(registry.image + ':' + sha) == digest, 'source tag digest mismatch')
 
 
 def promote(registry, version, revision, candidate_number, digest):
     require(DIGEST.fullmatch(digest) is not None, 'invalid digest')
     tags = check_targets(registry, version, revision, candidate_number, digest, True)
     for tag in (version + '-rc.' + candidate_number, 'sha-' + revision):
-        require(tag in tags and registry.digest(IMAGE + ':' + tag) == digest, f'{tag}: candidate identity mismatch')
+        require(tag in tags and registry.digest(registry.image + ':' + tag) == digest, f'{tag}: candidate identity mismatch')
     alias = '.'.join(version.split('.')[:2])
-    before = {tag: registry.digest(IMAGE + ':' + tag) for tag in tags if NUMERIC.fullmatch(tag) and tag not in (alias, version)}
+    before = {tag: registry.digest(registry.image + ':' + tag) for tag in tags if NUMERIC.fullmatch(tag) and tag not in (alias, version)}
     for tag in (version, alias, 'latest'):
         if tag != version or tag not in tags:
-            registry.copy(IMAGE + '@' + digest, tag)
-        require(registry.digest(IMAGE + ':' + tag) == digest, f'{tag}: digest mismatch')
+            registry.copy(registry.image + '@' + digest, tag)
+        require(registry.digest(registry.image + ':' + tag) == digest, f'{tag}: digest mismatch')
     after = registry.tags()
     require(set(before).issubset(after), 'previous numeric tag disappeared')
-    require(all(registry.digest(IMAGE + ':' + tag) == expected for tag, expected in before.items()), 'previous numeric tag changed')
+    require(all(registry.digest(registry.image + ':' + tag) == expected for tag, expected in before.items()), 'previous numeric tag changed')
     return before
 
 
-def check_pulled(records, evidence):
-    require(set(records) == {'amd64', 'arm64'}, 'pulled platform evidence incomplete')
+def check_pulled(records, evidence, required=PLATFORM_CHECKS, platforms=PLATFORMS):
+    require(set(records) == set(platforms), 'pulled platform evidence incomplete')
     for arch, item in records.items():
         require(item.get('revision') == evidence['revision'] and item.get('index_digest') == evidence['index_digest'] and item.get('manifest_digest') == evidence['platforms'][arch]['manifest_digest'] and item.get('architecture') == arch and item.get('stage') == 'pulled', f'{arch}: pulled identity mismatch')
         checks = item.get('checks')
-        require(isinstance(checks, dict) and set(checks) == PLATFORM_CHECKS and all(value is True for value in checks.values()), f'{arch}: pulled checks incomplete')
+        require(isinstance(checks, dict) and set(checks) == required and all(value is True for value in checks.values()), f'{arch}: pulled checks incomplete')
 
 
 def main():

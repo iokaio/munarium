@@ -197,6 +197,10 @@ run in the container. It then stops the container and expects a clean exit. It
 then does the same with large tables: 1536 MiB, one table of the largest size, a
 second caller that is refused, and a container of 1535 MiB that must not start.
 
+The Server release builds, checks, signs and publishes this image together with
+the Server image. See
+[Releasing a Server image](../../docs/guides/releasing.md#the-code-mode-worker).
+
 AMD64 is tested. ARM64 is not offered yet: the Dockerfile accepts it, but no
 ARM64 image has been built or run.
 

@@ -12,6 +12,7 @@ from pathlib import Path
 from check_release_versions import INSTALL_DOCS, OTHER_PRODUCTS, check
 
 SOURCE = "2.4.0"
+NEXT = "2.5.0"
 PUBLISHED = "2.3.2"
 
 
@@ -31,7 +32,18 @@ class ReleaseVersionTests(unittest.TestCase):
             "clients/server-api.json": json.dumps({"server_version": SOURCE}),
             "clients/compatibility.json": json.dumps({"target_server": SOURCE}),
             "server/deploy/helm/munarium/Chart.yaml": f'appVersion: "{SOURCE}"\n',
-            "server/deploy/helm/munarium/values.yaml": f'image:\n  # published default\n  repository: ""\n  tag: "{PUBLISHED}"\n',
+            "server/deploy/helm/munarium/values.yaml": f'image:\n  # published default\n  repository: ""\n  tag: "{PUBLISHED}"\n'
+            "compute:\n  enabled: false\n  # the worker\n  image:\n"
+            '    repository: ""\n    tag: ""\n    digest: ""\n',
+            "server/docker-compose.code-mode.yml": "services:\n  compute:\n"
+            "    build: { context: ., dockerfile: compute/Dockerfile }\n",
+            "server/compute/release-versions.json": json.dumps(
+                {"published_image": None, "prepared_source": NEXT}
+            ),
+            "server/compute/Cargo.toml": f'[workspace.package]\nversion = "{NEXT}"\n',
+            "server/compute/Cargo.lock": f'[[package]]\nname = "worker"\nversion = "{NEXT}"\n'
+            f'[[package]]\nname = "munarium-core"\nversion = "{SOURCE}"\n',
+            "server/compute/Dockerfile": f'ARG BUILD_VERSION="{NEXT}"\n',
         }
         for path in INSTALL_DOCS:
             self.files[path] = f"docker pull iokaio/munarium:{PUBLISHED}\n"
@@ -54,6 +66,138 @@ class ReleaseVersionTests(unittest.TestCase):
         self.files = {name: text.replace(PUBLISHED, SOURCE) for name, text in self.files.items()}
         self.write()
         self.assertEqual(check(self.root, ("server",)), [])
+
+    def worker(self, source, published=None):
+        for name in self.files:
+            if name.startswith("server/compute/"):
+                self.files[name] = self.files[name].replace(NEXT, source)
+        self.files["server/compute/release-versions.json"] = json.dumps(
+            {"published_image": published, "prepared_source": source}
+        )
+
+    def test_worker_source_equals_server_or_declares_the_next_release(self):
+        start = dict(self.files)
+        for source, valid in (
+            (SOURCE, True),
+            ("2.4.1", True),
+            (NEXT, True),
+            ("3.0.0", True),
+            (PUBLISHED, False),
+            ("2.4.2", False),
+            ("2.5.1", False),
+            ("2.6.0", False),
+            ("3.1.0", False),
+            ("latest", False),
+        ):
+            with self.subTest(source=source):
+                self.files = dict(start)
+                self.worker(source)
+                self.write()
+                errors = check(self.root, ("server",))
+                self.assertEqual(not errors, valid, errors)
+
+    def test_each_worker_version_drift_fails(self):
+        for name, before, after in (
+            ("Cargo.toml", NEXT, SOURCE),
+            ("Dockerfile", NEXT, SOURCE),
+            ("Cargo.lock", NEXT, SOURCE),
+            ("Cargo.lock", SOURCE, NEXT),  # Server's own packages keep Server's version
+            ("release-versions.json", NEXT, SOURCE),
+            ("release-versions.json", "{", '{"extra": 1, '),
+        ):
+            with self.subTest(path=name, after=after):
+                name = "server/compute/" + name
+                original = self.files[name]
+                self.files[name] = original.replace(before, after, 1)
+                self.write()
+                self.assertTrue(check(self.root, ("server",)))
+                self.files[name] = original
+                self.write()
+                self.assertEqual(check(self.root, ("server",)), [])
+                (self.root / name).unlink()
+                self.assertTrue(check(self.root, ("server",)))
+                self.write()
+
+    def test_worker_defaults_follow_the_release(self):
+        for name, before, after in (
+            ("server/deploy/helm/munarium/values.yaml", '    tag: ""', f'    tag: "{NEXT}"'),
+            ("server/deploy/helm/munarium/values.yaml", '    tag: ""\n', ""),
+            ("server/docker-compose.code-mode.yml", "compute/Dockerfile", "Dockerfile"),
+            (
+                "server/docker-compose.code-mode.yml",
+                "    build:",
+                "    image: iokaio/munarium-compute\n    build:",
+            ),
+            (
+                "server/docker-compose.code-mode.yml",
+                "compute/Dockerfile }",
+                "compute/Dockerfile, args: { BUILD_VERSION: local } }",
+            ),
+        ):
+            with self.subTest(path=name, after=after):
+                original = self.files[name]
+                self.assertEqual(original.count(before), 1)
+                self.files[name] = original.replace(before, after)
+                self.write()
+                errors = check(self.root, ("server",))
+                self.assertTrue(any(name in error for error in errors), errors)
+                self.files[name] = original
+                self.write()
+
+    def test_worker_image_tag_must_be_published(self):
+        self.files["README.md"] += f"docker pull iokaio/munarium-compute:{SOURCE}\n"
+        self.write()
+        self.assertEqual(
+            check(self.root, ("server",)),
+            [f"README.md:2: no worker image is published, found {SOURCE}"],
+        )
+        self.files = {name: text.replace(PUBLISHED, SOURCE) for name, text in self.files.items()}
+        for published, valid in ((SOURCE, True), (PUBLISHED, False), (None, False)):
+            with self.subTest(published=published):
+                self.worker(SOURCE, published)
+                self.write()
+                self.assertEqual(not check(self.root, ("server",)), valid)
+
+    def test_preparing_server_raises_the_worker_with_it(self):
+        def prepare(target, *mode):
+            return subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("check_release_versions.py")),
+                    "--root",
+                    str(self.root),
+                    "--product",
+                    "server",
+                    "--prepare",
+                    f"server={target}",
+                    *(mode or ("--write",)),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        # The worker is ahead: a release with another version would differ.
+        before = {name: (self.root / name).read_bytes() for name in self.files}
+        for target in ("2.4.0", "2.4.1"):
+            result = prepare(target)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("server/compute/release-versions.json", result.stderr)
+        self.assertEqual(before, {name: (self.root / name).read_bytes() for name in self.files})
+        # The worker is behind: it moves with Server and the chart.
+        self.worker(SOURCE)
+        self.write()
+        result = prepare(NEXT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("server/compute/Cargo.lock: cd server/compute", result.stdout)
+        for name in (
+            "server/Cargo.toml",
+            "server/deploy/helm/munarium/Chart.yaml",
+            "server/compute/Cargo.toml",
+            "server/compute/Dockerfile",
+            "server/compute/release-versions.json",
+        ):
+            self.assertIn(f'"{NEXT}"', (self.root / name).read_text(encoding="utf-8"), name)
 
     def test_each_source_version_drift_fails(self):
         for name in (
@@ -94,6 +238,7 @@ class ReleaseVersionTests(unittest.TestCase):
         self.files["server/Cargo.toml"] = self.files["server/Cargo.toml"].replace(SOURCE, "2.4.1")
         for name in (
             "server/Cargo.lock",
+            "server/compute/Cargo.lock",
             "server/release-versions.json",
             "server/Dockerfile",
             "server/docs/api/openapi.json",

@@ -26,6 +26,29 @@ SEMANTIC_UPGRADE_CHECKS = frozenset({
     'legacy-1024-fixture-searchable-after-restore',
     'semantic-768-fixture-searchable-after-restore',
 })
+# The Code Mode worker is released with Server. Each job must run these commands
+# in this order, in steps without a condition of their own. {image} is the
+# repository named in worker.py.
+WORKER = 'server/deploy/publication/worker.py '
+WORKER_SIGNER = (
+    "cosign verify --certificate-identity 'https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main' "
+    "--certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \"{image}@$")
+WORKER_RELEASE = {
+    'plan': (WORKER + 'plan ',),
+    'build-worker': (
+        'docker buildx build -f server/compute/Dockerfile --platform linux/amd64 ',
+        '--build-arg "SOURCE_REVISION=$REVISION" --build-arg "BUILD_VERSION=$VERSION" ',
+        '--sbom=SELECT_CATALOGERS=+rust-cargo-lock-cataloger --provenance=mode=max ',
+        '--output "type=oci,dest=native-worker-amd64.tar" ./server'),
+    'certify-worker': (WORKER + 'assemble ', WORKER + 'certify ', WORKER + 'combine ', WORKER + 'plan '),
+    'publish-candidate': (
+        WORKER + 'verify ', WORKER + 'candidate ', 'cosign sign --yes "{image}@$digest"',
+        WORKER_SIGNER + 'digest"', WORKER + 'tag-signed ',
+        'server/deploy/publication/registry.py candidate '),
+    'verify-pulled-worker': (
+        WORKER + 'verify ', 'test "$DIGEST" = "$expected"', WORKER_SIGNER + 'DIGEST"', WORKER + 'certify '),
+    'promote': (WORKER + 'verify ', WORKER + 'promote ', 'server/deploy/publication/registry.py promote '),
+}
 REQUIRED_UPGRADE_CHECKS = SEMANTIC_UPGRADE_CHECKS | {
     'migration-0092-applied',
     'migration-0100-applied',
@@ -180,7 +203,7 @@ def inspect(path):
                 if not isinstance(step, dict):
                     continue
                 command = str(step.get('run', ''))
-                checks_source = re.search(r'\bsource\.py\b|\bregistry\.py\s+(?:candidate|promote|tag-signed)\b', command)
+                checks_source = re.search(r'\bsource\.py\b|\b(?:registry|worker)\.py\s+(?:candidate|promote|tag-signed)\b', command)
                 if checks_source and step.get('env', {}).get('GITHUB_TOKEN') != '${{ github.token }}':
                     raise ValueError(f'{path}: source check requires a step-scoped GITHUB_TOKEN')
                 for value in (step.get('run', ''), *step.get('with', {}).values()):
@@ -193,8 +216,46 @@ def inspect(path):
                 raise ValueError(f'{path}: unpinned action {ref}')
 
 
+def commands(job):
+    """Shell text of the steps that always run and stop the job when they fail."""
+    text = []
+    for step in job.get('steps', []):
+        if 'if' not in step and 'continue-on-error' not in step:
+            lines = str(step.get('run', '')).replace('\\\n', ' ').splitlines()
+            # A comment in the middle of a continued command also ends the command.
+            text += [' '.join(re.sub(r'(^|\s)#.*', '', line).split()) for line in lines]
+    return '\n'.join(text) + '\n'
+
+
+def inspect_worker_release(path, source):
+    image = re.findall(r"^IMAGE = '([^']+)'$", source.read_text(encoding='utf-8'), re.MULTILINE)
+    if len(image) != 1:
+        raise ValueError(f'{source}: expected one worker repository')
+    jobs = yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)['jobs']
+    for name, required in WORKER_RELEASE.items():
+        job = jobs.get(name)
+        if not isinstance(job, dict) or 'continue-on-error' in job:
+            raise ValueError(f'{path}: {name} must exist and stop the release when it fails')
+        text = commands(job)
+        if '|| true' in text or '|| :' in text:
+            raise ValueError(f'{path}: {name} ignores a failure')
+        at = 0
+        for command in required:
+            command = command.replace('{image}', image[0])
+            found = text.find(command, at)
+            if found < 0:
+                raise ValueError(f'{path}: {name} lacks the worker command in its place: {command}')
+            at = found + len(command)
+    for name, dependency in (
+            ('certify-worker', 'build-worker'), ('certify-worker', 'assemble'), ('publish-candidate', 'certify-worker'),
+            ('verify-pulled-worker', 'publish-candidate'), ('promote', 'verify-pulled-worker')):
+        if dependency not in dependencies(jobs[name]):
+            raise ValueError(f'{path}: {name} must wait for {dependency}')
+
+
 def main():
     try:
+        inspect_worker_release(ROOT / '.github/workflows/server-release.yml', ROOT / 'server/deploy/publication/worker.py')
         inspect_upgrade_evidence(ROOT / 'server/deploy/publication/evidence.py')
         for path in sorted((ROOT / '.github/workflows').glob('*.y*ml')):
             inspect(path)

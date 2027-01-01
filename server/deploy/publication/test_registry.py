@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 import unittest
 
-from registry import check_pulled, check_targets, promote, publish, tag_signed
+from registry import IMAGE, check_pulled, check_targets, promote, publish, tag_signed
 from evidence import PLATFORM_CHECKS
 
 
 class FakeRegistry:
+    image = IMAGE
+
     def __init__(self):
         self.digest_value = 'sha256:' + 'a' * 64
         self.entries = {'1.4.0': 'sha256:' + 'b' * 64, '1.4': 'sha256:' + 'c' * 64, '1.5': 'sha256:' + 'd' * 64}

@@ -79,6 +79,17 @@ jobs:
           args=()
           if [ "$PUBLISH" = true ]; then args+=(--publish-run); fi
           python3 server/deploy/publication/registry.py plan --version "$VERSION" --revision "$REVISION" --candidate "$CANDIDATE" --regctl "$PWD/regctl" "${args[@]}"
+      - name: Check the worker's versions and its public repository
+        env:
+          VERSION: ${{ steps.validate.outputs.version }}
+          REVISION: ${{ steps.validate.outputs.revision }}
+          CANDIDATE: ${{ steps.validate.outputs.candidate }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$PUBLISH" = true ]; then args+=(--publish-run); fi
+          python3 server/deploy/publication/worker.py plan --version "$VERSION" --revision "$REVISION" --candidate "$CANDIDATE" --regctl "$PWD/regctl" "${args[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: source-ci
@@ -134,6 +145,38 @@ jobs:
         with:
           name: native-${{ matrix.arch }}
           path: native-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 35
+
+  # The compute worker of Code Mode. It is offered for AMD64 only.
+  build-worker:
+    needs: [plan, gates]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.source_ci_passed == 'true' && needs.gates.result == 'skipped' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Reclaim unused hosted runner toolchains
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Build the worker's OCI archive with attestations
+        env:
+          REVISION: ${{ needs.plan.outputs.revision }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker buildx build -f server/compute/Dockerfile --platform linux/amd64 \
+            --build-arg "SOURCE_REVISION=$REVISION" --build-arg "BUILD_VERSION=$VERSION" \
+            --sbom=SELECT_CATALOGERS=+rust-cargo-lock-cataloger --provenance=mode=max \
+            --output "type=oci,dest=native-worker-amd64.tar" ./server
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: worker-native
+          path: native-worker-amd64.tar
           if-no-files-found: error
           retention-days: 35
 
@@ -223,6 +266,75 @@ jobs:
           if-no-files-found: error
           retention-days: 35
 
+  certify-worker:
+    needs: [plan, assemble, build-worker]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' && needs.build-worker.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Reclaim unused hosted runner toolchains
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          path: source
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: source-ci
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: worker-native
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
+        with:
+          toolchain: stable
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Install runner prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+      - name: Certify the worker image natively
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          mkdir -p worker-receipts
+          python3 server/deploy/publication/worker.py assemble --amd64 native-worker-amd64.tar --archive worker.tar --version "$VERSION" --revision "$REVISION"
+          python3 server/deploy/publication/worker.py certify --archive worker.tar --arch amd64 --source-root "$PWD/source" --output worker-receipts/worker-amd64.json --version "$VERSION" --revision "$REVISION"
+          python3 server/deploy/publication/worker.py combine --archive worker.tar --server-archive candidate.tar --source source-ci.json --amd64 worker-receipts/worker-amd64.json --output worker-evidence.json --version "$VERSION" --revision "$REVISION"
+          digest=$(python3 server/deploy/publication/worker.py verify --archive worker.tar --server-archive candidate.tar --evidence worker-evidence.json --version "$VERSION" --revision "$REVISION")
+          python3 server/deploy/publication/registry_tool.py --arch amd64 --output regctl
+          args=()
+          if [ "$PUBLISH" = true ]; then args+=(--publish-run); fi
+          python3 server/deploy/publication/worker.py plan --version "$VERSION" --revision "$REVISION" --candidate "$CANDIDATE" --regctl "$PWD/regctl" --digest "$digest" "${args[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: worker-candidate
+          path: worker.tar
+          if-no-files-found: error
+          retention-days: 35
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: worker-evidence
+          path: |
+            worker-evidence.json
+            worker-receipts/
+          if-no-files-found: error
+          retention-days: 35
+
   evidence:
     needs: [plan, assemble, certify]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' && needs.certify.result == 'success' }}
@@ -272,8 +384,8 @@ jobs:
           retention-days: 35
 
   publish-candidate:
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' && needs.evidence.result == 'success' && inputs.publish == true && github.ref == 'refs/heads/main' }}
-    needs: [plan, assemble, evidence]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' && needs.evidence.result == 'success' && needs.certify-worker.result == 'success' && inputs.publish == true && github.ref == 'refs/heads/main' }}
+    needs: [plan, assemble, evidence, certify-worker]
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -281,6 +393,7 @@ jobs:
       id-token: write
     outputs:
       digest: ${{ steps.publish.outputs.digest }}
+      worker_digest: ${{ steps.publish-worker.outputs.digest }}
     steps:
       - name: Check Docker Hub credentials are configured
         env:
@@ -305,6 +418,12 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-evidence
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: worker-candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: worker-evidence
       - name: Recheck source, archive and complete certification
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -312,6 +431,7 @@ jobs:
           REVISION: ${{ needs.plan.outputs.revision }}
         run: |
           python3 server/deploy/publication/evidence.py --archive candidate.tar --evidence evidence.json --version "$VERSION" --revision "$REVISION" --check-tag
+          python3 server/deploy/publication/worker.py verify --archive worker.tar --server-archive candidate.tar --evidence worker-evidence.json --version "$VERSION" --revision "$REVISION"
           python3 server/deploy/publication/source.py --version "$VERSION" --revision "$REVISION" --output source-recheck.json
           python3 server/deploy/publication/registry_tool.py --arch amd64 --output regctl
       - uses: sigstore/cosign-installer@d7543c93d881b35a8faa02e8e3605f69b7a1ce62 # v3.10.0
@@ -321,6 +441,22 @@ jobs:
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # The worker goes first, so a Server release never lacks its worker.
+      - name: Import the worker unchanged, sign and verify it
+        id: publish-worker
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          python3 server/deploy/publication/worker.py candidate --archive worker.tar --server-archive candidate.tar --evidence worker-evidence.json --version "$VERSION" --revision "$REVISION" --candidate "$CANDIDATE" --regctl "$PWD/regctl"
+          digest=$(python3 server/deploy/publication/worker.py verify --archive worker.tar --server-archive candidate.tar --evidence worker-evidence.json --version "$VERSION" --revision "$REVISION")
+          cosign sign --yes "docker.io/iokaio/munarium-compute@$digest"
+          cosign verify --certificate-identity 'https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main' --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' "docker.io/iokaio/munarium-compute@$digest" > /dev/null
+          python3 server/deploy/publication/worker.py tag-signed --archive worker.tar --server-archive candidate.tar --evidence worker-evidence.json --version "$VERSION" --revision "$REVISION" --candidate "$CANDIDATE" --regctl "$PWD/regctl"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
       - name: Import unchanged, sign and verify the candidate
         id: publish
         env:
@@ -403,9 +539,63 @@ jobs:
           if-no-files-found: error
           retention-days: 35
 
+  verify-pulled-worker:
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' && needs.certify-worker.result == 'success' && needs.publish-candidate.result == 'success' && inputs.publish == true && github.ref == 'refs/heads/main' }}
+    needs: [plan, assemble, certify-worker, publish-candidate]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Reclaim unused hosted runner toolchains
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          path: source
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: worker-candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: worker-evidence
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
+        with:
+          toolchain: stable
+      - uses: sigstore/cosign-installer@d7543c93d881b35a8faa02e8e3605f69b7a1ce62 # v3.10.0
+        with:
+          cosign-release: v2.6.0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Verify the signed worker and exercise its anonymous pull
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+          DIGEST: ${{ needs.publish-candidate.outputs.worker_digest }}
+        run: |
+          set -euo pipefail
+          expected=$(python3 server/deploy/publication/worker.py verify --archive worker.tar --server-archive candidate.tar --evidence worker-evidence.json --version "$VERSION" --revision "$REVISION")
+          test "$DIGEST" = "$expected"
+          cosign verify --certificate-identity 'https://github.com/iokaio/munarium/.github/workflows/server-release.yml@refs/heads/main' --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' "docker.io/iokaio/munarium-compute@$DIGEST" > /dev/null
+          mkdir -p worker-pulled
+          python3 server/deploy/publication/worker.py certify --archive worker.tar --arch amd64 --source-root "$PWD/source" --pulled --output worker-pulled/worker-amd64.json --version "$VERSION" --revision "$REVISION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: worker-pulled
+          path: worker-pulled/
+          if-no-files-found: error
+          retention-days: 35
+
   promote:
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' && needs.evidence.result == 'success' && needs.publish-candidate.result == 'success' && needs.verify-pulled.result == 'success' && inputs.publish == true && github.ref == 'refs/heads/main' }}
-    needs: [plan, assemble, evidence, publish-candidate, verify-pulled]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success' && needs.evidence.result == 'success' && needs.publish-candidate.result == 'success' && needs.verify-pulled.result == 'success' && needs.certify-worker.result == 'success' && needs.verify-pulled-worker.result == 'success' && inputs.publish == true && github.ref == 'refs/heads/main' }}
+    needs: [plan, assemble, evidence, publish-candidate, verify-pulled, certify-worker, verify-pulled-worker]
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -439,6 +629,16 @@ jobs:
           pattern: pulled-*
           path: pulled
           merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: worker-candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: worker-evidence
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: worker-pulled
+          path: worker-pulled
       - name: Recheck source and evidence before authentication
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -446,6 +646,7 @@ jobs:
           REVISION: ${{ needs.plan.outputs.revision }}
         run: |
           python3 server/deploy/publication/evidence.py --archive candidate.tar --evidence evidence.json --version "$VERSION" --revision "$REVISION" --check-tag
+          python3 server/deploy/publication/worker.py verify --archive worker.tar --server-archive candidate.tar --evidence worker-evidence.json --version "$VERSION" --revision "$REVISION"
           python3 server/deploy/publication/source.py --version "$VERSION" --revision "$REVISION" --output source-recheck.json
           python3 server/deploy/publication/registry_tool.py --arch amd64 --output regctl
       - uses: sigstore/cosign-installer@d7543c93d881b35a8faa02e8e3605f69b7a1ce62 # v3.10.0
@@ -455,6 +656,13 @@ jobs:
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Reverify the worker and move its release tags
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+        run: python3 server/deploy/publication/worker.py promote --archive worker.tar --server-archive candidate.tar --evidence worker-evidence.json --version "$VERSION" --revision "$REVISION" --candidate "$CANDIDATE" --regctl "$PWD/regctl" --amd64 worker-pulled/worker-amd64.json --output worker-promotion.json
       - name: Reverify and move release tags
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -465,5 +673,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: promotion-evidence
-          path: promotion.json
+          path: |
+            promotion.json
+            worker-promotion.json
           if-no-files-found: error

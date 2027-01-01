@@ -18,6 +18,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCTS = ("server", "matrix", "lens")
+# The Code Mode worker is part of Server and is released with it. Its own record
+# exists because its source can be prepared one release ahead of Server's.
+WORKER = "worker"
+WORKER_DIR = "server/compute"
+WORKER_COMPOSE = "server/docker-compose.code-mode.yml"
 SOURCE = "prepared_source"
 IMAGE = "published_image"
 INSTALL_DOCS = (
@@ -28,7 +33,7 @@ INSTALL_DOCS = (
 )
 VERSION = re.compile(r"(?<![\d.])[0-9]+\.[0-9]+\.[0-9]+(?!\d|\.\d)")
 STABLE = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
-TAG = re.compile(r"(?:iokaio/munarium(?:-(matrix|lens))?:|image\.tag=['\"]?)([\w.-]+)")
+TAG = re.compile(r"(?:iokaio/munarium(?:-(matrix|lens|compute))?:|image\.tag=['\"]?)([\w.-]+)")
 NAME = re.compile(r"\b(server|matrix|lens)\b", re.IGNORECASE)
 # Exclude dated records before considering even a syntactically valid install pin.
 HISTORY = re.compile(
@@ -125,7 +130,61 @@ def load_versions(root, products, prepare):
             versions[product] = data
         except (ValueError, KeyError, TypeError) as e:
             raise ValueError(f"{path}: {e}") from e
+    if "server" in versions:
+        versions[WORKER] = load_worker(root, versions["server"], prepare)
     return versions
+
+
+def next_releases(value):
+    major, minor, patch = version(value)
+    return {f"{major}.{minor}.{patch + 1}", f"{major}.{minor + 1}.0", f"{major + 1}.0.0"}
+
+
+def load_worker(root, server, prepare):
+    """Read the worker's record. Preparing Server raises the worker with it."""
+    path = f"{WORKER_DIR}/release-versions.json"
+    try:
+        data = json.loads(read(root, path), object_pairs_hook=unique_fields)
+        if set(data) != {SOURCE, IMAGE}:
+            raise ValueError(f"expected {SOURCE} and {IMAGE}")
+        source = server[SOURCE]
+        if "server" in prepare:
+            if version(data[SOURCE]) > version(source):
+                raise ValueError(
+                    f"the worker is prepared for {data[SOURCE]}; a release of Server {source} "
+                    "needs the same version in both"
+                )
+            data[SOURCE] = source
+        version(data[SOURCE])
+        if data[SOURCE] != source and data[SOURCE] not in next_releases(source):
+            raise ValueError(
+                f"expected {SOURCE} {source} like Server, or the next release, found {data[SOURCE]}"
+            )
+        if data[IMAGE] is None:
+            if version(server[IMAGE]) >= version(data[SOURCE]):
+                raise ValueError(f"Server {server[IMAGE]} is published, so its worker is too")
+        elif version(data[IMAGE]) != version(server[IMAGE]):
+            raise ValueError(f"expected {IMAGE} {server[IMAGE]} like Server, found {data[IMAGE]}")
+        return data
+    except (ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"{path}: {e}") from e
+
+
+def worker_errors(root):
+    """An empty chart tag follows the app version; the compose file builds the source."""
+    chart = "server/deploy/helm/munarium/values.yaml"
+    tags = re.findall(
+        r"^compute:\r?\n(?:[ \t]+[^\n]*\n|\r?\n)*?  image:\r?\n(?:    [^\n]*\n)*?    tag: ([^\r\n]*)",
+        read(root, chart),
+        re.MULTILINE,
+    )
+    if tags != ['""']:
+        yield f'{chart}:1: expected compute.image.tag "", which means the app version, found {tags}'
+    compose = read(root, WORKER_COMPOSE)
+    if compose.count("dockerfile: compute/Dockerfile") != 1 or re.search(
+        r"BUILD_VERSION|image:[^\n]*compute", compose
+    ):
+        yield f"{WORKER_COMPOSE}:1: expected one build of compute/Dockerfile without a version or image"
 
 
 def owner_commands(products):
@@ -139,6 +198,7 @@ def owner_commands(products):
             )
             yield f"{p}/docs/api/openapi.json: cd {p} && cargo run -p {package} -- openapi > docs/api/openapi.json"
     if "server" in products:
+        yield f"{WORKER_DIR}/Cargo.lock: cd {WORKER_DIR} && cargo update --workspace --offline"
         yield "clients/server-api.json: python scripts/generate_server_api.py"
         yield "Server SDKs: python clients/check_compatibility.py"
         yield "Server contracts: python server/contract/mmp/publish.py --self-test"
@@ -333,7 +393,7 @@ def compatibility(root, versions):
     )
     return {
         "format": 1,
-        "services": versions,
+        "services": {p: versions[p] for p in PRODUCTS},
         "contracts": contracts,
         "support": support,
         "combinations": rows,
@@ -469,6 +529,8 @@ def fields(p):
         return
     chart = "deploy/helm/munarium" + ("-matrix" if p == "matrix" else "")
     yield "Dockerfile", r'^ARG BUILD_VERSION="([^"]+)"\r?$', SOURCE
+    if p == WORKER:
+        return
     yield chart + "/Chart.yaml", r'^appVersion: "([^"]+)"\r?$', SOURCE
     yield (
         chart + "/values.yaml",
@@ -645,6 +707,9 @@ class Audit:
         default = path.split("/")[0]
         if default not in PRODUCTS:
             default = "server"
+        directory = default
+        if path.startswith(WORKER_DIR + "/"):
+            default, directory = WORKER, WORKER_DIR
         fields_at = {}
         edits = {}
         self.seen.add(path)
@@ -663,6 +728,9 @@ class Audit:
             if found == expected:
                 return
             n = text.count("\n", 0, start) + 1
+            if expected is None:
+                self.errors.append(f"{path}:{n}: no {product} image is published, found {found}")
+                return
             problem = f"{path}:{n}: expected {product} {key} {expected}, found {found}"
             if not protected:
                 edits[start] = (found, expected)
@@ -677,10 +745,10 @@ class Audit:
                 )
             for item in matches:
                 mark(item.start(1), item[1], default, key)
-        if path == f"{default}/release-versions.json":
+        if path == f"{directory}/release-versions.json":
             for m in re.finditer(r'"(prepared_source|published_image)"\s*:\s*"([^"]+)"', text):
                 mark(m.start(2), m[2], default, m[1])
-        if path == f"{default}/Cargo.lock":
+        if path == f"{directory}/Cargo.lock":
             packages = tomllib.loads(text)["package"]
             parts = list(re.finditer(r"^\[\[package\]\]", text, re.MULTILINE))
             if len(parts) != len(packages) or not any("source" not in pkg for pkg in packages):
@@ -690,7 +758,8 @@ class Audit:
                     m = re.compile(r'^version = "([^"]+)"', re.MULTILINE).search(text, part.end())
                     if not m or m[1] != pkg["version"]:
                         raise ValueError(f"{path}: expected a package version")
-                    mark(m.start(1), m[1], default, SOURCE)
+                    shared = default == WORKER and pkg["name"].startswith("munarium-")
+                    mark(m.start(1), m[1], "server" if shared else default, SOURCE)
         if path == "matrix/clients/compatibility.json":
             for m in re.finditer(r'"version"\s*:\s*"([^"]+)"', text):
                 mark(m.start(1), m[1], "matrix", SOURCE)
@@ -717,6 +786,8 @@ class Audit:
                     ):
                         continue
                     p = tag[1] or ("server" if "munarium:" in tag[0] else default)
+                    if p == "compute":
+                        p = WORKER
                     found = tag[2].rstrip(".")
                     if p == "lens":
                         found = found.removesuffix("-cuda")
@@ -767,9 +838,10 @@ def inspect(root, versions, product=None):
     audit = Audit(root, versions)
     rules = {}
     for p in versions:
-        rules[f"{p}/Cargo.lock"] = []
+        directory = WORKER_DIR if p == WORKER else p
+        rules[f"{directory}/Cargo.lock"] = []
         for name, pattern, key in fields(p):
-            rules.setdefault(f"{p}/{name}", []).append((pattern, key))
+            rules.setdefault(f"{directory}/{name}", []).append((pattern, key))
     if "server" in versions:
         for name in INSTALL_DOCS:
             if not product or name.startswith("server/"):
@@ -819,6 +891,8 @@ def inspect(root, versions, product=None):
             audit.errors.append(f"{path}: {e}")
     for path in sorted(rules.keys() - audit.seen):
         audit.errors.append(f"{path}:1: expected release input, found none")
+    if WORKER in versions:
+        audit.errors.extend(worker_errors(root))
     return audit
 
 
@@ -858,8 +932,8 @@ def main():
         versions = load_versions(root, products, prepare)
         audit = inspect(root, versions, args.product)
         if args.inventory:
-            for p in products:
-                for current in sorted(set(versions[p].values())):
+            for p in versions:
+                for current in sorted(set(versions[p].values()) - {None}):
                     print(
                         p,
                         current,
