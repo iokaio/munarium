@@ -36,6 +36,7 @@ and `MUNARIUM_MAX_CONCURRENCY` on a bigger box.
 | Document bytes | whatever `MUNARIUM_SOURCE_STORE` names — `pg`, `az`, `s3`, `gcs` are shared; `file` only on a shared mount (the server warns); `mem` is refused in cluster mode |
 | Interaction audit | every instance writes its own rows, stamped with its `instance_id`; the reports API and `/admin` dashboards aggregate across all of them |
 | Provider rpm and tpm limits | one row for each provider configuration in `provider_rate_windows`, counted in one statement before each call; see [provider limits](#provider-limits) |
+| Daily token budgets | one row for each tenant, configuration, tier and UTC day in `token_budget_days`; a reservation checks it and is recorded in one call under a transaction lock |
 | Forms of the administration console | one form key for each database, so a form from one instance is accepted by every other one |
 | `ledger_events` partitions | every instance runs the daily ensure-partitions sweep under `pg_advisory_xact_lock('munarium:partition-ddl')` — concurrent sweeps serialize |
 

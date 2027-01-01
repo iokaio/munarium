@@ -2597,6 +2597,22 @@
         "src/munarium-store-pg/migrations/0038_budget_reconciliation.sql"
       ]
     },
+    "token_budget_days": {
+      "columns": {
+        "tenant_id": "text",
+        "config_name": "text",
+        "tier": "text",
+        "day": "date",
+        "units": "numeric"
+      },
+      "content": "Held and settled tokens of one daily budget, one row for each UTC day. It is derived from the reservations.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; the database operator controls retained copies.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0148_token_budget_days.sql"
+      ]
+    },
     "token_budget_adjustments": {
       "columns": {
         "tenant_id": "text",

@@ -323,6 +323,14 @@ migrator does not know migration 0038. Retain the schema and use a binary that
 recognizes it; never remove migration history or evidence to make rollback start.
 Prefer a roll-forward fix when these accounting methods or estimator are required.
 
+Migration 0148 adds `token_budget_days`, one row with the counted tokens for each
+tenant, configuration, tier and UTC day. A reservation reads this row, so its time no
+longer grows with the number of reservations of the day. The database changes the row
+in the same transaction as each reservation, settlement, release and correction. Servers
+of an earlier version can run beside a new one during an update: the database counts
+their reservations too, and both versions take the same lock. The first reservation of
+each budget after the update adds up the day once.
+
 ## Large totals
 
 One stored amount holds at most 9223372036854775807 tokens, so this is also the

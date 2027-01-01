@@ -1100,6 +1100,231 @@ mod budget {
         tx.rollback().await.unwrap();
     }
 
+    /// The reservation of Server 1.6.0: it adds up the day under the lock.
+    async fn older_server_reserves(
+        pool: &sqlx::PgPool,
+        tenant: &str,
+        units: i64,
+        limit: i64,
+    ) -> Option<String> {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $2 || '/' || $3, 0))",
+        )
+        .bind(tenant)
+        .bind("cfg")
+        .bind("fast")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let active: String = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(units), 0)::text FROM token_budget_reservations
+              WHERE tenant_id = $1 AND config_name = 'cfg' AND tier = 'fast'
+                AND day = (now() AT TIME ZONE 'utc')::date AND state <> 'released'",
+        )
+        .bind(tenant)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        if active.parse::<i64>().unwrap() + units > limit {
+            return None;
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        sqlx::query(
+            "INSERT INTO token_budget_reservations
+                (id, tenant_id, config_name, tier, day, units, state, original_units, estimator_revision)
+             VALUES ($1, $2, 'cfg', 'fast', (now() AT TIME ZONE 'utc')::date, $3, 'held', $3, NULL)",
+        )
+        .bind(&id)
+        .bind(tenant)
+        .bind(units)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        Some(id)
+    }
+
+    /// The counted tokens of today, which must equal the sum of the rows.
+    async fn counted_today(pool: &sqlx::PgPool, tenant: &str) -> i64 {
+        let (counted, sum): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT units::bigint FROM token_budget_days
+                      WHERE tenant_id = $1 AND config_name = 'cfg' AND tier = 'fast'
+                        AND day = (now() AT TIME ZONE 'utc')::date),
+                    (SELECT COALESCE(SUM(units), 0)::bigint FROM token_budget_reservations
+                      WHERE tenant_id = $1 AND config_name = 'cfg' AND tier = 'fast'
+                        AND day = (now() AT TIME ZONE 'utc')::date AND state <> 'released')",
+        )
+        .bind(tenant)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(counted, sum);
+        counted
+    }
+
+    /// An upgrade in the middle of a day, with a settlement in progress, and an
+    /// older Server that goes on writing. Only the counter decides.
+    #[tokio::test]
+    async fn the_counted_day_survives_an_upgrade_and_an_older_server() {
+        use munarium_core::budget::{BudgetCorrection, BudgetReservation};
+        use munarium_core::provider::{UsageEvidence, UsageSource};
+        let Some(url) = test_url() else {
+            eprintln!("unavailable: isolated PostgreSQL not configured");
+            return;
+        };
+        // A filled database that has just got the migration.
+        let schema = format!("budget_days_{}", uuid::Uuid::new_v4().simple());
+        let options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(6)
+            .connect_with(options.options([("search_path", schema.as_str())]))
+            .await
+            .unwrap();
+        let t = "t";
+        sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        for migration in [
+            include_str!("../migrations/0029_token_budgets.sql"),
+            include_str!("../migrations/0035_budget_usage_evidence.sql"),
+            include_str!("../migrations/0038_budget_reconciliation.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO token_budget_reservations (id, tenant_id, config_name, tier, day, units, state)
+             SELECT v.id, 't', 'cfg', v.tier, (now() AT TIME ZONE 'utc')::date - v.age, v.units, v.state
+               FROM (VALUES ('settled', 'fast', 0, 30, 'settled'), ('held', 'fast', 0, 10, 'held'),
+                            ('released', 'fast', 0, 50, 'released'), ('before', 'fast', 1, 70, 'settled'),
+                            ('other', 'capable', 0, 90, 'settled')) v(id, tier, age, units, state)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/0148_token_budget_days.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let store = PgBudgetStore::new(pool.clone());
+        let mut settlement = pool.begin().await.unwrap();
+        sqlx::query(
+            "UPDATE token_budget_reservations SET state = 'settled', units = COALESCE($2, units),
+                    settled_at = now()
+              WHERE id = $1 AND state = 'held' AND tenant_id = 't'",
+        )
+        .bind("held")
+        .bind(25_i64)
+        .execute(&mut *settlement)
+        .await
+        .unwrap();
+        let first = tokio::spawn({
+            let store = store.clone();
+            async move { store.reserve("t", "cfg", "fast", 5, Some(60)).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!first.is_finished(), "the settlement is not counted yet");
+        settlement.commit().await.unwrap();
+        let BudgetOutcome::Granted(first) = first.await.unwrap().unwrap() else {
+            panic!("30 settled, 25 settled late and 5 new are 60");
+        };
+        assert_eq!(
+            store.reserve(t, "cfg", "fast", 1, Some(60)).await.unwrap(),
+            BudgetOutcome::Exhausted {
+                requested: 1,
+                remaining: 0,
+                limit: 60
+            }
+        );
+        assert_eq!(counted_today(&pool, t).await, 60);
+
+        // Each change of either version is in the counter.
+        let older = older_server_reserves(&pool, t, 15, 80).await.unwrap();
+        assert!(older_server_reserves(&pool, t, 6, 80).await.is_none());
+        assert_eq!(counted_today(&pool, t).await, 75);
+        store.settle(&first, Some(2)).await.unwrap();
+        store.settle(&first, Some(99)).await.unwrap();
+        assert_eq!(counted_today(&pool, t).await, 72);
+        store
+            .release(&BudgetReservation {
+                id: older,
+                ..first.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(counted_today(&pool, t).await, 57);
+        let correction = |id: &str| BudgetCorrection {
+            id: id.into(),
+            expected_revision: 0,
+            accounted_units: 120,
+            usage: UsageEvidence {
+                input_tokens: Some(100),
+                output_tokens: Some(20),
+                source: UsageSource::ProviderReported,
+            },
+            evidence_ref: "fixture".into(),
+        };
+        store
+            .reconcile(t, "settled", &correction("a"))
+            .await
+            .unwrap();
+        // A day that was never counted stays so, and today does not change.
+        store
+            .reconcile(t, "before", &correction("b"))
+            .await
+            .unwrap();
+        assert_eq!(counted_today(&pool, t).await, 147);
+
+        // No sum: with a changed counter the same rows give another answer.
+        sqlx::query("UPDATE token_budget_days SET units = 1000 WHERE tier = 'fast'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            store
+                .reserve(t, "cfg", "fast", 1, Some(1000))
+                .await
+                .unwrap(),
+            BudgetOutcome::Exhausted { remaining: 0, .. }
+        ));
+        sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_older_and_a_newer_server_together_stay_within_the_ceiling() {
+        let Some(url) = test_url() else {
+            eprintln!("unavailable: isolated PostgreSQL not configured");
+            return;
+        };
+        let tenant = fresh_tenant("bud-mixed");
+        let base = PgStore::connect(&url, &tenant).await.unwrap();
+        let store = PgBudgetStore::new(base.pool().clone());
+        let calls: Vec<_> = (0..40)
+            .map(|n| {
+                let (store, pool, tenant) = (store.clone(), base.pool().clone(), tenant.clone());
+                tokio::spawn(async move {
+                    if n % 2 == 0 {
+                        older_server_reserves(&pool, &tenant, 2, 21).await.is_some()
+                    } else {
+                        let outcome = store.reserve(&tenant, "cfg", "fast", 2, Some(21)).await;
+                        matches!(outcome.unwrap(), BudgetOutcome::Granted(_))
+                    }
+                })
+            })
+            .collect();
+        let mut granted = 0;
+        for call in calls {
+            granted += i64::from(call.await.unwrap());
+        }
+        assert_eq!(granted, 10);
+        assert_eq!(counted_today(base.pool(), &tenant).await, 20);
+    }
+
     #[tokio::test]
     async fn correction_survives_reopen_and_preserves_unknown_legacy_originals() {
         use munarium_core::budget::BudgetCorrection;
@@ -1183,9 +1408,13 @@ mod budget {
                     // cannot settle other tests' held rows. PostgreSQL removes
                     // this temporary table when the connection closes. Other
                     // fixtures keep multi-connection pools for real races.
-                    sqlx::query(
+                    sqlx::raw_sql(
                         "CREATE TEMP TABLE token_budget_reservations \
-                         (LIKE token_budget_reservations INCLUDING ALL)",
+                         (LIKE token_budget_reservations INCLUDING ALL); \
+                         CREATE TRIGGER token_budget_counted \
+                         AFTER INSERT OR DELETE OR UPDATE OF units, state \
+                         ON token_budget_reservations \
+                         FOR EACH ROW EXECUTE FUNCTION token_budget_count()",
                     )
                     .execute(base.pool())
                     .await
