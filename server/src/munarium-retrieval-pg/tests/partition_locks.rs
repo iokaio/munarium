@@ -247,3 +247,62 @@ async fn repeated_search_and_maintenance_ignore_an_unrelated_locked_partition() 
     assert_eq!(current, pid);
     blocker.rollback().await.unwrap();
 }
+
+// Creating a collection must not wait for a search that is still running,
+// because every later search would then wait as well.
+#[tokio::test]
+async fn a_collection_is_created_and_used_while_a_search_is_running() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+        return;
+    };
+    let tenant = format!("create-locks-{}", uuid::Uuid::new_v4());
+    let store = PgStore::connect(&url, &tenant).await.unwrap();
+    let r = PgRetrieval::new(store.pool().clone(), &tenant);
+    let mut search = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT count(*) FROM collection_chunks WHERE collection_id = 'none'")
+        .execute(&mut *search)
+        .await
+        .unwrap();
+    let create = r.ensure_collection("new", "shape@1", 0, &[], None);
+    let col = tokio::time::timeout(std::time::Duration::from_secs(30), create)
+        .await
+        .expect("creating a collection waited for the running search")
+        .unwrap()
+        .id;
+    search.rollback().await.unwrap();
+
+    // The partition has every index of the parent, and repeating is harmless.
+    let (missing, attached): (i64, bool) = sqlx::query_as(
+        "WITH leaf AS (SELECT c.oid FROM pg_class c JOIN pg_inherits ON inhrelid = c.oid
+                        WHERE inhparent = 'collection_chunks'::regclass
+                          AND pg_get_expr(c.relpartbound, c.oid) LIKE '%' || $1 || '%')
+         SELECT (SELECT count(*) FROM pg_index WHERE indrelid = 'collection_chunks'::regclass)
+              - (SELECT count(*) FROM pg_index WHERE indrelid IN (SELECT oid FROM leaf)),
+                EXISTS (SELECT FROM leaf)",
+    )
+    .bind(&col)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!((missing, attached), (0, true));
+    let again = r
+        .ensure_collection("new", "shape@1", 0, &[], None)
+        .await
+        .unwrap();
+    assert_eq!(again.id, col);
+    let (source, _, _) = r
+        .put_source("", "text/plain", "one.txt", None, b"one searchable passage")
+        .await
+        .unwrap();
+    r.bind_source(&col, &source, None).await.unwrap();
+    let version = r
+        .build_collection_index(&col, 500, 1, true)
+        .await
+        .unwrap()
+        .id;
+    assert_eq!(
+        r.verify_collection_index(&version).await.unwrap()["chunks"],
+        1
+    );
+}

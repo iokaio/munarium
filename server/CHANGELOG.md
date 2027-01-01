@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- Creating a collection no longer stops searches. Previously it waited until
+  the running searches of all collections in PostgreSQL had ended, and every
+  later one, also of other tenants, waited for it. Existing collections need
+  no change.
+
 - The OpenAPI document now describes the body of `PUT /v1/quotas`
   correctly, as `QuotaChange`. It showed the fields of a review decision
   instead, which Server refuses with 422. The body of `POST /v1/reviews/{id}`

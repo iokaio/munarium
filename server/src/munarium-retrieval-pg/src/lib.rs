@@ -354,8 +354,6 @@ pub(crate) fn recipe_version_id(identity: &str) -> String {
 // the backend
 // ---------------------------------------------------------------------------
 
-/// Cheap to clone (a pool handle, a tenant id, two `Arc`s): the session
-/// plane fans one out per collection to search concurrently (2026-08-25).
 /// What one upload did to its path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSource {
@@ -367,6 +365,8 @@ pub struct StoredSource {
     pub date_removed: bool,
 }
 
+/// Cheap to clone (a pool handle, a tenant id, two `Arc`s): the session
+/// plane fans one out per collection to search concurrently (2026-08-25).
 #[derive(Clone)]
 pub struct PgRetrieval {
     pub(crate) pool: PgPool,

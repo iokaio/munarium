@@ -675,15 +675,33 @@ impl PgRetrieval {
             }
         };
 
-        // One partition per collection; parent indexes cascade automatically.
+        // One partition per collection. CREATE ... PARTITION OF would lock the
+        // parent exclusively: it waits for the running searches of all
+        // collections, and all later ones wait for it. Attaching a prepared table does not block them,
+        // and it creates the parent's indexes on the partition.
         // DDL identifier is derived from the server-generated id (validated).
         let partition = partition_name(&id)?;
-        sqlx::query(&format!(
-            "CREATE TABLE IF NOT EXISTS {partition} PARTITION OF collection_chunks FOR VALUES IN ('{id}')"
-        ))
-        .execute(&mut *tx)
-        .await
-        .map_err(storage_err)?;
+        let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(&partition)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+        if !exists {
+            for ddl in [
+                format!(
+                    "CREATE TABLE {partition} (LIKE collection_chunks INCLUDING ALL
+                     EXCLUDING INDEXES EXCLUDING STATISTICS EXCLUDING COMMENTS)"
+                ),
+                format!(
+                    "ALTER TABLE collection_chunks ATTACH PARTITION {partition} FOR VALUES IN ('{id}')"
+                ),
+            ] {
+                sqlx::query(&ddl)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_err)?;
+            }
+        }
         tx.commit().await.map_err(storage_err)?;
 
         self.collection_by_id(&id).await
