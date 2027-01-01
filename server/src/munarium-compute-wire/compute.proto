@@ -89,7 +89,7 @@ message Done {
     Failure failure = 2;
   }
   uint64 fuel_used = 3;
-  uint64 peak_memory_bytes = 4;
+  uint64 peak_memory_bytes = 4; // Observed child process VmHWM, in bytes.
   uint64 rows_read = 5; // All parsed records, excluding the CSV header.
   uint64 run_micros = 6;
   uint64 total_micros = 7;

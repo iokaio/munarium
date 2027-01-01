@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: Apache-2.0
+#![cfg(all(target_os = "linux", not(feature = "test-engine")))]
+mod common;
+
+use common::*;
+use munarium_compute_wire::v1::{Done, FailureKind, Open};
+use munarium_compute_wire::{
+    v1::{done::Outcome, Column, DescribeRequest},
+    validate_done,
+};
+use sha2::{Digest, Sha256};
+
+// Exactly the UTF-8 bytes in docs/roadmap/codemode.md.
+const PROGRAM: &[u8] = br#"(rows) => {
+  const counts = {};
+  for (const r of rows) {
+    if (r.state === "queued" || r.state === "ready") {
+      counts[r.dome] = (counts[r.dome] ?? 0) + 1;
+    }
+  }
+  return counts;
+}"#;
+const TABLE: &[u8] = br#""dome","state"
+"west","queued"
+"east","queued"
+"west","ready"
+"west","done"
+"#;
+
+fn example(program: &[u8]) -> Open {
+    let mut o = open(program, TABLE);
+    o.expected_rows = Some(4);
+    o.columns = ["dome", "state"]
+        .into_iter()
+        .map(|name| Column {
+            name: name.into(),
+            nullable: false,
+        })
+        .collect();
+    o
+}
+
+async fn execute(client: &mut Client, program: &[u8]) -> Done {
+    finish(submit(client, example(program), program, TABLE).await).await
+}
+
+/// `rows` records that fill exactly `bytes`, half in each dome.
+fn padded(program: &[u8], bytes: usize, rows: usize) -> (Open, Vec<u8>) {
+    let mut table = Vec::with_capacity(bytes);
+    table.extend_from_slice(b"dome,state,note\n");
+    let header = table.len();
+    for n in 1..=rows {
+        table.extend_from_slice(if n % 2 == 0 {
+            b"east,queued,"
+        } else {
+            b"west,queued,"
+        });
+        table.resize(header + n * (bytes - header) / rows - 1, b'x');
+        table.push(b'\n');
+    }
+    assert_eq!(table.len(), bytes);
+    let mut o = example(program);
+    o.columns.push(Column {
+        name: "note".into(),
+        nullable: false,
+    });
+    o.expected_rows = Some(rows as u64);
+    o.table_bytes = bytes as u64;
+    o.artifact_sha256 = Sha256::digest(&table).to_vec();
+    (o, table)
+}
+
+#[tokio::test]
+async fn killed_worker_leaves_no_engine() {
+    let mut f = Fixture::start().await;
+    let mut c = f.client();
+    // The amount of work grows with the table: two seconds or more for this.
+    let endless = b"rows => { for (;;) {} }";
+    let (o, table) = padded(endless, 32 << 20, 1000);
+    let _stream = submit(&mut c, o, endless, &table).await;
+    let run = child(&f).await;
+    // The guest memory is in place, so the engine has set up its process.
+    tokio::time::timeout(GUARD, async {
+        loop {
+            let status = std::fs::read_to_string(format!("/proc/{run}/status")).unwrap();
+            let field = |name: &str| -> Option<u64> {
+                let line = status.lines().find_map(|l| l.strip_prefix(name))?;
+                line.split_whitespace().next()?.parse().ok()
+            };
+            if field("VmHWM:") > Some(128 << 10) && field("Seccomp_filters:") > Some(0) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    kill_worker_during(&mut f, run, std::time::Duration::from_millis(1500)).await;
+}
+
+#[tokio::test]
+async fn real_memory_limit_and_cleanup() {
+    let mut f = Fixture::start().await;
+    let mut a = f.client();
+    let mut b = a.clone();
+    let (limit, ok) = tokio::join!(
+        execute(&mut a, b"rows => new Uint8Array(300 * 1024 * 1024).length"),
+        execute(&mut b, PROGRAM)
+    );
+    let Some(Outcome::Failure(failure)) = limit.outcome else {
+        panic!("expected a memory failure")
+    };
+    assert_eq!(failure.kind(), FailureKind::ProgramLimit);
+    assert_eq!(failure.limit, engine::Limit::Memory.as_str());
+    assert_eq!(
+        ok.outcome,
+        Some(Outcome::CanonicalJson(br#"{"east":1,"west":2}"#.to_vec()))
+    );
+    eprintln!(
+        "real memory failure peak {}, concurrent success peak {}",
+        limit.peak_memory_bytes, ok.peak_memory_bytes
+    );
+    let before = resources(&f);
+    for n in 0..50 {
+        // Every second pair has a neighbor that fails in the program, in its
+        // form, or at the limit of work or memory.
+        let (other, limit) = [
+            (&b"rows => { throw new Error('x') }"[..], ""),
+            (b"rows => rows.length; 1", ""),
+            (b"rows => { for (;;) {} }", "work"),
+            (
+                b"rows => new Uint8Array(300 * 1024 * 1024).length",
+                "memory",
+            ),
+        ][n / 2 % 4];
+        let other = if n % 2 == 0 { other } else { PROGRAM };
+        let (l, r) = tokio::join!(execute(&mut a, PROGRAM), execute(&mut b, other));
+        assert_eq!(l.outcome, ok.outcome);
+        match &r.outcome {
+            Some(Outcome::Failure(f)) if n % 2 == 0 => assert_eq!(f.limit, limit),
+            outcome => assert!(n % 2 == 1 && *outcome == ok.outcome),
+        }
+        for done in [l, r] {
+            assert!(done.peak_memory_bytes > 0 && done.peak_memory_bytes <= engine::PROCESS_BYTES);
+        }
+        assert!(f.children().is_empty());
+    }
+    let after = resources(&f);
+    eprintln!("100 real runs (fds, files, RSS KiB) {before:?} -> {after:?}");
+    assert_eq!((before.0, before.1), (after.0, after.1));
+    assert!(after.2 <= before.2 + 4096);
+    assert_eq!(
+        a.describe(DescribeRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .available_slots,
+        2
+    );
+    f.stop().await;
+}
+
+// Use the production optimization level for a throughput assertion under
+// the production deadline.
+#[cfg(not(debug_assertions))]
+#[tokio::test]
+async fn two_full_tables() {
+    let mut fixture = Fixture::start().await;
+    let mut a = fixture.client();
+    let mut b = a.clone();
+    let (o, table) = padded(
+        PROGRAM,
+        engine::MAX_TABLE_BYTES as usize,
+        engine::MAX_ROWS as usize,
+    );
+    let start = std::time::Instant::now();
+    let (l, r) = tokio::join!(
+        submit(&mut a, o.clone(), PROGRAM, &table),
+        submit(&mut b, o.clone(), PROGRAM, &table)
+    );
+    let (l, r) = tokio::join!(finish(l), finish(r));
+    let elapsed = start.elapsed();
+    eprintln!("both full requests, connection included, {elapsed:?}");
+    assert!(elapsed < std::time::Duration::from_secs(10));
+    for done in [l, r] {
+        validate_done(&o, &done).unwrap();
+        assert_eq!(
+            done.outcome,
+            Some(Outcome::CanonicalJson(
+                br#"{"east":50000,"west":50000}"#.to_vec()
+            ))
+        );
+        assert!(done.peak_memory_bytes <= engine::PROCESS_BYTES);
+        eprintln!(
+            "full request {} us, observed process peak {} bytes",
+            done.total_micros, done.peak_memory_bytes
+        );
+    }
+    assert!(fixture.children().is_empty());
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn worked_example() {
+    let mut fixture = Fixture::start().await;
+    assert!(fixture.get("ready").await.starts_with("HTTP/1.1 200"));
+    let mut client = fixture.client();
+    let desc = client
+        .describe(DescribeRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    let o = example(PROGRAM);
+
+    assert_eq!(
+        format!("{:x}", Sha256::digest(PROGRAM)),
+        "60cd22e058d3d4824fea2f9608807111ccd8b2bc2a315f8e8bc7794bd05e1f42"
+    );
+    assert_eq!(
+        format!("{:x}", Sha256::digest(TABLE)),
+        "aafbc5cfa050a10f80bc3fd1ffafb96c475486ede71c4fd2c877b66b413bb2af"
+    );
+    let done = finish(submit(&mut client, o.clone(), PROGRAM, TABLE).await).await;
+    validate_done(&o, &done).unwrap();
+    assert_eq!(done.worker_sha256, desc.worker_sha256);
+    assert!(fixture.children().is_empty());
+    if let Some(Outcome::Failure(f)) = &done.outcome {
+        panic!("unexpected {:?} {}", f.kind(), f.reason)
+    }
+    let Some(Outcome::CanonicalJson(bytes)) = done.outcome else {
+        panic!()
+    };
+    assert_eq!(bytes, br#"{"east":1,"west":2}"#);
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&bytes)),
+        "9ac0f744d6c1fa30f0f12cf395a0c9dd6be5ef4f2c0b6ab4b6189e689fccd336"
+    );
+    assert_eq!(done.rows_read, 4);
+    assert!(
+        done.fuel_used > 0 && done.peak_memory_bytes > 0 && done.total_micros >= done.run_micros
+    );
+    eprintln!(
+        "worker wall {} us, fuel {}, peak {} bytes",
+        done.total_micros, done.fuel_used, done.peak_memory_bytes
+    );
+    fixture.stop().await;
+}

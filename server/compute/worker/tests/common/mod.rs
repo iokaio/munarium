@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: Apache-2.0
+use munarium_compute_wire::{
+    v1::{compute_client::ComputeClient, run_reply::Frame as Reply, run_request::Frame, *},
+    *,
+};
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+use sha2::{Digest, Sha256};
+use std::{fs, net::SocketAddr, process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    process::{Child, Command},
+    sync::mpsc,
+    time::{sleep, timeout},
+};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::{
+    transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity},
+    Streaming,
+};
+
+/// Removes a default setting in `Fixture::spawn`.
+pub const UNSET: &str = "(unset)";
+/// Only guards against a wait that never ends, also on a busy computer.
+pub const GUARD: Duration = Duration::from_secs(30);
+pub type Client = ComputeClient<Channel>;
+pub struct Ca {
+    pub pem: String,
+    issuer: Issuer<'static, KeyPair>,
+}
+impl Ca {
+    pub fn new() -> Self {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = KeyPair::generate().unwrap();
+        Self {
+            pem: params.self_signed(&key).unwrap().pem(),
+            issuer: Issuer::new(params, key),
+        }
+    }
+    pub fn issue(&self, name: &str) -> (String, String) {
+        let san = if name == "expired.test" {
+            "server.test"
+        } else {
+            name
+        };
+        let mut params = CertificateParams::new(vec![san.into()]).unwrap();
+        if name == "expired.test" {
+            params.not_after = rcgen::date_time_ymd(2020, 1, 1)
+        }
+        let key = KeyPair::generate().unwrap();
+        let cert = params.signed_by(&key, &self.issuer).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+    pub fn identity(&self, name: &str) -> Identity {
+        let (cert, key) = self.issue(name);
+        Identity::from_pem(cert, key)
+    }
+}
+
+pub struct Fixture {
+    pub ca: Ca,
+    pub dir: tempfile::TempDir,
+    pub process: Child,
+    pub rpc: SocketAddr,
+    pub ops: SocketAddr,
+}
+
+impl Fixture {
+    pub async fn start() -> Self {
+        Self::with_cleanup_delay(0).await
+    }
+    pub async fn with_cleanup_delay(delay: u64) -> Self {
+        let mut f = Self::spawn(&[("COMPUTE_TEST_CLEANUP_MS", &delay.to_string())]);
+        timeout(GUARD, async {
+            while TcpStream::connect(f.ops).await.is_err() {
+                assert!(
+                    f.process.try_wait().unwrap().is_none(),
+                    "worker stopped at startup"
+                );
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        f
+    }
+    /// Starts the worker without waiting. An entry replaces a default setting.
+    pub fn spawn(extra: &[(&str, &str)]) -> Self {
+        let ca = Ca::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = ca.issue("worker.test");
+        for (name, text) in [("ca", &ca.pem), ("cert", &cert), ("key", &key)] {
+            fs::write(dir.path().join(name), text).unwrap()
+        }
+        let bind = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (a, b) = (bind(), bind());
+        let (rpc, ops) = (a.local_addr().unwrap(), b.local_addr().unwrap());
+        let log = fs::File::create(dir.path().join("logs")).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_worker"));
+        command
+            .env_clear()
+            .env("COMPUTE_BIND", rpc.to_string())
+            .env("COMPUTE_OPS", ops.to_string())
+            .env("COMPUTE_CA_FILE", dir.path().join("ca"))
+            .env("COMPUTE_CERT_FILE", dir.path().join("cert"))
+            .env("COMPUTE_KEY_FILE", dir.path().join("key"))
+            .env("COMPUTE_SERVER_NAME", "server.test")
+            .envs(extra.iter().copied())
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .kill_on_drop(true);
+        for (key, _) in extra.iter().filter(|(_, value)| *value == UNSET) {
+            command.env_remove(key);
+        }
+        drop((a, b));
+        let process = command.spawn().unwrap();
+        Self {
+            ca,
+            dir,
+            process,
+            rpc,
+            ops,
+        }
+    }
+
+    pub async fn get(&self, path: &str) -> String {
+        let mut tcp = TcpStream::connect(self.ops).await.unwrap();
+        tcp.write_all(
+            format!("GET /{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut data = String::new();
+        tcp.read_to_string(&mut data).await.unwrap();
+        data
+    }
+    pub fn connect(&self, name: &str, client: Option<Identity>) -> Client {
+        ComputeClient::new(self.endpoint(name, client).connect_lazy())
+            .max_decoding_message_size(MAX_REPLY_BYTES)
+    }
+    pub fn endpoint(&self, name: &str, client: Option<Identity>) -> Endpoint {
+        let mut tls = ClientTlsConfig::new()
+            .ca_certificate(Certificate::from_pem(self.ca.pem.clone()))
+            .domain_name(name);
+        if let Some(id) = client {
+            tls = tls.identity(id)
+        }
+        Endpoint::from_shared(format!("https://{}", self.rpc))
+            .unwrap()
+            .tls_config(tls)
+            .unwrap()
+    }
+    pub fn client(&self) -> Client {
+        self.connect("worker.test", Some(self.ca.identity("server.test")))
+    }
+    pub fn pid(&self) -> u32 {
+        self.process.id().unwrap()
+    }
+    pub fn children(&self) -> Vec<i32> {
+        children_of(self.pid() as i32)
+    }
+    #[cfg(feature = "test-engine")]
+    pub fn logs(&self) -> String {
+        fs::read_to_string(self.dir.path().join("logs")).unwrap()
+    }
+    pub async fn stop(&mut self) {
+        unsafe {
+            libc::kill(self.pid() as i32, libc::SIGTERM);
+        }
+        let status = timeout(GUARD, self.process.wait()).await.unwrap().unwrap();
+        assert!(status.success(), "{status}");
+    }
+}
+
+pub fn open(program: &[u8], table: &[u8]) -> Open {
+    Open {
+        protocol_version: PROTOCOL_VERSION,
+        run_id: "sensitive-id".into(),
+        profile: STANDARD.into(),
+        artifact_sha256: Sha256::digest(table).to_vec(),
+        program_sha256: Sha256::digest(program).to_vec(),
+        table_bytes: table.len() as u64,
+        program_bytes: program.len() as u64,
+        expected_rows: Some(0),
+        columns: vec![Column {
+            name: "sensitive-column".into(),
+            nullable: true,
+        }],
+        output_bytes: 32768,
+        deadline_ms: 15000,
+    }
+}
+pub type Sender = mpsc::Sender<RunRequest>;
+pub async fn begin(client: &mut Client, o: Open) -> (Sender, Streaming<RunReply>, Reply) {
+    let (tx, rx) = mpsc::channel(2);
+    tx.send(RunRequest {
+        frame: Some(Frame::Open(o)),
+    })
+    .await
+    .unwrap();
+    let mut stream = client
+        .run(ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+    let answer = stream.message().await.unwrap().unwrap().frame.unwrap();
+    (tx, stream, answer)
+}
+
+pub async fn submit(
+    client: &mut Client,
+    o: Open,
+    program: &[u8],
+    table: &[u8],
+) -> Streaming<RunReply> {
+    let (tx, stream, admission) = begin(client, o).await;
+    assert!(matches!(admission, Reply::Admitted(_)));
+    for frame in program
+        .chunks(MAX_CHUNK_BYTES)
+        .map(|b| Frame::Program(b.to_vec()))
+        .chain(
+            table
+                .chunks(MAX_CHUNK_BYTES)
+                .map(|b| Frame::Table(b.to_vec())),
+        )
+    {
+        if tx.send(RunRequest { frame: Some(frame) }).await.is_err() {
+            break;
+        }
+    }
+    drop(tx);
+    stream
+}
+pub async fn finish(mut stream: Streaming<RunReply>) -> Done {
+    let Reply::Done(done) = stream.message().await.unwrap().unwrap().frame.unwrap() else {
+        panic!()
+    };
+    assert!(stream.message().await.unwrap().is_none());
+    done
+}
+#[cfg(feature = "test-engine")]
+pub async fn run(client: &mut Client, p: &[u8], t: &[u8]) -> Done {
+    finish(submit(client, open(p, t), p, t).await).await
+}
+
+pub fn children_of(pid: i32) -> Vec<i32> {
+    let mut ids = vec![];
+    for task in fs::read_dir(format!("/proc/{pid}/task"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if let Ok(text) = fs::read_to_string(task.path().join("children")) {
+            ids.extend(text.split_whitespace().map(|s| s.parse::<i32>().unwrap()))
+        }
+    }
+    ids
+}
+#[cfg(feature = "test-engine")]
+pub fn exists(pid: i32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+/// False for a process that has ended, even if nobody has reaped it yet.
+pub fn running(pid: i32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|s| !s.rsplit(") ").next().unwrap().starts_with(['Z', 'X']))
+}
+pub async fn child(f: &Fixture) -> i32 {
+    timeout(GUARD, async {
+        loop {
+            if let Some(pid) = f.children().first() {
+                return *pid;
+            }
+            sleep(Duration::from_millis(5)).await
+        }
+    })
+    .await
+    .unwrap()
+}
+/// The worker gets no chance to clean up. The kernel must end the run, long
+/// before it would end by itself.
+pub async fn kill_worker_during(f: &mut Fixture, run: i32, within: Duration) {
+    assert!(running(run), "the run is active");
+    assert_eq!(unsafe { libc::kill(f.pid() as i32, libc::SIGKILL) }, 0);
+    let start = std::time::Instant::now();
+    while running(run) {
+        assert!(start.elapsed() < within, "run survived");
+        sleep(Duration::from_millis(1)).await;
+    }
+    eprintln!("run ended {:?} after the worker", start.elapsed());
+    assert!(!f.process.wait().await.unwrap().success());
+}
+
+pub fn resources(f: &Fixture) -> (usize, usize, u64) {
+    assert!(f.children().is_empty());
+    let pid = f.pid();
+    let fds = fs::read_dir(format!("/proc/{pid}/fd")).unwrap().count();
+    let files = fs::read_dir(f.dir.path()).unwrap().count();
+    let rss = fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap()
+        .lines()
+        .find_map(|s| {
+            s.strip_prefix("VmRSS:")?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
+        .unwrap();
+    (fds, files, rss)
+}
