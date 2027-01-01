@@ -101,6 +101,58 @@ impl VerifiedCsvTable {
     }
 }
 
+/// A compute request distinguishes invalid evidence from a different seal.
+#[derive(Debug, Eq, PartialEq)]
+pub enum CsvIndexError {
+    Malformed,
+    HeaderMismatch,
+    TooManyRows,
+}
+
+/// Validate the same records as paging, but require the exact header.
+/// The returned offsets include an end sentinel, so random access never
+/// needs to scan preceding rows. The String reuses the input allocation.
+pub fn index_csv(
+    bytes: Vec<u8>,
+    columns: &[&str],
+    max_rows: usize,
+) -> Result<(String, Vec<u32>), CsvIndexError> {
+    use CsvIndexError::{HeaderMismatch, Malformed, TooManyRows};
+    let text = String::from_utf8(bytes).map_err(|_| Malformed)?;
+    if text.is_empty() || text.len() > u32::MAX as usize {
+        return Err(Malformed);
+    }
+    let width = columns.len();
+    let mut pos = parse_record(&text, 0, width, None).map_err(|_| HeaderMismatch)?;
+    // At most two bytes per original byte for escaped quotes, plus
+    // delimiters and CRLF. Bound allocation before decoding any fields.
+    let max_header = columns.iter().fold(2usize, |n, name| {
+        n.saturating_add(3)
+            .saturating_add(name.len().saturating_mul(2))
+    });
+    if pos > max_header {
+        return Err(HeaderMismatch);
+    }
+    let mut header = Vec::with_capacity(width);
+    parse_record(&text, 0, width, Some(&mut header)).map_err(|_| Malformed)?;
+    if !header
+        .iter()
+        .map(Option::as_deref)
+        .eq(columns.iter().copied().map(Some))
+    {
+        return Err(HeaderMismatch);
+    }
+    let mut offsets = vec![pos as u32];
+    while pos < text.len() {
+        if offsets.len() > max_rows {
+            return Err(TooManyRows);
+        }
+        pos = parse_record(&text, pos, width, None).map_err(|_| Malformed)?;
+        offsets.push(pos as u32);
+    }
+    Ok((text, offsets))
+}
+
 /// Parse one record. Field boundaries are ASCII, so positions into the
 /// already validated UTF-8 text are character boundaries. An empty unquoted
 /// field is NULL, independent of how any other field is written.
@@ -193,6 +245,22 @@ mod tests {
             ]
         );
         assert!(table.page(usize::MAX, 1, &["text"]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn compute_checks_the_header_and_indexes_complete_records() {
+        let input = b"\"a\"\"b\",c\r\n\"x\ny\",\n,\"\"";
+        let (text, offsets) = index_csv(input.to_vec(), &["a\"b", "c"], 2).unwrap();
+        assert_eq!(text.as_bytes(), input);
+        assert_eq!(offsets, [10, 17, 20]);
+        assert_eq!(
+            index_csv(input.to_vec(), &["c", "a\"b"], 2),
+            Err(CsvIndexError::HeaderMismatch)
+        );
+        assert_eq!(
+            index_csv(input.to_vec(), &["a\"b", "c"], 1),
+            Err(CsvIndexError::TooManyRows)
+        );
     }
 
     fn parse_row(line: &str, cols: usize) -> Result<Vec<Option<String>>, String> {

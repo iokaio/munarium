@@ -1,0 +1,1579 @@
+[
+ {
+  "name": "worked example",
+  "program": "(rows) => {\n  const counts = {};\n  for (const r of rows) {\n    if (r.state === \"queued\" || r.state === \"ready\") {\n      counts[r.dome] = (counts[r.dome] ?? 0) + 1;\n    }\n  }\n  return counts;\n}",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": 4,
+  "want": {
+   "ok": "{\"east\":1,\"west\":2}"
+  }
+ },
+ {
+  "name": "form: comma",
+  "program": "1, rows => 1",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: joined",
+  "program": "rows => 1), (x => 2",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: call",
+  "program": "(() => rows => 1)()",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: function",
+  "program": "function (rows) { return 1 }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: class",
+  "program": "class A {}",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: zero parameters",
+  "program": "() => 1",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: two parameters",
+  "program": "(a, b) => 1",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: rest",
+  "program": "(...rows) => 1",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: async",
+  "program": "async rows => 1",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: nested async",
+  "program": "rows => { const f = async () => 1; return 1 }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: nested generator",
+  "program": "rows => { function* g() {} return 1 }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: generator method",
+  "program": "rows => ({ *g() {} }, 1)",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: await",
+  "program": "rows => { await 1 }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: import call",
+  "program": "rows => import('x')",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: import meta",
+  "program": "rows => import.meta",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: import",
+  "program": "import x from 'x'; rows => 1",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: export",
+  "program": "export default rows => 1",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: empty",
+  "program": "",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: two statements",
+  "program": "rows => 1; rows => 2",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "form: not run before the check",
+  "program": "(() => { for (;;); })(), rows => 1",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid"
+  }
+ },
+ {
+  "name": "parameter named async",
+  "program": "async => async.length",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "4"
+  }
+ },
+ {
+  "name": "comments around",
+  "program": "/* a */ rows => rows.length // b",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "4"
+  }
+ },
+ {
+  "name": "write to a row",
+  "program": "rows => {\n  const r = rows.at(0);\n  r.dome = 1;\n  return r.dome;\n}",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed",
+   "line": 3
+  }
+ },
+ {
+  "name": "new property on a row",
+  "program": "rows => { rows.at(0).x = 1; return 1 }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "write to rows",
+  "program": "rows => { rows.length = 0; return 1 }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "undeclared name",
+  "program": "rows => { total = 1; return total }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed",
+   "line": 1
+  }
+ },
+ {
+  "name": "this is undefined",
+  "program": "rows => (function () { return this === undefined })()",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "true"
+  }
+ },
+ {
+  "name": "absent: eval",
+  "program": "rows => typeof eval",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: Function",
+  "program": "rows => typeof Function",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: Date",
+  "program": "rows => typeof Date",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: WeakRef",
+  "program": "rows => typeof WeakRef",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: FinalizationRegistry",
+  "program": "rows => typeof FinalizationRegistry",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: Promise",
+  "program": "rows => typeof Promise",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: Atomics",
+  "program": "rows => typeof Atomics",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: SharedArrayBuffer",
+  "program": "rows => typeof SharedArrayBuffer",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: performance",
+  "program": "rows => typeof performance",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: setTimeout",
+  "program": "rows => typeof setTimeout",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: queueMicrotask",
+  "program": "rows => typeof queueMicrotask",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: Intl",
+  "program": "rows => typeof Intl",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: WebAssembly",
+  "program": "rows => typeof WebAssembly",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: require",
+  "program": "rows => typeof require",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: process",
+  "program": "rows => typeof process",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: std",
+  "program": "rows => typeof std",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: os",
+  "program": "rows => typeof os",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: print",
+  "program": "rows => typeof print",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: console",
+  "program": "rows => typeof console",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: globalThis.gc",
+  "program": "rows => typeof globalThis.gc",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "absent: Math.random",
+  "program": "rows => typeof Math.random",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"undefined\""
+  }
+ },
+ {
+  "name": "code from text through arrow",
+  "program": "rows => (() => 1).constructor('return 1')()",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "code from text through prototype of arrow",
+  "program": "rows => Object.getPrototypeOf((() => 1)).constructor('return 1')()",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "code from text through method",
+  "program": "rows => [].map.constructor('return 1')()",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "code from text through prototype of method",
+  "program": "rows => Object.getPrototypeOf([].map).constructor('return 1')()",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "code from text through class",
+  "program": "rows => (class {}).constructor('return 1')()",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "code from text through prototype of class",
+  "program": "rows => Object.getPrototypeOf((class {})).constructor('return 1')()",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "code from text through rows method",
+  "program": "rows => rows.filter.constructor('return 1')()",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "code from text through prototype of rows method",
+  "program": "rows => Object.getPrototypeOf(rows.filter).constructor('return 1')()",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "locale methods",
+  "program": "rows => [1..toLocaleString, ''.toLocaleUpperCase, ''.toLocaleLowerCase, [].toLocaleString, ({}).toLocaleString, ''.localeCompare].map(f => typeof f)",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "[\"undefined\",\"undefined\",\"undefined\",\"undefined\",\"undefined\",\"undefined\"]"
+  }
+ },
+ {
+  "name": "rows members",
+  "program": "rows => [typeof rows.push, typeof rows.sort, typeof rows.slice, typeof rows.constructor, typeof rows.at, typeof rows.find]",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "[\"undefined\",\"undefined\",\"undefined\",\"undefined\",\"function\",\"function\"]"
+  }
+ },
+ {
+  "name": "at edges",
+  "program": "rows => [rows.at(-1).state, rows.at(4) === undefined, rows.at(-5) === undefined]",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "[\"done\",true,true]"
+  }
+ },
+ {
+  "name": "iterate twice",
+  "program": "rows => [[...rows].length, Array.from(rows).length]",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "[4,4]"
+  }
+ },
+ {
+  "name": "methods",
+  "program": "rows => [rows.filter((r, i) => i % 2).length, rows.map((r, i) => i), rows.reduce((t, r, i) => t + i, 0), rows.some(r => r.dome === 'east'), rows.every(r => r.dome === 'east'), rows.find(r => r.state === 'x') === undefined]",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "[2,[0,1,2,3],6,true,false,true]"
+  }
+ },
+ {
+  "name": "column names are data",
+  "program": "rows => { const r = rows.at(0); return [Object.keys(r), r.__proto__, r.constructor, r[''], Object.getPrototypeOf(r)] }",
+  "table": "__proto__,constructor,\"\"\na,b,c\n",
+  "columns": [
+   "__proto__",
+   "constructor",
+   ""
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "[[\"__proto__\",\"constructor\",\"\"],\"a\",\"b\",\"c\",null]"
+  }
+ },
+ {
+  "name": "cells",
+  "program": "rows => rows.map(r => r.t)",
+  "table": "t\n\n\"\"\n\"a\r\nb\"\r\n\"say \"\"hi\"\"\"\n\n\u00e9\ud83d\ude00",
+  "columns": [
+   "t"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "[null,\"\",\"a\\r\\nb\",\"say \\\"hi\\\"\",null,\"\u00e9\ud83d\ude00\"]"
+  }
+ },
+ {
+  "name": "result: undefined",
+  "program": "rows => undefined",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: no return",
+  "program": "rows => {}",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: Map",
+  "program": "rows => new Map([[1, 2]])",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: Set",
+  "program": "rows => new Set([1])",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: NaN",
+  "program": "rows => 0 / 0",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: nested infinity",
+  "program": "rows => ({ a: [1 / 0] })",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: nested undefined",
+  "program": "rows => ({ a: undefined })",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: function",
+  "program": "rows => x => x",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: symbol",
+  "program": "rows => Symbol('a')",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: bigint",
+  "program": "rows => 1n",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: hole",
+  "program": "rows => [1, , 2]",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: rows itself",
+  "program": "rows => rows",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: regexp",
+  "program": "rows => /a/",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: half a character",
+  "program": "rows => '\ud83d\ude00'[0]",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: half a character in a key",
+  "program": "rows => ({ ['\ud83d\ude00'[0]]: 1 })",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: cycle",
+  "program": "rows => { const a = []; a.push(a); return a }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "depth 64",
+  "program": "rows => { let a = 1; for (let i = 0; i < 64; i++) a = [a]; return a }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"
+  }
+ },
+ {
+  "name": "depth 65",
+  "program": "rows => { let a = 1; for (let i = 0; i < 65; i++) a = [a]; return a }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed",
+   "message": "depth"
+  }
+ },
+ {
+  "name": "same object twice is no cycle",
+  "program": "rows => { const a = [1]; return [a, a] }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "[[1],[1]]"
+  }
+ },
+ {
+  "name": "numbers",
+  "program": "rows => [1e21, 5e-324, -0, 2 ** 53 + 2, 0.1 + 0.2, 123456789012345680000, 1e-7, 1.7976931348623157e308, 333333333.33333329, 4.35, 9007199254740993]",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "[1e+21,5e-324,0,9007199254740994,0.30000000000000004,123456789012345680000,1e-7,1.7976931348623157e+308,333333333.3333333,4.35,9007199254740992]"
+  }
+ },
+ {
+  "name": "key order by UTF-16",
+  "program": "rows => ({ '\\uFB33': 1, '\ud83d\ude00': 2, b: 3, a: 4, 10: 5, 9: 6 })",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "{\"10\":5,\"9\":6,\"a\":4,\"b\":3,\"\ud83d\ude00\":2,\"\ufb33\":1}"
+  }
+ },
+ {
+  "name": "output 32768",
+  "program": "rows => 'x'.repeat(32766)",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "ok": "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\""
+  }
+ },
+ {
+  "name": "output 32769",
+  "program": "rows => 'x'.repeat(32767)",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": "output"
+  }
+ },
+ {
+  "name": "syntax position",
+  "program": "rows => {\n  return 1 +* 2;\n}",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramInvalid",
+   "line": 2
+  }
+ },
+ {
+  "name": "throw on line 1",
+  "program": "rows => { throw new Error('x') }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed",
+   "line": 1,
+   "message": "x"
+  }
+ },
+ {
+  "name": "throw after non-ASCII",
+  "program": "rows => {\n  const a = '\u00e9\ud83d\ude00'; null.b;\n}",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed",
+   "line": 2
+  }
+ },
+ {
+  "name": "message of one million",
+  "program": "rows => { throw new Error('\u00e9'.repeat(1e6)) }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed",
+   "max_message": 1024
+  }
+ },
+ {
+  "name": "thrown value with a loop in message",
+  "program": "rows => { throw { get message() { for (;;); } } }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "thrown value with a loop in toString",
+  "program": "rows => { throw { toString() { for (;;); } } }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "thrown proxy",
+  "program": "rows => { throw new Proxy({}, { get() { for (;;); }, getOwnPropertyDescriptor() { for (;;); } }) }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "thrown text",
+  "program": "rows => { throw 'bad row 7' }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed",
+   "message": "bad row 7"
+  }
+ },
+ {
+  "name": "thrown plain object",
+  "program": "rows => { throw { message: 'bad row 8' } }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed",
+   "message": "bad row 8"
+  }
+ },
+ {
+  "name": "thrown subclass",
+  "program": "rows => {\n  class E extends Error {}\n  throw new E('bad row 9');\n}",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed",
+   "line": 3,
+   "message": "bad row 9"
+  }
+ },
+ {
+  "name": "error name kept",
+  "program": "rows => { null.x }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed",
+   "line": 1,
+   "message": "TypeError"
+  }
+ },
+ {
+  "name": "result: accessor",
+  "program": "rows => ({ get a() { for (;;); } })",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "result: proxy",
+  "program": "rows => new Proxy({}, { ownKeys() { for (;;); } })",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "thrown null",
+  "program": "rows => { throw null }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramFailed"
+  }
+ },
+ {
+  "name": "work: endless",
+  "program": "rows => { for (;;); }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": "work"
+  }
+ },
+ {
+  "name": "work: regular expression",
+  "program": "rows => { /^(a+)+$/.test('a'.repeat(40) + 'b') }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": "work"
+  }
+ },
+ {
+  "name": "work: copy",
+  "program": "rows => { const a = 'x'.repeat(1e7); let n = 0; for (;;) n += (a + n).slice(1).length }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": "work"
+  }
+ },
+ {
+  "name": "work: fill",
+  "program": "rows => { const a = new Uint8Array(3e7); for (;;) a.fill(1) }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": "work"
+  }
+ },
+ {
+  "name": "work: copyWithin",
+  "program": "rows => { const a = new Uint8Array(3e7); for (;;) a.copyWithin(0, 1) }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": "work"
+  }
+ },
+ {
+  "name": "work: catch in a loop",
+  "program": "rows => { for (;;) { try { null.x } catch {} } }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": "work"
+  }
+ },
+ {
+  "name": "work: sort comparison",
+  "program": "rows => { const a = Array.from({ length: 1e5 }, (_, i) => i); for (;;) a.sort(() => 1) }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": "work"
+  }
+ },
+ {
+  "name": "memory: array",
+  "program": "rows => { const a = []; for (;;) a.push({ a: 1 }) }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": [
+    "work",
+    "memory"
+   ]
+  }
+ },
+ {
+  "name": "memory: caught",
+  "program": "rows => { const a = []; for (;;) { try { a.push('x'.repeat(1e6) + a.length) } catch { return 'caught' } } }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": [
+    "work",
+    "memory"
+   ]
+  }
+ },
+ {
+  "name": "memory: buffer",
+  "program": "rows => { const a = []; for (;;) a.push(new Uint8Array(1e7)) }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": [
+    "work",
+    "memory"
+   ]
+  }
+ },
+ {
+  "name": "text that triples",
+  "program": "rows => { let s = 'x'; for (;;) s = s + s + s.length }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": [
+    "ProgramLimit",
+    "ProgramFailed"
+   ]
+  }
+ },
+ {
+  "name": "memory: recursion",
+  "program": "rows => { const f = n => f(n + 1) + 1; return f(0) }",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": "memory"
+  }
+ },
+ {
+  "name": "memory: deep JSON.parse",
+  "program": "rows => JSON.parse('['.repeat(1e6))",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "ProgramLimit",
+   "limit": "memory"
+  }
+ },
+ {
+  "name": "header order",
+  "program": "rows => 1",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "state",
+   "dome"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "EvidenceIncomplete",
+   "reason": "header_mismatch"
+  }
+ },
+ {
+  "name": "row count",
+  "program": "rows => 1",
+  "table": "\"dome\",\"state\"\n\"west\",\"queued\"\n\"east\",\"queued\"\n\"west\",\"ready\"\n\"west\",\"done\"\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": 5,
+  "want": {
+   "kind": "EvidenceIncomplete",
+   "reason": "row_count_mismatch"
+  }
+ },
+ {
+  "name": "malformed",
+  "program": "rows => 1",
+  "table": "dome,state\na\"b,c\n",
+  "columns": [
+   "dome",
+   "state"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "EvidenceNotComputable",
+   "reason": "malformed_csv"
+  }
+ },
+ {
+  "name": "duplicate names",
+  "program": "rows => 1",
+  "table": "a,a\n1,2\n",
+  "columns": [
+   "a",
+   "a"
+  ],
+  "expected_rows": null,
+  "want": {
+   "kind": "EvidenceNotComputable",
+   "reason": "duplicate_columns"
+  }
+ }
+]
