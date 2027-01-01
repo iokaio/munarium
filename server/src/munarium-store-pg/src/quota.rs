@@ -29,6 +29,49 @@ pub async fn lock(db: &mut PgConnection, tenant: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a Server still holds for one subject of the minute quota.
+#[derive(Debug, Clone, Copy)]
+pub struct Held {
+    pub minute: i64,
+    pub revision: i64,
+    pub left: i64,
+}
+
+/// One policy after a refill. A grant of 0 keeps what the Server holds.
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+pub struct Refill {
+    pub application_id: String,
+    pub revision: i64,
+    pub minute: i64,
+    pub seconds: i64,
+    pub granted: i64,
+    pub refused: bool,
+}
+
+/// Draw new blocks for the tenant and the application in one statement
+/// (migration 0144). Read all rows: a failed commit is only reported after them.
+pub async fn refill(
+    db: &mut PgConnection,
+    tenant: &str,
+    app: &str,
+    of_tenant: Option<Held>,
+    of_app: Option<Held>,
+) -> std::result::Result<Vec<Refill>, sqlx::Error> {
+    let mut query = sqlx::query_as(
+        "SELECT application_id,revision,minute,seconds,granted,refused
+         FROM quota_refill($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(tenant)
+    .bind(app);
+    for held in [of_tenant, of_app] {
+        query = query
+            .bind(held.map(|h| h.minute))
+            .bind(held.map(|h| h.revision))
+            .bind(held.map(|h| h.left));
+    }
+    query.fetch_all(db).await
+}
+
 /// Whether a tenant outside `configured` has a quota. Its operator would be
 /// unknown to this Server.
 pub async fn outside(db: &mut PgConnection, configured: &[String]) -> Result<bool> {

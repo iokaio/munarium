@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An issued block belongs to a single replica, tenant, subject, policy
 //! revision and database minute. Lose the block on uncertainty, never reissue it.
-use super::{database, lock, storage, Quotas, MINUTE};
+use super::{database, storage, Quotas, MINUTE};
 use crate::{
     error::ApiError,
     state::{AppState, Principal},
@@ -12,6 +12,7 @@ use axum::{
     Json,
 };
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::quota::Held;
 use sqlx::PgConnection;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -68,13 +69,7 @@ impl Refusal {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Balance {
-    minute: i64,
-    revision: i64,
-    left: i64,
-}
-type Balances = HashMap<(String, String), Balance>;
+type Balances = HashMap<(String, String), Held>;
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -86,44 +81,22 @@ pub(super) struct Cache {
 struct Policy {
     application_id: String,
     revision: i64,
-    ceiling: i64,
-    window_id: i64,
-    issued: i64,
-    seconds: i64,
+    minute: i64,
 }
 
 impl Policy {
-    fn minute(&self) -> i64 {
-        self.seconds / 60
-    }
     fn unspent(&self, cache: &Balances, tenant: &str) -> i64 {
         cache
             .get(&(tenant.to_owned(), self.application_id.clone()))
-            .filter(|b| b.minute == self.minute() && b.revision == self.revision)
+            .filter(|b| b.minute == self.minute && b.revision == self.revision)
             .map_or(0, |b| b.left)
-    }
-
-    fn allocate(&self) -> std::result::Result<i64, Refusal> {
-        if self.window_id > self.minute() {
-            return Err(KernelError::Storage("quota clock moved backwards".into()).into());
-        }
-        let used = if self.window_id == self.minute() {
-            self.issued
-        } else {
-            0
-        };
-        let available = self.ceiling - used;
-        if available <= 0 {
-            return Err(Refusal::Limit(MINUTE, (60 - self.seconds % 60) as u64));
-        }
-        Ok(available.min((self.ceiling / 16).clamp(2, 8)))
     }
 }
 
 async fn policies(db: &mut PgConnection, tenant: &str, app: &str) -> Result<Vec<Policy>> {
     sqlx::query_as(
-        "SELECT application_id,revision,ceiling,window_id,issued,
-        floor(extract(epoch FROM statement_timestamp()))::bigint AS seconds
+        "SELECT application_id,revision,
+        floor(extract(epoch FROM statement_timestamp()))::bigint/60 AS minute
         FROM quota_policies WHERE tenant_id=$1 AND application_id IN ('',$2)
         AND quota=$3 AND ceiling IS NOT NULL ORDER BY application_id",
     )
@@ -133,6 +106,17 @@ async fn policies(db: &mut PgConnection, tenant: &str, app: &str) -> Result<Vec<
     .fetch_all(db)
     .await
     .map_err(storage)
+}
+
+fn refill_error(error: sqlx::Error) -> KernelError {
+    const CLOCK: &str = "quota clock moved backwards";
+    if error
+        .as_database_error()
+        .is_some_and(|e| e.message() == CLOCK)
+    {
+        return KernelError::Storage(CLOCK.into());
+    }
+    storage(error)
 }
 
 type Decision = std::result::Result<(), Refusal>;
@@ -159,47 +143,41 @@ impl Quotas {
         }
         let mut new = Vec::new();
         if rows.iter().any(|p| p.unspent(&cache, tenant) == 0) {
-            use sqlx::Acquire;
-            let mut tx = db.begin().await.map_err(storage)?;
-            lock(&mut tx, tenant).await?;
+            let held = |app: &str| cache.get(&(tenant.to_owned(), app.to_owned())).copied();
+            let refills =
+                munarium_store_pg::quota::refill(&mut db, tenant, app, held(""), held(app))
+                    .await
+                    .map_err(refill_error)?;
             // A waiter can cross a minute boundary or a configuration change.
-            rows = policies(&mut tx, tenant, app).await?;
-            for row in &rows {
-                if row.unspent(&cache, tenant) == 0 {
-                    new.push((row, row.allocate()?));
+            // These rows replace the policies read before the wait.
+            rows.clear();
+            for refill in refills {
+                if refill.refused {
+                    return Err(Refusal::Limit(MINUTE, (60 - refill.seconds % 60) as u64));
                 }
+                if refill.granted > 0 {
+                    new.push((
+                        refill.application_id.clone(),
+                        Held {
+                            minute: refill.minute,
+                            revision: refill.revision,
+                            left: refill.granted,
+                        },
+                    ));
+                }
+                rows.push(Policy {
+                    application_id: refill.application_id,
+                    revision: refill.revision,
+                    minute: refill.minute,
+                });
             }
-            for (row, n) in &new {
-                sqlx::query(
-                    "UPDATE quota_policies SET
-                    issued=CASE WHEN window_id=$4 THEN issued+$5 ELSE $5 END,
-                    grants=CASE WHEN window_id=$4 THEN grants+1 ELSE 1 END,
-                    window_id=$4 WHERE tenant_id=$1 AND application_id=$2 AND quota=$3",
-                )
-                .bind(tenant)
-                .bind(&row.application_id)
-                .bind(MINUTE)
-                .bind(row.minute())
-                .bind(*n)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-            }
-            tx.commit().await.map_err(storage)?;
         }
         // Evict before inserting, while preserving both subjects of this call.
         if cache.len() + new.len() > 1024 {
             cache.retain(|(t, a), _| t == tenant && (a.is_empty() || a == app));
         }
-        for (row, n) in new {
-            cache.insert(
-                (tenant.to_owned(), row.application_id.clone()),
-                Balance {
-                    minute: row.minute(),
-                    revision: row.revision,
-                    left: n,
-                },
-            );
+        for (subject, held) in new {
+            cache.insert((tenant.to_owned(), subject), held);
         }
         for row in rows {
             let b = cache

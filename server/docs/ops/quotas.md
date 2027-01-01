@@ -175,16 +175,17 @@ rolls back activation. Other tenants have independent locks.
 Replicas draw blocks from one PostgreSQL counter per subject and UTC
 minute. Each block contains the smaller of the remaining capacity and
 one sixteenth of the limit rounded down, bounded to two through eight
-requests. A tenant and an application draw together in one transaction.
+requests. A tenant and an application draw together in one statement.
 A replica spends its own grants locally. No grant can increase total
 issued capacity above the limit in effect when issued.
 
 `used` counts issued units. Each live replica can hold up to seven unused
 units per subject. A replica may refuse early while others hold those
 units. A restart, eviction or policy revision can strand up to seven
-more per discarded balance. A lost commit acknowledgment can strand a
-whole block. Stranded units expire at the next minute. Lowering a value
-below already issued use stops new grants and invalidates old balances.
+more per discarded balance. A lost commit acknowledgment, or a caller
+that leaves during a draw, can strand a whole block. Stranded units
+expire at the next minute. Lowering a value below already issued use
+stops new grants and invalidates old balances.
 
 A refusal returns HTTP 429 [quota-exceeded](../api/errors.md#problem-quota-exceeded)
 and `Retry-After` in seconds. gRPC returns `RESOURCE_EXHAUSTED` with
