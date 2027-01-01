@@ -70,6 +70,7 @@ pub mod hydrate;
 #[cfg(feature = "lexical-tantivy")]
 pub mod lexical;
 pub mod model;
+pub mod parts;
 pub mod records;
 pub mod routing;
 pub mod shard;

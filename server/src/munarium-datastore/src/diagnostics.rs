@@ -43,6 +43,28 @@ impl CandidateDiagnostics {
             exhausted: None,
         }
     }
+
+    /// The work of one search over several artifacts. A figure that one of
+    /// them does not report stays unknown.
+    pub(crate) fn of_parts<'a>(
+        requested: usize,
+        parts: impl Iterator<Item = &'a Self> + Clone,
+    ) -> Self {
+        let sum = |of: fn(&Self) -> Option<usize>| parts.clone().map(of).sum::<Option<usize>>();
+        let fetched = parts.clone().map(|d| d.fetched).sum();
+        let mut out = Self::returned(requested, fetched, fetched.min(requested));
+        out.candidate_limit = parts.clone().map(|d| d.candidate_limit).sum();
+        out.distance_computations = sum(|d| d.distance_computations);
+        out.visited = sum(|d| d.visited);
+        out.refill_count = parts.clone().map(|d| d.refill_count).sum();
+        out.work_limit = sum(|d| d.work_limit);
+        out.search_list = parts.clone().filter_map(|d| d.search_list).max();
+        out.exhausted = parts
+            .clone()
+            .map(|d| d.exhausted)
+            .try_fold(true, |all, one| Some(all && one?));
+        out
+    }
 }
 
 #[derive(Debug)]

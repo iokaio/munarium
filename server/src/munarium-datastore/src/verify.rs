@@ -52,6 +52,8 @@ impl ReaderCapabilities {
         // Advertised ONLY when the engine is compiled in, so an approximate
         // artifact is refused at verification by a reader that cannot open
         // it — before any traffic is switched (§5.3).
+        #[cfg(feature = "lexical-tantivy")]
+        features.insert(crate::parts::FEATURE_BIT.to_string());
         #[cfg(feature = "vector-diskann")]
         features.insert(crate::vector_diskann::FEATURE_BIT.to_string());
         Self {

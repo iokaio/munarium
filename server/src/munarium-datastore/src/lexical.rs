@@ -29,12 +29,13 @@
 //! the right trade while whole-artifact hydration is the serving path anyway;
 //! the `Directory`-backed range-read path is explicitly a stage 10 experiment.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
 use tantivy::collector::TopDocs;
-use tantivy::query::{BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
+use tantivy::query::{Bm25StatisticsProvider, BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, STORED, STRING,
 };
@@ -187,6 +188,75 @@ pub struct LexicalPlan {
 pub struct Demotion {
     pub contains: String,
     pub multiplier: f32,
+}
+
+impl LexicalPlan {
+    /// How many passages to fetch for `limit` results. With `allowed` only that
+    /// many passages are permitted.
+    ///
+    /// Over-fetch when demotions are in play: a demoted hit that would
+    /// have made the top-k must be able to fall out of it, and one just
+    /// below the cut must be able to rise into it. Fetching exactly
+    /// `limit` and demoting afterwards can only reorder WITHIN the top-k,
+    /// which is a no-op on the boundary demotion exists to move — and the
+    /// PostgreSQL path demotes over its whole candidate pool, so anything
+    /// less here is recorded by the shadow comparison as an engine
+    /// difference that is really a truncation.
+    pub(crate) fn pool(&self, limit: usize, allowed: Option<usize>) -> usize {
+        match allowed {
+            _ if self.demotions.is_empty() => limit,
+            Some(permitted) => permitted,
+            None => limit.saturating_mul(4).max(10),
+        }
+    }
+
+    /// Demote within the pool, then cut it to `limit`.
+    pub(crate) fn finish(
+        &self,
+        mut pool: Vec<Candidate>,
+        limit: usize,
+        fetch: usize,
+        text_of: &dyn Fn(&str) -> Option<String>,
+    ) -> crate::diagnostics::CandidateBatch {
+        // Sorts by the changed scores in the engine's order: score descending,
+        // then chunk id.
+        apply_demotions(&mut pool, self, text_of);
+        let fetched = pool.len();
+        pool.truncate(limit);
+        let mut diagnostics =
+            crate::diagnostics::CandidateDiagnostics::returned(limit, fetched, pool.len());
+        diagnostics.candidate_limit = fetch;
+        crate::diagnostics::CandidateBatch {
+            candidates: pool,
+            diagnostics,
+        }
+    }
+}
+
+/// The figures of BM25 over a whole index in several artifacts.
+#[derive(Debug)]
+pub(crate) struct Statistics {
+    pub passages: u64,
+    pub tokens: u64,
+    /// Every term of the plan that is being answered.
+    pub doc_freq: HashMap<String, u64>,
+}
+
+impl Bm25StatisticsProvider for Statistics {
+    fn total_num_tokens(&self, _field: Field) -> tantivy::Result<u64> {
+        Ok(self.tokens)
+    }
+
+    fn total_num_docs(&self) -> tantivy::Result<u64> {
+        Ok(self.passages)
+    }
+
+    fn doc_freq(&self, term: &Term) -> tantivy::Result<u64> {
+        let text = term.value().as_str().and_then(|t| self.doc_freq.get(t));
+        text.copied().ok_or_else(|| {
+            tantivy::TantivyError::InternalError("a term without its frequency".into())
+        })
+    }
 }
 
 /// Produces lexical candidates. Separate from `VectorIndex` so either adapter
@@ -520,16 +590,39 @@ impl TantivyLexicalIndex {
     }
 
     pub fn analyze(&self, text: &str) -> Result<Vec<String>, Error> {
+        Ok(self.analyzer()?(text))
+    }
+
+    /// [`Self::analyze`] for many texts.
+    pub(crate) fn analyzer(&self) -> Result<impl FnMut(&str) -> Vec<String>, Error> {
         let mut manager = self
             .index
             .tokenizer_for_field(self.f_text)
             .map_err(|e| Error::Invalid(format!("tokenizer: {e}")))?;
-        let mut stream = manager.token_stream(text);
-        let mut out = Vec::new();
-        while stream.advance() {
-            out.push(stream.token().text.clone());
-        }
-        Ok(out)
+        Ok(move |text: &str| {
+            let mut stream = manager.token_stream(text);
+            let mut out = Vec::new();
+            while stream.advance() {
+                out.push(stream.token().text.clone());
+            }
+            out
+        })
+    }
+
+    /// The tokens of all passages.
+    pub(crate) fn tokens(&self) -> Result<u64, Error> {
+        self.reader
+            .searcher()
+            .total_num_tokens(self.f_text)
+            .map_err(|e| Error::Invalid(format!("tantivy statistics: {e}")))
+    }
+
+    /// How many passages hold the term.
+    pub(crate) fn doc_freq(&self, term: &str) -> Result<u64, Error> {
+        self.reader
+            .searcher()
+            .doc_freq(&Term::from_field_text(self.f_text, term))
+            .map_err(|e| Error::Invalid(format!("tantivy statistics: {e}")))
     }
 }
 
@@ -539,7 +632,7 @@ impl LexicalIndex for TantivyLexicalIndex {
         plan: &LexicalPlan,
         limit: usize,
     ) -> Result<Vec<Candidate>, Error> {
-        self.lexical_candidates_in(plan, limit, None)
+        self.lexical_candidates_in(plan, limit, None, None)
     }
 
     fn num_docs(&self) -> u64 {
@@ -553,6 +646,7 @@ impl TantivyLexicalIndex {
         plan: &LexicalPlan,
         limit: usize,
         allowed: Option<(&Arc<RowSet>, &[ChunkRecord])>,
+        statistics: Option<&Statistics>,
     ) -> Result<Vec<Candidate>, Error> {
         if plan.terms.is_empty() && plan.phrases.is_empty() {
             // A stop-only or empty query matches nothing. Returning an empty
@@ -640,6 +734,8 @@ impl TantivyLexicalIndex {
         // returning, as this once did, made demotion a no-op on exactly the
         // boundary it exists to move.
         let top = TopDocs::with_limit(limit.max(1));
+        let own: &dyn Bm25StatisticsProvider = &searcher;
+        let statistics = statistics.map_or(own, |s| s as &dyn Bm25StatisticsProvider);
         let found = match by_row {
             // The collector sees permitted passages only, so the limit counts
             // them alone, and the scores stay those of the whole index.
@@ -648,9 +744,9 @@ impl TantivyLexicalIndex {
                 let permitted = move |row: u64| rows.contains(row as usize);
                 let collector =
                     tantivy::collector::FilterCollector::new(ROW.to_string(), permitted, top);
-                searcher.search(&query, &collector)
+                searcher.search_with_statistics_provider(&query, &collector, statistics)
             }
-            None => searcher.search(&query, &top),
+            None => searcher.search_with_statistics_provider(&query, &top, statistics),
         };
         let found = found.map_err(|e| Error::Invalid(format!("tantivy search: {e}")))?;
 
@@ -820,7 +916,7 @@ mod tests {
             assert_eq!(all.len(), 2);
             let want: Vec<_> = all.into_iter().filter(|c| c.chunk_id == "b").collect();
             let got = index
-                .lexical_candidates_in(&plan, 1, Some((&rows, &records)))
+                .lexical_candidates_in(&plan, 1, Some((&rows, &records)), None)
                 .unwrap();
             assert_eq!(got, want);
         }

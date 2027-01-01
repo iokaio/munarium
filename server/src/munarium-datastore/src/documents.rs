@@ -95,6 +95,18 @@ impl RowSet {
         self.len == 0
     }
 
+    /// The rows that are in both sets.
+    pub fn intersection(&self, other: &Self) -> Self {
+        let words: Vec<u64> = self
+            .words
+            .iter()
+            .zip(&other.words)
+            .map(|(a, b)| a & b)
+            .collect();
+        let len = words.iter().map(|w| w.count_ones() as usize).sum();
+        Self { words, len }
+    }
+
     /// The rows in ascending order.
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         self.words.iter().enumerate().flat_map(|(i, &word)| {
@@ -182,6 +194,13 @@ impl DocumentTable {
             }
         }
         selected
+    }
+
+    /// Each document and the number of its passages.
+    pub(crate) fn passages(self) -> Vec<(String, u64)> {
+        let count = |ranges: Vec<(u32, u32)>| ranges.iter().map(|&(_, n)| u64::from(n)).sum();
+        let documents = self.documents.into_iter();
+        documents.map(|(d, r)| (d.source_id, count(r))).collect()
     }
 
     /// Every row of the table is the passage of the same document in the

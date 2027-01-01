@@ -16,6 +16,7 @@ use crate::documents::{
 };
 use crate::fusion::{fuse, FusedHit, FusionWeights};
 use crate::model::*;
+use crate::parts::{PartList, PartRef, FEATURE_BIT, PART_LIST};
 use crate::records::{read_records, write_records, ChunkRecord, RecordsBlob};
 use crate::store::ArtifactStore;
 use crate::vector::{Candidate, FlatVectorIndex, VectorIndex};
@@ -41,6 +42,7 @@ pub struct ShardWriter {
     vectors: Option<FlatVectorIndex>,
     seen: std::collections::HashSet<String>,
     documents: Option<DocumentTableBuilder>,
+    parts: Option<PartList>,
 }
 
 impl ShardWriter {
@@ -51,7 +53,16 @@ impl ShardWriter {
             vectors: dimensions.map(FlatVectorIndex::new),
             seen: std::collections::HashSet::new(),
             documents: None,
+            parts: None,
         }
+    }
+
+    /// Seal the head of an index whose other parts are these. `passages`
+    /// counts the whole index without the excluded documents. The plan must
+    /// carry [`crate::parts::FEATURE_BIT`].
+    pub fn with_parts(mut self, parts: Vec<PartRef>, passages: u64) -> Self {
+        self.parts = Some(PartList::new(parts, passages));
+        self
     }
 
     /// Write a table of these documents, so that a reader can apply document
@@ -159,6 +170,17 @@ impl ShardWriter {
             ));
         }
 
+        let heads = plan
+            .envelope
+            .feature_bits
+            .iter()
+            .any(|bit| bit == FEATURE_BIT);
+        if heads != self.parts.is_some() {
+            return Err(Error::Invalid(
+                "the plan and the writer disagree about other parts".into(),
+            ));
+        }
+
         let mut components = Vec::new();
         let mut put = |path: &str, purpose: ComponentPurpose, bytes: &[u8], required: bool| {
             store.put_component(path, bytes)?;
@@ -203,6 +225,10 @@ impl ShardWriter {
         if let Some(documents) = self.documents {
             let bytes = documents.finish().to_bytes();
             put(DOCUMENTS, ComponentPurpose::Filters, &bytes, false)?;
+        }
+        if let Some(list) = &self.parts {
+            let bytes = crate::parts::to_bytes(list)?;
+            put(PART_LIST, ComponentPurpose::ManifestSidecar, &bytes, true)?;
         }
 
         let mut engines = vec![EngineRef {
@@ -701,6 +727,16 @@ mod bounded {
                     ))
                 }
             }
+            if plan
+                .envelope
+                .feature_bits
+                .iter()
+                .any(|bit| bit == FEATURE_BIT)
+            {
+                return Err(Error::Unsupported(
+                    "bounded seal holds the whole index version".into(),
+                ));
+            }
             let chunks = self.chunks.len() as u64;
             let documents = self.sources.len() as u64;
             // Release the admission tables before finishing the engines.
@@ -1174,6 +1210,7 @@ pub struct OpenShard {
     vectors: Option<Box<dyn VectorIndex + Send + Sync>>,
     /// Absent from older artifacts.
     documents: Option<DocumentTable>,
+    parts: Option<PartList>,
     #[cfg(feature = "lexical-tantivy")]
     lexical: Option<crate::lexical::TantivyLexicalIndex>,
 }
@@ -1214,6 +1251,7 @@ impl OpenShard {
         let mut body = None;
         let mut index = None;
         let mut documents = None;
+        let mut parts = None;
         #[cfg(feature = "lexical-tantivy")]
         let mut lexical = None;
 
@@ -1243,6 +1281,7 @@ impl OpenShard {
                         Err(e) => return Err(e),
                     }
                 }
+                PART_LIST => parts = Some(crate::parts::from_bytes(&got)?),
                 VECTOR_DATA => {
                     vectors = Some(Box::new(FlatVectorIndex::from_bytes(&got)?)
                         as Box<dyn VectorIndex + Send + Sync>)
@@ -1347,6 +1386,7 @@ impl OpenShard {
             record_index,
             vectors,
             documents,
+            parts,
             #[cfg(feature = "lexical-tantivy")]
             lexical,
         };
@@ -1466,58 +1506,49 @@ impl OpenShard {
         limit: usize,
         allowed: Option<&std::sync::Arc<RowSet>>,
     ) -> Result<crate::diagnostics::CandidateBatch, Error> {
-        let Some(ix) = self.lexical.as_ref() else {
-            return Err(Error::Unsupported(
-                "this artifact carries no lexical index".into(),
-            ));
-        };
-        // Over-fetch when demotions are in play: a demoted hit that would
-        // have made the top-k must be able to fall out of it, and one just
-        // below the cut must be able to rise into it. Fetching exactly
-        // `limit` and demoting afterwards can only reorder WITHIN the top-k,
-        // which is a no-op on the boundary demotion exists to move — and the
-        // PostgreSQL path demotes over its whole candidate pool, so anything
-        // less here is recorded by the shadow comparison as an engine
-        // difference that is really a truncation.
-        let fetch = if plan.demotions.is_empty() {
-            limit
-        } else {
-            limit.saturating_mul(4).max(10)
-        };
-        let fetch = if let Some(rows) = allowed {
-            if plan.demotions.is_empty() {
-                limit
-            } else {
-                rows.len()
-            }
-        } else {
-            fetch
-        };
+        self.whole()?;
+        let fetch = plan.pool(limit, allowed.map(|rows| rows.len()));
+        let found = self.ranked(plan, fetch, allowed, None)?;
+        Ok(plan.finish(found, limit, fetch, &|id| {
+            self.record(id).map(|r| r.text.clone())
+        }))
+    }
+
+    /// The engine's best passages among `allowed`, without demotions.
+    /// `statistics` replaces this artifact's own figures in the scores.
+    #[cfg(feature = "lexical-tantivy")]
+    pub(crate) fn ranked(
+        &self,
+        plan: &crate::lexical::LexicalPlan,
+        limit: usize,
+        allowed: Option<&std::sync::Arc<RowSet>>,
+        statistics: Option<&crate::lexical::Statistics>,
+    ) -> Result<Vec<Candidate>, Error> {
         let allowed = allowed.map(|rows| (rows, self.records.as_slice()));
-        let mut candidates = ix.lexical_candidates_in(plan, fetch, allowed)?;
-        if !plan.demotions.is_empty() {
-            crate::lexical::apply_demotions(&mut candidates, plan, &|id| {
-                self.record(id).map(|r| r.text.clone())
-            });
-            // Scores changed; the engine's order no longer holds. Same
-            // deterministic order the engine uses: score descending, then
-            // chunk id.
-            candidates.sort_by(|a, b| {
-                b.score
-                    .partial_cmp(&a.score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.chunk_id.cmp(&b.chunk_id))
-            });
-        }
-        let fetched = candidates.len();
-        candidates.truncate(limit);
-        let mut diagnostics =
-            crate::diagnostics::CandidateDiagnostics::returned(limit, fetched, candidates.len());
-        diagnostics.candidate_limit = fetch;
-        Ok(crate::diagnostics::CandidateBatch {
-            candidates,
-            diagnostics,
-        })
+        self.lexical_index()?
+            .lexical_candidates_in(plan, limit, allowed, statistics)
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    fn lexical_index(&self) -> Result<&crate::lexical::TantivyLexicalIndex, Error> {
+        self.lexical
+            .as_ref()
+            .ok_or_else(|| Error::Unsupported("this artifact carries no lexical index".into()))
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    pub(crate) fn analyzer(&self) -> Result<impl FnMut(&str) -> Vec<String>, Error> {
+        self.lexical_index()?.analyzer()
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    pub(crate) fn lexical_tokens(&self) -> Result<u64, Error> {
+        self.lexical_index()?.tokens()
+    }
+
+    #[cfg(feature = "lexical-tantivy")]
+    pub(crate) fn doc_freq(&self, term: &str) -> Result<u64, Error> {
+        self.lexical_index()?.doc_freq(term)
     }
 
     /// Analyze text through this artifact's OWN lexical analyzer.
@@ -1529,18 +1560,37 @@ impl OpenShard {
     /// query STRING the reference searched.
     #[cfg(feature = "lexical-tantivy")]
     pub fn analyze(&self, text: &str) -> Result<Vec<String>, Error> {
-        let Some(ix) = self.lexical.as_ref() else {
-            return Err(Error::Unsupported(
-                "this artifact carries no lexical index to analyze with".into(),
-            ));
-        };
-        ix.analyze(text)
+        self.lexical_index()?.analyze(text)
     }
 
     pub fn record(&self, chunk_id: &str) -> Option<&ChunkRecord> {
-        self.record_index
-            .get(chunk_id)
-            .and_then(|&i| self.records.get(i))
+        self.row(chunk_id).map(|(_, record)| record)
+    }
+
+    pub(crate) fn row(&self, chunk_id: &str) -> Option<(usize, &ChunkRecord)> {
+        let &row = self.record_index.get(chunk_id)?;
+        Some((row, self.records.get(row)?))
+    }
+
+    /// The other artifacts of the index that this one heads. If there are any,
+    /// this artifact alone holds only some of the passages. Its own searches
+    /// then refuse: search the index through [`crate::parts::OpenParts`].
+    pub fn parts(&self) -> &[PartRef] {
+        self.parts.as_ref().map_or(&[], |list| &list.parts)
+    }
+
+    /// Passages of the whole index that this artifact heads.
+    pub(crate) fn index_passages(&self) -> Option<u64> {
+        self.parts.as_ref().map(|list| list.passages)
+    }
+
+    fn whole(&self) -> Result<(), Error> {
+        match self.parts {
+            None => Ok(()),
+            Some(_) => Err(Error::Invalid(
+                "this artifact is one part of an index; search all its parts".into(),
+            )),
+        }
     }
 
     pub fn records(&self) -> &[ChunkRecord] {
@@ -1573,6 +1623,17 @@ impl OpenShard {
     /// Search restricted to the rows in `allowed` before the limit, or an explicit refusal
     /// from the physical engine.
     pub fn vector_candidates_in(
+        &self,
+        embedding: &[f32],
+        limit: usize,
+        allowed: Option<&RowSet>,
+    ) -> Result<crate::diagnostics::CandidateBatch, Error> {
+        self.whole()?;
+        self.nearest(embedding, limit, allowed)
+    }
+
+    /// The nearest passages in this artifact, also if it is one of several.
+    pub(crate) fn nearest(
         &self,
         embedding: &[f32],
         limit: usize,
