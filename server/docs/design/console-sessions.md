@@ -90,7 +90,7 @@ including identities that completed authorization. Later ordinary sign-ins
 for those identities work as they do on PostgreSQL. Remove the identity
 mapping to prevent future sign-ins.
 
-Under `legacy`, and for every bearer request, the CSRF token and U4 plans are unchanged. They derive from the per-boot secret and the presented credential, so they are valid only on the replica that rendered the form and only until it restarts.
+Under `legacy`, and for every bearer request, the CSRF token and U4 plans derive from the form key and the presented credential. Since 1.7.0 the form key is one random value for each database (`server_form_key`), so they are valid on every replica and after a restart. Earlier versions made one in each process.
 
 For a console session they derive from the session's `binding_secret`: the CSRF token is `hex(sha256(s || sha256(s || ":session:" || session_id)))`, and plans use the same construction over their fields. Every replica that reads the row computes the same values, so a form rendered on one replica can be submitted to another (LOGIN1-T2). The values become useless when the session ends. `SameSite=Strict` on the cookie remains the first layer.
 

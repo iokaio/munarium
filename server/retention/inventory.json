@@ -3862,6 +3862,19 @@
         "src/munarium-store-pg/migrations/0106_server_installation.sql"
       ]
     },
+    "server_form_key": {
+      "columns": {
+        "singleton": "boolean",
+        "form_key": "text"
+      },
+      "content": "One random key for each database that proves that a form of the administration console came from this installation. It grants nothing without a console credential.",
+      "json_content": {},
+      "owner": "Database operator.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0136_server_form_key.sql"
+      ]
+    },
     "original_reads": {
       "columns": {
         "id": "bigint",

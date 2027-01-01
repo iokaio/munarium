@@ -226,10 +226,10 @@ pub struct AppState {
     /// planes' /readyz flip to 503 "draining" so load balancers stop
     /// routing while in-flight work finishes under the grace window.
     pub draining: Arc<std::sync::atomic::AtomicBool>,
-    /// Per-boot random secret for the /admin CSRF synchronizer token (the
-    /// dashboard's mutating forms). Stateless by design: a restart
-    /// invalidates in-flight forms, which re-render — an accepted caveat
-    /// documented in docs/security-posture.md.
+    /// The random key of the /admin CSRF synchronizer token (the dashboard's
+    /// mutating forms). Every replica of one database has the same key, so a
+    /// form works on each of them and after a restart. The memory store makes
+    /// one for each process. See docs/security-posture.md.
     pub boot_secret: String,
     /// The console login (ClearView U10): `legacy` by default; under
     /// `MUNARIUM_CONSOLE_SESSIONS=enabled`, revocable sessions in the shared
@@ -1234,12 +1234,15 @@ impl AppState {
         let mut sessions = crate::console_sessions::ConsoleSessions::new(console);
         sessions.proxy = proxy;
         let fleet = crate::replica_fleet::FleetIdentity::from_env();
-        // Two v4 UUIDs = 256 bits of CSPRNG-backed entropy.
-        let boot_secret = format!(
-            "{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
+        // Two v4 UUIDs (244 random bits), here as in migration 0136.
+        let boot_secret = match ledger.pg_pool() {
+            Some(pool) => munarium_store_pg::form_key::load(pool).await?,
+            None => format!(
+                "{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            ),
+        };
         let retrieval =
             Retrieval::initialize(datastore_capabilities, stores, &config, &workers, &metrics);
         if let Some(spool) = retrieval.builder.and_then(|builder| builder.direct_spool) {

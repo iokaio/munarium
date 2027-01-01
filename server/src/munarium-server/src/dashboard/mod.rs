@@ -96,9 +96,9 @@ pub(crate) struct AdminCtx {
     pub view_only: bool,
     /// The CSRF synchronizer token bound to this request's credential.
     pub csrf: String,
-    /// The secret the CSRF token and review plans derive from: the per-boot
-    /// secret for a bearer or v1.4 cookie request, the session's own secret
-    /// (shared by every replica) for a console session.
+    /// The secret the CSRF token and review plans derive from: the form
+    /// key of the database for a bearer or v1.4 cookie request, the session's
+    /// own secret for a console session. Every replica has both.
     pub binding: String,
     /// The console session this request authenticated with, if any.
     pub session: Option<String>,
@@ -2162,8 +2162,8 @@ pub(crate) fn action(admin: &AdminCtx, form: String) -> String {
 
 /// Stateless synchronizer token: sha256(secret || sha256(secret || cred)),
 /// hex. The nested hash blocks length-extension shenanigans without an hmac
-/// dependency; the per-boot secret means a restart invalidates in-flight
-/// forms (they re-render — accepted caveat).
+/// dependency. Every replica of a database has the same secret, so a form from
+/// one replica is accepted by another and after a restart.
 fn csrf_token(state: &AppState, headers: &HeaderMap) -> String {
     derive_token(&state.boot_secret, &admin_credential(state, headers))
 }
@@ -2205,11 +2205,10 @@ fn ct_eq(expected: &str, provided: &str) -> bool {
 /// - the target's current revision (`revision`: a digest of the row the
 ///   review showed), so a target that changed after review no longer
 ///   matches;
-/// - the request's binding secret (`admin.binding`): the boot secret for a
-///   bearer or v1.4 cookie request, so a restart expires every outstanding
-///   review like the CSRF token; a console session's own secret otherwise,
-///   so a review on one replica confirms on another and dies with the
-///   session.
+/// - the request's binding secret (`admin.binding`): the form key of the
+///   database for a bearer or v1.4 cookie request, a console session's own
+///   secret otherwise, which ends with the session. Either way a review on
+///   one replica confirms on another.
 ///
 /// Stateless, like the CSRF token: nothing is stored between review and
 /// confirmation. The nested hash is the same construction as `csrf_token`.
@@ -10467,7 +10466,10 @@ operators:
         let enabled = ConsoleSessionSettings::enabled();
         let a = pg_replica(&url, &fleet, tokens.clone(), enabled).await;
         let b = pg_replica(&url, &fleet, tokens.clone(), enabled).await;
-        assert_ne!(a.boot_secret, b.boot_secret, "two independent replicas");
+        assert_ne!(
+            a.fleet.replica_id, b.fleet.replica_id,
+            "two independent replicas"
+        );
 
         // Signed in on A, used on B.
         let h = sign_in(&a, &m).await;
@@ -10653,6 +10655,62 @@ operators:
         .await
         .unwrap();
         assert_eq!(leaked, 0, "the token is never stored");
+    }
+
+    /// The default login with two replicas and no session table in use: a
+    /// review from one replica is confirmed on the other, for the browser
+    /// cookie and for a bearer, and also after a replica has restarted.
+    #[tokio::test]
+    async fn default_login_forms_work_on_every_replica_on_postgres() {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("console forms PostgreSQL test NOT RUN: MUNARIUM_TEST_DATABASE_URL unset");
+            return;
+        };
+        let fleet = test_fleet();
+        let tenant = format!("console-forms-{}", uuid::Uuid::new_v4().simple());
+        let m = format!("m-{tenant}");
+        let other = format!("m2-{tenant}");
+        let role = crate::config::StaticRole::Mgmt;
+        let tokens = vec![
+            (m.clone(), tenant.clone(), role),
+            (other.clone(), tenant.clone(), role),
+        ];
+        let replica = || {
+            pg_replica_in(
+                &url,
+                &fleet,
+                tokens.clone(),
+                ConsoleSessionSettings::default(),
+            )
+        };
+        let (a, b) = (replica().await, replica().await);
+
+        let cookie = format!("__munarium_admin={m}");
+        let review = body_string(get_with_cookie(&a, TOKEN_REVIEW, &cookie).await).await;
+        let form = token_confirmation(&review, &csrf_in(&review).expect("csrf"));
+        let issue_path = "/admin/tokens/issue";
+        // The form stays bound to the credential that it was rendered for.
+        let foreign = format!("__munarium_admin={other}");
+        let body = body_string(post_with_cookie(&b, issue_path, &foreign, &form).await).await;
+        assert!(!body.contains("token minted"), "{body}");
+        let body = body_string(post_with_cookie(&b, issue_path, &cookie, &form).await).await;
+        assert!(body.contains("token minted"), "cookie: {body}");
+
+        let jti = issue(&a, &tenant, "bob").await;
+        let review = format!("/admin/tokens/{jti}/revoke");
+        let body = body_string(get(&a, &review, Some(&m), false).await).await;
+        let (csrf, plan) = (csrf_in(&body).expect("csrf"), plan_in(&body).expect("plan"));
+        drop((a, b));
+        let restarted = replica().await;
+        let resp = post_form(
+            &restarted,
+            &format!("{review}/confirm"),
+            &m,
+            &format!("_csrf={csrf}&plan={plan}&confirm={jti}"),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "bearer");
+        assert!(revoked_at(&restarted, &tenant, &jti).await.is_some());
     }
 
     /// LOGIN1 with the feature off and after it was on: the v1.4 login works

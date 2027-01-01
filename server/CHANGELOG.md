@@ -36,6 +36,11 @@ for registry availability, digests and public signing instructions. The detailed
   stays off until its own containment check, its load test and the accuracy
   evaluation have passed. Limits and results of other tables do not change.
 
+- Forms of the administration console now work on every replica with the
+  default sign-in too, and after a restart. Before, a form was refused as
+  stale when its answer reached another replica than the page. While a replica
+  of an earlier version is still running, this can happen with it.
+
 - A Code Mode result with an unpaired surrogate now names that cause.
 
 - PostgreSQL now releases the original download queue when a waiting
