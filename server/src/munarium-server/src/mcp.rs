@@ -350,6 +350,8 @@ impl McpSettings {
 
 /// Per-process MCP state held in `AppState`.
 pub struct McpRuntime {
+    #[cfg(feature = "code-mode")]
+    pub(crate) queue: std::sync::OnceLock<crate::mcp_compute::ActiveOwner>,
     pub settings: McpSettings,
     /// The MCP concurrency bound, resolved at startup.
     pub slots: Arc<tokio::sync::Semaphore>,
@@ -375,6 +377,8 @@ impl McpRuntime {
             settings.whole_table_reads_timeout_secs,
         ));
         Self {
+            #[cfg(feature = "code-mode")]
+            queue: Default::default(),
             settings,
             totals,
             slots: Arc::new(tokio::sync::Semaphore::new(capacity)),

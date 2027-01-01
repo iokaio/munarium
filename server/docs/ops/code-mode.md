@@ -187,23 +187,56 @@ configuration and never waits for a worker probe.
 | `MUNARIUM_COMPUTE_CERT_FILE` | Server client certificate file |
 | `MUNARIUM_COMPUTE_KEY_FILE` | Server client private key file |
 
-Server validates the following settings at startup for the v2 queue. They
-describe the intended policy. The migration starts with no enabled queue.
+Set a queue name explicitly to select the v2 connection protocol. Server
+registers the policy in PostgreSQL before serving MCP. All replicas must
+agree on the inputs, including the per-Server allowance when the length is
+automatic. An existing policy is never overwritten at startup. The first
+registration creates a disabled gate. This step connects workers only.
+Keep admission disabled until the matching request path has been deployed.
+Omitting the queue name retains the legacy protocol during the transition.
+There is no fallback from a failed v2 connection.
 
 | Setting | Default and scope |
 |---|---|
-| `MUNARIUM_COMPUTE_QUEUE` | `default` within the deployment environment |
-| `MUNARIUM_COMPUTE_QUEUE_LENGTH` | `0` derives the queue length from `MUNARIUM_REPLICA_COUNT` times a quarter of each Server's MCP request pool, rounded down with at least one place per Server |
+| `MUNARIUM_COMPUTE_QUEUE` | Unset. Set a name such as `default` within the deployment environment |
+| `MUNARIUM_COMPUTE_CONNECTIONS` | `16` per worker, including overlapping connections during updates and rotation |
+| `MUNARIUM_COMPUTE_QUEUE_LENGTH` | `0` derives the queue length from live Servers times a quarter of each Server's MCP request pool, rounded down with at least one place per Server |
 | `MUNARIUM_COMPUTE_QUEUE_TENANT` | `0` gives each tenant a quarter of the queue, rounded down with at least one place |
-| `MUNARIUM_COMPUTE_TOKEN_RUNS` | `1` per tenant and token, from enqueue through execution and cleanup |
+| `MUNARIUM_COMPUTE_TOKEN_RUNS` | `0` gives each token a quarter of its tenant's share, at least one, from enqueue through execution and cleanup |
 | `MUNARIUM_COMPUTE_WAIT_MS` | `30000` milliseconds of waiting, separate from execution time |
 
-Use the same resolved values across replicas. A single tenant can use the
+Both waiting and claimed runs occupy places. A single tenant can use the
 entire queue when you set both lengths to the same positive number. For an
 application token shared by many users, set the token limit to the number
 of concurrent calls the application may make, up to the tenant limit.
 Server rejects a tenant limit above the queue length and a token limit
-above the tenant limit. Keep enough MCP requests free for other tools.
+above the tenant limit. An explicit child limit sets a floor for an
+automatic parent. Keep enough MCP requests free for other tools.
+
+The queue counts live and unconfirmed Servers in the deployment, excluding
+dedicated builders. A heartbeat remains in the count for ten minutes after
+expiry by database time. An orderly sign-off removes it immediately. The
+next refresh adjusts the target. Once the target falls, new admissions
+respect it immediately. Existing runs keep their places. The next refresh
+retires freed surplus places. The target has a minimum of one Server.
+
+On the worker, match `COMPUTE_QUEUE`, `COMPUTE_ENVIRONMENT` and
+`COMPUTE_CONNECTIONS` to the Server queue, deployment environment and
+connection budget. Names must be trimmed and contain 1 to 1024 UTF-8 bytes.
+Use a headless Service or a Compose alias that returns all worker addresses.
+The service name must appear in the worker certificate. Server dials each
+address with that name and refreshes discovery on disconnect and every
+three seconds. A load-balanced virtual IP can expose just one worker.
+The Control request maximum is 4096 bytes. Replies allow the greater of
+4096 and 32 plus 18 bytes per configured connection. The worker's budget
+limits simultaneous links to 16 by default. Leave room for rolling updates.
+
+For PostgreSQL originals, half of `MUNARIUM_DOWNLOAD_DISK_BYTES` must
+cover the largest enabled table. Set at least 64 MiB total for standard
+tables or 512 MiB with large tables. Object storage needs no staging share.
+If migrations run as a separate role, grant the Server role access to the
+queue tables, the queue identity and arrival sequences, the deployment
+heartbeats and the v2 and v3 queue functions. Workers get no database role.
 
 Set `MUNARIUM_MCP=enabled` and `MUNARIUM_MCP_TOOL_SETS=enabled`.
 Follow the [MCP authentication and gateway instructions](mcp.md#enabling-it).
@@ -211,6 +244,46 @@ With a worker configured, `MUNARIUM_MCP_RESULT_MAX_BYTES` must be at least
 106496 bytes. This setting limits the whole reply. Coverage and other
 metadata must fit too. See the [Server settings reference](../reference/settings.md)
 for the ordinary MCP defaults.
+
+### Changing queue policy
+
+Use a maintenance window for a change to the registered inputs. Stop
+routing new calls to this queue and let existing calls finish. Check
+`cq_run` for this queue, including cleanup, before stopping its Servers.
+Disable the queue by setting `cq_gate.enabled` to false for its queue ID,
+stop all its Servers and wait for their three-second owner leases to expire.
+Keep the worker queue name and environment unchanged. Never delete a queue
+or edit its routes to reset a limit.
+
+Here is a psql example for a queue named `default` in environment `demo`.
+Replace the two names and the five policy values together. The example
+sets length 256, tenant share 64, automatic token limit and wait 30000 ms.
+Set `per_server` to 1 with explicit length, or a quarter of the effective
+MCP request pool rounded down, at least 1, with automatic length. Keep
+explicit children within their parent limits.
+
+```sql
+BEGIN;
+SELECT queue_id AS q FROM cq_queue
+ WHERE environment_id='demo' AND queue_name='default' \gset
+UPDATE cq_gate SET configured_length=256, configured_tenant=64,
+       configured_token=0, per_server=1, wait_ms=30000,
+       policy_epoch=policy_epoch+1
+ WHERE queue_id=:q AND NOT enabled AND waiting_target IS NOT NULL
+   AND NOT EXISTS (SELECT FROM cq_run WHERE queue_id=:q)
+   AND NOT EXISTS (SELECT FROM cq_owner WHERE queue_id=:q
+                   AND dead_at IS NULL AND alive_until>clock_timestamp())
+ RETURNING queue_id AS changed \gset
+SELECT * FROM cq_resize_v3(:changed);
+COMMIT;
+```
+
+Run with `ON_ERROR_STOP` in a fresh psql session. A missing or ambiguous
+queue, a live owner or a queue that has yet to drain stops the transaction.
+Roll back on error. The example returns 256, 64 and 16. Restart all Servers
+with the matching settings while the gate stays disabled. A mismatch names
+the settings to reconcile. Restore the previous enablement only after
+checking registration and worker connectivity on each replica.
 
 ## Enable one tenant
 

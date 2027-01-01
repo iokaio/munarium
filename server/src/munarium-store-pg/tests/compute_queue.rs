@@ -381,6 +381,7 @@ async fn exercise(options: PgConnectOptions) -> sqlx::Result<()> {
         21
     );
     assert_eq!(occupied(&db).await?, 2);
+    resize(&db).await?;
     db.close().await;
     Ok(())
 }
@@ -396,4 +397,100 @@ async fn occupied(db: &PgPool) -> sqlx::Result<i64> {
     assert!(matching);
     assert_eq!(held, linked);
     Ok(held)
+}
+
+async fn resize(db: &PgPool) -> sqlx::Result<()> {
+    let q: i64 = sqlx::query_scalar(
+        "INSERT INTO cq_queue(environment_id,queue_name)
+        VALUES ('resize','default') RETURNING queue_id",
+    )
+    .fetch_one(db)
+    .await?;
+    let owner = Owner {
+        queue: q,
+        epoch: 1,
+        boot: Uuid::new_v4(),
+    };
+    sqlx::query(
+        "INSERT INTO cq_owner(queue_id,owner,alive_until) VALUES ($1,$2,now()+interval '1 hour')",
+    )
+    .bind(q)
+    .bind(owner.boot)
+    .execute(db)
+    .await?;
+    sqlx::query("INSERT INTO cq_gate(queue_id,enabled,max_waiting,tenant_max,token_max,
+        configured_length,configured_tenant,configured_token,per_server,waiting_target,tenant_target,token_target)
+        VALUES ($1,true,2,1,1,0,0,0,2,2,1,1)").bind(q).execute(db).await?;
+    sqlx::query(
+        "INSERT INTO server_replica_heartbeats(environment_id,replica_id,instance_id,version,
+        plane,replica_count,expires_at) SELECT 'resize',n::text,'instance','1.7','rest',1,
+        now()+interval '1 hour' FROM generate_series(1,2)n",
+    )
+    .execute(db)
+    .await?;
+    let size = || {
+        sqlx::query_scalar::<_, i32>("SELECT waiting FROM cq_resize_v3($1)")
+            .bind(q)
+            .fetch_one(db)
+    };
+    assert_eq!(size().await?, 4);
+    for id in ["r1", "r2", "r3", "r4", "r5"] {
+        prepare(db, owner, id, id, id).await?;
+        if id != "r5" {
+            assert_eq!(
+                owner.enqueue(db, id, "standard", 64, true, 30000).await?,
+                Enqueue::Waiting
+            );
+        }
+    }
+    for (minutes, expected) in [(9, 4), (11, 2), (-1, 4)] {
+        sqlx::query(
+            "UPDATE server_replica_heartbeats SET expires_at=now()-make_interval(mins => $1)
+             WHERE environment_id='resize' AND replica_id='2'",
+        )
+        .bind(minutes)
+        .execute(db)
+        .await?;
+        assert_eq!(size().await?, expected);
+    }
+    sqlx::query(
+        "DELETE FROM server_replica_heartbeats WHERE environment_id='resize' AND replica_id='2'",
+    )
+    .execute(db)
+    .await?;
+    assert_eq!(size().await?, 2);
+    assert_eq!(
+        owner.enqueue(db, "r5", "standard", 64, true, 30000).await?,
+        Enqueue::QueueFull
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM cq_place WHERE queue_id=$1 AND occupied"
+        )
+        .bind(q)
+        .fetch_one(db)
+        .await?,
+        4
+    );
+    sqlx::query(
+        "UPDATE cq_run SET wait_end=now(),expire_at=now() WHERE queue_id=$1 AND state='waiting'",
+    )
+    .bind(q)
+    .execute(db)
+    .await?;
+    assert_eq!(recover(db, q, 4).await?, 4);
+    assert_eq!(size().await?, 2);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cq_place WHERE queue_id=$1")
+            .bind(q)
+            .fetch_one(db)
+            .await?,
+        2
+    );
+    assert_eq!(
+        owner.enqueue(db, "r5", "standard", 64, true, 30000).await?,
+        Enqueue::Waiting
+    );
+    occupied(db).await?;
+    Ok(())
 }

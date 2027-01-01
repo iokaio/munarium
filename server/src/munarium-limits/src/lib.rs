@@ -410,10 +410,11 @@ limits! {
     CodeRows, "code_mode.table_rows", "rows", Acceptance, Deployment, 0, 100_000, Some(1_000_000), "Rows in a Code Mode table. MUNARIUM_COMPUTE_LARGE permits the maximum";
     CodeBytes, "code_mode.table_bytes", "bytes", Acceptance, Deployment, 0, 33_554_432, Some(268_435_456), "Size of a Code Mode table. MUNARIUM_COMPUTE_LARGE permits the maximum";
     CodeOutput, "code_mode.output_bytes", "bytes", SharedResource, Fixed, 0, 32_768, Some(32_768), "Result of one Code Mode run";
-    CodeWaiting, "code_mode.queue_length", "runs", SharedResource, Deployment, 0, 0, Some(2_147_483_647), "Waiting and claimed runs per queue. Zero derives the length from replica count and MCP request capacity";
+    CodeWaiting, "code_mode.queue_length", "runs", SharedResource, Deployment, 0, 0, Some(2_147_483_647), "Waiting and claimed runs per queue. Zero derives the length from live Servers and MCP request capacity";
     CodeTenant, "code_mode.queue_tenant", "runs", SharedResource, Deployment, 0, 0, Some(2_147_483_647), "Waiting and claimed runs per tenant. Zero selects a quarter of the queue, at least one";
-    CodeToken, "code_mode.token_runs", "runs", SharedResource, Deployment, 1, 1, Some(2_147_483_647), "Runs per tenant and token, including execution and cleanup";
+    CodeToken, "code_mode.token_runs", "runs", SharedResource, Deployment, 0, 0, Some(2_147_483_647), "Runs per tenant and token, including execution and cleanup. Zero selects a quarter of the tenant share, at least one";
     CodeWaitMs, "code_mode.wait_ms", "milliseconds", SharedResource, Deployment, 1, 30000, Some(2_147_483_647), "Longest queue wait before refusing a run";
+    CodeConnections, "code_mode.connections", "connections", SharedResource, Deployment, 1, 16, Some(238_609_292), "Worker connection budget used to bound a membership message including its envelope";
     McpTurns, "mcp.turns", "turns", Acceptance, Request, 1, 5, Some(10), "Turns per MCP session page";
     UsageRows, "report.usage_rows", "rows", Acceptance, Request, 1, 500, Some(500), "Usage groups per page";
     AuditBytes, "report.audit_bytes", "bytes", SharedResource, Deployment, 1, 8388608, None, "Audit JSON page with bodies, allowing one larger entry";

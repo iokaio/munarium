@@ -67,6 +67,10 @@ impl Connection {
     /// Parse each new file set as one unit. A rotation in progress may
     /// temporarily refuse a call, never fall back to plaintext.
     pub(super) fn endpoint(&self) -> Result<Endpoint, String> {
+        self.dial(None)
+    }
+
+    pub(super) fn dial(&self, address: Option<std::net::SocketAddr>) -> Result<Endpoint, String> {
         let [url, ca, cert, key] = &self.files;
         let endpoint =
             Endpoint::from_shared(url.clone()).map_err(|_| "invalid MUNARIUM_COMPUTE_URL")?;
@@ -87,6 +91,21 @@ impl Connection {
                 read(cert, KEYS[2])?,
                 read(key, KEYS[3])?,
             ));
+        // Dial the individual DNS record but authenticate the configured
+        // service name. No worker controls the next destination.
+        let (endpoint, tls) = if let Some(addr) = address {
+            let name = uri
+                .host()
+                .ok_or("missing compute host")?
+                .trim_matches(['[', ']']);
+            (
+                Endpoint::from_shared(format!("https://{addr}"))
+                    .map_err(|_| "invalid compute address")?,
+                tls.domain_name(name),
+            )
+        } else {
+            (endpoint, tls)
+        };
         let endpoint = endpoint
             .connect_timeout(Duration::from_secs(2))
             .tls_config(tls)

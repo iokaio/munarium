@@ -3542,14 +3542,22 @@
         "max_waiting": "integer",
         "tenant_max": "integer",
         "token_max": "integer",
-        "wait_ms": "integer"
+        "wait_ms": "integer",
+        "configured_length": "integer",
+        "configured_tenant": "integer",
+        "configured_token": "integer",
+        "per_server": "integer",
+        "waiting_target": "integer",
+        "tenant_target": "integer",
+        "token_target": "integer"
       },
-      "content": "Operator policy and activation state for one queue.",
+      "content": "Operator policy, activation state, shrink grace and current admission limits for one queue.",
       "json_content": {},
       "owner": "Server and database operators.",
       "policy": "mcp",
       "origins": [
-        "src/munarium-store-pg/migrations/0135_compute_queue.sql"
+        "src/munarium-store-pg/migrations/0135_compute_queue.sql",
+        "src/munarium-store-pg/migrations/0146_compute_queue_policy.sql"
       ]
     },
     "cq_place": {

@@ -94,8 +94,9 @@ code_mode.table_bytes bytes 0 33554432 268435456
 code_mode.output_bytes bytes 0 32768 32768
 code_mode.queue_length runs 0 0 2147483647
 code_mode.queue_tenant runs 0 0 2147483647
-code_mode.token_runs runs 1 1 2147483647
+code_mode.token_runs runs 0 0 2147483647
 code_mode.wait_ms milliseconds 1 30000 2147483647
+code_mode.connections connections 1 16 238609292
 mcp.turns turns 1 5 10
 report.usage_rows rows 1 500 500
 report.audit_bytes bytes 1 8388608 none

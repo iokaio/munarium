@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Server side of the dedicated compute_evidence MCP operation.
 mod contract;
+mod links;
 mod problem;
 mod queue_settings;
+mod registry;
+pub(crate) use registry::ActiveOwner;
+use registry::Registry;
 mod run;
 mod schema;
 mod settings;
@@ -40,7 +44,58 @@ pub(crate) fn test_config() -> Connection {
 }
 
 pub(crate) async fn worker_version(state: &AppState) -> Option<String> {
+    if let Some(reg) = state.mcp.queue.get() {
+        let reg = reg.borrow().clone()?;
+        let sessions = reg.sessions.lock().ok()?;
+        let (_, first) = sessions.values().next()?;
+        return sessions
+            .values()
+            .all(|(_, digest)| digest == first)
+            .then(|| first.clone());
+    }
     state.mcp.settings.compute.as_ref()?.describe().await
+}
+
+pub(crate) async fn start_queue(
+    state: &AppState,
+    connection: Connection,
+) -> Result<(), KernelError> {
+    let env = state.fleet.environment();
+    if env.trim().is_empty()
+        || env.trim() != env
+        || env.len() > 1024
+        || env.chars().any(char::is_control)
+    {
+        return Err(KernelError::InvalidInput(
+            "Invalid MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID for Code Mode".into(),
+        ));
+    }
+    let pool = state
+        .pg_pool()
+        .ok_or_else(|| KernelError::InvalidInput("The compute queue requires PostgreSQL".into()))?;
+    let required = contract::most(connection.large).1 as u64;
+    if state.source_store().backend_id() == "pg" && state.download_disk.build_limit() < required {
+        return Err(KernelError::InvalidInput(format!(
+            "MUNARIUM_DOWNLOAD_DISK_BYTES must be at least {} for PostgreSQL Code Mode staging",
+            2 * required
+        )));
+    }
+    let reg = Registry::register(pool, env, &connection.queue)
+        .await
+        .map_err(|e| match e {
+            sqlx::Error::Protocol(reason) if reason.starts_with(registry::POLICY_ERROR) => {
+                KernelError::InvalidInput(reason)
+            }
+            _ => KernelError::Storage("Could not register the Code Mode queue".into()),
+        })?;
+    let (current, owner) = tokio::sync::watch::channel(Some(reg.clone()));
+    state
+        .mcp
+        .queue
+        .set(owner)
+        .map_err(|_| KernelError::Storage("Duplicate Code Mode queue registration".into()))?;
+    state.workers.start(reg.supervise(connection, current));
+    Ok(())
 }
 
 fn storage() -> Value {
@@ -381,6 +436,10 @@ pub(crate) async fn call(
         Ok(a) => a,
         Err(p) => return refused("invalid", p),
     };
+    // A v2 deployment never falls through to the v1 Run RPC.
+    if args.program.is_some() && state.mcp.queue.get().is_some() {
+        return refused("refused", problem::unavailable());
+    }
     if args.program.is_some() && state.mcp.settings.execution == mcp::Execution::RecoveryOnly {
         return refused("refused",custom_problem(CustomError::mcp_tool_unavailable(
             "MUNARIUM_MCP_EXECUTION=recovery-only disables Code Mode runs. Describe is available.")));

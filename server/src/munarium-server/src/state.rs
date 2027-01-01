@@ -1170,7 +1170,7 @@ impl AppState {
             let mut runtime = mcp;
             if let Some(c) = &mut runtime.settings.compute {
                 c.queue
-                    .resolve(config.replica_count, runtime.slot_capacity)
+                    .resolve(1, runtime.slot_capacity)
                     .map_err(KernelError::InvalidInput)?;
             }
             runtime
@@ -1331,13 +1331,19 @@ impl AppState {
         Documents::start(&state);
         #[cfg(feature = "code-mode")]
         if let Some(connection) = state.mcp.settings.compute.clone() {
-            state.workers.start(async move {
-                if connection.describe().await.is_none() {
-                    tracing::warn!(
-                        "configured compute worker unavailable or incompatible at startup"
-                    );
+            if connection.queue.selected {
+                if state.mcp.settings.enabled {
+                    crate::mcp_compute::start_queue(&state, connection).await?;
                 }
-            });
+            } else {
+                state.workers.start(async move {
+                    if connection.describe().await.is_none() {
+                        tracing::warn!(
+                            "configured compute worker unavailable or incompatible at startup"
+                        );
+                    }
+                });
+            }
         }
         state.start_mcp();
         Ok(state)

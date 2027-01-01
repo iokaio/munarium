@@ -388,6 +388,10 @@ fn proof(limit: Limit) -> Proof {
             "the_table_decides_between_the_standard_and_the_large_limits",
         ),
         CodeOutput => Test("compute-wire/tests/protocol.rs", "output_and_diagnostics"),
+        CodeConnections => Test(
+            "server/src/mcp_compute/queue_settings.rs",
+            "explicit_queue_and_connection_budget",
+        ),
         CodeWaiting | CodeTenant | CodeToken | CodeWaitMs => Test(
             "server/src/mcp_compute/queue_settings.rs",
             "queue_lengths_follow_replica_and_request_budgets",

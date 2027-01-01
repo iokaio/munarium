@@ -92,7 +92,7 @@ impl Owner {
         source_ready: bool,
         budget_ms: i32,
     ) -> sqlx::Result<Enqueue> {
-        let outcome: String = sqlx::query_scalar("SELECT cq_enqueue_v2($1,$2,$3,$4,$5,$6,$7,$8)")
+        let outcome: String = sqlx::query_scalar("SELECT cq_enqueue_v3($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(self.queue)
             .bind(self.epoch)
             .bind(self.boot)

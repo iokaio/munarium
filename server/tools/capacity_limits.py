@@ -190,6 +190,11 @@ cases(
 )
 cases("mcp.output_bytes", "MCP response", "result-too-large", 413)
 cases(
+    "code_mode.connections",
+    "Code Mode worker membership",
+    reason="startup or control message refusal",
+)
+cases(
     "code_mode.queue_length code_mode.queue_tenant code_mode.token_runs code_mode.wait_ms",
     "Code Mode admission",
     reason="overloaded tool error",
@@ -859,7 +864,7 @@ PLAN_ONLY = {
         ),
         (
             "code_mode.table_rows code_mode.table_bytes code_mode.queue_length "
-            "code_mode.queue_tenant code_mode.token_runs code_mode.wait_ms",
+            "code_mode.queue_tenant code_mode.token_runs code_mode.wait_ms code_mode.connections",
             "load run has no compute worker",
         ),
         (
