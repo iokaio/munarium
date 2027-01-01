@@ -19,7 +19,7 @@ Propose a conflict only for incompatible accounts from different collections. Co
 pub(crate) fn extract(text: &mut String) -> Result<Vec<Value>> {
     Limit::ComparisonBytes
         .check(text.len() as u64)
-        .map_err(|_| KernelError::Provider("multi-collection reply too long".into()))?;
+        .map_err(KernelError::Provider)?;
     let raw = text.trim();
     let raw = raw
         .strip_prefix("```json\n")

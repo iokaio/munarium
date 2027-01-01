@@ -168,3 +168,21 @@ fn multi_collection_limits_and_plain_answer() {
     assert!(side(&json!({"citation_id":"a/c","quote":quote}), &docs).is_none());
     assert!(side(&json!({"citation_id":"a/c","quote":&quote[1..]}), &docs).is_some());
 }
+
+#[test]
+fn comparison_reply_byte_boundary() {
+    let answer = "é".repeat(131_058);
+    let mut text = format!(r#"{{"answer":"{answer}","conflicts":[]}}"#);
+    assert_eq!(text.len(), 262_144);
+    let mut kept = text.clone();
+    assert!(extract(&mut kept).unwrap().is_empty());
+    assert_eq!(kept, answer);
+    text.push(' ');
+    let KernelError::Provider(detail) = extract(&mut text).unwrap_err() else {
+        panic!("expected provider error");
+    };
+    assert_eq!(
+        detail,
+        "session.comparison_bytes limit 262144 bytes, received 262145 (fixed in Server)"
+    );
+}

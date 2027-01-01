@@ -206,30 +206,35 @@ fn missing_item() -> KernelError {
     }
 }
 
-pub(crate) async fn list(state: &AppState, r: &Reviewer, mut f: Filters) -> Result<ReviewPage> {
+fn page_limit(f: &Filters) -> Result<usize> {
     let limit = f
         .limit
         .unwrap_or(Limit::ReviewPage.default_value() as usize);
-    if !Limit::ReviewPage.accepts(limit as u64)
-        || f.kind.as_deref().is_some_and(|k| {
-            !matches!(
-                k,
-                "flag" | "proposal" | "dispute" | "finding" | "certification"
-            )
-        })
-        || f.state.as_deref().is_some_and(|s| {
-            !matches!(
-                s,
-                "open" | "assigned" | "decided" | "ended" | "all" | "unassigned"
-            )
-        })
-        || [&f.collection, &f.assignee]
-            .into_iter()
-            .flatten()
-            .any(|s| s.is_empty() || s.len() > 256 || s.contains('\0'))
+    if f.kind.as_deref().is_some_and(|k| {
+        !matches!(
+            k,
+            "flag" | "proposal" | "dispute" | "finding" | "certification"
+        )
+    }) || f.state.as_deref().is_some_and(|s| {
+        !matches!(
+            s,
+            "open" | "assigned" | "decided" | "ended" | "all" | "unassigned"
+        )
+    }) || [&f.collection, &f.assignee]
+        .into_iter()
+        .flatten()
+        .any(|s| s.is_empty() || s.len() > 256 || s.contains('\0'))
     {
         return Err(invalid("invalid review filters or page size"));
     }
+    Limit::ReviewPage
+        .check(limit as u64)
+        .map_err(KernelError::InvalidInput)?;
+    Ok(limit)
+}
+
+pub(crate) async fn list(state: &AppState, r: &Reviewer, mut f: Filters) -> Result<ReviewPage> {
+    let limit = page_limit(&f)?;
     let cursor = f.cursor.take();
     let mut query = Selection {
         reviewer: r,
@@ -299,13 +304,7 @@ struct Write<'a> {
     change: Change,
 }
 
-pub(crate) async fn apply(
-    state: &AppState,
-    r: &Reviewer,
-    id: &str,
-    key: &str,
-    change: Change,
-) -> Result<ReviewAction> {
+fn check_change(r: &Reviewer, key: &str, change: &Change) -> Result<()> {
     if r.view_only {
         return Err(KernelError::Forbidden("view only".into()));
     }
@@ -313,10 +312,7 @@ pub(crate) async fn apply(
         || key.len() > 256
         || key.contains('\0')
         || change.expected_head < 0
-        || change
-            .reason
-            .as_ref()
-            .is_some_and(|s| !Limit::ReviewReason.accepts(s.len() as u64) || s.contains('\0'))
+        || change.reason.as_ref().is_some_and(|s| s.contains('\0'))
         || change
             .superseding_claim
             .as_ref()
@@ -324,6 +320,22 @@ pub(crate) async fn apply(
     {
         return Err(invalid("invalid review key, head, link or reason"));
     }
+    if let Some(reason) = &change.reason {
+        Limit::ReviewReason
+            .check(reason.len() as u64)
+            .map_err(KernelError::InvalidInput)?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn apply(
+    state: &AppState,
+    r: &Reviewer,
+    id: &str,
+    key: &str,
+    change: Change,
+) -> Result<ReviewAction> {
+    check_change(r, key, &change)?;
     let hash = request_hash(
         &serde_json::to_vec(&(id, &r.access.uid, r.asserted, &r.issuer, &change))
             .map_err(|_| storage())?,
@@ -470,4 +482,63 @@ pub(crate) async fn change_review(
         )
         .await?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_review_input_keeps_other_errors() {
+        for limit in [100, 101] {
+            let f = Filters {
+                kind: Some("unknown".into()),
+                limit: Some(limit),
+                ..Default::default()
+            };
+            assert!(matches!(page_limit(&f), Err(KernelError::InvalidInput(s))
+                if s == "invalid review filters or page size"));
+        }
+        let r = Reviewer::operator("tenant", "uid", None, false);
+        let change: Change = serde_json::from_value(serde_json::json!({
+            "action": "decide", "expected_head": 1, "reason": "\0".repeat(2049)
+        }))
+        .unwrap();
+        assert!(
+            matches!(check_change(&r, "key", &change), Err(KernelError::InvalidInput(s))
+            if s == "invalid review key, head, link or reason")
+        );
+    }
+
+    #[test]
+    fn named_review_page_limit() {
+        let mut f = Filters {
+            limit: Some(100),
+            ..Default::default()
+        };
+        assert_eq!(page_limit(&f).unwrap(), 100);
+        f.limit = Some(101);
+        assert!(matches!(page_limit(&f), Err(KernelError::InvalidInput(s))
+            if s.contains("review.page limit 100 rows, received 101")));
+    }
+
+    #[test]
+    fn named_review_reason_limit_after_authority() {
+        let mut reviewer = Reviewer::operator("tenant", "uid", None, false);
+        let mut change: Change = serde_json::from_value(serde_json::json!({
+            "action": "decide", "expected_head": 1, "reason": "é".repeat(1024)
+        }))
+        .unwrap();
+        check_change(&reviewer, "key", &change).unwrap();
+        change.reason.as_mut().unwrap().push('!');
+        assert!(
+            matches!(check_change(&reviewer, "key", &change), Err(KernelError::InvalidInput(s))
+            if !s.contains('é') && s.contains("review.reason_bytes limit 2048 bytes, received 2049"))
+        );
+        reviewer.view_only = true;
+        assert!(matches!(
+            check_change(&reviewer, "key", &change),
+            Err(KernelError::Forbidden(s)) if s == "view only"
+        ));
+    }
 }

@@ -115,13 +115,21 @@ impl Record {
     }
 }
 
-pub(crate) async fn page(state: &AppState, r: &Reviewer, q: AnswerPageQuery) -> Result<AnswerPage> {
+fn page_limit(q: &AnswerPageQuery) -> Result<usize> {
     let limit = q
         .limit
         .unwrap_or(Limit::ReviewPage.default_value() as usize);
-    if !Limit::ReviewPage.accepts(limit as u64) || q.after.is_some_and(|id| id < 0) {
+    if q.after.is_some_and(|id| id < 0) {
         return Err(invalid("invalid answer page"));
     }
+    Limit::ReviewPage
+        .check(limit as u64)
+        .map_err(KernelError::InvalidInput)?;
+    Ok(limit)
+}
+
+pub(crate) async fn page(state: &AppState, r: &Reviewer, q: AnswerPageQuery) -> Result<AnswerPage> {
+    let limit = page_limit(&q)?;
     let mut tx = begin(state).await?;
     let a = &r.access;
     application(state, &mut tx, a).await?;
@@ -156,6 +164,29 @@ pub(crate) enum Decision {
     Certify(String),
     Withdraw(String),
 }
+fn check_contents(contents: &Value) -> Result<()> {
+    Limit::CertifiedBytes
+        .check(contents.to_string().len() as u64)
+        .map_err(KernelError::InvalidInput)
+}
+
+fn check_decision(r: &Reviewer, decision: &Decision) -> Result<()> {
+    if let Decision::Certify(reason) | Decision::Withdraw(reason) = decision {
+        if r.view_only {
+            return Err(KernelError::Forbidden("view only".into()));
+        }
+        if reason.trim().is_empty() || reason.contains('\0') {
+            return Err(invalid(
+                "a nonempty review reason within the byte limit is required",
+            ));
+        }
+        Limit::ReviewReason
+            .check(reason.len() as u64)
+            .map_err(KernelError::InvalidInput)?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn review(
     state: &AppState,
     r: &Reviewer,
@@ -164,19 +195,7 @@ pub(crate) async fn review(
 ) -> Result<AnswerReview> {
     let a = &r.access;
     let tenant = &a.tenant_id;
-    if let Decision::Certify(reason) | Decision::Withdraw(reason) = &decision {
-        if r.view_only {
-            return Err(KernelError::Forbidden("view only".into()));
-        }
-        if reason.trim().is_empty()
-            || reason.contains('\0')
-            || !Limit::ReviewReason.accepts(reason.len() as u64)
-        {
-            return Err(invalid(
-                "a nonempty review reason within the byte limit is required",
-            ));
-        }
-    }
+    check_decision(r, &decision)?;
     let mut tx = begin(state).await?;
     let mut record = Record::for_update(&mut tx, tenant, id).await?;
     if !record.visible(&mut tx, a).await? {
@@ -211,11 +230,8 @@ pub(crate) async fn review(
             } else {
                 contents.withdrawal = Some(reason)
             }
-            if !Limit::CertifiedBytes.accepts(json!(contents).to_string().len() as u64) {
-                return Err(invalid(
-                    "the answer with its reason exceeds the review size limit",
-                ));
-            }
+            let encoded = json!(contents);
+            check_contents(&encoded)?;
             record = sqlx::query_as::<_, Record>(
                 "UPDATE certified_answers SET contents=$3,
                 state=CASE WHEN $4 THEN 'certified' ELSE 'withdrawn' END,
@@ -227,7 +243,7 @@ pub(crate) async fn review(
             )
             .bind(tenant)
             .bind(id)
-            .bind(json!(contents))
+            .bind(encoded)
             .bind(certify)
             .bind(&a.uid)
             .bind(actor(r))
@@ -357,4 +373,69 @@ pub(crate) async fn withdraw_certified_answer(
     Ok(Json(
         review(&state, &r, id, Decision::Withdraw(input.reason)).await?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_answer_input_keeps_other_errors() {
+        let r = Reviewer::operator("tenant", "uid", None, false);
+        for limit in [100, 101] {
+            let q = AnswerPageQuery {
+                after: Some(-1),
+                limit: Some(limit),
+            };
+            assert!(
+                matches!(page_limit(&q), Err(KernelError::InvalidInput(s)) if s == "invalid answer page")
+            );
+        }
+        for text in [String::new(), "\0".repeat(2049)] {
+            assert!(
+                matches!(check_decision(&r, &Decision::Certify(text)), Err(KernelError::InvalidInput(s))
+                if s == "a nonempty review reason within the byte limit is required")
+            );
+        }
+    }
+
+    #[test]
+    fn named_answer_page_limit() {
+        let mut q = AnswerPageQuery {
+            limit: Some(100),
+            after: None,
+        };
+        assert_eq!(page_limit(&q).unwrap(), 100);
+        q.limit = Some(101);
+        assert!(matches!(page_limit(&q), Err(KernelError::InvalidInput(s))
+            if s.contains("review.page limit 100 rows, received 101")));
+    }
+
+    #[test]
+    fn named_answer_reason_limit_after_authority() {
+        let mut reviewer = Reviewer::operator("tenant", "uid", None, false);
+        let mut text = "é".repeat(1024);
+        check_decision(&reviewer, &Decision::Certify(text.clone())).unwrap();
+        text.push('!');
+        let decision = Decision::Withdraw(text);
+        assert!(
+            matches!(check_decision(&reviewer, &decision), Err(KernelError::InvalidInput(s))
+            if !s.contains('é') && s.contains("review.reason_bytes limit 2048 bytes, received 2049"))
+        );
+        reviewer.view_only = true;
+        assert!(matches!(
+            check_decision(&reviewer, &decision),
+            Err(KernelError::Forbidden(s)) if s == "view only"
+        ));
+    }
+
+    #[test]
+    fn named_answer_contents_limit() {
+        let encoded = |n: usize| json!({"reason": "x".repeat(n - 13)});
+        check_contents(&encoded(2_097_152)).unwrap();
+        assert!(
+            matches!(check_contents(&encoded(2_097_153)), Err(KernelError::InvalidInput(s))
+            if !s.contains("xxxx") && s.contains("certified.answer_bytes limit 2097152 bytes, received 2097153"))
+        );
+    }
 }
