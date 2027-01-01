@@ -2,10 +2,12 @@
 
 For [document filters](../api/rest.md#document-filters), PostgreSQL and
 the datastore resolve sources from the same pinned index metadata: path,
-media type and document date. The
-datastore restricts lexical candidates and exact vector scans before each
-limit. An index that cannot apply the restriction, including an approximate
-vector index without filtered search, refuses the request. A collection
+media type and document date. The datastore restricts lexical and vector
+candidates before each limit. An approximate vector index compares every
+permitted passage when the filter keeps few of them, and otherwise follows its
+graph until it has found enough permitted passages. It returns as many
+candidates as an exact vector index. An index that cannot apply the
+restriction refuses the request. A collection
 selected for datastore serving never falls back to PostgreSQL on refusal.
 
 Munarium Datastore serves retrieval from immutable search artifacts. PostgreSQL

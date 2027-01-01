@@ -825,6 +825,60 @@ impl DiskAnnVectorIndex {
     }
 }
 
+impl DiskAnnVectorIndex {
+    /// The `k` nearest chunk ordinals that a graph search with a search list
+    /// of `l` finds, and the number of distances it computed.
+    fn nearest(
+        &self,
+        embedding: &[f32],
+        k: usize,
+        l: usize,
+    ) -> Result<(Vec<(u32, f32)>, usize), Error> {
+        let knn =
+            Knn::new(l, None).map_err(|e| Error::Invalid(format!("diskann search params: {e}")))?;
+        let mut ids = vec![0u32; k];
+        let mut distances = vec![0f32; k];
+        let mut output = IdDistance::new(&mut ids, &mut distances);
+        let stats =
+            block_on(
+                self.index
+                    .search(knn, &self.strategy, &self.context, embedding, &mut output),
+            )
+            .map_err(ann)?;
+        use diskann::graph::search_output_buffer::SearchOutputBuffer as _;
+        let filled = output.current_len();
+        let found = ids[..filled]
+            .iter()
+            .copied()
+            .zip(distances[..filled].iter().copied())
+            .collect();
+        Ok((found, stats.cmps as usize))
+    }
+
+    /// The best `k` in the same deterministic order as the exact index:
+    /// distance ascending, then chunk id — so two equally close chunks come
+    /// back in the same order from either engine.
+    fn ranked(&self, mut found: Vec<(u32, f32)>, k: usize) -> Vec<Candidate> {
+        let order = |a: &(u32, f32), b: &(u32, f32)| {
+            a.1.partial_cmp(&b.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| self.chunk_ids[a.0 as usize].cmp(&self.chunk_ids[b.0 as usize]))
+        };
+        if k < found.len() {
+            found.select_nth_unstable_by(k, order);
+            found.truncate(k);
+        }
+        found.sort_by(order);
+        found
+            .into_iter()
+            .map(|(id, score)| Candidate {
+                chunk_id: self.chunk_ids[id as usize].clone(),
+                score,
+            })
+            .collect()
+    }
+}
+
 impl VectorIndex for DiskAnnVectorIndex {
     fn vector_candidates(&self, embedding: &[f32], limit: usize) -> Result<Vec<Candidate>, Error> {
         Ok(self
@@ -883,42 +937,84 @@ impl VectorIndex for DiskAnnVectorIndex {
 
         let k = limit.min(self.chunk_ids.len());
         let l = (self.params.l_search as usize).max(k);
-        let knn =
-            Knn::new(l, None).map_err(|e| Error::Invalid(format!("diskann search params: {e}")))?;
-        let mut ids = vec![0u32; k];
-        let mut distances = vec![0f32; k];
-        let mut output = IdDistance::new(&mut ids, &mut distances);
-        let stats =
-            block_on(
-                self.index
-                    .search(knn, &self.strategy, &self.context, embedding, &mut output),
-            )
-            .map_err(ann)?;
-        use diskann::graph::search_output_buffer::SearchOutputBuffer as _;
-        let filled = output.current_len();
-
-        let mut scored: Vec<Candidate> = ids[..filled]
-            .iter()
-            .zip(&distances[..filled])
-            .map(|(id, d)| Candidate {
-                chunk_id: self.chunk_ids[*id as usize].clone(),
-                score: *d,
-            })
-            .collect();
-        // The same deterministic order as the exact index: distance
-        // ascending, then chunk id — so two equally close chunks come back in
-        // the same order from either engine.
-        scored.sort_by(|a, b| {
-            a.score
-                .partial_cmp(&b.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.chunk_id.cmp(&b.chunk_id))
-        });
-        let mut diagnostics = CandidateDiagnostics::returned(limit, scored.len(), scored.len());
-        diagnostics.distance_computations = Some(stats.cmps as usize);
+        let (found, computed) = self.nearest(embedding, k, l)?;
+        let candidates = self.ranked(found, k);
+        let mut diagnostics =
+            CandidateDiagnostics::returned(limit, candidates.len(), candidates.len());
+        diagnostics.distance_computations = Some(computed);
         diagnostics.search_list = Some(l);
         Ok(CandidateBatch {
-            candidates: scored,
+            candidates,
+            diagnostics,
+        })
+    }
+
+    /// The restriction applies before the limit. A wide enough graph search
+    /// finds the nearest chunks of the whole index, and the permitted ones
+    /// among them are the nearest permitted ones. Where that would cost more
+    /// than comparing every permitted chunk, or finds too few, every permitted
+    /// chunk is compared. So a restricted read never returns fewer candidates
+    /// than an exact one.
+    fn vector_candidates_in(
+        &self,
+        embedding: &[f32],
+        limit: usize,
+        allowed: &std::collections::HashSet<&str>,
+    ) -> Result<crate::diagnostics::CandidateBatch, Error> {
+        use crate::diagnostics::{CandidateBatch, CandidateDiagnostics};
+        if embedding.len() != self.dims {
+            return Err(Error::Invalid(format!(
+                "query has {} dimensions, index holds {}",
+                embedding.len(),
+                self.dims
+            )));
+        }
+        let count = self.chunk_ids.len();
+        let permitted = |id: u32| allowed.contains(self.chunk_ids[id as usize].as_str());
+        let k = limit.min(allowed.len());
+        let mut computed = 0;
+        if k > 0 && embedding.iter().any(|v| *v != 0.0) {
+            // Twice the number in which k permitted chunks are expected.
+            let l = (2 * k)
+                .saturating_mul(count)
+                .div_ceil(allowed.len())
+                .clamp((self.params.l_search as usize).min(count), count);
+            if l.saturating_mul(self.params.max_degree as usize) < allowed.len() {
+                let (mut found, work) = self.nearest(embedding, l, l)?;
+                computed = work;
+                let fetched = found.len();
+                found.retain(|(id, _)| permitted(*id));
+                if found.len() >= k {
+                    let candidates = self.ranked(found, k);
+                    let mut diagnostics =
+                        CandidateDiagnostics::returned(limit, fetched, candidates.len());
+                    diagnostics.candidate_limit = l;
+                    diagnostics.distance_computations = Some(computed);
+                    diagnostics.search_list = Some(l);
+                    return Ok(CandidateBatch {
+                        candidates,
+                        diagnostics,
+                    });
+                }
+            }
+        }
+        let mut compared = Vec::new();
+        if k > 0 {
+            let accessor =
+                SearchAccessor::new(self.index.provider(), embedding).map_err(|e| ann(e.into()))?;
+            for id in (0..count as u32).filter(|id| permitted(*id)) {
+                let distance = accessor.distance_to(id).map_err(|e| ann(e.into()))?;
+                compared.push((id, distance));
+            }
+        }
+        computed += compared.len();
+        let candidates = self.ranked(compared, k);
+        let mut diagnostics =
+            CandidateDiagnostics::returned(limit, candidates.len(), candidates.len());
+        diagnostics.distance_computations = Some(computed);
+        diagnostics.exhausted = Some(true);
+        Ok(CandidateBatch {
+            candidates,
             diagnostics,
         })
     }
@@ -1026,6 +1122,71 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_applies_before_the_limit_and_agrees_with_the_exact_index() {
+        let (dims, n, k) = (16, 6_000, 5);
+        let entries = corpus(n, dims);
+        let approx = DiskAnnVectorIndex::build(dims, &entries, GraphParams::default()).unwrap();
+        let mut exact = FlatVectorIndex::new(dims);
+        for (id, v) in &entries {
+            exact.push(id.clone(), v).unwrap();
+        }
+        let ids = |keep: &dyn Fn(usize) -> bool| -> std::collections::HashSet<&str> {
+            let kept = entries.iter().enumerate().filter(|(i, _)| keep(*i));
+            kept.map(|(_, (id, _))| id.as_str()).collect()
+        };
+        let query = synth(1_000_000, dims);
+
+        // Few permitted chunks, none of them, or a query without a direction:
+        // every permitted chunk is compared.
+        let narrow = ids(&|i| i % 1_500 == 7);
+        for (query, allowed, limit) in [
+            (&query, &narrow, 3),
+            (&query, &narrow, 50),
+            (&query, &ids(&|_| false), 3),
+            (&vec![0.0; dims], &ids(&|i| i != 0), 3),
+        ] {
+            let got = approx.vector_candidates_in(query, limit, allowed).unwrap();
+            let want = exact.vector_candidates_in(query, limit, allowed).unwrap();
+            let names =
+                |c: &[Candidate]| -> Vec<String> { c.iter().map(|c| c.chunk_id.clone()).collect() };
+            assert_eq!(names(&got.candidates), names(&want.candidates));
+            assert_eq!(got.diagnostics.exhausted, Some(true));
+        }
+
+        // Many permitted chunks: the graph answers, with less work.
+        let broad = ids(&|i| i % 10 != 0);
+        let mut hits = 0;
+        for q in 0..25 {
+            let query = synth(1_000_000 + q, dims);
+            let got = approx.vector_candidates_in(&query, k, &broad).unwrap();
+            assert!(got.diagnostics.search_list.is_some());
+            assert!(got.diagnostics.distance_computations.unwrap() < broad.len());
+            assert_eq!(got.candidates.len(), k);
+            assert!(got
+                .candidates
+                .iter()
+                .all(|c| broad.contains(c.chunk_id.as_str())));
+            let want = exact.vector_candidates_in(&query, k, &broad).unwrap();
+            let worst = want.candidates[k - 1].score + 1e-6;
+            hits += got.candidates.iter().filter(|c| c.score <= worst).count();
+        }
+        assert!(hits as f64 / (25 * k) as f64 >= 0.95, "{hits}");
+
+        // The permitted chunks are the farthest ones: the graph finds too few
+        // of them, and the exact comparison still returns the full number.
+        let all = exact.vector_candidates(&query, n).unwrap();
+        let far = all[n - 4_000..]
+            .iter()
+            .map(|c| c.chunk_id.as_str())
+            .collect();
+        let got = approx.vector_candidates_in(&query, k, &far).unwrap();
+        let want = exact.vector_candidates_in(&query, k, &far).unwrap();
+        assert_eq!(got.candidates.len(), k);
+        assert_eq!(got.candidates[0].chunk_id, want.candidates[0].chunk_id);
+        assert_eq!(got.diagnostics.exhausted, Some(true));
+    }
+
+    #[test]
     fn scores_are_the_oracle_scores_for_the_vectors_it_returns() {
         let dims = 16;
         let entries = corpus(300, dims);
@@ -1062,10 +1223,6 @@ mod tests {
         let built = DiskAnnVectorIndex::build(dims, &entries, GraphParams::default()).unwrap();
         let bytes = built.to_bytes().unwrap();
         let opened = DiskAnnVectorIndex::from_bytes(&bytes).unwrap();
-        assert!(matches!(
-            opened.vector_candidates_in(&synth(3, dims), 1, &Default::default()),
-            Err(Error::Unsupported(reason)) if reason.contains("exact metadata filters")
-        ));
         assert_eq!(opened.len(), 500);
         assert_eq!(opened.dimensions(), dims);
         assert_eq!(opened.params(), built.params());

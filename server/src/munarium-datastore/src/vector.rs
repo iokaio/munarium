@@ -25,7 +25,8 @@ pub struct Candidate {
 /// hide fusion inside a monolithic `search`.
 pub trait VectorIndex: Send + Sync {
     fn vector_candidates(&self, embedding: &[f32], limit: usize) -> Result<Vec<Candidate>, Error>;
-    /// Engines without an exact restricted scan must refuse before selecting candidates.
+    /// Engines that cannot apply the restriction before the limit must refuse
+    /// before selecting candidates.
     fn vector_candidates_in(
         &self,
         _embedding: &[f32],

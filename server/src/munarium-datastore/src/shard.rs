@@ -1476,7 +1476,8 @@ impl OpenShard {
         self.vector_candidates_in(embedding, limit, None)
     }
 
-    /// Exact restricted scan, or an explicit refusal from the physical engine.
+    /// Search restricted to `allowed` before the limit, or an explicit refusal
+    /// from the physical engine.
     pub fn vector_candidates_in(
         &self,
         embedding: &[f32],
