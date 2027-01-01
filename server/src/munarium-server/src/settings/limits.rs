@@ -179,6 +179,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 WholeTableTimeout => Some(mcp.settings.whole_table_reads_timeout_secs),
                 FilterValues => Some(filter_values as u64),
                 FilterValueBytes => Some(filter_bytes as u64),
+                BulkSessionDocuments => Some(state.bulk_session_documents),
                 AnswerSources => Some(state.answer_limits.sources),
                 AnswerSourceBytes => Some(state.answer_limits.source_bytes),
                 AnswerCitations => Some(state.answer_limits.citations),

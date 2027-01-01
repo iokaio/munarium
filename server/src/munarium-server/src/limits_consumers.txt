@@ -4,6 +4,7 @@ server/evidence_api/upload.rs UploadBytes UploadIdle UploadTime
 server/rest.rs UploadBytes RequestBytes SealRequest FindingRead
 core/sources.rs UploadBytes
 server/ingest_api.rs BatchFiles BulkDocuments
+server/ingest_api/manifest.rs BulkSessionDocuments
 extract/isolated/mod.rs PdfMemory PdfCpu PdfWall PdfOutput PdfWorkers
 extract/ocr.rs OcrPages
 extract/workbook.rs WorkbookCells XlsBytes WorkbookArchive

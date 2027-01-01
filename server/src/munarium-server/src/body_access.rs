@@ -211,6 +211,11 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
         ("POST", "/v1/ingest")
         | ("POST", "/v1/ingest/batch")
         | ("POST", "/v1/ingest/bulk")
+        | ("POST", "/v1/ingest/bulk/manifest")
+        | ("POST", "/v1/ingest/bulk/{bulk_id}/parts")
+        | ("POST", "/v1/ingest/bulk/{bulk_id}/seal")
+        | ("POST", "/v1/ingest/bulk/{bulk_id}/cancel")
+        | ("GET", "/v1/ingest/bulk/{bulk_id}/needed")
         | ("GET", "/v1/ingest/bulk/{bulk_id}")
         | ("POST", "/v1/ingest/bulk/{bulk_id}/chunk")
         | ("POST", "/v1/ingest/bulk/{bulk_id}/complete") => Data(SCOPE_INGEST),

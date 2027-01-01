@@ -265,14 +265,29 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn bulk_open(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/ingest/bulk", "application/json").await
     }
+    async fn bulk_manifest(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/ingest/bulk/manifest", "application/json").await
+    }
     async fn bulk_status(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/ingest/bulk/{bulk_id}", "application/json").await
+    }
+    async fn bulk_cancel(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/cancel", "application/json").await
     }
     async fn bulk_chunk(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/chunk", "application/json").await
     }
     async fn bulk_complete(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json").await
+    }
+    async fn bulk_needed(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/ingest/bulk/{bulk_id}/needed", "application/json").await
+    }
+    async fn bulk_parts(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/parts", "application/json").await
+    }
+    async fn bulk_seal(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/ingest/bulk/{bulk_id}/seal", "application/json").await
     }
     async fn get_limits(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/limits", "application/json").await
@@ -611,9 +626,14 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "IngestFile" => Some(("POST", "/v1/ingest")),
         "IngestBatch" => Some(("POST", "/v1/ingest/batch")),
         "BulkOpen" => Some(("POST", "/v1/ingest/bulk")),
+        "BulkManifest" => Some(("POST", "/v1/ingest/bulk/manifest")),
         "BulkStatus" => Some(("GET", "/v1/ingest/bulk/{bulk_id}")),
+        "BulkCancel" => Some(("POST", "/v1/ingest/bulk/{bulk_id}/cancel")),
         "BulkChunk" => Some(("POST", "/v1/ingest/bulk/{bulk_id}/chunk")),
         "BulkComplete" => Some(("POST", "/v1/ingest/bulk/{bulk_id}/complete")),
+        "BulkNeeded" => Some(("GET", "/v1/ingest/bulk/{bulk_id}/needed")),
+        "BulkParts" => Some(("POST", "/v1/ingest/bulk/{bulk_id}/parts")),
+        "BulkSeal" => Some(("POST", "/v1/ingest/bulk/{bulk_id}/seal")),
         "GetLimits" => Some(("GET", "/v1/limits")),
         "GetMaxTokens" => Some(("GET", "/v1/max-tokens")),
         "ReplaceMaxTokens" => Some(("POST", "/v1/max-tokens")),

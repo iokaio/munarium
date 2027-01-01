@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- [Bulk uploads](docs/guides/loading-corpora.md) can now declare up to
+  1,000,000 documents and send the manifest in resumable parts. Upgrade all
+  replicas before using parts. The existing single request still accepts up
+  to 100,000 entries and returns the full list of filenames still needed.
+
 - PostgreSQL now releases the original download queue when a waiting
   replica goes silent for five seconds, even if its connection stays open.
 

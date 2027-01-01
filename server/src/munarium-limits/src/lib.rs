@@ -239,6 +239,7 @@ limits! {
     RequestBytes, "request.bytes", "bytes", Acceptance, Fixed, 0, 8_388_608, Some(8_388_608), "Ordinary JSON request body";
     BatchFiles, "upload.batch_files", "files", Acceptance, Fixed, 1, 500, Some(500), "Files per batch or bulk chunk";
     BulkDocuments, "upload.bulk_documents", "documents", Acceptance, Fixed, 1, 100_000, Some(100_000), "Entries in one bulk manifest";
+    BulkSessionDocuments, "upload.bulk_session_documents", "documents", Acceptance, Deployment, 1, 1000000, Some(1_000_000), "Documents declared for a multipart bulk upload session";
     PdfMemory, "pdf.memory_bytes", "bytes", Identity, Deployment, 16_777_216, 2048 * 1_048_576, None, "Isolated PDF worker address space";
     PdfCpu, "pdf.cpu_seconds", "seconds", Identity, Deployment, 1, 300, None, "Isolated PDF worker CPU time";
     PdfWall, "pdf.wall_ms", "milliseconds", Identity, Deployment, 10, 600 * 1_000, None, "Isolated PDF worker elapsed time";

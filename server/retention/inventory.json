@@ -1983,6 +1983,49 @@
         "src/munarium-store-pg/migrations/0020_bulk_uploads.sql"
       ]
     },
+    "bulk_manifests": {
+      "columns": {
+        "tenant_id": "text",
+        "bulk_id": "text",
+        "label": "text",
+        "status": "text",
+        "total": "integer",
+        "received": "integer",
+        "next_part": "integer",
+        "stored": "integer",
+        "skipped_existing": "integer",
+        "failed": "integer",
+        "created_by": "text",
+        "created_at": "timestamptz",
+        "expires_at": "timestamptz",
+        "sealed_at": "timestamptz",
+        "completed_at": "timestamptz",
+        "cleaned": "boolean"
+      },
+      "content": "Multipart upload label, actor, state, expiry and counts. Sealed lists retain their files. Abandoned unsealed lists retain the header after incremental file and receipt removal.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0127_bulk_manifests.sql"
+      ]
+    },
+    "bulk_manifest_parts": {
+      "columns": {
+        "tenant_id": "text",
+        "bulk_id": "text",
+        "part": "integer",
+        "entries": "integer",
+        "digest": "text"
+      },
+      "content": "Ordered part digest and entry count. Cancelled and expired unsealed lists lose these receipts in batches.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0127_bulk_manifests.sql"
+      ]
+    },
     "bulk_upload_files": {
       "columns": {
         "tenant_id": "text",

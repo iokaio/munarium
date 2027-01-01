@@ -84,6 +84,8 @@ REST	GET	/v1/indexes/{shape_ref}	minute	authenticated request
 bridge	GetIndex	GET /v1/indexes/{shape_ref}	minute	outer call only, authenticated request
 REST	GET	/v1/ingest/bulk/{bulk_id}	minute	authenticated request
 bridge	BulkStatus	GET /v1/ingest/bulk/{bulk_id}	minute	outer call only, authenticated request
+REST	GET	/v1/ingest/bulk/{bulk_id}/needed	minute	authenticated request
+bridge	BulkNeeded	GET /v1/ingest/bulk/{bulk_id}/needed	minute	outer call only, authenticated request
 REST	GET	/v1/limits	minute	authenticated request
 bridge	GetLimits	GET /v1/limits	minute	outer call only, authenticated request
 REST	GET	/v1/max-tokens	minute	authenticated request
@@ -250,10 +252,18 @@ REST	POST	/v1/ingest/batch	minute+bytes	minute before stream, unknown length res
 bridge	IngestBatch	POST /v1/ingest/batch	minute+bytes	outer call only, minute before stream, unknown length reserves before keeping each block with exact remainder
 REST	POST	/v1/ingest/bulk	minute	authenticated request
 bridge	BulkOpen	POST /v1/ingest/bulk	minute	outer call only, authenticated request
+REST	POST	/v1/ingest/bulk/manifest	minute	authenticated request
+bridge	BulkManifest	POST /v1/ingest/bulk/manifest	minute	outer call only, authenticated request
+REST	POST	/v1/ingest/bulk/{bulk_id}/cancel	minute	authenticated request
+bridge	BulkCancel	POST /v1/ingest/bulk/{bulk_id}/cancel	minute	outer call only, authenticated request
 REST	POST	/v1/ingest/bulk/{bulk_id}/chunk	minute+bytes	minute before stream, unknown length reserves before keeping each block with exact remainder
 bridge	BulkChunk	POST /v1/ingest/bulk/{bulk_id}/chunk	minute+bytes	outer call only, minute before stream, unknown length reserves before keeping each block with exact remainder
 REST	POST	/v1/ingest/bulk/{bulk_id}/complete	minute	authenticated request
 bridge	BulkComplete	POST /v1/ingest/bulk/{bulk_id}/complete	minute	outer call only, authenticated request
+REST	POST	/v1/ingest/bulk/{bulk_id}/parts	minute	authenticated request
+bridge	BulkParts	POST /v1/ingest/bulk/{bulk_id}/parts	minute	outer call only, authenticated request
+REST	POST	/v1/ingest/bulk/{bulk_id}/seal	minute	authenticated request
+bridge	BulkSeal	POST /v1/ingest/bulk/{bulk_id}/seal	minute	outer call only, authenticated request
 REST	POST	/v1/max-tokens	minute	authenticated request
 bridge	ReplaceMaxTokens	POST /v1/max-tokens	minute	outer call only, authenticated request
 REST	POST	/v1/monetary/observations	minute	authenticated request

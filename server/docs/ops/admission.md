@@ -171,7 +171,9 @@ handlers.
   `POST /v1/providers/{name}/complete`, `POST /v1/providers/{name}/embed`,
   `POST /v1/providers/{name}/inference-probe`,
   `PUT /v1/sources`, `POST /v1/ingest`, `POST /v1/ingest/batch`,
-  `POST /v1/ingest/bulk`, `POST /v1/ingest/bulk/{bulk_id}/chunk` and
+  `POST /v1/ingest/bulk`, `POST /v1/ingest/bulk/manifest`,
+  `POST /v1/ingest/bulk/{bulk_id}/parts`, `POST /v1/ingest/bulk/{bulk_id}/seal`,
+  `POST /v1/ingest/bulk/{bulk_id}/cancel`, `POST /v1/ingest/bulk/{bulk_id}/chunk` and
   `PUT /v1/evidence/{evidence_id}/bytes`.
 - Typed gRPC: `IngestService.PutSource` and `IngestFiles`, `ProviderService.Complete`
   and `Embed`, `RunbookService.RunRunbook` and `ApproveStep`, and `SessionService.Turn`.

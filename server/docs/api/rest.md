@@ -365,6 +365,48 @@ for apply guidance and typed confirmation. These routes return HTML
 or file attachments. Matrix author requests use the above console
 authentication and CSRF controls.
 
+## Multipart bulk manifests
+
+Use these operations with the same tenant credentials and `ingest` scope as
+`POST /v1/ingest/bulk`. The single-request route still accepts 1 to 100,000
+entries and returns its full `needed` list. For a larger corpus use the
+following sequence. All five new operations also have named methods on
+`ServerApiService`.
+
+1. `POST /v1/ingest/bulk/manifest` with `{"total":100001,"label":"archive"}`.
+   Only `total` is required. The per-session limit is
+   `upload.bulk_session_documents` (default and maximum 1,000,000).
+   At most four sessions per tenant may be `collecting`.
+2. `POST /v1/ingest/bulk/{bulk_id}/parts` with `{"part":1,"files":[…]}`.
+   Each entry contains `filename`, `sha256`, `bytes_len` and `media_type`.
+   Both limits apply to each part, 8 MiB including JSON framing and
+   1 to 100,000 entries. Send consecutive part numbers from 1.
+   Retry a lost reply with the same entries in the same order.
+   Changed parts, gaps, duplicate paths and totals above the declaration
+   fail without adding any entries.
+3. `POST /v1/ingest/bulk/{bulk_id}/seal` once the received count equals
+   `total`. Sealing changes `collecting` to `open` and starts a fresh
+   seven-day deadline. A second seal leaves the deadline unchanged.
+   To abandon a collecting session use `POST /v1/ingest/bulk/{bulk_id}/cancel`.
+   These four POST operations return `bulk_id`, `status`, `total` and `received`.
+4. `GET /v1/ingest/bulk/{bulk_id}/needed?limit=1000` returns pending and
+   failed filenames as `needed` in UTF-8 byte order. Pass the URL-encoded
+   `next_after` as `after` on the next request. Stop when it is absent.
+   The page size is 1 to 1,000 and defaults to 1,000. Pages reflect current
+   file status. Start again from the first page after a failed chunk.
+5. Use the existing `POST /v1/ingest/bulk/{bulk_id}/chunk` and
+   `POST /v1/ingest/bulk/{bulk_id}/complete` operations. Completion
+   checks the current content hashes. Only sealed sessions accept these
+   operations. Only open sessions accept chunks.
+
+`GET /v1/ingest/bulk/{bulk_id}` reports progress without returning filenames
+for pending files. While collecting, it includes `received`, `next_part` and
+`part_sizes` in part order. Pass `next_parts_after` as `parts_after` for
+another page of up to 1,000 part sizes. Multipart sessions refuse
+`include_needed=true`. Collecting and open sessions each expire after seven
+days. A cancelled or expired session cannot resume. See the
+[loading guide](../guides/loading-corpora.md) for upgrade and retry instructions.
+
 ## Server limits
 
 Active [quota rows](../ops/quotas.md) include `used` for this tenant across replicas.
@@ -460,6 +502,11 @@ only after the upgrade. Larger requests can cost more. Their effect on
 answer quality has not been measured.
 
 ### Upgrading request limits
+
+Before using multipart bulk uploads, check that every replica reports
+`upload.bulk_session_documents`. Earlier versions cannot find multipart
+sessions, even after sealing. See [replica upgrades](../guides/loading-corpora.md#upgrade-a-replicated-installation)
+for the migration and storage requirements.
 
 Finish updating **all Server replicas first**. During a rolling update an
 older replica can refuse a request a newer one accepts, ignore a new paging

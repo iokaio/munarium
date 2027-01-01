@@ -223,6 +223,7 @@ pub(crate) mod values {
     }
 
     numbers! {
+        BULK_SESSION_DOCUMENTS: u64,
         ANSWER_MAX_SOURCES: u64,
         ANSWER_MAX_SOURCE_BYTES: u64,
         ANSWER_MAX_CITATIONS: u64,

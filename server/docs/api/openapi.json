@@ -4125,6 +4125,48 @@
         }
       }
     },
+    "/v1/ingest/bulk/manifest": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Start a multipart manifest with its declared document count.",
+        "operationId": "bulk_manifest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkManifestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkManifestProgress"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/ingest/bulk/{bulk_id}": {
       "parameters": [
         {
@@ -4156,10 +4198,21 @@
           {
             "name": "include_needed",
             "in": "query",
-            "description": "include the remaining filenames",
+            "description": "include the remaining filenames for a one-request manifest",
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "parts_after",
+            "in": "query",
+            "description": "last part receipt already read while collecting",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
             }
           }
         ],
@@ -4170,6 +4223,49 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BulkStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ingest/bulk/{bulk_id}/cancel": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Cancel an unfinished manifest and release its slot.",
+        "operationId": "bulk_cancel",
+        "parameters": [
+          {
+            "name": "bulk_id",
+            "in": "path",
+            "description": "multipart session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkManifestProgress"
                 }
               }
             }
@@ -4266,6 +4362,164 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BulkCompleteResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ingest/bulk/{bulk_id}/needed": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Page through pending and failed filenames after sealing.",
+        "operationId": "bulk_needed",
+        "parameters": [
+          {
+            "name": "bulk_id",
+            "in": "path",
+            "description": "multipart session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "last filename returned",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 1000",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkNeededPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ingest/bulk/{bulk_id}/parts": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Append or replay a numbered manifest part (8 MiB JSON maximum).",
+        "operationId": "bulk_parts",
+        "parameters": [
+          {
+            "name": "bulk_id",
+            "in": "path",
+            "description": "multipart session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkPartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkManifestProgress"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ingest/bulk/{bulk_id}/seal": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Seal an exact manifest and start its seven-day upload period.",
+        "operationId": "bulk_seal",
+        "parameters": [
+          {
+            "name": "bulk_id",
+            "in": "path",
+            "description": "multipart session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkManifestProgress"
                 }
               }
             }
@@ -10154,6 +10408,74 @@
           }
         }
       },
+      "BulkManifestProgress": {
+        "type": "object",
+        "required": [
+          "bulk_id",
+          "status",
+          "total",
+          "received"
+        ],
+        "properties": {
+          "bulk_id": {
+            "type": "string"
+          },
+          "received": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BulkManifestRequest": {
+        "type": "object",
+        "description": "Start a session before sending any filenames.",
+        "required": [
+          "total"
+        ],
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BulkNeededPage": {
+        "type": "object",
+        "required": [
+          "needed"
+        ],
+        "properties": {
+          "needed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass this filename as `after` to continue. Absent on the last page."
+          }
+        }
+      },
       "BulkOpenRequest": {
         "type": "object",
         "description": "Open a bulk upload session with the full manifest.",
@@ -10203,6 +10525,27 @@
           "total": {
             "type": "integer",
             "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BulkPartRequest": {
+        "type": "object",
+        "description": "Consecutive parts start at one. Replay the same entries in the same order.",
+        "required": [
+          "part",
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkManifestEntry"
+            }
+          },
+          "part": {
+            "type": "integer",
+            "format": "int32",
             "minimum": 0
           }
         }
@@ -10265,9 +10608,45 @@
             },
             "description": "Filenames still owed bytes. Populated only when the request asks for\nit (`?include_needed=true`) — for a large manifest this is the resume\nwork list."
           },
+          "next_part": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "next_parts_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "part_sizes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
           "pending": {
             "type": "integer",
             "format": "int64",
+            "minimum": 0
+          },
+          "received": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Multipart only. Collecting sessions also report the next part and\nthe number of entries in each accepted part, in pages of 1,000.",
             "minimum": 0
           },
           "skipped_existing": {
@@ -10277,7 +10656,7 @@
           },
           "status": {
             "type": "string",
-            "description": "open | completed | expired"
+            "description": "collecting | open | completed | cancelled | expired"
           },
           "stored": {
             "type": "integer",

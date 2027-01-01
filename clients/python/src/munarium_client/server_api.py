@@ -1139,6 +1139,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def bulk_manifest(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/manifest"""
+        return self._call(
+            "BulkManifest",
+            "POST",
+            "/v1/ingest/bulk/manifest",
+            "application/json",
+            request,
+        )
+
     def bulk_status(
         self,
         request: ApiRequest | None = None,
@@ -1148,6 +1161,19 @@ class ServerApiClient(BaseServerApi):
             "BulkStatus",
             "GET",
             "/v1/ingest/bulk/{bulk_id}",
+            "application/json",
+            request,
+        )
+
+    def bulk_cancel(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/{bulk_id}/cancel"""
+        return self._call(
+            "BulkCancel",
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/cancel",
             "application/json",
             request,
         )
@@ -1174,6 +1200,45 @@ class ServerApiClient(BaseServerApi):
             "BulkComplete",
             "POST",
             "/v1/ingest/bulk/{bulk_id}/complete",
+            "application/json",
+            request,
+        )
+
+    def bulk_needed(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/ingest/bulk/{bulk_id}/needed"""
+        return self._call(
+            "BulkNeeded",
+            "GET",
+            "/v1/ingest/bulk/{bulk_id}/needed",
+            "application/json",
+            request,
+        )
+
+    def bulk_parts(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/{bulk_id}/parts"""
+        return self._call(
+            "BulkParts",
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/parts",
+            "application/json",
+            request,
+        )
+
+    def bulk_seal(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/{bulk_id}/seal"""
+        return self._call(
+            "BulkSeal",
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/seal",
             "application/json",
             request,
         )
@@ -3378,6 +3443,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             request,
         )
 
+    async def bulk_manifest(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/manifest"""
+        return await self._call(
+            "BulkManifest",
+            "POST",
+            "/v1/ingest/bulk/manifest",
+            "application/json",
+            request,
+        )
+
     async def bulk_status(
         self,
         request: ApiRequest | None = None,
@@ -3387,6 +3465,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "BulkStatus",
             "GET",
             "/v1/ingest/bulk/{bulk_id}",
+            "application/json",
+            request,
+        )
+
+    async def bulk_cancel(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/{bulk_id}/cancel"""
+        return await self._call(
+            "BulkCancel",
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/cancel",
             "application/json",
             request,
         )
@@ -3413,6 +3504,45 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "BulkComplete",
             "POST",
             "/v1/ingest/bulk/{bulk_id}/complete",
+            "application/json",
+            request,
+        )
+
+    async def bulk_needed(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/ingest/bulk/{bulk_id}/needed"""
+        return await self._call(
+            "BulkNeeded",
+            "GET",
+            "/v1/ingest/bulk/{bulk_id}/needed",
+            "application/json",
+            request,
+        )
+
+    async def bulk_parts(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/{bulk_id}/parts"""
+        return await self._call(
+            "BulkParts",
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/parts",
+            "application/json",
+            request,
+        )
+
+    async def bulk_seal(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/ingest/bulk/{bulk_id}/seal"""
+        return await self._call(
+            "BulkSeal",
+            "POST",
+            "/v1/ingest/bulk/{bulk_id}/seal",
             "application/json",
             request,
         )

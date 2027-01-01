@@ -1611,9 +1611,14 @@ Canonical gRPC surface for all documented REST operations. Add new RPCs here.
 | IngestFile | ServerApiRequest | ServerApiResponse | POST /v1/ingest |
 | IngestBatch | ServerApiRequest | ServerApiResponse | POST /v1/ingest/batch |
 | BulkOpen | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk |
+| BulkManifest | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/manifest |
 | BulkStatus | ServerApiRequest | ServerApiResponse | GET /v1/ingest/bulk/{bulk_id} |
+| BulkCancel | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/cancel |
 | BulkChunk | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/chunk |
 | BulkComplete | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/complete |
+| BulkNeeded | ServerApiRequest | ServerApiResponse | GET /v1/ingest/bulk/{bulk_id}/needed |
+| BulkParts | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/parts |
+| BulkSeal | ServerApiRequest | ServerApiResponse | POST /v1/ingest/bulk/{bulk_id}/seal |
 | GetLimits | ServerApiRequest | ServerApiResponse | GET /v1/limits |
 | GetMaxTokens | ServerApiRequest | ServerApiResponse | GET /v1/max-tokens |
 | ReplaceMaxTokens | ServerApiRequest | ServerApiResponse | POST /v1/max-tokens |

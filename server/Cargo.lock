@@ -2689,6 +2689,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "tokio-stream",
  "uuid",
 ]
 

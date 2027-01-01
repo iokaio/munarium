@@ -94,6 +94,7 @@ settings! {
         MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PlaneRequests.default_text(), Value, "Total in-flight request slots per Server plane.";
         CONTROL_RESERVE: UnsignedInteger, munarium_limits::Limit::ControlReserve.default_text(), Value, "Request slots reserved within each plane for designated control operations.";
         HEAVY_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::HeavyRequests.default_text(), Value, "Maximum in-flight heavy requests within each plane's ordinary slots.";
+        BULK_SESSION_DOCUMENTS: UnsignedInteger, munarium_limits::Limit::BulkSessionDocuments.default_text(), Value, "Maximum documents declared at open for a multipart bulk upload. Range 1 to 1,000,000. The one-request manifest limit stays at 100,000.";
         ANSWER_MAX_SOURCES: UnsignedInteger, munarium_limits::Limit::AnswerSources.default_text(), Value, "Maximum supplied passages for a checked answer.";
         ANSWER_MAX_SOURCE_BYTES: Bytes, munarium_limits::Limit::AnswerSourceBytes.default_text(), Value, "Maximum combined UTF-8 bytes of supplied passage text.";
         ANSWER_MAX_CITATIONS: UnsignedInteger, munarium_limits::Limit::AnswerCitations.default_text(), Value, "Maximum citations requested and checked per stateless answer.";

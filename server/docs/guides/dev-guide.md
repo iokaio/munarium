@@ -9185,7 +9185,8 @@ manifest of `{filename, sha256, bytes_len, media_type}`, the server diffs
 it against `sources` and answers with the `needed` work list, chunks flow
 through `POST /v1/ingest/bulk/{id}/chunk` with per-file hash verification,
 and `.../complete` re-verifies everything before declaring the load done.
-`mmctl bulk upload --dir <dir> --prefix <p/>` drives the whole flow;
+Above 100,000 files the CLI [sends the manifest in parts](../api/rest.md#multipart-bulk-manifests).
+`mmctl bulk upload --dir <dir> --prefix <p/>` drives the whole flow and
 the operational walkthrough lives in
 [loading-corpora.md](loading-corpora.md).) Then the
 question every operator asks first: *did it land, and where?*
@@ -14302,6 +14303,11 @@ the problem slugs.
 | `/v1/ingest/batch` | POST | ingest | §15, §21 |
 | `/v1/ingest/bulk` | POST | ingest | §15, §21 |
 | `/v1/ingest/bulk/{bulk_id}` | GET | ingest | §15, §21 |
+| `/v1/ingest/bulk/manifest` | POST | ingest | §15, §21 |
+| `/v1/ingest/bulk/{bulk_id}/parts` | POST | ingest | §15, §21 |
+| `/v1/ingest/bulk/{bulk_id}/seal` | POST | ingest | §15, §21 |
+| `/v1/ingest/bulk/{bulk_id}/cancel` | POST | ingest | §15, §21 |
+| `/v1/ingest/bulk/{bulk_id}/needed` | GET | ingest | §15, §21 |
 | `/v1/ingest/bulk/{bulk_id}/chunk` | POST | ingest | §15, §21 |
 | `/v1/ingest/bulk/{bulk_id}/complete` | POST | ingest | §15, §21 |
 | `/v1/limits` | GET | settings | rest.md |

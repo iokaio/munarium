@@ -350,9 +350,17 @@ impl ServerApiClient {
     pub async fn bulk_open(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("BulkOpen", "POST", "/v1/ingest/bulk", "application/json", request).await
     }
+    /// POST /v1/ingest/bulk/manifest
+    pub async fn bulk_manifest(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("BulkManifest", "POST", "/v1/ingest/bulk/manifest", "application/json", request).await
+    }
     /// GET /v1/ingest/bulk/{bulk_id}
     pub async fn bulk_status(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("BulkStatus", "GET", "/v1/ingest/bulk/{bulk_id}", "application/json", request).await
+    }
+    /// POST /v1/ingest/bulk/{bulk_id}/cancel
+    pub async fn bulk_cancel(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("BulkCancel", "POST", "/v1/ingest/bulk/{bulk_id}/cancel", "application/json", request).await
     }
     /// POST /v1/ingest/bulk/{bulk_id}/chunk
     pub async fn bulk_chunk(&self, request: ApiRequest) -> Result<ApiResponse> {
@@ -361,6 +369,18 @@ impl ServerApiClient {
     /// POST /v1/ingest/bulk/{bulk_id}/complete
     pub async fn bulk_complete(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("BulkComplete", "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json", request).await
+    }
+    /// GET /v1/ingest/bulk/{bulk_id}/needed
+    pub async fn bulk_needed(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("BulkNeeded", "GET", "/v1/ingest/bulk/{bulk_id}/needed", "application/json", request).await
+    }
+    /// POST /v1/ingest/bulk/{bulk_id}/parts
+    pub async fn bulk_parts(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("BulkParts", "POST", "/v1/ingest/bulk/{bulk_id}/parts", "application/json", request).await
+    }
+    /// POST /v1/ingest/bulk/{bulk_id}/seal
+    pub async fn bulk_seal(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("BulkSeal", "POST", "/v1/ingest/bulk/{bulk_id}/seal", "application/json", request).await
     }
     /// GET /v1/limits
     pub async fn get_limits(&self, request: ApiRequest) -> Result<ApiResponse> {

@@ -1933,6 +1933,37 @@ pub struct BulkManifestEntry {
     pub media_type: String,
 }
 
+/// Start a session before sending any filenames.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BulkManifestRequest {
+    pub total: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Consecutive parts start at one. Replay the same entries in the same order.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BulkPartRequest {
+    pub part: u32,
+    pub files: Vec<BulkManifestEntry>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct BulkManifestProgress {
+    pub bulk_id: String,
+    pub status: String,
+    pub total: u64,
+    pub received: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct BulkNeededPage {
+    pub needed: Vec<String>,
+    /// Pass this filename as `after` to continue. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<String>,
+}
+
 /// Open a bulk upload session with the full manifest.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct BulkOpenRequest {
@@ -1981,8 +2012,18 @@ pub struct BulkStatusResponse {
     pub bulk_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// open | completed | expired
+    /// collecting | open | completed | cancelled | expired
     pub status: String,
+    /// Multipart only. Collecting sessions also report the next part and
+    /// the number of entries in each accepted part, in pages of 1,000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_part: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_sizes: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_parts_after: Option<u32>,
     pub total: u64,
     pub stored: u64,
     pub skipped_existing: u64,

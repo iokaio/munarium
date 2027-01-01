@@ -417,6 +417,29 @@ public sealed record BulkManifestEntry
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record BulkManifestProgress
+{
+    [JsonPropertyName("bulk_id")] public required string BulkId { get; init; }
+    [JsonPropertyName("received")] public required ulong Received { get; init; }
+    [JsonPropertyName("status")] public required string Status { get; init; }
+    [JsonPropertyName("total")] public required ulong Total { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
+public sealed record BulkManifestRequest
+{
+    [JsonPropertyName("label")] public string? Label { get; init; }
+    [JsonPropertyName("total")] public required ulong Total { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
+public sealed record BulkNeededPage
+{
+    [JsonPropertyName("needed")] public required List<string> Needed { get; init; }
+    [JsonPropertyName("next_after")] public string? NextAfter { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record BulkOpenRequest
 {
     [JsonPropertyName("files")] public required List<BulkManifestEntry> Files { get; init; }
@@ -433,6 +456,13 @@ public sealed record BulkOpenResponse
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record BulkPartRequest
+{
+    [JsonPropertyName("files")] public required List<BulkManifestEntry> Files { get; init; }
+    [JsonPropertyName("part")] public required uint Part { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record BulkStatusResponse
 {
     [JsonPropertyName("bulk_id")] public required string BulkId { get; init; }
@@ -443,7 +473,11 @@ public sealed record BulkStatusResponse
     [JsonPropertyName("failures")] public required List<BulkFileErrorDto> Failures { get; init; }
     [JsonPropertyName("label")] public string? Label { get; init; }
     [JsonPropertyName("needed")] public List<string>? Needed { get; init; }
+    [JsonPropertyName("next_part")] public uint? NextPart { get; init; }
+    [JsonPropertyName("next_parts_after")] public uint? NextPartsAfter { get; init; }
+    [JsonPropertyName("part_sizes")] public List<uint>? PartSizes { get; init; }
     [JsonPropertyName("pending")] public required ulong Pending { get; init; }
+    [JsonPropertyName("received")] public ulong? Received { get; init; }
     [JsonPropertyName("skipped_existing")] public required ulong SkippedExisting { get; init; }
     [JsonPropertyName("status")] public required string Status { get; init; }
     [JsonPropertyName("stored")] public required ulong Stored { get; init; }
@@ -3129,8 +3163,12 @@ public sealed record WithdrawAnswer
 [JsonSerializable(typeof(BulkCompleteResponse))]
 [JsonSerializable(typeof(BulkFileErrorDto))]
 [JsonSerializable(typeof(BulkManifestEntry))]
+[JsonSerializable(typeof(BulkManifestProgress))]
+[JsonSerializable(typeof(BulkManifestRequest))]
+[JsonSerializable(typeof(BulkNeededPage))]
 [JsonSerializable(typeof(BulkOpenRequest))]
 [JsonSerializable(typeof(BulkOpenResponse))]
+[JsonSerializable(typeof(BulkPartRequest))]
 [JsonSerializable(typeof(BulkStatusResponse))]
 [JsonSerializable(typeof(BundleToolDto))]
 [JsonSerializable(typeof(BundleValidationDto))]

@@ -132,6 +132,10 @@ pub const REST_HEAVY: &[(&str, &str)] = &[
     ("POST", "/v1/ingest"),
     ("POST", "/v1/ingest/batch"),
     ("POST", "/v1/ingest/bulk"),
+    ("POST", "/v1/ingest/bulk/manifest"),
+    ("POST", "/v1/ingest/bulk/{bulk_id}/parts"),
+    ("POST", "/v1/ingest/bulk/{bulk_id}/seal"),
+    ("POST", "/v1/ingest/bulk/{bulk_id}/cancel"),
     ("POST", "/v1/ingest/bulk/{bulk_id}/chunk"),
     ("PUT", "/v1/evidence/{evidence_id}/bytes"),
 ];

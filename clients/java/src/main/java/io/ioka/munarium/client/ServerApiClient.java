@@ -270,15 +270,30 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1/ingest/bulk */
     public ApiResponse bulkOpen(ApiRequest request) { return call("BulkOpen", "POST", "/v1/ingest/bulk", "application/json", request); }
     public CompletableFuture<ApiResponse> bulkOpenAsync(ApiRequest request) { return async(() -> bulkOpen(request)); }
+    /** POST /v1/ingest/bulk/manifest */
+    public ApiResponse bulkManifest(ApiRequest request) { return call("BulkManifest", "POST", "/v1/ingest/bulk/manifest", "application/json", request); }
+    public CompletableFuture<ApiResponse> bulkManifestAsync(ApiRequest request) { return async(() -> bulkManifest(request)); }
     /** GET /v1/ingest/bulk/{bulk_id} */
     public ApiResponse bulkStatus(ApiRequest request) { return call("BulkStatus", "GET", "/v1/ingest/bulk/{bulk_id}", "application/json", request); }
     public CompletableFuture<ApiResponse> bulkStatusAsync(ApiRequest request) { return async(() -> bulkStatus(request)); }
+    /** POST /v1/ingest/bulk/{bulk_id}/cancel */
+    public ApiResponse bulkCancel(ApiRequest request) { return call("BulkCancel", "POST", "/v1/ingest/bulk/{bulk_id}/cancel", "application/json", request); }
+    public CompletableFuture<ApiResponse> bulkCancelAsync(ApiRequest request) { return async(() -> bulkCancel(request)); }
     /** POST /v1/ingest/bulk/{bulk_id}/chunk */
     public ApiResponse bulkChunk(ApiRequest request) { return call("BulkChunk", "POST", "/v1/ingest/bulk/{bulk_id}/chunk", "application/json", request); }
     public CompletableFuture<ApiResponse> bulkChunkAsync(ApiRequest request) { return async(() -> bulkChunk(request)); }
     /** POST /v1/ingest/bulk/{bulk_id}/complete */
     public ApiResponse bulkComplete(ApiRequest request) { return call("BulkComplete", "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json", request); }
     public CompletableFuture<ApiResponse> bulkCompleteAsync(ApiRequest request) { return async(() -> bulkComplete(request)); }
+    /** GET /v1/ingest/bulk/{bulk_id}/needed */
+    public ApiResponse bulkNeeded(ApiRequest request) { return call("BulkNeeded", "GET", "/v1/ingest/bulk/{bulk_id}/needed", "application/json", request); }
+    public CompletableFuture<ApiResponse> bulkNeededAsync(ApiRequest request) { return async(() -> bulkNeeded(request)); }
+    /** POST /v1/ingest/bulk/{bulk_id}/parts */
+    public ApiResponse bulkParts(ApiRequest request) { return call("BulkParts", "POST", "/v1/ingest/bulk/{bulk_id}/parts", "application/json", request); }
+    public CompletableFuture<ApiResponse> bulkPartsAsync(ApiRequest request) { return async(() -> bulkParts(request)); }
+    /** POST /v1/ingest/bulk/{bulk_id}/seal */
+    public ApiResponse bulkSeal(ApiRequest request) { return call("BulkSeal", "POST", "/v1/ingest/bulk/{bulk_id}/seal", "application/json", request); }
+    public CompletableFuture<ApiResponse> bulkSealAsync(ApiRequest request) { return async(() -> bulkSeal(request)); }
     /** GET /v1/limits */
     public ApiResponse getLimits(ApiRequest request) { return call("GetLimits", "GET", "/v1/limits", "application/json", request); }
     public CompletableFuture<ApiResponse> getLimitsAsync(ApiRequest request) { return async(() -> getLimits(request)); }

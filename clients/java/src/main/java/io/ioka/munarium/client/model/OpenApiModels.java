@@ -418,6 +418,32 @@ public final class OpenApiModels {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record BulkManifestProgress(
+            @JsonProperty("bulk_id") String bulkId,
+            @JsonProperty("received") BigInteger received,
+            @JsonProperty("status") String status,
+            @JsonProperty("total") BigInteger total) {
+        public BulkManifestProgress {
+            checkUnsigned(received);
+            checkUnsigned(total);
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record BulkManifestRequest(
+            @JsonProperty("label") String label,
+            @JsonProperty("total") BigInteger total) {
+        public BulkManifestRequest {
+            checkUnsigned(total);
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record BulkNeededPage(
+            @JsonProperty("needed") List<String> needed,
+            @JsonProperty("next_after") String nextAfter) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record BulkOpenRequest(
             @JsonProperty("files") List<BulkManifestEntry> files,
             @JsonProperty("label") String label) {}
@@ -435,6 +461,15 @@ public final class OpenApiModels {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record BulkPartRequest(
+            @JsonProperty("files") List<BulkManifestEntry> files,
+            @JsonProperty("part") Long part) {
+        public BulkPartRequest {
+            checkUnsigned(part);
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record BulkStatusResponse(
             @JsonProperty("bulk_id") String bulkId,
             @JsonProperty("completed_at") String completedAt,
@@ -444,14 +479,22 @@ public final class OpenApiModels {
             @JsonProperty("failures") List<BulkFileErrorDto> failures,
             @JsonProperty("label") String label,
             @JsonProperty("needed") List<String> needed,
+            @JsonProperty("next_part") Long nextPart,
+            @JsonProperty("next_parts_after") Long nextPartsAfter,
+            @JsonProperty("part_sizes") List<Long> partSizes,
             @JsonProperty("pending") BigInteger pending,
+            @JsonProperty("received") BigInteger received,
             @JsonProperty("skipped_existing") BigInteger skippedExisting,
             @JsonProperty("status") String status,
             @JsonProperty("stored") BigInteger stored,
             @JsonProperty("total") BigInteger total) {
         public BulkStatusResponse {
             checkUnsigned(failed);
+            checkUnsigned(nextPart);
+            checkUnsigned(nextPartsAfter);
+            if (partSizes != null) partSizes.forEach(OpenApiModels::checkUnsigned);
             checkUnsigned(pending);
+            checkUnsigned(received);
             checkUnsigned(skippedExisting);
             checkUnsigned(stored);
             checkUnsigned(total);

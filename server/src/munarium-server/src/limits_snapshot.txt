@@ -9,6 +9,7 @@ request.working_bytes bytes 0 2097152 2097152
 request.bytes bytes 0 8388608 8388608
 upload.batch_files files 1 500 500
 upload.bulk_documents documents 1 100000 100000
+upload.bulk_session_documents documents 1 1000000 1000000
 pdf.memory_bytes bytes 16777216 2147483648 none
 pdf.cpu_seconds seconds 1 300 none
 pdf.wall_ms milliseconds 10 600000 none

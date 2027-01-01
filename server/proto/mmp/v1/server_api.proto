@@ -199,12 +199,22 @@ service ServerApiService {
   rpc IngestBatch(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/ingest/bulk
   rpc BulkOpen(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/ingest/bulk/manifest
+  rpc BulkManifest(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/ingest/bulk/{bulk_id}
   rpc BulkStatus(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/ingest/bulk/{bulk_id}/cancel
+  rpc BulkCancel(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/ingest/bulk/{bulk_id}/chunk
   rpc BulkChunk(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/ingest/bulk/{bulk_id}/complete
   rpc BulkComplete(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/ingest/bulk/{bulk_id}/needed
+  rpc BulkNeeded(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/ingest/bulk/{bulk_id}/parts
+  rpc BulkParts(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/ingest/bulk/{bulk_id}/seal
+  rpc BulkSeal(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/limits
   rpc GetLimits(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/max-tokens

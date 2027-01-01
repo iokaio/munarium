@@ -40,6 +40,7 @@
     )
 )]
 
+mod bulk;
 mod eval;
 mod matrix;
 mod server_api;
@@ -714,6 +715,12 @@ fn main() {
                 if !root.is_dir() {
                     die(&format!("--dir {dir} is not a directory"));
                 }
+                let resume = flag_value(&args, "--resume");
+                if bulk::needs_parts(root, resume) {
+                    return bulk::upload(
+                        root, &prefix, resume, flag_value(&args, "--label"), chunk_files, chunk_bytes,
+                    );
+                }
                 let mut paths: Vec<(String, std::path::PathBuf)> = Vec::new();
                 let mut stack = vec![root.to_path_buf()];
                 while let Some(d) = stack.pop() {
@@ -812,55 +819,6 @@ fn main() {
                 let mut chunk: Vec<serde_json::Value> = Vec::new();
                 let mut chunk_size = 0u64;
                 let total_needed = needed.len();
-                let flush = |chunk: &mut Vec<serde_json::Value>, sent: &mut usize| {
-                    if chunk.is_empty() {
-                        return;
-                    }
-                    let files: Vec<serde_json::Value> = std::mem::take(chunk);
-                    let n = files.len();
-                    let mut attempt = 0;
-                    loop {
-                        attempt += 1;
-                        let resp = Api::bulk_chunk(&bulk_id).request()
-                        .json(&serde_json::json!({ "files": files }))
-                        .send();
-                        match resp {
-                            Ok(r) if r.status().is_success() => {
-                                let body: serde_json::Value = r.json().unwrap_or_default();
-                                *sent += n;
-                                eprintln!(
-                                    "chunk ok ({n} files; {sent}/{total_needed}): stored {} skipped {} pending {} failed {}",
-                                    body["stored"], body["skipped_existing"],
-                                    body["pending"], body["failed"]
-                                );
-                                let errs: Vec<&serde_json::Value> = body["results"]
-                                    .as_array()
-                                    .map(|a| a.iter().filter(|x| !x["error"].is_null()).collect())
-                                    .unwrap_or_default();
-                                for e in errs.iter().take(5) {
-                                    eprintln!("  FAILED {}: {}", e["filename"], e["error"]);
-                                }
-                                if errs.len() > 5 {
-                                    eprintln!("  ... {} more per-file failures", errs.len() - 5);
-                                }
-                                break;
-                            }
-                            Ok(r) if attempt < 4 && r.status().is_server_error() => {
-                                eprintln!("chunk attempt {attempt} got {}; retrying...", r.status());
-                                std::thread::sleep(Duration::from_secs(5 * attempt));
-                            }
-                            Ok(r) => {
-                                let body: serde_json::Value = r.json().unwrap_or_default();
-                                die(&format!("chunk failed: {body}"));
-                            }
-                            Err(e) if attempt < 4 => {
-                                eprintln!("chunk attempt {attempt} error {e}; retrying...");
-                                std::thread::sleep(Duration::from_secs(5 * attempt));
-                            }
-                            Err(e) => die(&format!("chunk failed: {e}")),
-                        }
-                    }
-                };
                 for name in &needed {
                     let Some((path, media, len)) = by_name.get(name) else {
                         eprintln!("WARNING: server needs '{name}' but it is not under --dir; skipping");
@@ -868,7 +826,7 @@ fn main() {
                     };
                     if chunk.len() >= chunk_files || (chunk_size + len > chunk_bytes && !chunk.is_empty())
                     {
-                        flush(&mut chunk, &mut sent);
+                        bulk::flush(&bulk_id, &mut chunk, &mut sent, total_needed);
                         chunk_size = 0;
                     }
                     let bytes = std::fs::read(path)
@@ -879,7 +837,7 @@ fn main() {
                     }));
                     chunk_size += len;
                 }
-                flush(&mut chunk, &mut sent);
+                bulk::flush(&bulk_id, &mut chunk, &mut sent, total_needed);
 
                 // Finalize: the server re-verifies every manifest entry.
                 let body = check(
@@ -899,6 +857,9 @@ fn main() {
                     .get(2)
                     .unwrap_or_else(|| die("usage: mmctl bulk status <bulk-id> [--needed]"));
                 let needed = args.iter().any(|a| a == "--needed");
+                if needed && id.starts_with("blkp-") {
+                    return bulk::status(id);
+                }
                 let body = check(
                     Api::bulk_status(id).with_query(&format!("?include_needed={needed}"))
                     .send()

@@ -698,10 +698,26 @@
       "streaming": false
     },
     {
+      "name": "bulk_manifest",
+      "rpc": "BulkManifest",
+      "method": "POST",
+      "path": "/v1/ingest/bulk/manifest",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "bulk_status",
       "rpc": "BulkStatus",
       "method": "GET",
       "path": "/v1/ingest/bulk/{bulk_id}",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "bulk_cancel",
+      "rpc": "BulkCancel",
+      "method": "POST",
+      "path": "/v1/ingest/bulk/{bulk_id}/cancel",
       "content_type": "application/json",
       "streaming": false
     },
@@ -718,6 +734,30 @@
       "rpc": "BulkComplete",
       "method": "POST",
       "path": "/v1/ingest/bulk/{bulk_id}/complete",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "bulk_needed",
+      "rpc": "BulkNeeded",
+      "method": "GET",
+      "path": "/v1/ingest/bulk/{bulk_id}/needed",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "bulk_parts",
+      "rpc": "BulkParts",
+      "method": "POST",
+      "path": "/v1/ingest/bulk/{bulk_id}/parts",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "bulk_seal",
+      "rpc": "BulkSeal",
+      "method": "POST",
+      "path": "/v1/ingest/bulk/{bulk_id}/seal",
       "content_type": "application/json",
       "streaming": false
     },

@@ -59,6 +59,7 @@ pub mod artifact_damage;
 pub mod artifacts;
 pub mod attempts;
 pub mod budget;
+pub mod bulk;
 pub mod console_approvals;
 pub mod document_defaults;
 pub mod evidence;

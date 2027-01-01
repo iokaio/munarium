@@ -536,6 +536,34 @@ pub struct BulkManifestEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkManifestProgress {
+    pub bulk_id: String,
+    pub received: u64,
+    pub status: String,
+    pub total: u64,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkManifestRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub total: u64,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkNeededPage {
+    pub needed: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<String>,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BulkOpenRequest {
     pub files: Vec<BulkManifestEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -555,6 +583,14 @@ pub struct BulkOpenResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkPartRequest {
+    pub files: Vec<BulkManifestEntry>,
+    pub part: u32,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BulkStatusResponse {
     pub bulk_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -567,7 +603,15 @@ pub struct BulkStatusResponse {
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needed: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_part: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_parts_after: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_sizes: Option<Vec<u32>>,
     pub pending: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub received: Option<u64>,
     pub skipped_existing: u64,
     pub status: String,
     pub stored: u64,

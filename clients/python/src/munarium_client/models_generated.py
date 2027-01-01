@@ -359,6 +359,23 @@ class BulkManifestEntry(_Model):
     sha256: str
 
 
+class BulkManifestProgress(_Model):
+    bulk_id: str
+    received: UInt64
+    status: str
+    total: UInt64
+
+
+class BulkManifestRequest(_Model):
+    label: str | None = None
+    total: UInt64
+
+
+class BulkNeededPage(_Model):
+    needed: list[str]
+    next_after: str | None = None
+
+
 class BulkOpenRequest(_Model):
     files: list[BulkManifestEntry]
     label: str | None = None
@@ -371,6 +388,11 @@ class BulkOpenResponse(_Model):
     total: UInt64
 
 
+class BulkPartRequest(_Model):
+    files: list[BulkManifestEntry]
+    part: UInt32
+
+
 class BulkStatusResponse(_Model):
     bulk_id: str
     completed_at: str | None = None
@@ -380,7 +402,11 @@ class BulkStatusResponse(_Model):
     failures: list[BulkFileErrorDto]
     label: str | None = None
     needed: list[str] | None = None
+    next_part: UInt32 | None = None
+    next_parts_after: UInt32 | None = None
+    part_sizes: list[UInt32] | None = None
     pending: UInt64
+    received: UInt64 | None = None
     skipped_existing: UInt64
     status: str
     stored: UInt64

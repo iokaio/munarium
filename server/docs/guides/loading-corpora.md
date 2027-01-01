@@ -65,9 +65,8 @@ Batches take up to 500 files. Both ingest routes accept bodies up to 256 MiB
 
 ## Bulk upload sessions — the recommended path for anything over a few hundred files
 
-For whole corpora, open a **bulk upload session** instead of hand-rolling
-batches. The session takes a manifest up front, tells you exactly what still
-owes bytes, and makes every retry safe:
+Use `mmctl bulk upload` to resume an interrupted load without resending
+every document. Keep the session ID printed by the command.
 
 ```bash
 mmctl bulk upload --dir sources/corpus_text --prefix rev/ --label history-core
@@ -77,17 +76,51 @@ mmctl bulk status <bulk-id> --needed     # progress + remaining work list
 mmctl bulk upload --dir ... --prefix rev/ --resume <bulk-id>   # after any failure
 ```
 
-Under the hood: `POST /v1/ingest/bulk` (manifest: filename + sha256 +
-bytes_len + media_type per document) → the server diffs the manifest against
-`sources` and answers with `needed` — same path + same bytes means nothing
-owed, so a re-run over an already-loaded corpus uploads zero bytes. Chunks go
-to `POST /v1/ingest/bulk/{id}/chunk` (same limits and storage/binding path as
-batch ingest; each file's bytes verified against the manifest sha256, with a
-mismatch failing that file only), and `POST /v1/ingest/bulk/{id}/complete`
-re-verifies every entry against `sources` before declaring the load done —
-`incomplete` names what is missing or hash-drifted. Every step is
-per-document idempotent: kill the loader anywhere, run it again with
-`--resume`, and only the un-landed files move. Sessions expire after 7 days.
+### Choose a manifest size
+
+For up to 100,000 files, `mmctl` sends the complete list in one request.
+Larger directories use a multipart manifest. The Server accepts up to
+1,000,000 documents by default. An operator can lower that limit with
+`MUNARIUM_BULK_SESSION_DOCUMENTS` (1 to 1,000,000). The setting applies
+when opening a multipart session. Each part must fit in 8 MiB of JSON.
+The CLI sorts filenames in temporary files and hashes one file at a time.
+Allow temporary disk space for the names and local paths.
+
+Each tenant can have four lists under construction. Seal or cancel a list
+to free a slot. You have seven days to send the list. Sealing the exact
+declared count starts another seven days to upload the documents. Retrying
+the seal leaves the deadline unchanged. If you abandon a list, send
+`POST /v1/ingest/bulk/{bulk_id}/cancel`. Cancellation and later multipart
+opens remove file rows and part receipts in batches for lists cancelled
+or expired before sealing. Sealed sessions retain their manifest rows
+whether the upload completes or expires. In a local PostgreSQL 16 run, one
+completed list of 1,000,000 short paths in 200 parts used about 332 MiB
+for the manifest tables and indexes, excluding document storage. Longer
+paths and more parts can increase that figure.
+
+### Resume on the same or another machine
+
+Use the same relative filenames, contents and prefix. The directory itself
+may move. While the list is unfinished, `--resume` rebuilds accepted parts
+in order, using their original sizes. If a part differs, start a new session
+and cancel the old list. After sealing, the CLI reads the remaining names in
+pages and sends chunks of at most 500 files.
+
+A matching source hash saves an upload unless a collection should receive
+the document and it is still unbound. Completion rechecks stored hashes.
+An `incomplete` response gives exact counts and up to 100 examples each
+of missing files and changed hashes. See the [bulk API](../api/rest.md#multipart-bulk-manifests)
+for the request sequence.
+
+### Upgrade a replicated installation
+
+Apply migration 0127 with the Server upgrade. It creates two tables and a
+partial index on the existing file table. Plan for the index build to scan
+that table and block writes while it runs. Set the same session limit on
+all replicas. Wait until every replica supports multipart manifests before
+using them. Older replicas return “not found” for multipart IDs at every
+stage, including after sealing. Existing sessions and clients continue to
+use the single-request protocol.
 
 For corpus-specific path mapping — hash-bucketed shards, year-parsed
 newspaper prefixes, excluding an answer key — write a thin layout driver over

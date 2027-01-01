@@ -18,6 +18,7 @@ sqlx = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 tokio = { workspace = true }
+tokio-stream = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }

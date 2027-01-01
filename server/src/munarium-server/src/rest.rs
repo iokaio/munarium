@@ -1741,6 +1741,26 @@ pub(crate) fn native_routes() -> NativeRoutes {
             post(crate::ingest_api::bulk_open).layer(DefaultBodyLimit::max(MAX_SOURCE_BYTES)),
         )
         .route(
+            "/v1/ingest/bulk/manifest",
+            post(crate::ingest_api::manifest::bulk_manifest),
+        )
+        .route(
+            "/v1/ingest/bulk/{bulk_id}/parts",
+            post(crate::ingest_api::manifest::bulk_parts),
+        )
+        .route(
+            "/v1/ingest/bulk/{bulk_id}/seal",
+            post(crate::ingest_api::manifest::bulk_seal),
+        )
+        .route(
+            "/v1/ingest/bulk/{bulk_id}/cancel",
+            post(crate::ingest_api::manifest::bulk_cancel),
+        )
+        .route(
+            "/v1/ingest/bulk/{bulk_id}/needed",
+            get(crate::ingest_api::manifest::bulk_needed),
+        )
+        .route(
             "/v1/ingest/bulk/{bulk_id}",
             get(crate::ingest_api::bulk_status),
         )

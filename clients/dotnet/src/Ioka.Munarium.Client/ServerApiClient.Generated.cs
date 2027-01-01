@@ -177,12 +177,22 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> IngestBatchAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("IngestBatch", "POST", "/v1/ingest/batch", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/ingest/bulk</summary>
     public Task<ApiResponse> BulkOpenAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkOpen", "POST", "/v1/ingest/bulk", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/ingest/bulk/manifest</summary>
+    public Task<ApiResponse> BulkManifestAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkManifest", "POST", "/v1/ingest/bulk/manifest", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/ingest/bulk/{bulk_id}</summary>
     public Task<ApiResponse> BulkStatusAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkStatus", "GET", "/v1/ingest/bulk/{bulk_id}", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/ingest/bulk/{bulk_id}/cancel</summary>
+    public Task<ApiResponse> BulkCancelAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkCancel", "POST", "/v1/ingest/bulk/{bulk_id}/cancel", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/ingest/bulk/{bulk_id}/chunk</summary>
     public Task<ApiResponse> BulkChunkAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkChunk", "POST", "/v1/ingest/bulk/{bulk_id}/chunk", "application/json", request ?? new(), ct);
     /// <summary>POST /v1/ingest/bulk/{bulk_id}/complete</summary>
     public Task<ApiResponse> BulkCompleteAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkComplete", "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/ingest/bulk/{bulk_id}/needed</summary>
+    public Task<ApiResponse> BulkNeededAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkNeeded", "GET", "/v1/ingest/bulk/{bulk_id}/needed", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/ingest/bulk/{bulk_id}/parts</summary>
+    public Task<ApiResponse> BulkPartsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkParts", "POST", "/v1/ingest/bulk/{bulk_id}/parts", "application/json", request ?? new(), ct);
+    /// <summary>POST /v1/ingest/bulk/{bulk_id}/seal</summary>
+    public Task<ApiResponse> BulkSealAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("BulkSeal", "POST", "/v1/ingest/bulk/{bulk_id}/seal", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/limits</summary>
     public Task<ApiResponse> GetLimitsAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetLimits", "GET", "/v1/limits", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/max-tokens</summary>

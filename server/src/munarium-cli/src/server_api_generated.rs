@@ -90,9 +90,14 @@ impl ServerApiClient {
     operation!(ingest_file(), "IngestFile", "POST", "/v1/ingest", "application/json");
     operation!(ingest_batch(), "IngestBatch", "POST", "/v1/ingest/batch", "application/json");
     operation!(bulk_open(), "BulkOpen", "POST", "/v1/ingest/bulk", "application/json");
+    operation!(bulk_manifest(), "BulkManifest", "POST", "/v1/ingest/bulk/manifest", "application/json");
     operation!(bulk_status(bulk_id), "BulkStatus", "GET", "/v1/ingest/bulk/{bulk_id}", "application/json");
+    operation!(bulk_cancel(bulk_id), "BulkCancel", "POST", "/v1/ingest/bulk/{bulk_id}/cancel", "application/json");
     operation!(bulk_chunk(bulk_id), "BulkChunk", "POST", "/v1/ingest/bulk/{bulk_id}/chunk", "application/json");
     operation!(bulk_complete(bulk_id), "BulkComplete", "POST", "/v1/ingest/bulk/{bulk_id}/complete", "application/json");
+    operation!(bulk_needed(bulk_id), "BulkNeeded", "GET", "/v1/ingest/bulk/{bulk_id}/needed", "application/json");
+    operation!(bulk_parts(bulk_id), "BulkParts", "POST", "/v1/ingest/bulk/{bulk_id}/parts", "application/json");
+    operation!(bulk_seal(bulk_id), "BulkSeal", "POST", "/v1/ingest/bulk/{bulk_id}/seal", "application/json");
     operation!(get_limits(), "GetLimits", "GET", "/v1/limits", "application/json");
     operation!(get_max_tokens(), "GetMaxTokens", "GET", "/v1/max-tokens", "application/json");
     operation!(replace_max_tokens(), "ReplaceMaxTokens", "POST", "/v1/max-tokens", "application/json");
