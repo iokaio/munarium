@@ -13,6 +13,10 @@
 ARG BUILDKIT_SBOM_SCAN_CONTEXT=true
 # A mirror of Docker Hub, such as mirror.gcr.io, serves the same digest.
 ARG DOCKER_HUB=docker.io
+
+# The only source of libgcc_s.so.1, which the worker needs beside glibc.
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS cc
+
 FROM --platform=$BUILDPLATFORM $DOCKER_HUB/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS builder
 ARG TARGETARCH
 ARG BUILDKIT_SBOM_SCAN_STAGE=true
@@ -45,8 +49,22 @@ RUN --mount=type=cache,id=munarium-cargo-registry,target=/usr/local/cargo/regist
         --features wasmtime/all-arch \
  && mkdir -p /out \
  && cp "target/$target/release/worker" /out/
+# Take the two Debian packages of libgcc_s.so.1 whole: the library, its license
+# and the package records that a vulnerability scan and the SBOM read. The
+# checksums of the records show that no file is missing or changed.
+RUN --mount=type=bind,from=cc,target=/cc \
+    cd /cc \
+ && records=var/lib/dpkg/status.d \
+ && sed 's/^[0-9a-f]*  //' "$records/libgcc-s1.md5sums" "$records/gcc-12-base.md5sums" > /tmp/files \
+ && printf '%s\n' usr/share/doc/libgcc-s1 "$records/libgcc-s1" "$records/libgcc-s1.md5sums" \
+        "$records/gcc-12-base" "$records/gcc-12-base.md5sums" >> /tmp/files \
+ && mkdir /gcc \
+ && xargs cp --parents --preserve=mode,timestamps,links -d -t /gcc < /tmp/files \
+ && cd /gcc \
+ && md5sum --check --strict "$records/libgcc-s1.md5sums" "$records/gcc-12-base.md5sums"
 
-FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+# glibc without OpenSSL: the worker's TLS is rustls.
+FROM gcr.io/distroless/base-nossl-debian12:nonroot@sha256:be40c00dfabd86576d92666e87e406714d5618342de1a0c213ad232de255172e
 ARG SOURCE_REVISION="unknown"
 ARG BUILD_VERSION="1.7.0"
 LABEL org.opencontainers.image.source="https://github.com/iokaio/munarium" \
@@ -54,6 +72,7 @@ LABEL org.opencontainers.image.source="https://github.com/iokaio/munarium" \
       org.opencontainers.image.version=$BUILD_VERSION \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.title="Munarium compute worker"
+COPY --from=builder /gcc/ /
 COPY --from=builder /out/worker /worker
 COPY LICENSE NOTICE compute/THIRD_PARTY_NOTICES.md compute/guest/THIRD-PARTY-NOTICES.txt /usr/share/licenses/munarium/
 USER 65532:65532

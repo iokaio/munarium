@@ -118,10 +118,17 @@ docker build -f compute/Dockerfile -t munarium-compute-worker .
 compute/worker/tests/image.sh munarium-compute-worker
 ```
 
-The image holds `/worker` on a distroless base: no shell, no package manager,
-user 65532. It needs no writable path, so run it with a read-only root file
-system, without capabilities and without privilege escalation. It writes no
-file. Its licenses are in `/usr/share/licenses/munarium`.
+The image holds `/worker` on a distroless Debian 12 base: no shell, no package
+manager, user 65532. The base has glibc but no OpenSSL, because the worker's TLS
+is rustls. The worker also needs `libgcc_s.so.1`. The build copies it from a
+second pinned distroless image as two whole Debian packages, `libgcc-s1` and
+`gcc-12-base`, with their package records, so that a vulnerability scan and the
+software bill of materials list them.
+
+The image needs no writable path, so run it with a read-only root file system,
+without capabilities and without privilege escalation. It writes no file. Its
+licenses are in `/usr/share/licenses/munarium`, those of the Debian packages in
+`/usr/share/doc`.
 
 Give the container 1 GiB of memory and at least one processor. The memory
 covers two children at their limit of 256 MiB each, two tables of 32 MiB held
@@ -138,8 +145,8 @@ AMD64 is tested. ARM64 is not offered yet: the Dockerfile accepts it, but no
 ARM64 image has been built or run.
 
 With `--sbom` the software bill of materials lists every package of
-`compute/Cargo.lock` and of the base image. It does not list the C sources in
-the guest, QuickJS-ng and the WASI C library. They are named with their
+`compute/Cargo.lock`, of the base image and of libgcc. It does not list the C
+sources in the guest, QuickJS-ng and the WASI C library. They are named with their
 versions in [the guest notices](../guest/THIRD-PARTY-NOTICES.txt), which the
 image also contains.
 
