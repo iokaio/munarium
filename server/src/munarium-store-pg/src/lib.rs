@@ -78,6 +78,17 @@ pub use max_tokens::PgMaxTokensStore;
 pub use rollout::{PlaneExpectations, RolloutSelector};
 pub use sources::PgSourceStore;
 
+/// Start a single-table statement with the tenant bound at $1. Supply
+/// static SQL up to (but excluding) WHERE, then append filters with AND.
+pub(crate) fn tenant_query<'a>(
+    statement: &'static str,
+    tenant: &'a str,
+) -> sqlx::QueryBuilder<'a, Postgres> {
+    let mut query = sqlx::QueryBuilder::new(statement);
+    query.push(" WHERE tenant_id = ").push_bind(tenant);
+    query
+}
+
 pub(crate) fn storage_err(e: sqlx::Error) -> KernelError {
     source_retention::storage_or_denied(e)
 }

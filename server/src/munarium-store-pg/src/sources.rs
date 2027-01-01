@@ -29,6 +29,15 @@ impl PgSourceStore {
     }
 }
 
+fn blob_query<'a>(
+    statement: &'static str,
+    key: &'a SourceKey,
+) -> sqlx::QueryBuilder<'a, sqlx::Postgres> {
+    let mut query = crate::tenant_query(statement, &key.tenant);
+    query.push(" AND blob_name = ").push_bind(key.blob_name());
+    query
+}
+
 #[async_trait]
 impl SourceStore for PgSourceStore {
     async fn put(&self, key: &SourceKey, _media_type: &str, bytes: &[u8]) -> Result<String> {
@@ -48,14 +57,11 @@ impl SourceStore for PgSourceStore {
     }
 
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>> {
-        let row: Option<(Vec<u8>,)> = sqlx::query_as(
-            "SELECT bytes FROM source_blobs WHERE tenant_id = $1 AND blob_name = $2",
-        )
-        .bind(&key.tenant)
-        .bind(key.blob_name())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(storage_err)?;
+        let row: Option<(Vec<u8>,)> = blob_query("SELECT bytes FROM source_blobs", key)
+            .build_query_as()
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
         row.map(|(b,)| b).ok_or_else(|| KernelError::NotFound {
             kind: "source blob",
             id: key.blob_name(),
@@ -65,12 +71,12 @@ impl SourceStore for PgSourceStore {
     async fn get_bounded(&self, key: &SourceKey, max_bytes: usize) -> Result<Vec<u8>> {
         let cap = i64::try_from(max_bytes)
             .map_err(|_| KernelError::Storage("source read limit exceeds BIGINT".into()))?;
-        let bytes: Option<Option<Vec<u8>>> = sqlx::query_scalar(
+        let bytes: Option<Option<Vec<u8>>> = blob_query(
             "SELECT CASE WHEN octet_length(bytes) <= $3 THEN bytes END
-               FROM source_blobs WHERE tenant_id = $1 AND blob_name = $2",
+               FROM source_blobs",
+            key,
         )
-        .bind(&key.tenant)
-        .bind(key.blob_name())
+        .build_query_scalar()
         .bind(cap)
         .fetch_optional(&self.pool)
         .await
@@ -87,12 +93,12 @@ impl SourceStore for PgSourceStore {
         // bytea offsets in substring are one-based. Fetch length and slice
         // from the same row snapshot, including for an empty document.
         let start = i32::try_from(offset).unwrap_or(i32::MAX).saturating_add(1);
-        let row: Option<(i32, Vec<u8>)> = sqlx::query_as(
+        let row: Option<(i32, Vec<u8>)> = blob_query(
             "SELECT octet_length(bytes), substring(bytes FROM $3 FOR $4)
-             FROM source_blobs WHERE tenant_id=$1 AND blob_name=$2",
+             FROM source_blobs",
+            key,
         )
-        .bind(&key.tenant)
-        .bind(key.blob_name())
+        .build_query_as()
         .bind(start)
         .bind(munarium_core::sources::SOURCE_WINDOW as i32)
         .fetch_optional(&self.pool)
@@ -106,20 +112,17 @@ impl SourceStore for PgSourceStore {
     }
 
     async fn exists(&self, key: &SourceKey) -> Result<bool> {
-        let row: Option<(i32,)> =
-            sqlx::query_as("SELECT 1 FROM source_blobs WHERE tenant_id = $1 AND blob_name = $2")
-                .bind(&key.tenant)
-                .bind(key.blob_name())
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(storage_err)?;
+        let row: Option<(i32,)> = blob_query("SELECT 1 FROM source_blobs", key)
+            .build_query_as()
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(storage_err)?;
         Ok(row.is_some())
     }
 
     async fn delete(&self, key: &SourceKey) -> Result<()> {
-        sqlx::query("DELETE FROM source_blobs WHERE tenant_id = $1 AND blob_name = $2")
-            .bind(&key.tenant)
-            .bind(key.blob_name())
+        blob_query("DELETE FROM source_blobs", key)
+            .build()
             .execute(&self.pool)
             .await
             .map_err(storage_err)?;
@@ -128,5 +131,21 @@ impl SourceStore for PgSourceStore {
 
     fn backend_id(&self) -> &'static str {
         "pg"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blob_queries_bind_tenant_before_name_and_parameters() {
+        let key = SourceKey::new("sample's tenant", "notes.txt", "").unwrap();
+        let mut query = blob_query("SELECT bytes FROM source_blobs", &key);
+        query.push(" LIMIT ").push_bind(1_i64);
+        assert_eq!(
+            query.sql(),
+            "SELECT bytes FROM source_blobs WHERE tenant_id = $1 AND blob_name = $2 LIMIT $3"
+        );
     }
 }

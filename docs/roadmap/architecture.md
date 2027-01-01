@@ -73,15 +73,20 @@ rejects new sites and requires the list to shrink when sites disappear.
 It counts direct query paths and builder constructors. It cannot resolve
 aliases, expand macros or verify the SQL inside a call.
 
+In `munarium-store-pg`, [`tenant_query`](../../server/src/munarium-store-pg/src/lib.rs)
+starts a single-table statement with a bound tenant condition.
+[`PgSourceStore`](../../server/src/munarium-store-pg/src/sources.rs)
+uses it to read, check and delete blobs by tenant and name.
+
 **Why it slows change.** A feature's schema, SQL and handler sit in two
 crates with no interface between them. Memory mode loses features one at a
-time, often without saying so. Each new query must get tenant scoping right
+time, often without saying so. Most features still supply tenant conditions
 by hand.
 
 **Proposal.** Give each feature a store trait in a store crate, with a
 memory implementation or an explicit "unsupported in memory mode"
-capability (M to L). Add one tenant-scoped query helper and evaluate
-PostgreSQL row-level security as a second layer of tenant isolation.
+capability (M to L). Evaluate PostgreSQL row-level security as a second
+layer of tenant isolation.
 
 ### 3. `AppState` holds everything, and startup is two very long functions
 
