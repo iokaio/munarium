@@ -12,6 +12,7 @@ munarium-server/src/console_sessions.rs resolve_bound console_sessions 2: the se
 munarium-server/src/console_sessions.rs resolve_direct console_sessions 1: the secret session handle finds the session, its tenant is checked afterwards
 munarium-server/src/datastore_serving.rs warm_once retrieval_rollout 1: a replica loads the indexes of every tenant it serves
 munarium-server/src/interactions.rs insert access_tokens 1: joined on the tenant of each row to insert, in the other part of the statement
+munarium-server/src/interactions.rs insert interaction_admissions 1: delete matches the original tenant, id and timestamp bound for that row in the input values
 munarium-server/src/mcp_generation.rs admit_attempt mcp_token_attempts 1: joined on its primary key to a scope row that has the tenant
 munarium-server/src/mcp_generation.rs release mcp_token_attempts 1: the ID is a primary key that Server created for this call
 munarium-server/src/mcp_generation.rs settle mcp_token_attempts 2: the ID is a primary key that Server created for this call

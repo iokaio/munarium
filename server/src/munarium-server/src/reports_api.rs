@@ -509,7 +509,7 @@ async fn audit_page(
                 token_jti, status, latency_ms,
                 CASE WHEN $12 THEN request END AS request,
                 CASE WHEN $12 THEN response END AS response, created_at::text
-           FROM interactions
+           FROM audit_interactions
           WHERE tenant_id = $1
             AND ($2::text IS NULL OR uid = $2)
             AND ($3::text IS NULL OR session_id = $3)

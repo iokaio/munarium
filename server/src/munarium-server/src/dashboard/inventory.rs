@@ -2274,7 +2274,7 @@ pub(super) async fn audit(
                                 r#"<span class="swatch" style="background:var(--serious)"></span> {s}"#
                             ),
                             Some(s) => s.to_string(),
-                            None => "—".into(),
+                            None => "outcome unknown".into(),
                         };
                         vec![
                             esc(&e.created_at),

@@ -2,13 +2,15 @@
 //! Interaction capture: every /v1 request/response is recorded,
 //! attributed to the caller-asserted uid, for audit and reporting.
 //!
-//! Records ride a bounded mpsc channel to one writer task so capture never
-//! blocks the request path. When the channel is saturated the record is
-//! dropped with a warning (audit is best-effort under overload by design —
-//! the alternative, backpressuring the data plane on audit writes, is worse).
-//! On the memory store records are logged at debug and discarded.
+//! The PostgreSQL REST path transfers reserved bytes with each write.
+//! Other callers still use best-effort enqueue until their adapters migrate.
+//! The memory store logs and discards records.
 
+mod durable;
+pub(crate) use durable::{writer_space, Ticket};
+use durable::{Phase, Write as Pending};
 use serde_json::json;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -30,7 +32,7 @@ pub fn body_json(body: &[u8], cap: usize) -> Option<serde_json::Value> {
     }))
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct InteractionRecord {
     pub tenant_id: String,
     pub uid: String,
@@ -92,14 +94,15 @@ pub type InteractionSender = Arc<InteractionQueue>;
 pub struct InteractionQueue {
     // All handles share the only sender. Taking it closes admission even
     // when the writer is stuck acquiring a database connection.
-    sender: Mutex<Option<mpsc::Sender<InteractionRecord>>>,
+    sender: Mutex<Option<mpsc::UnboundedSender<Pending>>>,
     pending: Arc<AtomicU64>,
+    online: Arc<AtomicBool>,
     lifetime: tokio::sync::watch::Sender<()>,
     writer: tokio::task::AbortHandle,
 }
 
 impl InteractionQueue {
-    fn sender(&self) -> std::sync::MutexGuard<'_, Option<mpsc::Sender<InteractionRecord>>> {
+    fn sender(&self) -> std::sync::MutexGuard<'_, Option<mpsc::UnboundedSender<Pending>>> {
         self.sender.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -108,9 +111,29 @@ impl InteractionQueue {
     }
 
     pub fn capacity(&self) -> usize {
-        self.sender()
-            .as_ref()
-            .map_or(QUEUE_SIZE, mpsc::Sender::capacity)
+        QUEUE_SIZE.saturating_sub(self.pending.load(Ordering::Relaxed) as usize)
+    }
+
+    fn accepting(&self) -> bool {
+        self.online.load(Ordering::Acquire)
+            && self.sender().as_ref().is_some_and(|s| !s.is_closed())
+    }
+
+    // A durable write already owns its byte reservation. Only legacy
+    // producers use a row count. Completion needs no additional permits.
+    fn publish(&self, value: Pending) -> Result<(), (mpsc::error::TrySendError<()>, String)> {
+        let lock = self.sender();
+        let Some(tx) = lock.as_ref() else {
+            return Err((mpsc::error::TrySendError::Closed(()), value.row.tenant_id));
+        };
+        if value.done.is_none() && self.capacity() == 0 {
+            return Err((mpsc::error::TrySendError::Full(()), value.row.tenant_id));
+        }
+        self.pending.fetch_add(1, Ordering::Relaxed);
+        tx.send(value).map_err(|e| {
+            self.pending.fetch_sub(1, Ordering::Relaxed);
+            (mpsc::error::TrySendError::Closed(()), e.0.row.tenant_id)
+        })
     }
 
     #[cfg(test)]
@@ -120,27 +143,6 @@ impl InteractionQueue {
 
     pub async fn closed(&self) {
         self.lifetime.closed().await;
-    }
-
-    // Preserve the tenant for the export monitor only on rejection. No
-    // tenant cloning or destination accounting under the sender lock.
-    fn enqueue(
-        &self,
-        rec: InteractionRecord,
-    ) -> Result<(), (mpsc::error::TrySendError<()>, String)> {
-        let sender = self.sender();
-        let slot = match sender
-            .as_ref()
-            .ok_or(mpsc::error::TrySendError::Closed(()))
-            .and_then(mpsc::Sender::try_reserve)
-        {
-            Ok(slot) => slot,
-            Err(error) => return Err((error, rec.tenant_id)),
-        };
-        // Count before publishing, including the row being inserted.
-        self.pending.fetch_add(1, Ordering::Relaxed);
-        slot.send(rec);
-        Ok(())
     }
 
     pub(crate) async fn flush(&self, metrics: &crate::metrics::Metrics) {
@@ -179,7 +181,7 @@ pub fn record(state: &crate::state::AppState, rec: InteractionRecord) {
         rec.method.clone(),
         rec.route_template.clone(),
     ));
-    if let Err((e, tenant)) = state.interactions_tx.enqueue(rec) {
+    if let Err((e, tenant)) = state.interactions_tx.publish(Pending::legacy(rec)) {
         state.metrics.export.loss(&tenant, false);
         state
             .metrics
@@ -249,8 +251,11 @@ pub fn spawn_writer(
     pool: Option<sqlx::PgPool>,
     metrics: std::sync::Arc<crate::metrics::Metrics>,
     instance_id: String,
+    space: Option<crate::body_budget::Reservation>,
 ) -> InteractionSender {
-    let (tx, mut rx) = mpsc::channel::<InteractionRecord>(QUEUE_SIZE);
+    let (tx, mut rx) = mpsc::unbounded_channel::<Pending>();
+    let online = Arc::new(AtomicBool::new(true));
+    let available = online.clone();
     let pending = Arc::new(AtomicU64::new(0));
     let outstanding = pending.clone();
     // The only receiver lives exactly as long as the writer, including
@@ -258,6 +263,7 @@ pub fn spawn_writer(
     let (lifetime, guard) = tokio::sync::watch::channel(());
     let writer = workers.start(async move {
         let _guard = guard;
+        let _space=space;
         let mut rows = Vec::new();
         let mut deferred = None;
         loop {
@@ -269,7 +275,7 @@ pub fn spawn_writer(
                 },
             };
             let Some(pool) = pool.as_ref() else {
-                tracing::debug!(request_id = %rec.request_id, plane = rec.plane, "interaction (memory store; not persisted)");
+                tracing::debug!(request_id = %rec.row.request_id, plane = rec.row.plane, "interaction (memory store; not persisted)");
                 outstanding.fetch_sub(1, Ordering::Relaxed);
                 continue;
             };
@@ -277,10 +283,10 @@ pub fn spawn_writer(
             // Drain the ready prefix before taking a connection. Never
             // delay a lone row or wait for a batch to fill.
             if !rx.is_empty() {
-                let mut bytes = rows[0].bind_bytes(&instance_id);
+                let mut bytes = rows[0].bytes(&instance_id);
                 while rows.len() < BATCH_ROWS && bytes < BATCH_BYTES {
                     let Ok(row) = rx.try_recv() else { break };
-                    let next = row.bind_bytes(&instance_id);
+                    let next = row.bytes(&instance_id);
                     if next > BATCH_BYTES - bytes {
                         deferred = Some(row);
                         break;
@@ -289,39 +295,35 @@ pub fn spawn_writer(
                     rows.push(row);
                 }
             }
-            let result = insert(pool, &instance_id, &rows).await;
-            if rows.len() > 1 && matches!(&result, Err(sqlx::Error::Database(e))
-                if e.code().is_some_and(|c| c.starts_with("22") || c.starts_with("23"))) {
-                // A data or constraint error rejected the entire statement. Isolate a
-                // bad row without replaying a write of uncertain outcome.
-                for row in &rows {
-                    if let Err(e) = insert(pool, &instance_id, std::slice::from_ref(row)).await {
-                        metrics.export.loss(&row.tenant_id, true);
-                        metrics.inc("munarium_interactions_insert_failures_total", String::new());
-                        if rx.is_closed() {
-                            // flush accounts for unconfirmed rows at shutdown.
-                            continue;
-                        }
-                        tracing::warn!(event.name = crate::logging::AUDIT_WRITE, sqlstate = ?e.as_database_error().and_then(|err| err.code()), "interaction insert failed");
-                    }
-                    outstanding.fetch_sub(1, Ordering::Relaxed);
+            // Never create an admission for a caller who already timed out
+            // waiting for a previous batch. Completions survive disconnect.
+            rows.retain(|item| {
+                let expired = item.phase == Phase::Admission && item.done.as_ref().is_some_and(|tx| tx.is_closed());
+                if expired {outstanding.fetch_sub(1,Ordering::Relaxed);}
+                !expired
+            });
+            if rows.is_empty(){continue}
+            let result = persist(pool,&instance_id,&rows,&available).await;
+            let isolate=rows.len()>1 && result.is_err();
+            for mut item in rows.drain(..) {
+                let ok=if isolate {
+                    persist(pool,&instance_id,std::slice::from_ref(&item),&available).await.is_ok()
+                } else {result.is_ok()};
+                if !ok {
+                    metrics.export.loss(&item.row.tenant_id,true);
+                    metrics.inc("munarium_interactions_insert_failures_total",String::new());
+                    tracing::warn!(event.name = crate::logging::AUDIT_WRITE, "interaction write unconfirmed");
                 }
-            } else if let Err(e) = result {
-                for row in &rows {
-                    metrics.export.loss(&row.tenant_id, true);
+                if ok || !rx.is_closed() { outstanding.fetch_sub(1,Ordering::Relaxed); }
+                if let Some(done)=item.done.take(){
+                    drop(item);
+                    let _=done.send(ok);
                 }
-                metrics.inc_by("munarium_interactions_insert_failures_total", String::new(), rows.len() as u64);
-                if !rx.is_closed() {
-                    outstanding.fetch_sub(rows.len() as u64, Ordering::Relaxed);
-                    tracing::warn!(event.name = crate::logging::AUDIT_WRITE, sqlstate = ?e.as_database_error().and_then(|err| err.code()), "interaction insert failed");
-                }
-            } else {
-                outstanding.fetch_sub(rows.len() as u64, Ordering::Relaxed);
             }
-            rows.clear();
         }
     });
     Arc::new(InteractionQueue {
+        online,
         sender: Mutex::new(Some(tx)),
         pending,
         lifetime,
@@ -329,22 +331,59 @@ pub fn spawn_writer(
     })
 }
 
+// Ambiguous connection loss must never mint a second identity. No connection
+// is checked out while backing off. A rejected statement with a definite
+// data error can instead be retried one row at a time.
+async fn persist(
+    pool: &sqlx::PgPool,
+    instance: &str,
+    rows: &[Pending],
+    online: &AtomicBool,
+) -> Result<(), sqlx::Error> {
+    let mut delay = std::time::Duration::from_millis(25);
+    loop {
+        match insert(pool, instance, rows).await {
+            Ok(()) => {
+                online.store(true, Ordering::Release);
+                return Ok(());
+            }
+            Err(e) if matches!(&e,sqlx::Error::Database(d) if d.code().is_some_and(|c| c.starts_with("22") || c.starts_with("23"))) =>
+            {
+                online.store(true, Ordering::Release);
+                return Err(e);
+            }
+            Err(e) if rows.iter().all(|r| r.done.is_none()) => return Err(e),
+            Err(e) if matches!(&e,sqlx::Error::Database(d) if d.code().is_some_and(|c| c.starts_with("42"))) => {
+                return Err(e)
+            }
+            Err(_) => {
+                if online.swap(false, Ordering::AcqRel) {
+                    tracing::warn!(
+                        event.name = crate::logging::AUDIT_WRITE,
+                        "audit primary unavailable, retrying queued writes"
+                    );
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(1));
+            }
+        }
+    }
+}
+
 async fn insert(
     pool: &sqlx::PgPool,
     instance_id: &str,
-    rows: &[InteractionRecord],
+    rows: &[Pending],
 ) -> Result<(), sqlx::Error> {
     let mut query = sqlx::QueryBuilder::new(
-        "INSERT INTO interactions
-           (tenant_id, id, uid, session_id, request_id, plane, method,
-            runbook_ref, collection_ids, token_jti, request, response,
-            status, latency_ms, instance_id, route_template, application_id, grant_subject)
-         SELECT r.*, a.application_id, coalesce(a.grant_subject, a.application_id)
-         FROM (",
+        "WITH input(tenant_id,id,uid,session_id,request_id,plane,method,
+            runbook_ref,collection_ids,token_jti,request,response,status,latency_ms,
+            instance_id,route_template,created_at,admission,admitted_as,cancelled) AS (",
     );
-    query.push_values(rows, |mut b, rec| {
+    query.push_values(rows, |mut b, item| {
+        let rec = &item.row;
         b.push_bind(&rec.tenant_id)
-            .push_bind(format!("int-{}", uuid::Uuid::now_v7().simple()))
+            .push_bind(&item.stamp.id)
             .push_bind(&rec.uid)
             .push_bind(&rec.session_id)
             .push_bind(&rec.request_id)
@@ -353,19 +392,38 @@ async fn insert(
             .push_bind(&rec.runbook_ref)
             .push_bind(&rec.collection_ids)
             .push_bind(&rec.token_jti)
-            .push_bind(&rec.request)
-            .push_bind(&rec.response)
+            .push_bind(item.request.as_deref())
+            .push_bind(item.response.as_deref())
             .push_bind(rec.status)
             .push_bind(rec.latency_ms)
             .push_bind(instance_id)
-            .push_bind(&rec.route_template);
+            .push_bind(&rec.route_template)
+            .push_bind(item.stamp.at)
+            .push_bind(item.phase == Phase::Admission)
+            .push_bind(&item.stamp.admitted_as)
+            .push_bind(item.phase == Phase::Cancel);
     });
     query.push(
-        ") AS r(tenant_id, id, uid, session_id, request_id, plane, method,
-                runbook_ref, collection_ids, token_jti, request, response,
-                status, latency_ms, instance_id, route_template)
-         LEFT JOIN access_tokens a
-           ON a.tenant_id = r.tenant_id AND a.jti = r.token_jti AND a.uid = r.uid",
+        "), opened AS (
+            INSERT INTO interaction_admissions (tenant_id,id,created_at,uid,request_id,plane,method,instance_id)
+            SELECT tenant_id,id,created_at,uid,request_id,plane,method,instance_id FROM input WHERE admission
+            ON CONFLICT DO NOTHING
+         ), closed AS (
+            DELETE FROM interaction_admissions pending USING input r
+            WHERE NOT r.admission AND pending.tenant_id=r.admitted_as
+              AND pending.id=r.id AND pending.created_at=r.created_at
+         )
+         INSERT INTO interactions
+           (tenant_id,id,uid,session_id,request_id,plane,method,runbook_ref,collection_ids,
+            token_jti,request,response,status,latency_ms,instance_id,route_template,created_at,
+            application_id,grant_subject)
+         SELECT r.tenant_id,r.id,r.uid,r.session_id,r.request_id,r.plane,r.method,r.runbook_ref,
+                r.collection_ids,r.token_jti,r.request::jsonb,r.response::jsonb,r.status,r.latency_ms,r.instance_id,
+                r.route_template,r.created_at,a.application_id,coalesce(a.grant_subject,a.application_id)
+         FROM input r LEFT JOIN access_tokens a
+           ON a.tenant_id = r.tenant_id AND a.jti = r.token_jti AND a.uid = r.uid
+         WHERE NOT r.admission AND NOT r.cancelled
+         ON CONFLICT DO NOTHING",
     );
     query.build().execute(pool).await?;
     Ok(())

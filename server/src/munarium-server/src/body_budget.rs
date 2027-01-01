@@ -341,7 +341,6 @@ impl Reservation {
     }
 
     /// Returns what is left over once the real size is known.
-    #[allow(dead_code)] // called by the audit writer that follows
     pub fn shrink_to(&mut self, size: usize) {
         let size = size as u64;
         if size < self.held && self.build == 0 {

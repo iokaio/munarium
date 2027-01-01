@@ -502,164 +502,227 @@ pub async fn capture(
     parts.extensions.insert(Uid(uid.clone()));
     let req = axum::extract::Request::from_parts(parts, Body::from(req_bytes.clone()));
 
-    // latency_ms measures from middleware entry (auth sniff + body buffering
-    // included) — the caller-observed latency, and the same clock the RED
-    // histogram uses.
-    let tenant = principal
-        .as_ref()
-        .and_then(|p| crate::logging::tenant(p.tenant_id()));
-    let span = tracing::info_span!("http", %request_id, tenant_id = tenant.as_deref(), method = %http_method, path = %route);
-    let call = next.run(req).instrument(span);
-    let response = match upload {
-        Some(upload) => upload.run(call).await,
-        None => call.await,
+    // Only the outer transport owns admission. A request already handled
+    // by the MCP dispatcher must not pay for a second interaction.
+    let ticket = if !mcp_inner && state.pg_pool().is_some() {
+        let effect = !matches!(http_method.as_str(), "GET" | "HEAD" | "OPTIONS")
+            || route == crate::original_api::ROUTE;
+        let row = InteractionRecord {
+            tenant_id: tenant_id.clone(),
+            uid: uid.clone(),
+            session_id: None,
+            request_id: request_id.clone(),
+            plane: "rest",
+            method: format!("{http_method} {path}"),
+            route_template: None,
+            runbook_ref: None,
+            collection_ids: None,
+            token_jti: None,
+            request: None,
+            response: None,
+            status: None,
+            latency_ms: 0,
+        };
+        match interactions::Ticket::begin(&state, row, effect).await {
+            Ok(t) => Some(t),
+            Err(e) => {
+                if let Some(upload) = upload {
+                    upload.finish().await;
+                }
+                return early(crate::body_budget::response(e));
+            }
+        }
+    } else {
+        None
     };
-    let cap = state.config.interaction_body_max;
+    let durable = ticket.is_some();
+    let dispatch = async move {
+        let _decoded_reservation = _decoded;
+        // latency_ms measures from middleware entry (auth sniff + body buffering
+        // included) — the caller-observed latency, and the same clock the RED
+        // histogram uses.
+        let tenant = principal
+            .as_ref()
+            .and_then(|p| crate::logging::tenant(p.tenant_id()));
+        let span = tracing::info_span!("http", %request_id, tenant_id = tenant.as_deref(), method = %http_method, path = %route);
+        let call = next.run(req).instrument(span);
+        let response = match upload {
+            Some(upload) => upload.run(call).await,
+            None => call.await,
+        };
+        let cap = state.config.interaction_body_max;
 
-    // SSE and verified originals are never buffered: a `to_bytes` here would
-    // hold every event until the handler finished and hand the client the
-    // whole sequence in one burst — which is exactly what happened between
-    // the streaming turn route landing and this branch (dev-guide §13
-    // entry 16, 2026-08-23). The head goes out now with its request id;
-    // the body is wrapped so the interaction row and the RED metrics are
-    // recorded at END of stream with the handler's StreamOutcome (real
-    // status + attribution) — the gRPC plane's trailer-capture shape.
-    if is_event_stream(&response)
-        || (route == crate::original_api::ROUTE && response.status().is_success())
-    {
-        let slot = response.extensions().get::<StreamOutcomeSlot>().cloned();
+        // SSE and verified originals are never buffered: a `to_bytes` here would
+        // hold every event until the handler finished and hand the client the
+        // whole sequence in one burst — which is exactly what happened between
+        // the streaming turn route landing and this branch (dev-guide §13
+        // entry 16, 2026-08-23). The head goes out now with its request id;
+        // the body is wrapped so the interaction row and the RED metrics are
+        // recorded at END of stream with the handler's StreamOutcome (real
+        // status + attribution) — the gRPC plane's trailer-capture shape.
+        if is_event_stream(&response)
+            || (route == crate::original_api::ROUTE && response.status().is_success())
+        {
+            let slot = response.extensions().get::<StreamOutcomeSlot>().cloned();
+            let (mut res_parts, res_body) = response.into_parts();
+            res_parts.headers.insert(
+                "x-munarium-request-id",
+                axum::http::HeaderValue::from_str(&request_id)
+                    .unwrap_or(axum::http::HeaderValue::from_static("req-invalid")),
+            );
+            let record = (!mcp_inner).then(|| InteractionRecord {
+                tenant_id,
+                uid,
+                session_id: None,
+                request_id,
+                plane: "rest",
+                method: format!("{http_method} {path}"),
+                route_template: route_template(&http_method, &route),
+                runbook_ref: None,
+                collection_ids: None,
+                token_jti,
+                request: interactions::body_json(&req_bytes, cap),
+                response: None, // filled at end of stream: streamed marker + byte count
+                status: Some(res_parts.status.as_u16() as i32),
+                latency_ms: 0, // measured at stream end by the wrapper
+            });
+            let stream = StreamCapture {
+                media_type: res_parts
+                    .headers
+                    .get("content-type")
+                    .and_then(|h| h.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned(),
+                inner: res_body,
+                state: state.clone(),
+                record,
+                route,
+                http_method,
+                started,
+                slot,
+                bytes_len: 0,
+                _permit,
+            };
+            let wrapped = match ticket {
+                Some(ticket) => stream.durable(ticket),
+                None => Body::new(stream),
+            };
+            return axum::response::Response::from_parts(res_parts, wrapped);
+        }
+
+        let latency_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
+
+        let meta = response
+            .extensions()
+            .get::<InteractionMeta>()
+            .cloned()
+            .unwrap_or_default();
         let (mut res_parts, res_body) = response.into_parts();
         res_parts.headers.insert(
             "x-munarium-request-id",
             axum::http::HeaderValue::from_str(&request_id)
                 .unwrap_or(axum::http::HeaderValue::from_static("req-invalid")),
         );
-        let record = (!mcp_inner).then(|| InteractionRecord {
-            tenant_id,
-            uid,
-            session_id: None,
-            request_id,
-            plane: "rest",
-            method: format!("{http_method} {path}"),
-            route_template: route_template(&http_method, &route),
-            runbook_ref: None,
-            collection_ids: None,
-            token_jti,
-            request: interactions::body_json(&req_bytes, cap),
-            response: None, // filled at end of stream: streamed marker + byte count
-            status: Some(res_parts.status.as_u16() as i32),
-            latency_ms: 0, // measured at stream end by the wrapper
-        });
-        let wrapped = Body::new(StreamCapture {
-            media_type: res_parts
-                .headers
-                .get("content-type")
-                .and_then(|h| h.to_str().ok())
-                .unwrap_or_default()
-                .to_owned(),
-            inner: res_body,
-            state: state.clone(),
-            record,
-            route,
-            http_method,
-            started,
-            slot,
-            bytes_len: 0,
-            _permit,
-        });
-        return axum::response::Response::from_parts(res_parts, wrapped);
-    }
 
-    let latency_ms = started.elapsed().as_millis().min(i32::MAX as u128) as i32;
-
-    let meta = response
-        .extensions()
-        .get::<InteractionMeta>()
-        .cloned()
-        .unwrap_or_default();
-    let (mut res_parts, res_body) = response.into_parts();
-    res_parts.headers.insert(
-        "x-munarium-request-id",
-        axum::http::HeaderValue::from_str(&request_id)
-            .unwrap_or(axum::http::HeaderValue::from_static("req-invalid")),
-    );
-
-    let (tenant_id, uid, token_jti) =
-        match res_parts.extensions.get::<crate::applications::Issuance>() {
-            Some(issued) => (
-                issued.tenant.clone(),
-                issued.uid.clone(),
-                Some(issued.jti.clone()),
-            ),
-            None => (tenant_id, uid, token_jti),
+        let (tenant_id, uid, token_jti) =
+            match res_parts.extensions.get::<crate::applications::Issuance>() {
+                Some(issued) => (
+                    issued.tenant.clone(),
+                    issued.uid.clone(),
+                    Some(issued.jti.clone()),
+                ),
+                None => (tenant_id, uid, token_jti),
+            };
+        let credentials = matches!(
+            route.as_str(),
+            "/v1/applications" | "/v1/application-tokens" | "/v1/application-grants"
+        );
+        // These bodies contain tenant-authored text, including on failed requests.
+        // Keep attribution, route, outcome and latency without a second content copy.
+        let private = matches!(
+            route.as_str(),
+            "/v1/certified-answers"
+                | "/v1/certified-answers/{id}"
+                | "/v1/certified-answers/{id}/withdraw"
+                | "/v1/answer-feedback"
+                | "/v1/vocabulary-proposals"
+                | "/v1/reviews"
+                | "/v1/reviews/{id}"
+        );
+        let redact = private || credentials || meta.redact_response;
+        // Arm the interaction before the first await after dispatch, so a
+        // cancelled response read still records the completed operation.
+        let mut audit = CompletedInteraction {
+            state: &state,
+            record: (!mcp_inner).then(|| InteractionRecord {
+                tenant_id,
+                uid,
+                session_id: meta.session_id,
+                request_id,
+                plane: "rest",
+                method: format!("{http_method} {path}"),
+                route_template: route_template(&http_method, &route),
+                runbook_ref: meta.runbook_ref,
+                collection_ids: meta.collection_ids,
+                token_jti,
+                request: if credentials {
+                    None
+                } else if private {
+                    Some(interactions::redacted())
+                } else {
+                    interactions::body_json(&req_bytes, cap)
+                },
+                response: None,
+                status: Some(res_parts.status.as_u16() as i32),
+                latency_ms,
+            }),
         };
-    let credentials = matches!(
-        route.as_str(),
-        "/v1/applications" | "/v1/application-tokens" | "/v1/application-grants"
-    );
-    // These bodies contain tenant-authored text, including on failed requests.
-    // Keep attribution, route, outcome and latency without a second content copy.
-    let private = matches!(
-        route.as_str(),
-        "/v1/certified-answers"
-            | "/v1/certified-answers/{id}"
-            | "/v1/certified-answers/{id}/withdraw"
-            | "/v1/answer-feedback"
-            | "/v1/vocabulary-proposals"
-            | "/v1/reviews"
-            | "/v1/reviews/{id}"
-    );
-    let redact = private || credentials || meta.redact_response;
-    // Arm the interaction before the first await after dispatch, so a
-    // cancelled response read still records the completed operation.
-    let mut audit = CompletedInteraction {
-        state: &state,
-        record: (!mcp_inner).then(|| InteractionRecord {
-            tenant_id,
-            uid,
-            session_id: meta.session_id,
-            request_id,
-            plane: "rest",
-            method: format!("{http_method} {path}"),
-            route_template: route_template(&http_method, &route),
-            runbook_ref: meta.runbook_ref,
-            collection_ids: meta.collection_ids,
-            token_jti,
-            request: if credentials {
+
+        let res_bytes = crate::body_budget::finished(&state.memory, res_body).await;
+        if let Some(record) = &mut audit.record {
+            record.response = if res_parts
+                .extensions
+                .get::<crate::capabilities::OmitReportBody>()
+                .is_some()
+            {
                 None
-            } else if private {
+            } else if redact {
                 Some(interactions::redacted())
             } else {
-                interactions::body_json(&req_bytes, cap)
-            },
-            response: None,
-            status: Some(res_parts.status.as_u16() as i32),
-            latency_ms,
-        }),
+                interactions::body_json(&res_bytes, cap)
+            };
+        }
+        record_http_metrics(
+            &state,
+            &route,
+            &http_method,
+            res_parts.status.as_u16(),
+            started.elapsed().as_secs_f64(),
+        );
+        if let (Some(ticket), Some(row)) = (ticket, audit.record.take_if(|_| durable)) {
+            if !ticket.complete(row).await {
+                return audit_failure();
+            }
+        }
+        axum::response::Response::from_parts(res_parts, Body::from(res_bytes))
     };
-
-    let res_bytes = crate::body_budget::finished(&state.memory, res_body).await;
-    if let Some(record) = &mut audit.record {
-        record.response = if res_parts
-            .extensions
-            .get::<crate::capabilities::OmitReportBody>()
-            .is_some()
-        {
-            None
-        } else if redact {
-            Some(interactions::redacted())
-        } else {
-            interactions::body_json(&res_bytes, cap)
-        };
+    if durable {
+        // The task owns admission and capture even after a client disconnect.
+        tokio::spawn(munarium_providers::request_context::inherit(dispatch))
+            .await
+            .unwrap_or_else(|_| audit_failure())
+    } else {
+        dispatch.await
     }
-    record_http_metrics(
-        &state,
-        &route,
-        &http_method,
-        res_parts.status.as_u16(),
-        started.elapsed().as_secs_f64(),
-    );
-    axum::response::Response::from_parts(res_parts, Body::from(res_bytes))
+}
+
+// Once dispatch has started, a failed commit does not imply that the
+// operation failed. Do not invite an automatic retry of a possible effect.
+fn audit_failure() -> axum::response::Response {
+    ApiError::Mesh(munarium_core::KernelError::Storage(
+        "audit outcome unknown".into(),
+    ))
+    .into_response()
 }
 
 struct CompletedInteraction<'a> {
@@ -750,11 +813,9 @@ impl http_body::Body for StreamCapture {
     }
 }
 
-impl Drop for StreamCapture {
-    fn drop(&mut self) {
-        let Some(mut record) = self.record.take() else {
-            return;
-        };
+impl StreamCapture {
+    fn finish(&mut self) -> Option<InteractionRecord> {
+        let mut record = self.record.take()?;
         record.latency_ms = self.started.elapsed().as_millis().min(i32::MAX as u128) as i32;
         let mut outcome_status: Option<u16> = None;
         if let Some(slot) = &self.slot {
@@ -784,7 +845,60 @@ impl Drop for StreamCapture {
             status,
             self.started.elapsed().as_secs_f64(),
         );
-        interactions::record(&self.state, record);
+        Some(record)
+    }
+
+    fn durable(mut self, ticket: interactions::Ticket) -> Body {
+        use tokio_stream::StreamExt;
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(1);
+        tokio::spawn(async move {
+            let sse = self.media_type.starts_with("text/event-stream");
+            let mut body = std::mem::replace(&mut self.inner, Body::empty()).into_data_stream();
+            let mut last = None;
+            let mut failed = false;
+            while let Some(frame) = body.next().await {
+                let Ok(data) = frame else {
+                    failed = true;
+                    break;
+                };
+                self.bytes_len = self.bytes_len.saturating_add(data.len());
+                if sse {
+                    // Axum sends each Event as one complete frame. Keep progress
+                    // live. Only the terminal event waits for the commit.
+                    if data.starts_with(b"event: done") || data.starts_with(b"event: error") {
+                        last = Some(data);
+                        break;
+                    }
+                    let _ = tx.send(Ok(data)).await;
+                } else if let Some(previous) = last.replace(data) {
+                    // Hold back the final file frame, including for a caller
+                    // that stops reading at Content-Length.
+                    if tx.send(Ok(previous)).await.is_err() {
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            // A transport failure does not erase the handler's known
+            // outcome or the HTTP status already sent with the head.
+            let Some(row) = self.finish() else { return };
+            if !ticket.complete(row).await || failed {
+                let _ = tx
+                    .send(Err(std::io::Error::other("audit stream outcome unknown")))
+                    .await;
+            } else if let Some(data) = last {
+                let _ = tx.send(Ok(data)).await;
+            }
+        });
+        Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx))
+    }
+}
+
+impl Drop for StreamCapture {
+    fn drop(&mut self) {
+        if let Some(record) = self.finish() {
+            interactions::record(&self.state, record)
+        }
     }
 }
 
@@ -1203,6 +1317,134 @@ mod tests {
     use std::time::Duration;
     use tokio_stream::StreamExt;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn rest_commits_audit_before_reply_and_admits_before_effect() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (_db, cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        let state = AppState::new(cfg).await.unwrap();
+        let pool = state.pg_pool().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let read_db = pool.clone();
+        let write_db = pool.clone();
+        let read = move || async move {
+            let n: i64 = sqlx::query_scalar("SELECT count(*) FROM interaction_admissions")
+                .fetch_one(&read_db)
+                .await
+                .unwrap();
+            assert_eq!(n, 0);
+            "read"
+        };
+        let effect = move || async move {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM audit_interactions
+                 WHERE status IS NULL AND method='POST /v1/audit-check' AND uid='audit-reader'",
+            )
+            .fetch_one(&write_db)
+            .await
+            .unwrap();
+            assert_eq!(n, 1);
+            observed.fetch_add(1, Ordering::Relaxed);
+            "effect"
+        };
+        let app = Router::new()
+            .route("/v1/audit-check", get(read).post(effect))
+            .layer(axum::middleware::from_fn_with_state(state.clone(), capture));
+        let send = |method: &str| {
+            app.clone().oneshot(
+                axum::http::Request::builder()
+                    .method(method)
+                    .uri("/v1/audit-check")
+                    .header("x-munarium-uid", "audit-reader")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        for (method, expected) in [("GET", 1_i64), ("POST", 2_i64)] {
+            let response = send(method).await.unwrap();
+            assert_eq!(response.status(), 200);
+            let n: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM interactions WHERE uid='audit-reader' AND status=200",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(n, expected);
+        }
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM interaction_admissions")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+        // Disconnect before the terminal event. The task that owns the
+        // reservation must still consume it and commit the real status.
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let rx = gate.clone();
+        let stream = move || async move {
+            let slot = new_stream_outcome_slot();
+            let outcome = slot.clone();
+            let (events, stream) = tokio::sync::mpsc::channel(1);
+            tokio::spawn(async move {
+                rx.notified().await;
+                outcome.publish(StreamOutcome {
+                    status: Some(403),
+                    ..Default::default()
+                });
+                let _ = events
+                    .send(Ok::<_, std::convert::Infallible>(
+                        Event::default().event("error").data("end"),
+                    ))
+                    .await;
+            });
+            let mut response =
+                Sse::new(tokio_stream::wrappers::ReceiverStream::new(stream)).into_response();
+            response.extensions_mut().insert(slot);
+            response
+        };
+        let response = Router::new()
+            .route("/v1/stream-check", axum::routing::post(stream))
+            .layer(axum::middleware::from_fn_with_state(state.clone(), capture))
+            .oneshot(
+                axum::http::Request::post("/v1/stream-check")
+                    .header("x-munarium-uid", "audit-reader")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        drop(response);
+        gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let found: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM interactions WHERE uid='audit-reader'
+                     AND method='POST /v1/stream-check' AND status=403)",
+                )
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                if found {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let memory = &state.audit_memory;
+        let _full = memory
+            .reserve_exact((memory.limit - memory.current.load(Ordering::Relaxed)) as usize)
+            .unwrap();
+        let refusal = send("POST").await.unwrap();
+        assert_eq!(refusal.status(), 503);
+        assert_eq!(refusal.headers()["retry-after"], "1");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
 
     fn test_config() -> Config {
         Config {

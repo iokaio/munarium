@@ -1188,12 +1188,6 @@ impl AppState {
         }
         let platform = ledger.open_platform(&config).await?;
         let workers = crate::lifecycle::Workers::default();
-        let interactions_tx = crate::interactions::spawn_writer(
-            &workers,
-            ledger.pg_pool().cloned(),
-            metrics.clone(),
-            config.instance_id.clone(),
-        );
         ledger.start(&config, &workers);
         let documents = Documents::initialize(&config, stores, &workers)?;
         let run_leases = crate::runbooks_api::runs::RunLeases::new(ledger.pg_pool());
@@ -1209,6 +1203,18 @@ impl AppState {
         let admission = crate::admission::Admission::new(admission);
         let audit_memory =
             crate::memory_plan::audit_pool(memory.limit).map_err(KernelError::InvalidInput)?;
+        let writer_space = ledger
+            .pg_pool()
+            .map(|_| crate::interactions::writer_space(&audit_memory, config.interaction_body_max))
+            .transpose()
+            .map_err(KernelError::InvalidInput)?;
+        let interactions_tx = crate::interactions::spawn_writer(
+            &workers,
+            ledger.pg_pool().cloned(),
+            metrics.clone(),
+            config.instance_id.clone(),
+            writer_space,
+        );
         let cache_sizes = crate::memory_plan::CacheSizes::from_env(memory.limit)
             .map_err(KernelError::InvalidInput)?;
         let inference_settings =
