@@ -250,11 +250,30 @@ and `"enabled":false` to disable the built-in set for a tenant.
 
 | Tool | Inputs and results |
 |---|---|
-| `status` | No inputs. Server readiness, live and configured replica counts, inference readiness counts and the Matrix circuit state. A closed circuit does not prove that Matrix is ready. |
+| `status` | No inputs. Server readiness, live and configured replica counts, inference readiness counts and [Matrix readiness](#matrix-readiness-in-status). |
 | `attention` | No inputs. Nonzero and unreadable tenant checks from **Needs attention** for run approvals, blocking findings, provider credentials, failed builds, lapsed attempts and unresolved commands. |
 | `list_work` | Set `kind` to `runs`, `builds` or `unknown`. Rows group equal times and states. Runs use creation time and builds use update time. The last choice includes unknown MCP outcomes, overdue pending operations and unresolved commands, which may still be running. |
 | `report` | Choose `traffic`, `endpoints`, `inference` or `evidence` as `kind`. The optional `window` is `1h`, `24h` (default), `7d` or `30d`. The endpoint report covers the 100 busiest routes. Inference rows group by endpoint and evidence rows by profile and layer. Labels are withheld. |
 | `explain_problem` | Supply `slug`, for example `storage-error`. Returns the public [error registry](../api/errors.md) entry. An unrecognized slug returns `unknown`. |
+
+#### Matrix readiness in `status`
+
+Each call asks Matrix for `GET /readyz` and waits at most two seconds. `query`
+is the address in `MUNARIUM_MATRIX_BASE_URL`, which answers session questions.
+`control` is `MUNARIUM_MATRIX_CONTROL_URL`, or the same address if that is unset.
+Each one, and `state` for both together, has one of these values.
+
+| Value | Meaning |
+|---|---|
+| `ready` | Matrix answered that it is ready. |
+| `not_ready` | Matrix answered that it is draining or cannot use its store. |
+| `unknown` | No answer in time, or an answer that is not a Matrix readiness reply. |
+| `not_configured` | Server has no such address. |
+
+`circuit` is `open` while this replica holds back session reads after repeated
+failures, and `consecutive_failures` counts them. Readiness and circuit can
+differ: a closed circuit does not prove that Matrix is ready, and after a
+recovery the circuit stays open until its waiting time ends.
 
 Operator totals cover the whole tenant, including collections that the
 policy file hides from this set, and name no collection.

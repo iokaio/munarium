@@ -9726,6 +9726,115 @@ async fn operator_set_memory_requires_an_explicit_grant_and_durable_admission() 
 }
 
 #[tokio::test]
+async fn operator_status_reports_matrix_readiness_apart_from_the_circuit() {
+    use crate::test_support::{
+        certs::RunPki,
+        stubs::{Reply, Stub, Transport},
+    };
+    let tenant = "operator-matrix";
+    let access = munarium_access::AccessCtx::unrestricted("reader", tenant);
+    let stub = Stub::start(&RunPki::generate(), Transport::Plaintext).await;
+    let mut cfg = config(None, tenant, "operator-matrix");
+    cfg.matrix_base_url = Some(stub.url());
+    let state = AppState::new_with_mcp(cfg, enabled()).await.unwrap();
+    let read = || async {
+        crate::mcp_operator::read(&state, &access, "status", &Default::default())
+            .await
+            .unwrap()["matrix"]
+            .clone()
+    };
+    for (reply, expected) in [
+        (Reply::Json(200, json!({"ok":true})), "ready"),
+        (
+            Reply::Json(503, json!({"ok":false,"status":"draining"})),
+            "not_ready",
+        ),
+        (Reply::Json(502, json!({"detail":OPS_MARKER})), "unknown"),
+    ] {
+        stub.set("GET", "/readyz", reply);
+        let matrix = read().await;
+        assert_eq!(
+            matrix,
+            json!({"state":expected,"query":expected,"control":expected,
+                "circuit":"closed","consecutive_failures":0})
+        );
+        assert_ops_projection(&matrix);
+    }
+    // An open circuit says nothing about Matrix, and reading readiness
+    // neither closes the circuit nor counts as a failure.
+    for _ in 0..5 {
+        state.matrix.breaker.record_failure();
+    }
+    stub.set("GET", "/readyz", Reply::Json(200, json!({"ok":true})));
+    assert_eq!(
+        read().await,
+        json!({"state":"ready","query":"ready","control":"ready",
+            "circuit":"open","consecutive_failures":5})
+    );
+    assert!(stub.seen().iter().all(|call| call.path == "/readyz"));
+
+    // Separate addresses: the worse answer decides, and each keeps its own state.
+    let pki = RunPki::generate();
+    let control = Stub::start(&pki, Transport::Plaintext).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_url = format!("http://{}", listener.local_addr().unwrap());
+    let silent = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            open.push(stream);
+        }
+    });
+    let refused = Reply::Json(503, json!({"ok":false,"status":"store not ready"}));
+    let ready = Reply::Json(200, json!({"ok":true}));
+    stub.set("GET", "/readyz", ready.clone());
+    for (answer, query_url, expected) in [
+        (
+            refused.clone(),
+            Some(silent_url.clone()),
+            ["not_ready", "unknown", "not_ready"],
+        ),
+        (
+            refused,
+            Some(stub.url()),
+            ["not_ready", "ready", "not_ready"],
+        ),
+        (
+            ready.clone(),
+            Some(silent_url),
+            ["unknown", "unknown", "ready"],
+        ),
+        (ready, None, ["ready", "not_configured", "ready"]),
+    ] {
+        control.set("GET", "/readyz", answer);
+        let mut cfg = config(None, tenant, "operator-split-matrix");
+        cfg.matrix_management = crate::matrix_mgmt::Settings::from_lookup(&cfg.outbound, |key| {
+            (key == "MUNARIUM_MATRIX_CONTROL_URL").then(|| control.url())
+        })
+        .unwrap();
+        cfg.matrix_base_url = query_url;
+        let state = AppState::new_with_mcp(cfg, enabled()).await.unwrap();
+        let status = crate::mcp_operator::read(&state, &access, "status", &Default::default())
+            .await
+            .unwrap();
+        let [overall, query, control] = expected;
+        assert_eq!(
+            status["matrix"],
+            json!({"state":overall,"query":query,"control":control,
+                "circuit":"closed","consecutive_failures":0})
+        );
+    }
+    silent.abort();
+
+    let state = AppState::new_with_mcp(config(None, tenant, "operator-no-matrix"), enabled())
+        .await
+        .unwrap();
+    let status = crate::mcp_operator::read(&state, &access, "status", &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(status["matrix"], json!({"state":"not_configured"}));
+}
+
+#[tokio::test]
 async fn operator_set_issue_is_management_only_on_both_transports() {
     use munarium_proto::mmp::v1::admin_service_server::AdminService as _;
     let state = AppState::new_with_mcp(broker_config(None, "ops-issue", "ops", 3600), enabled())
@@ -10029,9 +10138,11 @@ async fn lifecycle_heartbeat_preserves_policy_and_expires_after_drain() {
     ] {
         assert_eq!(status["replicas"][field], true, "{field}");
     }
+    // No service answers at this reserved name.
     assert_eq!(
         status["matrix"],
-        json!({"state":"circuit_closed","consecutive_failures":0})
+        json!({"state":"unknown","query":"unknown","control":"unknown",
+            "circuit":"closed","consecutive_failures":0})
     );
 
     // Keep the old state alive past a renewal. A detached heartbeat would

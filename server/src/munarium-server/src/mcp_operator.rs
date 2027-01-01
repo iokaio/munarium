@@ -146,13 +146,14 @@ fn explain(requested: &str) -> Value {
 const BUDGET: Duration = Duration::from_secs(2);
 
 async fn status(state: &AppState, tenant: &str) -> Value {
-    let (store, scale, inference) = tokio::join!(
+    let (store, scale, inference, matrix) = tokio::join!(
         timeout(BUDGET, state.store_ready()),
         timeout(
             BUDGET,
             crate::scale_diagnostics::op_scale_report(state, tenant)
         ),
         timeout(BUDGET, endpoints(state, tenant)),
+        matrix(state),
     );
     let server = match store {
         Err(_) | Ok(false) => "unknown",
@@ -174,14 +175,30 @@ async fn status(state: &AppState, tenant: &str) -> Value {
         }
         _ => unknown(),
     };
-    // Same circuit facts as the management report. No runbook or view names.
-    let matrix = if state.config.matrix_base_url.is_none() {
-        json!({"state":"not_configured"})
-    } else {
-        json!({"state":if state.matrix.breaker.is_open() {"circuit_open"} else {"circuit_closed"},
-            "consecutive_failures":state.matrix.breaker.consecutive_failures()})
-    };
     json!({"server":{"state":server},"replicas":replicas,"matrix":matrix,"inference":inference.ok().flatten().unwrap_or_else(unknown)})
+}
+
+// Matrix readiness, and next to it the circuit facts of the management report.
+// The circuit counts this replica's session reads and can lag behind Matrix.
+// No addresses, runbook names or view names.
+async fn matrix(state: &AppState) -> Value {
+    let Some(client) = &state.matrix.management else {
+        return json!({"state":"not_configured"});
+    };
+    let serves_queries = state.config.matrix_base_url.is_some();
+    let (control, query) = client.plane_readiness(serves_queries).await;
+    let any = |wanted| control == wanted || query == wanted;
+    let overall = if any("not_ready") {
+        "not_ready"
+    } else if any("unknown") {
+        "unknown"
+    } else {
+        "ready"
+    };
+    let breaker = &state.matrix.breaker;
+    json!({"state":overall,"query":query,"control":control,
+        "circuit":if breaker.is_open() {"open"} else {"closed"},
+        "consecutive_failures":breaker.consecutive_failures()})
 }
 
 // The management status read checks readiness and model inventory only. It

@@ -952,6 +952,86 @@ async fn readiness_uses_public_status_without_leaving_discovery_on_old_matrix() 
     );
 }
 
+/// Each case is one `/readyz` reply and the state an operator sees.
+#[tokio::test]
+async fn plane_readiness_reports_only_what_matrix_answered() {
+    let f = Fixture::new();
+    let stub = f.matrix().await;
+    let client = f.client(&stub);
+    for (reply, expected) in [
+        (Reply::Json(200, json!({"ok": true})), "ready"),
+        (Reply::Json(200, json!({"ok": false})), "unknown"),
+        (
+            Reply::Json(503, json!({"ok": false, "status": "draining"})),
+            "not_ready",
+        ),
+        (
+            Reply::Json(503, json!({"ok": false, "status": "store not ready"})),
+            "not_ready",
+        ),
+        // A proxy can answer 503 for a Matrix it cannot reach.
+        (Reply::Json(503, json!({"error": "no upstream"})), "unknown"),
+        (Reply::Json(503, json!({"ok": true})), "unknown"),
+        (Reply::Json(500, json!({"ok": false})), "unknown"),
+        (Reply::Json(403, json!({})), "unknown"),
+        (Reply::Json(200, json!({"ok": "true"})), "unknown"),
+        (Reply::Json(200, json!(["ok"])), "unknown"),
+        (Reply::Empty, "unknown"),
+    ] {
+        let label = format!("{reply:?}");
+        stub.set("GET", "/readyz", reply);
+        assert_eq!(
+            client.plane_readiness(true).await,
+            (expected, expected),
+            "{label}"
+        );
+    }
+    // One address is read once, without credentials or version discovery.
+    let seen = stub.seen();
+    assert_eq!(seen.len(), 11);
+    assert!(seen.iter().all(|call| call.path == "/readyz"));
+    assert!(!stub.saw_value(SERVICE) && !stub.saw_value(OPERATOR));
+    assert_eq!(
+        client.plane_readiness(false).await,
+        ("unknown", "not_configured")
+    );
+}
+
+#[tokio::test]
+async fn plane_readiness_reads_separate_addresses_and_ends_on_a_silent_one() {
+    let f = Fixture::new();
+    let (control, query) = (f.matrix().await, f.matrix().await);
+    control.set("GET", "/readyz", Reply::Json(200, json!({"ok": true})));
+    query.set("GET", "/readyz", Reply::Json(503, json!({"ok": false})));
+    let client = f.split_client(&control, Some(&query));
+    assert_eq!(client.plane_readiness(true).await, ("ready", "not_ready"));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}", listener.local_addr().unwrap());
+    let silent = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let client = Client::new(
+        crate::body_budget::Budget::new(None, None).unwrap(),
+        Settings {
+            control_url: Some(Url::parse(&control.url()).unwrap()),
+            ..Settings::default()
+        },
+        Some(&url),
+        &f.policy,
+    )
+    .unwrap()
+    .unwrap();
+    let started = Instant::now();
+    assert_eq!(client.plane_readiness(true).await, ("ready", "unknown"));
+    silent.abort();
+    assert!(
+        started.elapsed() < READ,
+        "readiness has its own short limit"
+    );
+}
+
 #[tokio::test]
 #[ignore = "needs a disposable TLS Matrix control process that advertises journal-filters"]
 async fn live_journal_lookup_filters_matrix_refusals_by_console_action_id() {

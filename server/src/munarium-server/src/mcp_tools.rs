@@ -211,7 +211,7 @@ pub const CATALOG: &[ToolSpec] = &[
         read_only: false,
         destructive: true,
     },
-    operator_tool("status","Read readiness","Check Server readiness, live replicas, inference endpoints and the Matrix circuit. Unreadable sources are unknown."),
+    operator_tool("status","Read readiness","Check readiness of Server, live replicas, inference endpoints and Matrix. Unreadable sources are unknown."),
     operator_tool("attention","Check tenant operations","Read tenant attention counts and unknown checks. No operator actions are available."),
     operator_tool("list_work","List work","Page runs, builds or unresolved operations by time and state. Repeat kind with the returned cursor."),
     operator_tool("report","Read an operational report","Page traffic, endpoint, inference or evidence layer statistics for a window. Repeat kind and window with the cursor."),
