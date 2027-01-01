@@ -59,10 +59,7 @@ async fn action_lifecycle_reconnect_and_historical_recovery() {
         ledger.lookup(&gate, "publish-artifact").await.unwrap()["ledger_position"],
         11
     );
-    let foreign = reopened
-        .with_tenant(&format!("foreign-{}", uuid::Uuid::new_v4()))
-        .await
-        .unwrap();
+    let foreign = reopened.with_tenant(&format!("foreign-{}", uuid::Uuid::new_v4()));
     assert!(foreign.head(&version).await.is_err());
     let recovery_version = reopened.create_version(None, None).await.unwrap();
     support::historical_recovery(&reopened, &recovery_version).await;

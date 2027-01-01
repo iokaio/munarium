@@ -53,6 +53,8 @@ pub const DEFAULT_TENANT: &str = "tenant-default";
 mod crash_recovery;
 #[cfg(test)]
 mod integer_boundaries;
+#[cfg(test)]
+mod tenant_rows;
 
 pub mod application_workloads;
 pub mod artifact_damage;
@@ -213,23 +215,15 @@ impl PgStore {
     }
 
     /// A handle for another tenant over the SAME pool (the server derives
-    /// per-request handles from one connected base store). Ensures the
-    /// tenant row exists.
-    pub async fn with_tenant(&self, tenant_id: &str) -> Result<Self> {
-        // `ON CONFLICT DO NOTHING` on ANY constraint, not only the id:
-        // `tenants.slug` is UNIQUE too, and a tenant whose id equals another
-        // tenant's slug (the seed row is `('tenant-default', 'default')`)
-        // conflicted on the slug, raised 23505, and turned every request for
-        // that tenant into a 500.
-        sqlx::query("INSERT INTO tenants (id, slug) VALUES ($1, $1) ON CONFLICT DO NOTHING")
-            .bind(tenant_id)
-            .execute(&self.pool)
-            .await
-            .map_err(storage_err)?;
-        Ok(Self {
+    /// per-request handles from one connected base store). It does not ask the
+    /// database, so a request that only reads writes nothing. The writes that
+    /// need the tenant row make it: the first version of a lineage and the
+    /// enrollment of an authority.
+    pub fn with_tenant(&self, tenant_id: &str) -> Self {
+        Self {
             pool: self.pool.clone(),
             tenant_id: tenant_id.to_string(),
-        })
+        }
     }
 
     /// Append under the ordinary lineage lock without committing. The caller may
@@ -707,8 +701,12 @@ impl StorageBackend for PgStore {
             .execute(&mut *tx)
             .await
             .map_err(storage_err)?;
+        // `ON CONFLICT DO NOTHING` on ANY constraint, not only the id: an id
+        // can equal the unique slug of another tenant.
         sqlx::query(
-            "INSERT INTO memory_versions (tenant_id, id, parent_id, lineage_root_id, metadata)
+            "WITH tenant AS (
+                 INSERT INTO tenants (id, slug) VALUES ($1, $1) ON CONFLICT DO NOTHING)
+             INSERT INTO memory_versions (tenant_id, id, parent_id, lineage_root_id, metadata)
              VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(&self.tenant_id)

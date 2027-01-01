@@ -29,7 +29,7 @@ impl AuthorityStore for PgAuthorityStore {
         }
         let initial = AuthorityState::enrolled(config)?;
         let mut tx = self.store.pool.begin().await.map_err(storage_err)?;
-        sqlx::query("INSERT INTO platform_authority(tenant_id,state) VALUES($1,$2) ON CONFLICT(tenant_id) DO NOTHING")
+        sqlx::query("WITH tenant AS (INSERT INTO tenants(id,slug) VALUES($1,$1) ON CONFLICT DO NOTHING) INSERT INTO platform_authority(tenant_id,state) VALUES($1,$2) ON CONFLICT(tenant_id) DO NOTHING")
             .bind(&self.store.tenant_id).bind(encode(&initial)?)
             .execute(&mut *tx).await.map_err(storage_err)?;
         let raw: Value = sqlx::query_scalar(

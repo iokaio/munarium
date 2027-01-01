@@ -43,7 +43,7 @@ impl Records {
             "platform-records:{:x}",
             Sha256::digest(format!("{deployment}\0{tenant}").as_bytes())
         );
-        let store = pg.with_tenant(&physical).await?;
+        let store = pg.with_tenant(&physical);
         // Serialize first creation across processes. No authority update can change the mapping.
         let mut tx = pg.pool().begin().await.map_err(storage)?;
         sqlx::query("SELECT tenant_id FROM platform_authority WHERE tenant_id=$1 FOR UPDATE")

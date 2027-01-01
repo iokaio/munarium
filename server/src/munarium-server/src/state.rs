@@ -1405,7 +1405,7 @@ impl AppState {
     /// Concrete PostgreSQL handle for coordinated transactions.
     pub(crate) async fn pg_store_for(&self, tenant: &str) -> munarium_core::Result<PgStore> {
         match &self.ledger.stores {
-            StoreRegistry::Pg(base) => base.with_tenant(tenant).await,
+            StoreRegistry::Pg(base) => Ok(base.with_tenant(tenant)),
             StoreRegistry::Mem(_) => Err(munarium_core::KernelError::InvalidInput(
                 "this endpoint requires the postgres store (MUNARIUM_STORE=postgres)".into(),
             )),
@@ -1868,7 +1868,7 @@ impl AppState {
                     .or_insert_with(|| Arc::new(MemStore::new()))
                     .clone())
             }
-            StoreRegistry::Pg(base) => Ok(Arc::new(base.with_tenant(tenant_id).await?)),
+            StoreRegistry::Pg(base) => Ok(Arc::new(base.with_tenant(tenant_id))),
         }
     }
 
