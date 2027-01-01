@@ -287,7 +287,12 @@ pub(crate) async fn exact_totals(
     let limit = &state.mcp.totals;
     let time_limit = limit.time_limit;
     let metrics = state.metrics.clone();
-    let place = match timeout(PLACE_WAIT, limit.place.clone().acquire_owned()).await {
+    let place = match timeout(
+        PLACE_WAIT,
+        crate::waits::EVIDENCE.permit(limit.place.clone()),
+    )
+    .await
+    {
         Ok(Ok(place)) => place,
         _ => {
             record(&metrics, tenant, Err(&NoTotals::Busy), PLACE_WAIT);
@@ -343,7 +348,7 @@ async fn read_within_limit(
     left: &mut oneshot::Receiver<()>,
 ) -> Result<WholeTableReadSummary, NoTotals> {
     let mut conn = tokio::select! {
-        conn = timeout(CONNECTION_WAIT, pool.acquire()) => match conn {
+        conn = timeout(CONNECTION_WAIT, crate::waits::DATABASE.checkout(pool)) => match conn {
             Ok(conn) => conn.map_err(NoTotals::failed)?,
             Err(_) => return Err(NoTotals::NoConnection),
         },

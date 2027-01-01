@@ -7,6 +7,13 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- [Server metrics](docs/guides/measuring-performance.md) now report cumulative
+  wait seconds for PostgreSQL connections, evidence and inference admission,
+  and direct build memory reservations. The pool series cover only explicit
+  checkouts for quotas, evidence totals and the runbook lock. Caches report
+  `munarium_cache_entries` and, where known, `munarium_cache_bytes`.
+  Older Servers do not expose these new series.
+
 - **Changed transcript access.** Access tokens must still permit every
   collection that supplied a stored passage, even for ordinary turns.
   If access is missing, Server withholds the whole transcript. A 403 or

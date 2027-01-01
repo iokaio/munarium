@@ -149,7 +149,10 @@ impl Quotas {
         let stripe = self.cache.hash.hash_one(tenant) as usize % self.cache.stripes.len();
         let mut cache = self.cache.stripes[stripe].lock().await;
         let pool = database(state)?;
-        let mut db = pool.acquire().await.map_err(storage)?;
+        let mut db = crate::waits::DATABASE
+            .checkout(pool)
+            .await
+            .map_err(storage)?;
         let mut rows = policies(&mut db, tenant, app).await?;
         if rows.is_empty() {
             return Ok(());

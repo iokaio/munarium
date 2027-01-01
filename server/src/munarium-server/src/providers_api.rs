@@ -423,6 +423,10 @@ impl ProviderRegistry {
         Ok(entries)
     }
 
+    pub(crate) fn embedding_entries(&self) -> Option<usize> {
+        self.embed_cache.try_lock().ok().map(|cache| cache.len())
+    }
+
     pub async fn cached_embedding(
         &self,
         tenant: &str,

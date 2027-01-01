@@ -107,6 +107,8 @@ pub struct L1Cache {
 #[derive(Default)]
 struct CacheState {
     resident: HashMap<ArtifactCacheKey, ResidentArtifact>,
+    // Preserve exact subtraction even if the exported u64 sum saturates.
+    resident_bytes: u128,
     /// Keys whose bytes were found corrupt. Quarantine is per KEY, so one
     /// tenant's corrupt copy never suppresses another tenant's identical
     /// content, and never reveals that the other tenant holds it.
@@ -114,6 +116,16 @@ struct CacheState {
     /// Keys currently being hydrated, so concurrent misses inside ONE
     /// authorized domain share the work instead of racing.
     in_flight: HashSet<ArtifactCacheKey>,
+}
+
+impl CacheState {
+    fn insert(&mut self, key: ArtifactCacheKey, artifact: ResidentArtifact) {
+        let bytes = u128::from(artifact.bytes);
+        if let Some(old) = self.resident.insert(key, artifact) {
+            self.resident_bytes -= u128::from(old.bytes);
+        }
+        self.resident_bytes += bytes;
+    }
 }
 
 impl L1Cache {
@@ -152,6 +164,12 @@ impl L1Cache {
 
     pub fn is_quarantined(&self, key: &ArtifactCacheKey) -> bool {
         self.state().quarantined.contains(key)
+    }
+
+    /// Resident artifact count and payload bytes from the same snapshot.
+    pub fn occupancy(&self) -> (usize, u64) {
+        let state = self.state();
+        (state.resident.len(), total_bytes(&state))
     }
 
     pub fn used_bytes(&self) -> u64 {
@@ -368,7 +386,7 @@ impl L1Cache {
             residency,
             last_access: SystemTime::now(),
         };
-        self.state().resident.insert(key.clone(), resident.clone());
+        self.state().insert(key.clone(), resident.clone());
         Ok(resident)
     }
 
@@ -435,7 +453,10 @@ impl L1Cache {
         let path = {
             let mut st = self.state();
             match st.resident.remove(key) {
-                Some(r) => r.path,
+                Some(r) => {
+                    st.resident_bytes -= u128::from(r.bytes);
+                    r.path
+                }
                 None => return Ok(()),
             }
         };
@@ -497,9 +518,7 @@ impl L1Cache {
 /// critical section panic-free, which is what makes recovering a poisoned
 /// state lock sound.
 fn total_bytes(st: &CacheState) -> u64 {
-    st.resident
-        .values()
-        .fold(0u64, |sum, r| sum.saturating_add(r.bytes))
+    u64::try_from(st.resident_bytes).unwrap_or(u64::MAX)
 }
 
 /// Releases a key's in-flight mark when dropped — on the normal path and on a
@@ -859,7 +878,7 @@ mod tests {
             let k = key("dom", name);
             let path = c.sealed_path(&k).unwrap();
             std::fs::create_dir_all(&path).unwrap();
-            c.state.lock().unwrap().resident.insert(
+            c.state.lock().unwrap().insert(
                 k.clone(),
                 ResidentArtifact {
                     key: k.clone(),
@@ -871,12 +890,16 @@ mod tests {
             );
             k
         };
+        assert_eq!(c.occupancy(), (0, 0));
+        insert("opp", 25, Residency::Opportunistic);
         let opportunistic = insert("opp", 100, Residency::Opportunistic);
         let prewarm = insert("pre", 100, Residency::StagedPrewarm);
         let required = insert("req", 100, Residency::ServingRequired);
         let pinned = insert("pin", 100, Residency::Pinned);
 
+        assert_eq!(c.occupancy(), (4, 400));
         let evicted = c.evict_to_low_watermark().unwrap();
+        assert_eq!(c.occupancy(), (1, 100));
         assert_eq!(evicted[0], opportunistic, "weakest goes first");
         assert!(evicted.contains(&prewarm));
         assert!(!evicted.contains(&pinned), "a pin is never evicted");
@@ -895,7 +918,7 @@ mod tests {
         let k = key("dom", "pinned");
         let path = c.sealed_path(&k).unwrap();
         std::fs::create_dir_all(&path).unwrap();
-        c.state.lock().unwrap().resident.insert(
+        c.state.lock().unwrap().insert(
             k.clone(),
             ResidentArtifact {
                 key: k.clone(),

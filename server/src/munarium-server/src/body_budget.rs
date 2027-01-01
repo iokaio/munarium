@@ -28,6 +28,7 @@ pub struct Budget {
     // No guard crosses an await or a buffer allocation.
     usage: Mutex<Usage>,
     pub build_bytes: AtomicU64,
+    pub build_wait_ns: AtomicU64,
     pub current: AtomicU64,
     pub peak: AtomicU64,
     pub refusals: AtomicU64,
@@ -88,6 +89,7 @@ impl Budget {
             source,
             usage: Mutex::default(),
             build_bytes: 0.into(),
+            build_wait_ns: 0.into(),
             current: 0.into(),
             peak: 0.into(),
             refusals: 0.into(),
@@ -177,6 +179,7 @@ impl Budget {
         let bytes = Arc::new(bytes);
         self.usage().queue.push_back(bytes.clone());
         BuildTicket {
+            started: None,
             pool: self.clone(),
             bytes,
         }
@@ -188,16 +191,26 @@ impl Budget {
 pub(crate) struct BuildTicket {
     pool: Arc<Budget>,
     bytes: Arc<u64>,
+    started: Option<std::time::Instant>,
 }
 
 impl BuildTicket {
-    pub fn try_reserve(&self) -> Option<Reservation> {
+    fn finish_wait(&mut self) {
+        if let Some(started) = self.started.take() {
+            self.pool
+                .build_wait_ns
+                .fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+        }
+    }
+
+    pub fn try_reserve(&mut self) -> Option<Reservation> {
         let mut usage = self.pool.usage();
         let bytes = *self.bytes;
         if !Arc::ptr_eq(usage.queue.front()?, &self.bytes)
             || bytes > self.pool.build_limit() - usage.builds
             || usage.bytes + u128::from(bytes) > u128::from(self.pool.limit)
         {
+            self.started.get_or_insert_with(std::time::Instant::now);
             return None;
         }
         usage.queue.pop_front();
@@ -205,6 +218,8 @@ impl BuildTicket {
         usage.bytes += u128::from(bytes);
         self.pool.build_bytes.store(usage.builds, Relaxed);
         self.pool.publish(usage.bytes);
+        drop(usage);
+        self.finish_wait();
         Some(Reservation {
             pool: self.pool.clone(),
             held: bytes,
@@ -215,6 +230,7 @@ impl BuildTicket {
 
 impl Drop for BuildTicket {
     fn drop(&mut self) {
+        self.finish_wait();
         self.pool
             .usage()
             .queue
@@ -523,6 +539,31 @@ mod build_tests {
     const MIB: u64 = 1 << 20;
 
     #[test]
+    fn build_wait_records_only_delayed_tickets_once() {
+        let pool = Budget::new(None, None).unwrap();
+        let elapsed = || pool.build_wait_ns.load(Relaxed);
+        let held = pool.queue_build(pool.build_limit()).try_reserve().unwrap();
+        assert_eq!(elapsed(), 0);
+        let mut waiting = pool.queue_build(1);
+        assert!(waiting.try_reserve().is_none());
+        assert!(waiting.try_reserve().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert_eq!(elapsed(), 0);
+        drop(held);
+        let held = waiting.try_reserve().unwrap();
+        let first = elapsed();
+        assert!(first > 0);
+        drop(waiting);
+        assert_eq!(elapsed(), first);
+        let mut cancelled = pool.queue_build(pool.build_limit());
+        assert!(cancelled.try_reserve().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        drop(cancelled);
+        assert!(elapsed() > first);
+        drop(held);
+    }
+
+    #[test]
     fn build_limit_preserves_the_request_share_even_for_small_attempts() {
         let pool = Budget::new(None, Some("16777217")).unwrap();
         for size in [8 * MIB - 1, 8 * MIB] {
@@ -531,7 +572,7 @@ mod build_tests {
         let message = pool.validate_build(8 * MIB + 1).unwrap_err();
         assert!(message.contains("8388609") && message.contains("16777217"));
         let a = pool.queue_build(4096).try_reserve().unwrap();
-        let b = pool.queue_build(8 * MIB);
+        let mut b = pool.queue_build(8 * MIB);
         assert_eq!(pool.current.load(Relaxed), 4096);
         assert!(b.try_reserve().is_none());
         let request = pool.reserve(8 * MIB as usize + 1).unwrap();
@@ -547,9 +588,9 @@ mod build_tests {
     fn a_waiting_attempt_gets_the_next_free_bytes_under_steady_requests() {
         let pool = Budget::new(None, Some("16777216")).unwrap();
         let first = pool.reserve(10 << 20).unwrap();
-        let waiter = pool.queue_build(8 * MIB);
+        let mut waiter = pool.queue_build(8 * MIB);
         assert!(waiter.try_reserve().is_none());
-        let next = pool.queue_build(4096);
+        let mut next = pool.queue_build(4096);
         assert!(next.try_reserve().is_none());
         drop(first);
         let request = pool.reserve(8 << 20).unwrap();

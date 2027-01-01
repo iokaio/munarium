@@ -754,7 +754,7 @@ impl Metered {
             }
             let permit = tokio::time::timeout_at(
                 deadline.into(),
-                self.runtime.permits.clone().acquire_owned(),
+                crate::waits::INFERENCE.permit(self.runtime.permits.clone()),
             )
             .await
             .map_err(|_| InferenceFailure::new(FailureKind::DeadlineExceeded, "queue_deadline"))?

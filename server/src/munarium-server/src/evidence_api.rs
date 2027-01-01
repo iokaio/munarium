@@ -636,6 +636,7 @@ struct CachedTables {
     // Least recently used first. The index is intentionally small.
     tables: std::collections::VecDeque<(SourceKey, Arc<VerifiedCsvTable>)>,
     purge_generation: u64,
+    bytes: usize,
 }
 
 const CSV_CACHE_ENTRIES: usize = 16;
@@ -668,10 +669,16 @@ impl CachedTables {
             used -= removed.resident_bytes();
         }
         self.tables.push_back((key, table));
+        self.bytes = used;
     }
 }
 
 impl EvidenceRowCache {
+    pub(crate) fn occupancy(&self) -> (usize, usize) {
+        let tables = self.tables();
+        (tables.tables.len(), tables.bytes)
+    }
+
     fn tables(&self) -> std::sync::MutexGuard<'_, CachedTables> {
         self.tables
             .lock()
@@ -712,7 +719,15 @@ impl EvidenceRowCache {
         // A read already loading bytes when a purge occurs may finish, but
         // it cannot put its table back into the cache after invalidation.
         tables.purge_generation = tables.purge_generation.wrapping_add(1);
-        tables.tables.retain(|(stored, _)| stored != key);
+        let mut bytes = tables.bytes;
+        tables.tables.retain(|(stored, table)| {
+            if stored == key {
+                bytes -= table.resident_bytes();
+                return false;
+            }
+            true
+        });
+        tables.bytes = bytes;
     }
 }
 
@@ -954,5 +969,16 @@ mod tests {
         assert!(cache.get(&make_key(0)).is_some());
         assert!(cache.get(&make_key(1)).is_none());
         assert!(cache.get(&make_key(CSV_CACHE_ENTRIES)).is_some());
+        let bytes = make_table().resident_bytes();
+        let rows = EvidenceRowCache::default();
+        *rows.tables() = cache;
+        assert_eq!(
+            rows.occupancy(),
+            (CSV_CACHE_ENTRIES, CSV_CACHE_ENTRIES * bytes)
+        );
+        rows.discard(&make_key(0));
+        rows.tables().insert(make_key(0), make_table(), 0);
+        let left = CSV_CACHE_ENTRIES - 1;
+        assert_eq!(rows.occupancy(), (left, left * bytes));
     }
 }

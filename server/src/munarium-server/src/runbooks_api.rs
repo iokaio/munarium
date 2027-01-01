@@ -873,8 +873,8 @@ struct RunLock {
 }
 
 async fn acquire_run_lock(state: &AppState, tenant: &str, run_id: &str) -> Result<RunLock> {
-    let mut conn = pool(state)?
-        .acquire()
+    let mut conn = crate::waits::DATABASE
+        .checkout(pool(state)?)
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?
         .detach();

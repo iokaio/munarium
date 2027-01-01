@@ -164,6 +164,7 @@ mod tokens_api;
 mod v12_tests;
 mod verification;
 mod vocabulary_api;
+mod waits;
 #[cfg(test)]
 mod wire_compat_tests;
 

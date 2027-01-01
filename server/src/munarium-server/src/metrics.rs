@@ -40,6 +40,15 @@ pub const BUCKETS: [f64; 12] = [
 /// HELP/TYPE only for metrics with at least one series (plus build_info and
 /// the polled gauges, which always exist).
 const METRICS_META: &[(&str, &str, &str)] = &[
+    ("munarium_db_pool_requests_total", "counter", "Explicit database checkouts attempted."),
+    ("munarium_db_pool_waits_total", "counter", "Explicit checkouts pending at pool saturation."),
+    ("munarium_db_pool_wait_seconds_total", "counter", "Elapsed seconds pending on saturated explicit checkouts."),
+    ("munarium_admission_requests_total", "counter", "Permit requests at the evidence and inference queues."),
+    ("munarium_admission_waits_total", "counter", "Permit requests that had to wait."),
+    ("munarium_admission_wait_seconds_total", "counter", "Elapsed seconds waiting for evidence or inference admission."),
+    ("munarium_direct_build_memory_wait_seconds_total", "counter", "Elapsed seconds pending direct build memory reservation."),
+    ("munarium_cache_entries", "gauge", "Entries held by each observed process cache."),
+    ("munarium_cache_bytes", "gauge", "Resident payload bytes where the cache tracks them."),
     ("munarium_download_disk_bytes", "gauge", "Bytes currently reserved for staging original downloads."),
     ("munarium_download_disk_peak_bytes", "gauge", "Highest simultaneous download disk reservation in bytes since process start."),
     ("munarium_download_disk_refusals_total", "counter", "Download disk reservations refused since process start."),
@@ -662,6 +671,8 @@ pub fn render_with(
         ));
     }
 
+    render_waits_and_caches(state, &mut out, &mut emitted);
+
     help_type_once(&mut out, "munarium_replica_count", &mut emitted);
     out.push_str(&format!(
         "munarium_replica_count {}\n",
@@ -734,6 +745,80 @@ pub fn render_with(
     }
     state.metrics.render_recorded(&mut out, &mut emitted);
     out
+}
+
+fn render_waits_and_caches(
+    state: &crate::state::AppState,
+    out: &mut String,
+    emitted: &mut Vec<&'static str>,
+) {
+    use crate::waits::{DATABASE, EVIDENCE, INFERENCE};
+    let seconds = |ns: u64| ns as f64 / 1_000_000_000.0;
+    if state.pg_pool().is_some() {
+        let (requests, waits, elapsed) = DATABASE.sample();
+        for (name, value) in [
+            ("munarium_db_pool_requests_total", requests.to_string()),
+            ("munarium_db_pool_waits_total", waits.to_string()),
+            (
+                "munarium_db_pool_wait_seconds_total",
+                seconds(elapsed).to_string(),
+            ),
+        ] {
+            help_type_once(out, name, emitted);
+            out.push_str(&format!("{name} {value}\n"));
+        }
+    }
+    let (e_requests, e_waits, e_ns) = EVIDENCE.sample();
+    let (i_requests, i_waits, i_ns) = INFERENCE.sample();
+    for (name, evidence, inference) in [
+        (
+            "munarium_admission_requests_total",
+            e_requests.to_string(),
+            i_requests.to_string(),
+        ),
+        (
+            "munarium_admission_waits_total",
+            e_waits.to_string(),
+            i_waits.to_string(),
+        ),
+        (
+            "munarium_admission_wait_seconds_total",
+            seconds(e_ns).to_string(),
+            seconds(i_ns).to_string(),
+        ),
+    ] {
+        help_type_once(out, name, emitted);
+        out.push_str(&format!("{name}{{queue=\"evidence\"}} {evidence}\n"));
+        out.push_str(&format!("{name}{{queue=\"inference\"}} {inference}\n"));
+    }
+    let memory = "munarium_direct_build_memory_wait_seconds_total";
+    help_type_once(out, memory, emitted);
+    out.push_str(&format!(
+        "{memory} {}\n",
+        seconds(state.memory.build_wait_ns.load(Ordering::Relaxed))
+    ));
+
+    let (rows, bytes) = state.evidence_rows.occupancy();
+    let parts = state.datastore_parts();
+    let l1 = parts.map(|p| p.cache.occupancy());
+    let entries = "munarium_cache_entries";
+    help_type_once(out, entries, emitted);
+    for (cache, count) in [
+        ("embedding", state.providers.embedding_entries()),
+        ("evidence", Some(rows)),
+        ("l0", parts.map(|p| p.l0.len())),
+        ("l1", l1.map(|(count, _)| count)),
+    ] {
+        if let Some(value) = count {
+            out.push_str(&format!("{entries}{{cache=\"{cache}\"}} {value}\n"));
+        }
+    }
+    let size = "munarium_cache_bytes";
+    help_type_once(out, size, emitted);
+    out.push_str(&format!("{size}{{cache=\"evidence\"}} {bytes}\n"));
+    if let Some((_, value)) = l1 {
+        out.push_str(&format!("{size}{{cache=\"l1\"}} {value}\n"));
+    }
 }
 
 #[cfg(test)]
@@ -1468,6 +1553,42 @@ mod tests {
             .expect("series /b with count 1");
         assert!(a < b, "series must render label-sorted:\n{out}");
         assert!(out.starts_with("# HELP munarium_http_requests_total"));
+    }
+
+    #[tokio::test]
+    async fn wait_and_cache_samples_keep_unknown_values_absent() {
+        let state = crate::providers_api::usage_tests::test_state_with_auth(
+            None,
+            crate::config::AuthMode::Disabled,
+        )
+        .await;
+        let before = render(&state);
+        assert!(!before.contains("munarium_db_pool_wait_seconds_total"));
+        assert!(before.contains("munarium_direct_build_memory_wait_seconds_total 0\n"));
+        for queue in ["inference", "evidence"] {
+            assert!(before.contains(&format!(
+                "munarium_admission_wait_seconds_total{{queue=\"{queue}\"}} "
+            )));
+        }
+        assert!(before.contains("munarium_cache_entries{cache=\"embedding\"} 0\n"));
+        assert!(before.contains("munarium_cache_bytes{cache=\"evidence\"} 0\n"));
+        assert!(!before.contains("munarium_cache_bytes{cache=\"embedding\"}"));
+        assert!(!before.contains("munarium_cache_entries{cache=\"l1\"}"));
+        let one = munarium_core::provider::EmbeddingResponse {
+            vectors: vec![vec![1.0]],
+            dimensions: 1,
+            request_hash: "private-hash".into(),
+        };
+        for _ in 0..2 {
+            state
+                .providers
+                .cache_embedding("private-tenant", "private-hash", &one)
+                .await;
+        }
+        let after = render(&state);
+        assert!(after.contains("munarium_cache_entries{cache=\"embedding\"} 1\n"));
+        assert!(!after.contains("private-tenant"));
+        assert!(!after.contains("private-hash"));
     }
 
     #[test]

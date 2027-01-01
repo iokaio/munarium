@@ -231,7 +231,10 @@ pub(crate) async fn usage(
     if !state.quotas.enabled() && app.is_none() {
         return Ok(empty(name));
     }
-    let mut db = database(state)?.acquire().await.map_err(storage)?;
+    let mut db = crate::waits::DATABASE
+        .checkout(database(state)?)
+        .await
+        .map_err(storage)?;
     if let Some(app) = app {
         registered(&mut db, tenant, app).await?;
     }
