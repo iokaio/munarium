@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::result_large_err)]
 
+pub mod audit_export;
 pub mod budget;
 pub mod document_sources;
 pub mod journal;

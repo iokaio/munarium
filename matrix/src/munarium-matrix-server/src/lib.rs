@@ -27,6 +27,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod adapters;
+mod audit_export;
 mod author;
 #[cfg(test)]
 mod bulk_upload_tests;
@@ -151,6 +152,13 @@ pub async fn run() {
         Ok(c) => c,
         Err(e) => {
             tracing::error!(error = %e, "config error");
+            std::process::exit(2);
+        }
+    };
+    let export = match audit_export::Export::load(&config).await {
+        Ok(export) => export,
+        Err(reason) => {
+            tracing::error!(reason, "invalid MUNARIUM_MATRIX_AUDIT_EXPORT_FILE");
             std::process::exit(2);
         }
     };
@@ -356,7 +364,8 @@ pub async fn run() {
     // Step 5b: the role loops. Spawned AFTER the listeners bind, so a port
     // clash kills the process before a worker can claim a job it would then
     // abandon.
-    let workers = roles::spawn(state.clone());
+    let mut workers = roles::spawn(state.clone());
+    audit_export::spawn(state.clone(), export, &mut workers);
 
     let shutdown_state = state.clone();
     let shutdown = async move {

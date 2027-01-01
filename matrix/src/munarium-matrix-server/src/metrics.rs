@@ -17,6 +17,7 @@ pub struct Metrics {
     /// Histogram buckets in milliseconds, per metric+labels.
     histograms: Mutex<BTreeMap<String, Vec<u64>>>,
     pub inflight: AtomicU64,
+    pub(crate) audit: crate::audit_export::Gauges,
 }
 
 /// The bucket boundaries. Chosen around what actually matters here: a source
@@ -81,6 +82,7 @@ impl Metrics {
             self.inflight.load(Ordering::Relaxed)
         ));
 
+        crate::audit_export::render(&self.audit, &mut out);
         let counters = self.counters.lock().expect("metrics");
         let mut current = "";
         for (key, value) in counters.iter() {
