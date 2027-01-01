@@ -238,7 +238,7 @@ impl Run {
         if !self.admitted {
             // Wait for an uncertain admission commit before looking for its
             // row. A row lock suffices for an uncertain completion commit.
-            mcp_store::lock_run_admission(&mut db, &r.admission.invocation_id)
+            compute::lock_run_admission(&mut db, &r.admission.invocation_id)
                 .await
                 .map_err(|_| self.audit())?;
         }

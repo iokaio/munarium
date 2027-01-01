@@ -187,21 +187,6 @@ pub struct OperationRow {
     pub result_too_large: bool,
 }
 
-/// A COMMIT can still be in flight when admission times out. A row lock
-/// cannot see an uncommitted INSERT. Serialize recovery with that transaction
-/// and read the invocation in the next statement, with a fresh snapshot.
-#[cfg(feature = "code-mode")]
-pub(crate) async fn lock_run_admission(
-    db: &mut sqlx::PgConnection,
-    invocation: &str,
-) -> sqlx::Result<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('mcp-run/' || $1, 0))")
-        .bind(invocation)
-        .execute(db)
-        .await
-        .map(|_| ())
-}
-
 async fn insert_admission(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     a: &Admission,
@@ -209,7 +194,7 @@ async fn insert_admission(
 ) -> std::result::Result<(), sqlx::Error> {
     #[cfg(feature = "code-mode")]
     if a.form == "compute_run" {
-        lock_run_admission(tx, &a.invocation_id).await?;
+        munarium_store_pg::compute::lock_run_admission(tx, &a.invocation_id).await?;
     }
     sqlx::query(
         "INSERT INTO mcp_invocations

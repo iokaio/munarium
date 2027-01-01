@@ -2,6 +2,17 @@
 //! Database-clock leases and the transaction that records one run.
 use sqlx::{PgConnection, PgPool};
 
+/// A COMMIT can still be in flight when admission times out. A row lock
+/// cannot see an uncommitted INSERT. Serialize recovery with that transaction
+/// and read the invocation in the next statement, with a fresh snapshot.
+pub async fn lock_run_admission(db: &mut PgConnection, invocation: &str) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('mcp-run/' || $1, 0))")
+        .bind(invocation)
+        .execute(db)
+        .await
+        .map(|_| ())
+}
+
 pub async fn acquire(
     pool: &PgPool,
     tenant: &str,
