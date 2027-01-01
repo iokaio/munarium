@@ -142,7 +142,7 @@ pub(crate) async fn initialize(state: &AppState, operators: &str) -> Result<()> 
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Change {
+pub(crate) struct QuotaChange {
     pub application_id: Option<String>,
     /// requests_per_minute, ingested_bytes_per_day or stored_bytes.
     pub quota: String,
@@ -265,14 +265,14 @@ pub(crate) async fn get_quotas(
     ))
 }
 
-#[utoipa::path(put,path="/v1/quotas",tag="settings",request_body=Change,
+#[utoipa::path(put,path="/v1/quotas",tag="settings",request_body=QuotaChange,
     responses((status=200,body=Usage),(status=403,description="Quota authority required"),
         (status=400,description="Invalid value, stale revision or incompatible fleet")))]
 pub(crate) async fn set_quota(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     uid: Option<Extension<Uid>>,
-    Json(change): Json<Change>,
+    Json(change): Json<QuotaChange>,
 ) -> std::result::Result<Json<Usage>, ApiError> {
     let ctx = rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;

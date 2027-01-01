@@ -11,7 +11,7 @@ use crate::{
     certified::{self, AnswerPageQuery, Decision},
     charts::esc,
     console_audit::{self, Completion, ServerAction},
-    curation::review::{self, Change, Filters, HistoryQuery, Reviewer},
+    curation::review::{self, Filters, HistoryQuery, ReviewChange, Reviewer},
     state::{request_hash, AppState},
 };
 use axum::{
@@ -552,7 +552,7 @@ async fn change(
             Ok(v) => v,
             Err(_) => return failed(KernelError::InvalidInput("invalid revision".into())),
         };
-        let input = Change {
+        let input = ReviewChange {
             action: f.action.clone(),
             expected_head: f.head,
             decision: optional(&f.decision),

@@ -118,12 +118,12 @@ pub(crate) struct ReviewAction {
     pub author_unknown: bool,
     pub separation_checked: bool,
     #[serde(flatten)]
-    pub input: Change,
+    pub input: ReviewChange,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Change {
+pub(crate) struct ReviewChange {
     pub expected_head: i64,
     pub action: String,
     pub decision: Option<String>,
@@ -301,10 +301,10 @@ pub(crate) async fn detail(
 struct Write<'a> {
     key: &'a str,
     hash: String,
-    change: Change,
+    change: ReviewChange,
 }
 
-fn check_change(r: &Reviewer, key: &str, change: &Change) -> Result<()> {
+fn check_change(r: &Reviewer, key: &str, change: &ReviewChange) -> Result<()> {
     if r.view_only {
         return Err(KernelError::Forbidden("view only".into()));
     }
@@ -333,7 +333,7 @@ pub(crate) async fn apply(
     r: &Reviewer,
     id: &str,
     key: &str,
-    change: Change,
+    change: ReviewChange,
 ) -> Result<ReviewAction> {
     check_change(r, key, &change)?;
     let hash = request_hash(
@@ -350,7 +350,7 @@ pub(crate) async fn apply(
 fn transition(
     r: &Reviewer,
     d: &ReviewDetail,
-    input: &Change,
+    input: &ReviewChange,
     verified: bool,
     own: bool,
 ) -> Result<ReviewAction> {
@@ -459,13 +459,13 @@ pub(crate) async fn get_review(
     ))
 }
 
-#[utoipa::path(post,operation_id="change_review",path="/v1/reviews/{id}",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=Change,responses((status=200,body=ReviewAction)),tag="review")]
+#[utoipa::path(post,operation_id="change_review",path="/v1/reviews/{id}",params(("id"=String,Path),("Idempotency-Key"=String,Header)),request_body=ReviewChange,responses((status=200,body=ReviewAction)),tag="review")]
 pub(crate) async fn change_review(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Extension(uid): Extension<Uid>,
     Path(id): Path<String>,
-    input: Result<Json<Change>, axum::extract::rejection::JsonRejection>,
+    input: Result<Json<ReviewChange>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<ReviewAction>, ApiError> {
     let r = Reviewer::resolve(&state, &headers, &uid.0).await?;
     let key = headers
@@ -500,7 +500,7 @@ mod tests {
                 if s == "invalid review filters or page size"));
         }
         let r = Reviewer::operator("tenant", "uid", None, false);
-        let change: Change = serde_json::from_value(serde_json::json!({
+        let change: ReviewChange = serde_json::from_value(serde_json::json!({
             "action": "decide", "expected_head": 1, "reason": "\0".repeat(2049)
         }))
         .unwrap();
@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn named_review_reason_limit_after_authority() {
         let mut reviewer = Reviewer::operator("tenant", "uid", None, false);
-        let mut change: Change = serde_json::from_value(serde_json::json!({
+        let mut change: ReviewChange = serde_json::from_value(serde_json::json!({
             "action": "decide", "expected_head": 1, "reason": "é".repeat(1024)
         }))
         .unwrap();

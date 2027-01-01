@@ -707,22 +707,6 @@ pub struct CertifyAnswer {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Change {
-    pub action: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub decision: Option<String>,
-    pub expected_head: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub superseding_claim: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vocabulary_revision: Option<i64>,
-    #[serde(flatten)]
-    pub additional_fields: BTreeMap<String, serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CitationIdentity {
     pub chunk_id: String,
     pub collection: String,
@@ -2785,6 +2769,20 @@ pub struct QueryPolicy {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuotaChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub application_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clear: Option<bool>,
+    pub quota: String,
+    pub revision: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<i64>,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadExecutionDto {
     pub stages: Vec<SearchStageDto>,
     pub version: u32,
@@ -2999,6 +2997,22 @@ pub struct ReviewAction {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub separation_checked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub superseding_claim: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vocabulary_revision: Option<i64>,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewChange {
+    pub action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    pub expected_head: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub superseding_claim: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

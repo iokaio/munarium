@@ -471,15 +471,6 @@ class CertifyAnswer(_Model):
     reason: str
 
 
-class Change(_Model):
-    action: str
-    decision: str | None = None
-    expected_head: int
-    reason: str | None = None
-    superseding_claim: str | None = None
-    vocabulary_revision: int | None = None
-
-
 class CitationIdentity(_Model):
     chunk_id: str
     collection: str
@@ -1794,6 +1785,14 @@ class QueryPolicy(_Model):
     tier: str | None = None
 
 
+class QuotaChange(_Model):
+    application_id: str | None = None
+    clear: bool | None = None
+    quota: str
+    revision: int
+    value: int | None = None
+
+
 class ReadExecutionDto(_Model):
     stages: list[SearchStageDto]
     version: UInt32
@@ -1929,6 +1928,15 @@ class ReviewAction(_Model):
     issuer: str | None = None
     reason: str | None = None
     separation_checked: bool
+    superseding_claim: str | None = None
+    vocabulary_revision: int | None = None
+
+
+class ReviewChange(_Model):
+    action: str
+    decision: str | None = None
+    expected_head: int
+    reason: str | None = None
     superseding_claim: str | None = None
     vocabulary_revision: int | None = None
 

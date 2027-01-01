@@ -559,17 +559,6 @@ public sealed record CertifyAnswer
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
-public sealed record Change
-{
-    [JsonPropertyName("action")] public required string Action { get; init; }
-    [JsonPropertyName("decision")] public string? Decision { get; init; }
-    [JsonPropertyName("expected_head")] public required long ExpectedHead { get; init; }
-    [JsonPropertyName("reason")] public string? Reason { get; init; }
-    [JsonPropertyName("superseding_claim")] public string? SupersedingClaim { get; init; }
-    [JsonPropertyName("vocabulary_revision")] public long? VocabularyRevision { get; init; }
-    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
-}
-
 public sealed record CitationIdentity
 {
     [JsonPropertyName("chunk_id")] public required string ChunkId { get; init; }
@@ -2200,6 +2189,16 @@ public sealed record QueryPolicy
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record QuotaChange
+{
+    [JsonPropertyName("application_id")] public string? ApplicationId { get; init; }
+    [JsonPropertyName("clear")] public bool? Clear { get; init; }
+    [JsonPropertyName("quota")] public required string Quota { get; init; }
+    [JsonPropertyName("revision")] public required long Revision { get; init; }
+    [JsonPropertyName("value")] public long? Value { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record ReadExecutionDto
 {
     [JsonPropertyName("stages")] public required List<SearchStageDto> Stages { get; init; }
@@ -2372,6 +2371,17 @@ public sealed record ReviewAction
     [JsonPropertyName("issuer")] public string? Issuer { get; init; }
     [JsonPropertyName("reason")] public string? Reason { get; init; }
     [JsonPropertyName("separation_checked")] public required bool SeparationChecked { get; init; }
+    [JsonPropertyName("superseding_claim")] public string? SupersedingClaim { get; init; }
+    [JsonPropertyName("vocabulary_revision")] public long? VocabularyRevision { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
+public sealed record ReviewChange
+{
+    [JsonPropertyName("action")] public required string Action { get; init; }
+    [JsonPropertyName("decision")] public string? Decision { get; init; }
+    [JsonPropertyName("expected_head")] public required long ExpectedHead { get; init; }
+    [JsonPropertyName("reason")] public string? Reason { get; init; }
     [JsonPropertyName("superseding_claim")] public string? SupersedingClaim { get; init; }
     [JsonPropertyName("vocabulary_revision")] public long? VocabularyRevision { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
@@ -3222,7 +3232,6 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(CertificationDto))]
 [JsonSerializable(typeof(CertifiedSetting))]
 [JsonSerializable(typeof(CertifyAnswer))]
-[JsonSerializable(typeof(Change))]
 [JsonSerializable(typeof(CitationIdentity))]
 [JsonSerializable(typeof(ClaimDto))]
 [JsonSerializable(typeof(ClaimOriginDto))]
@@ -3381,6 +3390,7 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(PurgeEvidenceResponse))]
 [JsonSerializable(typeof(PutSourceResponse))]
 [JsonSerializable(typeof(QueryPolicy))]
+[JsonSerializable(typeof(QuotaChange))]
 [JsonSerializable(typeof(ReadExecutionDto))]
 [JsonSerializable(typeof(ReadyLimits))]
 [JsonSerializable(typeof(ReadyStage))]
@@ -3400,6 +3410,7 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(RetrievalRolloutDto))]
 [JsonSerializable(typeof(RetrievalRolloutSetRequest))]
 [JsonSerializable(typeof(ReviewAction))]
+[JsonSerializable(typeof(ReviewChange))]
 [JsonSerializable(typeof(ReviewDetail))]
 [JsonSerializable(typeof(ReviewItem))]
 [JsonSerializable(typeof(ReviewPage))]

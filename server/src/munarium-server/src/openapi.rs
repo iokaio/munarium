@@ -290,7 +290,7 @@ impl Modify for SecurityAddon {
         crate::curation::review::ReviewPage,
         crate::curation::review::ReviewDetail,
         crate::curation::review::ReviewAction,
-        crate::curation::review::Change,
+        crate::curation::review::ReviewChange,
         crate::curation::FeedbackCategory,
         crate::curation::RecordLink,
         crate::curation::AnswerFeedback,
@@ -453,7 +453,7 @@ impl Modify for SecurityAddon {
         munarium_api_types::CostResponse,
         munarium_api_types::BudgetRow,
         munarium_api_types::BudgetReportResponse,
-        crate::quotas::Change,
+        crate::quotas::QuotaChange,
         crate::quotas::Usage,
         crate::settings::limits::LimitReport,
         crate::settings::limits::LimitRow,
@@ -557,4 +557,132 @@ pub struct ApiDoc;
 
 pub fn doc() -> utoipa::openapi::OpenApi {
     ApiDoc::openapi()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_support::rust_sources::{is_cfg_test, production_files};
+    use std::{collections::BTreeMap, fs, path::Path};
+    use syn::visit::Visit;
+
+    /// The types of one file that derive a schema.
+    struct Schemas(Vec<String>);
+
+    impl Schemas {
+        fn add(&mut self, attrs: &[syn::Attribute], ident: &syn::Ident) {
+            let mut derived = false;
+            let mut name = ident.to_string();
+            for attr in attrs {
+                if attr.path().is_ident("derive") {
+                    let _ = attr.parse_nested_meta(|meta| {
+                        derived |= meta.path.segments.last().unwrap().ident == "ToSchema";
+                        Ok(())
+                    });
+                } else if attr.path().is_ident("schema") {
+                    // `as = Name` replaces the name of the type. No type uses
+                    // another setting yet. Read it here when one does, so
+                    // that it cannot hide an `as`.
+                    attr.parse_nested_meta(|meta| {
+                        if !meta.path.is_ident("as") {
+                            return Err(meta.error("unknown setting of a schema type"));
+                        }
+                        let other: syn::Path = meta.value()?.parse()?;
+                        name = other.segments.last().unwrap().ident.to_string();
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            }
+            if derived && !is_cfg_test(attrs) {
+                // utoipa joins a generic type and its arguments with `_`, so
+                // only such a use may have a name of this form.
+                assert!(!name.contains('_'), "{name}: no _ in a schema name");
+                self.0.push(name);
+            }
+        }
+    }
+
+    impl<'ast> Visit<'ast> for Schemas {
+        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+            if !is_cfg_test(&item.attrs) {
+                syn::visit::visit_item_mod(self, item);
+            }
+        }
+        fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+            self.add(&item.attrs, &item.ident);
+        }
+        fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+            self.add(&item.attrs, &item.ident);
+        }
+    }
+
+    fn schemas(source: &str) -> Vec<String> {
+        let mut found = Schemas(Vec::new());
+        found.visit_file(&syn::parse_file(source).unwrap());
+        found.0
+    }
+
+    /// Names that more than one type has, with their files.
+    fn shared(types: &[(String, String)]) -> Vec<String> {
+        let mut names: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (file, name) in types {
+            names.entry(name).or_default().push(file);
+        }
+        names
+            .into_iter()
+            .filter(|(_, files)| files.len() > 1)
+            .map(|(name, files)| format!("{name}: {}", files.join(", ")))
+            .collect()
+    }
+
+    /// The document has one place for each name, so the schema of one type
+    /// would silently stand for the other.
+    #[test]
+    fn no_two_types_share_a_schema_name() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut types = Vec::new();
+        for entry in fs::read_dir(crates).unwrap() {
+            let root = entry.unwrap().path().join("src/lib.rs");
+            if !root.is_file() {
+                continue;
+            }
+            for file in production_files(&root) {
+                let source = fs::read_to_string(&file).unwrap();
+                let shown = file.strip_prefix(crates).unwrap().display().to_string();
+                types.extend(schemas(&source).into_iter().map(|n| (shown.clone(), n)));
+            }
+        }
+        // The reading finds the types: most schemas of the document are here.
+        let document = serde_json::to_value(super::doc()).unwrap();
+        let listed = document["components"]["schemas"].as_object().unwrap();
+        let missing: Vec<_> = listed
+            .keys()
+            // `StatusCheck_Readiness` is a use of `StatusCheck`, and `Value`
+            // is the type of serde_json.
+            .filter(|name| *name != "Value")
+            .filter(|name| !types.iter().any(|(_, t)| name.split('_').next() == Some(t)))
+            .collect();
+        assert!(missing.is_empty(), "schemas without a type: {missing:?}");
+        let shared = shared(&types);
+        assert!(shared.is_empty(), "{}", shared.join("\n"));
+    }
+
+    #[test]
+    fn the_control_sees_a_shared_name() {
+        let found = |source: &str| {
+            let types = schemas(source).into_iter().map(|n| ("f".into(), n));
+            shared(&types.collect::<Vec<_>>()).len()
+        };
+        let pair = |a: &str, b: &str| {
+            format!("mod x {{ #[derive(ToSchema)] {a} }} mod y {{ #[derive(Debug, utoipa::ToSchema)] {b} }}")
+        };
+        assert_eq!(found(&pair("struct A;", "enum A {}")), 1);
+        assert_eq!(found(&pair("struct A;", "#[schema(as = A)] struct B;")), 1);
+        assert_eq!(found(&pair("struct A;", "#[schema(as = B)] struct A;")), 0);
+        assert_eq!(found(&pair("struct A;", "struct B;")), 0);
+        assert_eq!(
+            found("struct A; mod x { #[derive(ToSchema)] struct A; } #[cfg(test)] mod t { #[derive(ToSchema)] struct A; }"),
+            0
+        );
+    }
 }

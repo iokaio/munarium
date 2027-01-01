@@ -1541,7 +1541,7 @@ async fn review_console_identity_and_limits() {
         if act == "decide" {
             body["decision"] = json!("dismiss");
         }
-        serde_json::from_value::<super::review::Change>(body).unwrap()
+        serde_json::from_value::<super::review::ReviewChange>(body).unwrap()
     };
     for id in [
         format!("flag-{}", flagged["id"]),

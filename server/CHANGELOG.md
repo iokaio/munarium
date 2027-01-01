@@ -7,6 +7,13 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- The OpenAPI document now describes the body of `PUT /v1/quotas`
+  correctly, as `QuotaChange`. It showed the fields of a review decision
+  instead, which Server refuses with 422. The body of `POST /v1/reviews/{id}`
+  is now named `ReviewChange`, with the same fields as before. Server itself
+  accepts what it accepted before. See
+  [Application quotas](docs/ops/quotas.md).
+
 - State the [date of a document](docs/api/rest.md#document-dates) when you
   upload it, and restrict search, ask and session turns to an inclusive range
   of dates with `document_date` in the [document filter](docs/api/rest.md#document-filters).

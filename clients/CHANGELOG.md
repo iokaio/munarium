@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The OpenAPI models contain the new `QuotaChange` for `PUT /v1/quotas`.
+  The model `Change`, which the document named for that request, has the
+  fields of a review decision and is now called `ReviewChange`. Rename it
+  where you use it.
+
 - State a [document date](docs/guides/ingest.md#document-dates) on every typed
   upload: `document_date` on `put_source` and on files and manifest entries in
   Python, `SourceMeta`, files and entries in Rust, `SourceMeta` and

@@ -580,15 +580,6 @@ public final class OpenApiModels {
             @JsonProperty("reason") String reason) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Change(
-            @JsonProperty("action") String action,
-            @JsonProperty("decision") String decision,
-            @JsonProperty("expected_head") Long expectedHead,
-            @JsonProperty("reason") String reason,
-            @JsonProperty("superseding_claim") String supersedingClaim,
-            @JsonProperty("vocabulary_revision") Long vocabularyRevision) {}
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
     public record CitationIdentity(
             @JsonProperty("chunk_id") String chunkId,
             @JsonProperty("collection") String collection,
@@ -2152,6 +2143,14 @@ public final class OpenApiModels {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record QuotaChange(
+            @JsonProperty("application_id") String applicationId,
+            @JsonProperty("clear") Boolean clear,
+            @JsonProperty("quota") String quota,
+            @JsonProperty("revision") Long revision,
+            @JsonProperty("value") Long value) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record ReadExecutionDto(
             @JsonProperty("stages") List<SearchStageDto> stages,
             @JsonProperty("version") Long version) {
@@ -2321,6 +2320,15 @@ public final class OpenApiModels {
             @JsonProperty("issuer") String issuer,
             @JsonProperty("reason") String reason,
             @JsonProperty("separation_checked") Boolean separationChecked,
+            @JsonProperty("superseding_claim") String supersedingClaim,
+            @JsonProperty("vocabulary_revision") Long vocabularyRevision) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ReviewChange(
+            @JsonProperty("action") String action,
+            @JsonProperty("decision") String decision,
+            @JsonProperty("expected_head") Long expectedHead,
+            @JsonProperty("reason") String reason,
             @JsonProperty("superseding_claim") String supersedingClaim,
             @JsonProperty("vocabulary_revision") Long vocabularyRevision) {}
 

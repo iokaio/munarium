@@ -5315,7 +5315,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Change"
+                "$ref": "#/components/schemas/QuotaChange"
               }
             }
           },
@@ -6695,7 +6695,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Change"
+                "$ref": "#/components/schemas/ReviewChange"
               }
             }
           },
@@ -10988,48 +10988,6 @@
           },
           "reason": {
             "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
-      "Change": {
-        "type": "object",
-        "required": [
-          "expected_head",
-          "action"
-        ],
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "decision": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "expected_head": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "superseding_claim": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "vocabulary_revision": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
           }
         },
         "additionalProperties": false
@@ -16896,6 +16854,41 @@
         },
         "additionalProperties": false
       },
+      "QuotaChange": {
+        "type": "object",
+        "required": [
+          "quota",
+          "revision"
+        ],
+        "properties": {
+          "application_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "clear": {
+            "type": "boolean"
+          },
+          "quota": {
+            "type": "string",
+            "description": "requests_per_minute, ingested_bytes_per_day or stored_bytes."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The current revision, or zero for a new policy."
+          },
+          "value": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
       "ReadExecutionDto": {
         "type": "object",
         "description": "The inference stages of a multi-collection read (ClearView IR-3): one\nreceipt per enrolled member and configured stage, each naming its\ncollection. Present only when a member of the read is enrolled, so a read\nof unenrolled collections serializes exactly as before.\n\nReranking on such a read is group reranking (design 8.6): members whose\nstages share the reranker, the payer and processing binding, the outage\npolicy and the caps are scored by one call and reordered only within the\nfused positions they held.",
@@ -17421,7 +17414,7 @@
       "ReviewAction": {
         "allOf": [
           {
-            "$ref": "#/components/schemas/Change"
+            "$ref": "#/components/schemas/ReviewChange"
           },
           {
             "type": "object",
@@ -17468,6 +17461,48 @@
             }
           }
         ]
+      },
+      "ReviewChange": {
+        "type": "object",
+        "required": [
+          "expected_head",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "decision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected_head": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "superseding_claim": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vocabulary_revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
       },
       "ReviewDetail": {
         "type": "object",
