@@ -3,10 +3,13 @@
 
 import argparse
 import base64
+import bisect
 import contextlib
 import hashlib
+import heapq
 import http.client
 import ipaddress
+import itertools
 import json
 import math
 import os
@@ -15,7 +18,7 @@ import re
 import secrets
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -33,6 +36,86 @@ SIZES = (
     "matrix_sources",
 )
 NAMES = ("smoke", "small", "medium", "large")
+# The scale levels. Their names differ from the cases above so that a receipt
+# of an older, much smaller case is never read as proof of a level.
+LEVELS = ("level-small", "level-medium", "level-large", "level-xl")
+LEVEL_SIZES = (
+    "tenants",
+    "users",
+    "collections",
+    "documents",
+    "chunks",
+    "lineages",
+    "facts",
+    "largest_lineage",
+    "largest_collection",
+)
+# One kind for each row of a level's mix, in thousandths of a request a second.
+KINDS = (
+    "turn_answer",
+    "turn_retrieval",
+    "session",
+    "original",
+    "search",
+    "fact_read",
+    "append",
+    "code_mode",
+    "document",
+    "lists",
+)
+# The time limit each kind is held to. A Code Mode run has its own work limit.
+# Starting and closing a session write, and so does issuing a token; holding
+# them to the limit of a light read is a choice of this runner, the stricter one.
+LIMITS = {
+    "turn_answer": "search",
+    "turn_retrieval": "search",
+    "session": "light",
+    "original": "light",
+    "search": "search",
+    "fact_read": "light",
+    "append": "write",
+    "code_mode": None,
+    "document": "write",
+    "lists": "light",
+}
+# Kinds the driver cannot send yet. A receipt names each as not reached.
+UNSENT = {
+    "original": "the driver has no request for this kind",
+    "code_mode": "the driver has no request for this kind",
+}
+VARIANTS = (
+    "each kind alone",
+    "hot tenant and even spread",
+    "hot lineage and spread over 16",
+    "request quota on and off",
+    "audit count and sudden stops",
+    "1, 2, 4 and 8 Servers",
+    "one tenant alone",
+)
+
+
+def variants(name):
+    """The seven variants of a level. Extra large adds 16 Servers to the sixth."""
+    more = {"1, 2, 4 and 8 Servers": "1, 2, 4, 8 and 16 Servers"}
+    return tuple(more.get(v, v) if name == "level-xl" else v for v in VARIANTS)
+
+
+# Where the fixture differs from the level it stands for.
+FIXTURE_LIMITS = (
+    "documents are about 2 KB, the level states a mean of 500 KB",
+    "a turn searches every public collection of its tenant, the level states about three",
+    "lineages and facts are written through the API, not built in place",
+    "no index build and no learned vectors during the run",
+    "the state of the fact read statement and the keyed gates is not checked",
+)
+LEVEL_OBJECTIVES = (
+    "success_per_mille",
+    "light_p95_ms",
+    "search_p95_ms",
+    "write_p95_ms",
+    "lost_audit",
+    "failed_assertions",
+)
 OBJECTIVES = (
     "p95_ms",
     "p99_ms",
@@ -66,19 +149,69 @@ def keys(obj, expected):
         raise ValueError("unexpected or missing member")
 
 
-def load(name, raw=None):
+def goal(key, value):
+    if (
+        type(value) not in (int, float)
+        or not 0 <= value < 1e12
+        or key in ("lost_audit", "failed_assertions")
+        and value != 0
+        or key == "success_per_mille"
+        and value > 1000
+    ):
+        raise ValueError("invalid objective")
+
+
+def check_levels(rows):
+    keys(rows, LEVELS)
+    plain = (
+        *LEVEL_SIZES,
+        "hot_tenant_percent",
+        "seconds",
+        "peak_seconds",
+        "peak_factor",
+    )
+    for row in rows.values():
+        keys(row, (*plain, "mix", "objectives"))
+        keys(row["mix"], KINDS)
+        keys(row["objectives"], LEVEL_OBJECTIVES)
+        for value in (*(row[k] for k in plain), *row["mix"].values()):
+            if type(value) is not int or value < 1:
+                raise ValueError("invalid size")
+        t, u, c, d, h, n, f, big, wide = (row[k] for k in LEVEL_SIZES)
+        share = row["hot_tenant_percent"]
+        if (
+            u < 2 * t
+            or c < 2 * t
+            or d < c
+            or h != d * 10
+            or n < t
+            or f < big + n - 1
+            or wide % 10
+            or wide * c < h
+            or wide > h - 10 * (c - 1)
+            or share > 100
+            or (t == 1) != (share == 100)
+            or sum(row["mix"].values()) % 1000
+        ):
+            raise ValueError("inconsistent workload")
+        for k, v in row["objectives"].items():
+            goal(k, v)
+
+
+def read(raw=None, *, levels=False):
+    """The workload file. A file of schema 1 without level cases still loads."""
     root = json.loads(
         FILE.read_bytes() if raw is None else raw, object_pairs_hook=unique
     )
-    keys(root, ("schema", "seed", "cases"))
+    known = levels or isinstance(root, dict) and "levels" in root
+    keys(root, ("schema", "seed", "cases", *(("levels",) if known else ())))
     keys(root["cases"], NAMES)
     if (
         type(root["schema"]) is not int
         or root["schema"] != 1
         or type(root["seed"]) is not int
-        or name not in NAMES
     ):
-        raise ValueError("unknown schema, workload or seed")
+        raise ValueError("unknown schema or seed")
     for label, row in root["cases"].items():
         keys(row, (*SIZES, "seconds", "objectives"))
         goals = row["objectives"]
@@ -93,15 +226,64 @@ def load(name, raw=None):
             if k == "typed_overload":
                 if v is not True:
                     raise ValueError("expected typed overload")
-            elif (
-                type(v) not in (int, float)
-                or not 0 <= v < 1e12
-                or k in ("lost_audit", "failed_assertions")
-                and v != 0
-            ):
-                raise ValueError("invalid objective")
+            else:
+                goal(k, v)
+    if known:
+        check_levels(root["levels"])
+    return root
+
+
+def load(name, raw=None):
+    root = read(raw)
+    if name not in NAMES:
+        raise ValueError("unknown workload")
     return dict(
         root["cases"][name], name=name, seed=root["seed"], schema=root["schema"]
+    )
+
+
+def load_level(name, raw=None, *, divide=1, seconds=None, peak_seconds=None):
+    """A level with its sizes and rates as parameters.
+
+    Dividing them or shortening a window gives a shape of the level: the ratios
+    stay and the receipt says that no level is shown.
+    """
+    root = read(raw, levels=True)
+    if name not in LEVELS or type(divide) is not int or divide < 1:
+        raise ValueError("unknown level or divisor")
+    row = root["levels"][name]
+    t = row["tenants"]
+    case = dict(row, mix={k: v // divide for k, v in row["mix"].items()})
+    case["users"] = max(2 * t, row["users"] // divide)
+    case["collections"] = max(2 * t, row["collections"] // divide)
+    case["documents"] = max(case["collections"], row["documents"] // divide)
+    case["chunks"] = case["documents"] * 10
+    case["lineages"] = max(t, row["lineages"] // divide)
+    case["largest_lineage"] = max(1, row["largest_lineage"] // divide)
+    case["facts"] = max(
+        case["largest_lineage"] + case["lineages"] - 1, row["facts"] // divide
+    )
+    if case["lineages"] == 1:
+        case["largest_lineage"] = case["facts"]
+    # The largest collection is never smaller than the mean, and it leaves
+    # every other collection a document.
+    mean = -(-case["documents"] // case["collections"]) * 10
+    case["largest_collection"] = min(
+        max(mean, row["largest_collection"] // divide // 10 * 10),
+        case["chunks"] - 10 * (case["collections"] - 1),
+    )
+    for key, value in (("seconds", seconds), ("peak_seconds", peak_seconds)):
+        if value is not None:
+            if type(value) is not int or value < 1:
+                raise ValueError("invalid duration")
+            case[key] = value
+    return dict(
+        case,
+        name=name,
+        seed=root["seed"],
+        schema=root["schema"],
+        divided_by=divide,
+        full_seconds=[row["seconds"], row["peak_seconds"]],
     )
 
 
@@ -151,6 +333,10 @@ class Broken(Exception):
     """Only fixed, content-free check names can reach a receipt."""
 
 
+class Unstarted(Exception):
+    """A scheduled request that did not begin: what it needs was not there in time."""
+
+
 def require(ok, rule):
     if not ok:
         raise Broken(rule)
@@ -176,6 +362,37 @@ def summary(rows):
     return result
 
 
+def attempt(row, phase, began, request):
+    """One started request and the single outcome it is counted under."""
+    row["outcome"] = "failed"
+    row["start"] = began
+    try:
+        duration = request()
+        if duration is not None:
+            row["ms"] = duration
+        row["outcome"] = "completed"
+    except Problem as e:
+        row["status"] = e.status
+        if (
+            (e.status, e.slug) == (503, "overloaded")
+            or phase == "restart"
+            and (e.status, e.slug) == (409, "head-conflict")
+        ):
+            row.update(outcome="refused", slug=e.slug)
+        elif (e.status, e.slug) == (429, "quota-exceeded"):
+            row.update(outcome="quota_refused", slug=e.slug)
+    except TimeoutError:
+        row["outcome"] = "timed_out"
+    except ConnectionError:
+        row["outcome"] = "connection_error"
+    except Broken as e:
+        row["rule"] = str(e)
+    except (OSError, http.client.HTTPException, ValueError):
+        pass
+    finally:
+        row.setdefault("ms", (clock() - began) * 1000)
+
+
 def offer(rows, phase, sequence, rate, seconds, request):
     """Each deadline belongs to the original schedule, even after a stall."""
     start = clock()
@@ -186,33 +403,7 @@ def offer(rows, phase, sequence, rate, seconds, request):
         row["delay_ms"] = max(0, began - due) * 1000
         if began - due >= 1 / rate:
             return
-        row["outcome"] = "failed"
-        row["start"] = began
-        try:
-            duration = request(row["tenant"], i)
-            if duration is not None:
-                row["ms"] = duration
-            row["outcome"] = "completed"
-        except Problem as e:
-            row["status"] = e.status
-            if (
-                (e.status, e.slug) == (503, "overloaded")
-                or phase == "restart"
-                and (e.status, e.slug) == (409, "head-conflict")
-            ):
-                row.update(outcome="refused", slug=e.slug)
-            elif (e.status, e.slug) == (429, "quota-exceeded"):
-                row.update(outcome="quota_refused", slug=e.slug)
-        except TimeoutError:
-            row["outcome"] = "timed_out"
-        except ConnectionError:
-            row["outcome"] = "connection_error"
-        except Broken as e:
-            row["rule"] = str(e)
-        except (OSError, http.client.HTTPException, ValueError):
-            pass
-        finally:
-            row.setdefault("ms", (clock() - began) * 1000)
+        attempt(row, phase, began, lambda: request(row["tenant"], i))
 
     with ThreadPoolExecutor(max_workers=min(128, rate * 3)) as pool:
         for i in range(rate * seconds):
@@ -237,28 +428,113 @@ def offer(rows, phase, sequence, rate, seconds, request):
     return max(seconds, clock() - start)
 
 
+def planned(case, phase):
+    """Whole requests of each kind in one window of a level, and its length."""
+    seconds, factor = (
+        (case["peak_seconds"], case["peak_factor"])
+        if phase == "peak"
+        else (case["seconds"], 1)
+    )
+    return {k: case["mix"][k] * factor * seconds // 1000 for k in KINDS}, seconds
+
+
+def timetable(counts, seconds):
+    """Every kind evenly spaced at its own rate, merged into one order."""
+
+    def times(order, kind, count):
+        for j in range(count):
+            yield (2 * j + 1) * seconds / (2 * count), order, kind, j
+
+    return heapq.merge(*(times(i, k, counts.get(k, 0)) for i, k in enumerate(KINDS)))
+
+
+def offer_mix(rows, phase, counts, seconds, workers, place, request):
+    """Offer a level's mix. A request that cannot start on time is not sent late.
+
+    `request(row, latest)` is a context that finds what the request depends on
+    before `latest`, or raises Unstarted. Such a row stays not started and says
+    why. The window is waited out; the time the last answers took after it is
+    returned beside it.
+    """
+    start = clock()
+    slack = seconds / max(1, sum(counts.values()))
+    slots = []
+
+    def run(row, due):
+        latest = due + slack
+        try:
+            with request(row, latest) as send:
+                began = clock()
+                row["delay_ms"] = max(0, began - due) * 1000
+                if began < latest:
+                    attempt(row, phase, began, send)
+        except Unstarted as e:
+            row["unavailable"] = str(e)
+            row["delay_ms"] = max(0, clock() - due) * 1000
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for offset, _, kind, j in timetable(counts, seconds):
+            row = {
+                "id": len(rows),
+                "phase": phase,
+                "kind": kind,
+                "tenant": place(j),
+                "outcome": "not_started",
+            }
+            rows.append(row)
+            due = start + offset
+            now = clock()
+            if now > due + slack:
+                row["delay_ms"] = (now - due) * 1000
+                continue
+            if due > now:
+                time.sleep(due - now)
+            slots.append(pool.submit(run, row, due))
+        rest = start + seconds - clock()
+        if rest > 0:
+            time.sleep(rest)
+        closed = clock()
+        for future in slots:
+            future.result()
+    return closed - start, clock() - closed
+
+
 SEARCH = "/v1.2/search"
 QUERY = "orchard cedar harvest"
 
 
-def audit(call, manager, expected, wait=10):
+def audit(call, manager, expected, wait=10, *, lost=None):
     # A count alone could substitute another user's interaction for a lost one.
+    # With `lost`, records still missing at the deadline are returned in it.
+    # The report is followed by its cursor: the older `before` is a time, and
+    # records of one instant that fall on two pages would be skipped by it. It
+    # is used only for a Server that offers no cursor. An entry without a status
+    # is an admission whose outcome is not known yet; it proves nothing, so its
+    # request stays awaited. An entry without a request ID is not ours.
     end = clock() + wait
     pending = dict(expected)
     while pending:
-        cursor = {}
+        step = {}
         for _ in range(len(expected) // 100 + 20):
             page = call(
-                manager, "/v1/reports/audit?" + urlencode(dict(limit=200, **cursor))
+                manager, "/v1/reports/audit?" + urlencode(dict(limit=200, **step))
             )
             for row in page["entries"]:
-                key = row["request_id"]
-                if key in pending:
+                key = row.get("request_id")
+                if key in pending and row.get("status") is not None:
                     require(pending.pop(key) == (row["uid"], row["status"]), "audit")
-            if not pending or not page.get("next_before"):
+            if not pending:
                 break
-            cursor = {"before": page["next_before"]}
+            if page.get("next_cursor"):
+                step = {"cursor": page["next_cursor"]}
+            elif page.get("next_before") and "cursor" not in step:
+                step = {"before": page["next_before"]}
+            else:
+                break
         if pending:
+            if lost is not None and clock() >= end:
+                lost.update(pending)
+                break
             require(clock() < end, "audit")
             time.sleep(0.1)
     return len(expected)
@@ -545,6 +821,19 @@ class Tenant:
             remaining.remove(col)
         require(self.call(self.rw, path)["state"] == "done", "cutover")
 
+    def cited(self, result):
+        allowed = set(self.cols[:-1])
+        require(
+            set(result["collections_searched"]) == allowed and not result["skipped"],
+            "user",
+        )
+        envs = {e["collection"]: e["envelope"] for e in result["envelopes"]}
+        require(set(envs) == allowed and result["hits"], "provenance")
+        for hit in result["hits"]:
+            col = hit["collection"]
+            require(col in allowed, "user")
+            self.verify([hit], envs[col], col)
+
     def answer(self, fixture):
         actor = self.readers[0]
         previous = len(fixture.times) if fixture else 0
@@ -558,17 +847,7 @@ class Tenant:
             elapsed = (clock() - start) * 1000
         finally:
             self.call(actor, path + "/close", {})
-        allowed = set(self.cols[:-1])
-        require(
-            set(result["collections_searched"]) == allowed and not result["skipped"],
-            "user",
-        )
-        envs = {e["collection"]: e["envelope"] for e in result["envelopes"]}
-        require(set(envs) == allowed and result["hits"], "provenance")
-        for hit in result["hits"]:
-            col = hit["collection"]
-            require(col in allowed, "user")
-            self.verify([hit], envs[col], col)
+        self.cited(result)
         reply = result["completion"]
         require(
             len(fixture.times) == previous + 1
@@ -821,6 +1100,9 @@ class Client:
             with self.lock:
                 require(record and record not in self.pending[idx], "audit")
                 self.pending[idx][record] = (uid, status)
+            trace = getattr(self.local, "trace", None)
+            if trace is not None:
+                trace.append((idx, record))
         if status >= 300:
             if path == SEARCH and (status, slug) == (429, "quota-exceeded"):
                 require(data.get("quota") == "requests_per_minute", "quota kind")
@@ -831,6 +1113,523 @@ class Client:
         expected = self.pending[manager[2]]
         self.checked += audit(self.call, manager, expected)
         expected.clear()
+
+
+class Level:
+    """The requests of a level's mix, one method for each kind that is sent."""
+
+    # Seconds an audit record may lag behind its answer before it counts as lost.
+    patience = 30
+    # Acknowledged facts remembered for each lineage, the newest by sequence.
+    tail = 1000
+
+    def __init__(self, case, tenants, fixture, client):
+        self.case = case
+        self.tenants = tenants
+        self.fixture = fixture
+        self.client = client
+        self.lock = threading.Lock()
+        self.free = threading.Condition(self.lock)
+        self.proof = {}
+        self.phase = "fixture"
+        self.lineages = [[] for _ in tenants]
+        self.books = [[] for _ in tenants]
+        self.slots = [{} for _ in tenants]
+        self.recent = [deque(maxlen=7) for _ in tenants]
+        self.order = {k: [itertools.count() for _ in tenants] for k in KINDS}
+        self.numbers = itertools.count(case["documents"])
+        # A read takes the session started about five seconds of starts before,
+        # so that it is open. Turns go to the seven newest open sessions. A
+        # session is closed after eight newer ones and 30 more seconds of starts.
+        cycles = case["mix"]["session"] * case["peak_factor"] / 3000
+        self.behind = max(1, math.ceil(cycles * 5))
+        self.lag = self.behind + 8 + math.ceil(cycles * 30)
+
+    def place(self, j):
+        """The hot tenant gets its share, spread evenly; the others take turns."""
+        share = self.case["hot_tenant_percent"]
+        others = len(self.tenants) - 1
+        hot = (j + 1) * share // 100
+        if not others or hot > j * share // 100:
+            return 0
+        return 1 + (j - hot) % others
+
+    def fill(self, data):
+        """Lineages and their facts, the largest first and on the hot tenant."""
+        case = self.case
+        count, big = case["lineages"], case["largest_lineage"]
+        rest, extra = divmod(case["facts"] - big, count - 1) if count > 1 else (0, 0)
+        sizes = [big if count > 1 else case["facts"]] + [
+            rest + int(i < extra) for i in range(count - 1)
+        ]
+        start = clock()
+        data["facts_loaded"] = 0
+        data.setdefault("fixture", {})["largest_lineage"] = max(sizes)
+        for n, size in enumerate(sizes):
+            i = n % len(self.tenants)
+            t = self.tenants[i]
+            lineage = t.call(t.rw, "/v1/versions", {})["version_id"]
+            book = self.book()
+            self.lineages[i].append(lineage)
+            self.books[i].append(book)
+            for key in range(size):
+                self.fact(t, lineage, f"k{key}", book)
+                data["facts_loaded"] += 1
+                if len(self.client.pending[t.rw[2]]) >= 500:
+                    self.client.drain(t.manager)
+        data["fact_load_ms"] = (clock() - start) * 1000
+        require(data["facts_loaded"] == case["facts"], "facts")
+
+    @staticmethod
+    def book():
+        """What this run wrote to one lineage: the keys under way, and for the
+        newest acknowledged facts their sequence numbers and keys."""
+        return {"begun": set(), "keys": {}, "order": [], "count": 0, "top": 0}
+
+    def fact(self, t, lineage, key, book):
+        body = {
+            "claim_type": "fact",
+            "subject": "orchard",
+            "key": key,
+            "value": "cedar",
+        }
+        with self.lock:
+            book["begun"].add(key)
+        row = t.call(t.rw, f"/v1/versions/{lineage}/claims", body)["claim"]
+        seq = row.get("seq")
+        require(
+            row["status"] == "accepted"
+            and row.get("version_id") == lineage
+            and type(seq) is int
+            and all(row[k] == v for k, v in body.items()),
+            "history",
+        )
+        with self.lock:
+            require(seq not in book["keys"], "history")
+            book["begun"].discard(key)
+            book["keys"][seq] = key
+            bisect.insort(book["order"], seq)
+            book["count"] += 1
+            book["top"] = max(book["top"], seq)
+            if len(book["order"]) > 2 * self.tail:
+                for old in book["order"][: -self.tail]:
+                    del book["keys"][old]
+                del book["order"][: -self.tail]
+
+    def open(self):
+        """Fresh user tokens for the whole run, and the sessions the first closes need."""
+        case = self.case
+        life = 600 + 2 * (case["seconds"] + case["peak_seconds"])
+        for i, t in enumerate(self.tenants):
+            for n, (_, uid, idx) in enumerate(t.readers):
+                grant = t.call(
+                    t.manager,
+                    "/v1/access-tokens",
+                    {
+                        "uid": uid,
+                        "access_level": 0,
+                        "scopes": ["query"],
+                        "ttl_secs": life,
+                    },
+                )
+                t.readers[n] = (grant["token"], uid, idx)
+            for cycle in range(-self.lag, 0):
+                self.start(t, i, cycle)
+            self.client.drain(t.manager)
+
+    def close(self):
+        for i, t in enumerate(self.tenants):
+            for slot in list(self.slots[i].values()):
+                if slot["id"]:
+                    path = f"/v1/sessions/{slot['id']}/close"
+                    self.same(t.call(slot["actor"], path, {}), slot, "closed")
+            self.slots[i].clear()
+
+    def slot(self, i, cycle):
+        with self.lock:
+            return self.slots[i].setdefault(
+                cycle,
+                {
+                    "ready": threading.Event(),
+                    "id": None,
+                    "actor": None,
+                    "users": 0,
+                    "closing": False,
+                },
+            )
+
+    @staticmethod
+    def same(reply, slot, state):
+        """A reply about a session names that session, its user and its state."""
+        require(
+            reply.get("session_id") == slot["id"]
+            and reply.get("uid") == slot["actor"][1]
+            and reply.get("state") == state,
+            "session",
+        )
+
+    def start(self, t, i, cycle):
+        slot = self.slot(i, cycle)
+        actor = t.readers[cycle % len(t.readers)]
+        try:
+            path = f"/v1/runbooks/{t.cols[0]}@1/sessions"
+            made = t.call(actor, path, {})["session_id"]
+            require(isinstance(made, str) and made, "session")
+            with self.lock:
+                slot.update(id=made, actor=actor)
+                self.recent[i].append(slot)
+        finally:
+            slot["ready"].set()
+
+    def take(self, kind, i, n, latest):
+        """The session a request depends on. Waiting for it ends at `latest`.
+
+        A turn takes one of the newest open sessions and holds it until its
+        answer. A read takes an earlier session and holds it as well. A close
+        first takes its session out of the choice of later turns, then waits
+        until nothing holds it.
+        """
+        if kind in ("turn_answer", "turn_retrieval"):
+            with self.lock:
+                live = [s for s in self.recent[i] if not s["closing"]]
+                if not live:
+                    raise Unstarted("no session is open")
+                slot = live[n % len(live)]
+                slot["users"] += 1
+            return slot, True
+        cycle, step = divmod(n, 3)
+        if kind != "session" or not step:
+            return None, False
+        slot = self.slot(i, cycle - (self.behind if step == 1 else self.lag))
+        if step == 2:
+            with self.lock:
+                slot["closing"] = True
+        ready = slot["ready"].wait(max(0, latest - clock()))
+        with self.free:
+            if not ready or not slot["id"] or step == 1 and slot["closing"]:
+                if ready and step == 2:
+                    self.slots[i].pop(cycle - self.lag, None)
+                raise Unstarted("the session is not open")
+            if step == 1:
+                slot["users"] += 1
+            elif not self.free.wait_for(
+                lambda: not slot["users"], max(0, latest - clock())
+            ):
+                raise Unstarted("the session is in use")
+        return slot, step == 1
+
+    def release(self, held):
+        slot, used = held
+        if used:
+            with self.free:
+                slot["users"] -= 1
+                self.free.notify_all()
+
+    def session(self, t, i, n, held):
+        """Start, read and close in turn. Each reply names its session and state."""
+        cycle, step = divmod(n, 3)
+        if step == 0:
+            return self.start(t, i, cycle)
+        slot = held[0]
+        path = f"/v1/sessions/{slot['id']}"
+        if step == 1:
+            return self.same(t.call(slot["actor"], path), slot, "open")
+        try:
+            self.same(t.call(slot["actor"], path + "/close", {}), slot, "closed")
+        finally:
+            # One close is sent for a session, whatever its outcome.
+            with self.lock:
+                self.slots[i].pop(cycle - self.lag, None)
+
+    def turn(self, t, slot, complete):
+        start = clock()
+        result = t.call(
+            slot["actor"],
+            f"/v1/sessions/{slot['id']}/turns",
+            {"query": QUERY, "complete": complete},
+        )
+        elapsed = (clock() - start) * 1000
+        number = result.get("ordinal")
+        require(
+            result.get("session_id") == slot["id"]
+            and type(number) is int
+            and number > 0,
+            "session",
+        )
+        t.cited(result)
+        reply = result.get("completion")
+        if complete:
+            require(
+                reply["text"] == self.fixture.answer and reply["model"] == "orchard",
+                "answer",
+            )
+        else:
+            require(reply is None, "answer")
+        return elapsed
+
+    def turn_answer(self, t, i, n, held):
+        return self.turn(t, held[0], True)
+
+    def turn_retrieval(self, t, i, n, held):
+        return self.turn(t, held[0], False)
+
+    def search(self, t, i, n, held):
+        return t.search(
+            t.readers[n % len(t.readers)], t.cols[n % (len(t.cols) - 1)], timed=True
+        )
+
+    def fact_read(self, t, i, n, held):
+        """The newest 50 facts of one lineage, compared with what was written.
+
+        Each fact names the lineage, is accepted, follows the one before it and
+        has a key of its own. A fact whose write was acknowledged carries the
+        key written under that sequence number; any other fact carries a key
+        whose write is under way. The answer reaches at least the newest fact
+        acknowledged before the read began and leaves out no acknowledged fact
+        between its first row and its last. Appends that arrive during the read
+        may be in it or not. A fact older than the remembered tail cannot be
+        compared and fails.
+        """
+        count = len(self.lineages[i])
+        lineage, book = self.lineages[i][n % count], self.books[i][n % count]
+        with self.lock:
+            had, top = book["count"], book["top"]
+        path = f"/v1/versions/{lineage}/facts?limit=50"
+        facts = t.call(t.rw, path)["facts"]
+        require(isinstance(facts, list) and min(50, had) <= len(facts) <= 50, "facts")
+        first = last = found = 0
+        seen = set()
+        with self.lock:
+            keys, begun, order = book["keys"], book["begun"], book["order"]
+            for row in facts:
+                seq, key = row.get("seq"), row.get("key")
+                require(
+                    row.get("version_id") == lineage
+                    and row.get("status") == "accepted"
+                    and (row.get("claim_type"), row.get("subject"), row.get("value"))
+                    == ("fact", "orchard", "cedar")
+                    and type(seq) is int
+                    and seq > last
+                    and key not in seen
+                    and (keys[seq] == key if seq in keys else key in begun),
+                    "facts",
+                )
+                seen.add(key)
+                first, last = first or seq, seq
+                found += seq in keys
+            due = bisect.bisect_right(order, last) - bisect.bisect_left(order, first)
+            require(last >= top and (found == due or not facts), "facts")
+
+    def append(self, t, i, n, held):
+        at = n % len(self.lineages[i])
+        self.fact(t, self.lineages[i][at], f"{self.phase}{n}", self.books[i][at])
+
+    def document(self, t, i, n, held):
+        with self.lock:
+            number = next(self.numbers)
+        t.ingest(t.cols[n % len(t.cols)], number)
+
+    def lists(self, t, i, n, held):
+        if n % 3 == 0:
+            require(t.call(t.rw, "/v1/limits")["limits"], "settings")
+        elif n % 3 == 1:
+            require(t.call(t.manager, "/v1/reports/scale")["db_pool"], "settings")
+        else:
+            grant = t.call(
+                t.manager,
+                "/v1/access-tokens",
+                {
+                    "uid": t.cols[0] + "-visitor",
+                    "access_level": 0,
+                    "scopes": ["query"],
+                    "ttl_secs": 60,
+                },
+            )
+            require(grant.get("token") and grant.get("jti"), "token")
+
+    @contextlib.contextmanager
+    def send(self, row, latest):
+        """One scheduled request. Its request IDs tie it to its audit records."""
+        i = row["tenant"]
+        with self.lock:
+            n = next(self.order[row["kind"]][i])
+        held = self.take(row["kind"], i, n, latest)
+
+        def go():
+            self.client.local.trace = trace = []
+            try:
+                return getattr(self, row["kind"])(self.tenants[i], i, n, held)
+            finally:
+                self.client.local.trace = None
+                self.proof[row["id"]] = trace
+
+        try:
+            yield go
+        finally:
+            self.release(held)
+
+    def confirm(self, rows):
+        """A request counts as answered with its record only when each one is found."""
+        lost = set()
+        for t in self.tenants:
+            idx = t.manager[2]
+            expected = self.client.pending[idx]
+            missing = {}
+            wait = self.patience + len(expected) / 500
+            found = audit(self.client.call, t.manager, expected, wait, lost=missing)
+            self.client.checked += found - len(missing)
+            lost.update((idx, key) for key in missing)
+            expected.clear()
+        unrecorded = 0
+        for row in rows:
+            made = self.proof.get(row["id"], [])
+            row["audited"] = bool(made) and not any(pair in lost for pair in made)
+            unrecorded += bool(made) and not row["audited"]
+        return unrecorded, len(lost)
+
+
+def level_scenarios(case, tenants, foreign, fixture, data, client):
+    """The mix at the sustained rate and then at the peak, with every kind counted."""
+    level = Level(case, tenants, fixture, client)
+    rows = data["raw"]
+    data["stage"] = "facts"
+    level.fill(data)
+    level.open()
+    try:
+        for phase in ("sustained", "peak"):
+            data["stage"] = level.phase = phase
+            counts, seconds = planned(case, phase)
+            sent = {k: v for k, v in counts.items() if k not in UNSENT}
+            rate = sum(sent.values()) / seconds
+            workers = min(512, max(8, 3 * math.ceil(rate)))
+            elapsed, drain = offer_mix(
+                rows, phase, sent, seconds, workers, level.place, level.send
+            )
+            data["phases"][phase] = {
+                "seconds": elapsed,
+                "drain_seconds": drain,
+                "workers": workers,
+            }
+    finally:
+        level.close()
+    data["stage"] = "audit"
+    unrecorded, lost = level.confirm(rows)
+    data["answered_without_audit"] = unrecorded
+    data["lost_audit_records"] = lost
+    for row in rows:
+        if "rule" in row:
+            raise Broken(row["rule"])
+    require(not lost, "audit")
+
+
+def level_grade(case, data):
+    """What the run shows of the level, and by name everything it does not."""
+    goals = case["objectives"]
+    outcomes = dict.fromkeys(goals, "not measured")
+    rows = data["raw"]
+    complete = data["state"] == "complete"
+    missing = []
+    windows = {}
+    times = {name: [] for name in ("light", "search", "write")}
+    rates = []
+    for phase in ("sustained", "peak"):
+        counts, seconds = planned(case, phase)
+        windows[phase] = {}
+        for kind in KINDS:
+            mine = [r for r in rows if r["phase"] == phase and r.get("kind") == kind]
+            stats = summary(mine)
+            done = sum(
+                r["outcome"] == "completed" and r.get("audited", False) for r in mine
+            )
+            waiting = sum("unavailable" in r for r in mine)
+            stats.update(
+                planned=counts[kind],
+                succeeded=done,
+                seconds=seconds,
+                unavailable=waiting,
+            )
+            windows[phase][kind] = stats
+            where = {"phase": phase, "kind": kind}
+            if kind in UNSENT:
+                missing.append(dict(where, what="kind", reason=UNSENT[kind]))
+                continue
+            if not counts[kind]:
+                reason = "the rate gives less than one request in the window"
+                missing.append(dict(where, what="kind", reason=reason))
+                continue
+            rates.append(1000 * done >= goals["success_per_mille"] * counts[kind])
+            if not rates[-1]:
+                missing.append(
+                    dict(where, what="rate", planned=counts[kind], succeeded=done)
+                )
+            late = stats["not_started"] - waiting
+            if late:
+                missing.append(dict(where, what="not started", requests=late))
+            if waiting:
+                missing.append(dict(where, what="unavailable", requests=waiting))
+            if LIMITS[kind]:
+                limit = goals[LIMITS[kind] + "_p95_ms"]
+                times[LIMITS[kind]].append(stats["p95_ms"])
+                if stats["p95_ms"] is None:
+                    missing.append(dict(where, what="time", reason="too few samples"))
+                elif stats["p95_ms"] > limit:
+                    missing.append(
+                        dict(where, what="time", p95_ms=stats["p95_ms"], limit_ms=limit)
+                    )
+    if case["divided_by"] > 1:
+        missing.append(
+            {
+                "what": "size",
+                "reason": "sizes and rates are divided",
+                "by": case["divided_by"],
+            }
+        )
+    if [case["seconds"], case["peak_seconds"]] != case["full_seconds"]:
+        missing.append({"what": "duration", "reason": "a window is shortened"})
+    built = data.get("fixture", {})
+    for key in ("largest_collection", "largest_lineage"):
+        if built.get(key) != case[key]:
+            missing.append(
+                {
+                    "what": "size",
+                    "reason": "the fixture differs from the case",
+                    "size": key,
+                    "stated": case[key],
+                    "built": built.get(key),
+                }
+            )
+    missing += [
+        {"what": "variant", "variant": v, "reason": "not run"}
+        for v in variants(case["name"])
+    ]
+    missing += [{"what": "fixture", "reason": reason} for reason in FIXTURE_LIMITS]
+    broken = any("rule" in r for r in rows)
+    if data.get("failure") == "audit" or data.get("answered_without_audit"):
+        outcomes["lost_audit"] = "missed"
+    elif complete:
+        outcomes["lost_audit"] = "met"
+    if broken:
+        outcomes["failed_assertions"] = "missed"
+    elif complete:
+        outcomes["failed_assertions"] = "met"
+    if complete:
+        if rates:
+            outcomes["success_per_mille"] = "met" if all(rates) else "missed"
+        for name, seen in times.items():
+            limit = goals[name + "_p95_ms"]
+            if any(v is not None and v > limit for v in seen):
+                outcomes[name + "_p95_ms"] = "missed"
+            elif seen and None not in seen:
+                outcomes[name + "_p95_ms"] = "met"
+    else:
+        missing.append({"what": "run", "reason": "the run did not complete"})
+    data["level"] = {
+        "name": case["name"],
+        "shown": complete and not missing and "missed" not in outcomes.values(),
+        "windows": windows,
+        "not_reached": missing,
+    }
+    return outcomes
 
 
 def grade(case, data):
@@ -1013,9 +1812,11 @@ def record(path, case, args, *, runner=None):
         "objectives": {},
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    data["planned_retrievals"] = (case["tenants"] - 1 + 2 * case["rps"]) * case[
-        "seconds"
-    ]
+    data["planned_retrievals"] = (
+        sum(sum(planned(case, p)[0].values()) for p in ("sustained", "peak"))
+        if "mix" in case
+        else (case["tenants"] - 1 + 2 * case["rps"]) * case["seconds"]
+    )
     with path.open("xb") as output:
         output.write(canonical(data))
         output.flush()
@@ -1051,7 +1852,7 @@ def record(path, case, args, *, runner=None):
             data.update(state="failed", failure=type(e).__name__)
         data["summary"] = summary(data["raw"])
         data["unoffered"] = data["planned_retrievals"] - len(data["raw"])
-        data["objectives"] = grade(case, data)
+        data["objectives"] = (level_grade if "mix" in case else grade)(case, data)
         if "missed" in data["objectives"].values():
             data["state"] = "failed"
         if data["state"] == "complete":
@@ -1105,14 +1906,21 @@ def setup(case, credentials, client, fixture, data):
 
     # Assign each ordinal once. The additional freshness document goes to the busy tenant.
     placement = [(t, c) for t in tenants for c in t.cols]
+    # A level case fills its largest collection first, the first one of the
+    # busy tenant, and spreads the other documents over the rest.
+    wide = case.get("largest_collection", 0) // 10
     manifest = hashlib.sha256()
     start = clock()
     for n in range(case["documents"]):
-        t, col = placement[n % len(placement)]
+        if not wide:
+            place = n % len(placement)
+        elif n < wide:
+            place = 0
+        else:
+            place = 1 + (n - wide) % (len(placement) - 1)
+        t, col = placement[place]
         t.ingest(col, n)
-        manifest.update(
-            canonical([n, n % len(placement), sha(document(case["seed"], n))]) + b"\n"
-        )
+        manifest.update(canonical([n, place, sha(document(case["seed"], n))]) + b"\n")
         data["loaded"] += 1
         if len(client.pending[t.rw[2]]) >= 500:
             client.drain(t.manager)
@@ -1124,6 +1932,10 @@ def setup(case, credentials, client, fixture, data):
         data["verified_chunks"] += sum(t.counts.values())
     data["build_ms"] = (clock() - start) * 1000
     require(data["verified_chunks"] == case["chunks"], "chunks")
+    if wide:
+        data["fixture"] = {
+            "largest_collection": max(n for t in tenants for n in t.counts.values())
+        }
     data["users_per_tenant"] = user_counts(case)
     for t, size in zip(tenants, data["users_per_tenant"]):
         for n in range(size):
@@ -1229,7 +2041,7 @@ def scenarios(case, tenants, foreign, fixture, data):
     data["checks"]["provenance"] = "passed"
 
 
-def execute(case, args, data, *, credentials=None, extra=None):
+def execute(case, args, data, *, credentials=None, extra=None, scenario=None):
     data["stage"] = "inputs"
     creds = (
         credentials
@@ -1268,7 +2080,10 @@ def execute(case, args, data, *, credentials=None, extra=None):
     with contextlib.closing(client), stand_in() as fixture:
         tenants = setup(case, creds, client, fixture, data)
         foreign = (creds[1]["rw"], data["prefix"] + "-other", 1)
-        scenarios(case, tenants, foreign, fixture, data)
+        if scenario:
+            scenario(case, tenants, foreign, fixture, data, client)
+        else:
+            scenarios(case, tenants, foreign, fixture, data)
         data["stage"] = "audit"
         for i, pair in enumerate(creds):
             client.drain((pair["mgmt"], "observer", i))
@@ -1282,9 +2097,21 @@ def execute(case, args, data, *, credentials=None, extra=None):
         data["stage"] = "done"
 
 
+def level_execute(case, args, data):
+    execute(case, args, data, scenario=level_scenarios)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("name", choices=NAMES)
+    parser.add_argument("name", choices=(*NAMES, *LEVELS))
+    parser.add_argument(
+        "--divide",
+        type=int,
+        default=1,
+        help="level cases: divide sizes and rates; the run then shows a shape, no level",
+    )
+    parser.add_argument("--seconds", type=int, help="level cases: sustained window")
+    parser.add_argument("--peak-seconds", type=int, help="level cases: peak window")
     parser.add_argument("--target", required=True)
     parser.add_argument("--ops", required=True)
     parser.add_argument("--allow-host")
@@ -1301,7 +2128,18 @@ def main():
         or min(args.cpus, args.memory_mib, args.postgres) < 1
     ):
         parser.error("invalid build or hardware identity")
+    shape = (args.divide, args.seconds, args.peak_seconds)
+    if args.name in NAMES and shape != (1, None, None):
+        parser.error("sizes and windows are parameters of the level cases only")
     try:
+        if args.name in LEVELS:
+            case = load_level(
+                args.name,
+                divide=args.divide,
+                seconds=args.seconds,
+                peak_seconds=args.peak_seconds,
+            )
+            return record(args.output, case, args, runner=level_execute)
         return record(args.output, load(args.name), args)
     except (ValueError, OSError):
         parser.error("invalid workload or output unavailable")

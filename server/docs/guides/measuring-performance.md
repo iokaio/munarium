@@ -1004,6 +1004,104 @@ and leaves the durable records for inspection. It closes its own connections
 and stand-in. Dispose of the isolated deployment when finished. There is no
 collection delete API. Never point a later application at a fixture runbook.
 
+### Run a level case
+
+The workload file also holds four level cases: `level-small`, `level-medium`,
+`level-large` and `level-xl`. Each gives the sizes of a scale level, its mix
+of ten kinds of request in thousandths of a request a second, a sustained
+window, a peak window at twice the rate and the acceptance of the level. The
+names differ from `small`, `medium` and `large` on purpose. Those older cases
+are many times smaller, and their receipts say nothing about a level.
+
+Use the command of the previous section with a level name. The runner builds
+the fixture through the API, offers the mix at the sustained rate and then at
+the peak, and looks up the audit record of every request it counts. It reads
+the audit report by its cursor, so records of one instant are not skipped.
+
+```sh
+python server/tools/capacity.py level-small --target http://127.0.0.1:8080 \
+  --ops http://127.0.0.1:9090 --server-sha256 "$SERVER_SHA256" \
+  --cpus "$CPUS" --memory-mib "$MEMORY_MIB" --postgres 16 --cache warm \
+  --divide 10 --seconds 120 --peak-seconds 60 --output level-small-shape.json
+```
+
+`--divide N` divides the sizes and the rates by N. `--seconds` and
+`--peak-seconds` shorten the two windows. Such a run keeps the ratios of the
+level and shows a shape: how the kinds behave together and what fills first.
+It shows no level, and the receipt says so. Leave the three options out for a
+run at full size.
+
+A window holds the whole requests that a rate gives: the rate in thousandths,
+times the factor of the window, times its seconds, divided by 1000 and rounded
+down. A kind that gets less than one request is named as not reached. The
+command above offers, in each of its two windows, 4 turns with an answer, 3
+turns without, 15 session requests, 48 searches, 120 fact reads, 8 appends, 1
+document and 18 list requests; with `--divide 100` the turns, the appends and
+the document would get none.
+
+Dividing never goes below two users and two collections for each tenant, one
+document for each collection and one lineage for each tenant. A single lineage
+holds every fact. The largest collection holds its stated number of passages,
+but never fewer than the mean of the collections; it is the first collection
+of the busy tenant. The receipt records under `fixture` what was built and
+names a difference from the case as not reached.
+
+The acceptance is the same for every level:
+
+- At least `success_per_mille` of the planned requests of each kind succeed,
+  in both windows. A request succeeds only when it completed and each of its
+  audit records was found with its status. A quick refusal, an error and an
+  answer without its record are not successes.
+- The 95th percentile stays within `light_p95_ms` for session requests, fact
+  reads and lists, within `search_p95_ms` for searches and turns and within
+  `write_p95_ms` for appends and documents. Turns use the local answer
+  fixture, so their time holds no model time. Starting and closing a session
+  and issuing a token write; the runner holds them to `light_p95_ms` all the
+  same, which is the stricter of the two limits and a choice of the runner.
+- No answered request lacks its audit record, and no check of content fails.
+  A record counts when it carries the status of the answer. An admission whose
+  outcome is not recorded by the end of the wait is a missing record. The
+  checks of content: the reply to a session start carries an identifier, and
+  the reply to a read or a close names that session, its user and its state; a
+  turn names its session and carries an answer only when one was asked for; a
+  fact read returns the newest facts of the lineage asked for. Each fact names
+  that lineage, is accepted, follows the one before it and has a key of its
+  own. A fact whose write was acknowledged carries the key written under that
+  sequence number, and any other fact carries a key whose write is under way.
+  The answer reaches at least the newest fact acknowledged before the read
+  began and leaves out no acknowledged fact between its first row and its
+  last; an append that arrives during the read may be in it or not. The runner remembers at least the newest 1,000 facts of
+  each lineage that it wrote for this comparison.
+
+In the receipt, `level.windows` holds one row for each window and kind with
+`planned`, `offered`, `started`, `succeeded`, the refusals and errors, the
+requests that did not start and the percentiles. A request does not start for
+one of two reasons, counted apart: its worker came too late (`not started`),
+or what it needs was not there in time, such as an open session
+(`unavailable`). Neither is sent late. `phases` gives for each window its
+length and, as `drain_seconds`, how long the last answers took after it.
+`level.not_reached` names everything the run does not show, item by item: a
+kind the runner cannot send yet, a rate or a time that was missed, requests
+that did not start for either reason, divided sizes, a fixture that differs
+from its case, a shortened window, each variant that was not run and each
+place where the fixture differs from the level.
+`level.shown` is true only when that list is empty and no objective was
+missed. `capacity_statement` and `capacity_number` stay as for every other
+case.
+
+Limits of the present runner:
+
+- It sends eight of the ten kinds. Originals and Code Mode runs are named as
+  not reached.
+- It writes lineages and facts through the API, which is slow at full size.
+- One generator process offers the whole mix with at most 512 threads. That
+  is a limit of threads, not a statement about load. A generator that falls
+  behind shows as requests that did not start. Whether one process carries
+  `level-medium` is shown by its first run at full size.
+- It runs the mix only. Each kind alone, a hot tenant, a hot lineage, request
+  quota on and off, sudden stops, several Servers and one tenant alone are
+  listed in the receipt as not run.
+
 ### Read a receipt
 
 - Check `state`, `stage`, `checks` and `objectives` first. Exit 0 means complete,
