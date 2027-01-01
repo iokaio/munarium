@@ -79,7 +79,7 @@ fn insert_retry_hint(slug: &str, metadata: &mut std::collections::HashMap<String
 /// The ErrorInfo domain for every munarium-emitted gRPC error detail.
 const ERROR_DOMAIN: &str = "mmp.ioka.io";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ApiError {
     Mesh(KernelError),
     /// platform: server-emitted problems that are not kernel errors (uid contract,

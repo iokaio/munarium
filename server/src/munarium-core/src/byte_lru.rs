@@ -50,6 +50,11 @@ impl<K: Hash + Eq, V> ByteLru<K, V> {
         self.bytes
     }
 
+    /// Whether an entry of this size would be kept.
+    pub fn fits(&self, size: usize) -> bool {
+        size.saturating_add(ENTRY_BYTES) <= self.limit
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -75,10 +80,10 @@ impl<K: Hash + Eq, V> ByteLru<K, V> {
     /// Returns whether the entry was kept.
     pub fn insert(&mut self, key: K, value: V, size: usize) -> bool {
         self.remove(&key);
-        let size = size.saturating_add(ENTRY_BYTES);
-        if size > self.limit {
+        if !self.fits(size) {
             return false;
         }
+        let size = size + ENTRY_BYTES;
         while self.bytes > self.limit - size {
             let Some((_, oldest)) = self.uses.pop_first() else {
                 break;

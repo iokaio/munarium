@@ -56,13 +56,11 @@ impl Run {
                 .load(std::sync::atomic::Ordering::SeqCst),
             "test panic after compute admission"
         );
-        let (artifact, _) = evidence_api::resolve_readable(
+        let artifact = evidence_api::resolve_readable(
             &r.state,
             &r.caller.access,
             &r.id,
             "compute",
-            None,
-            None,
             Some(&a.invocation_id),
         )
         .await

@@ -62,6 +62,7 @@ pub(crate) async fn get_limits(
 
 fn cache_size(state: &AppState, id: Limit) -> crate::memory_plan::CacheSize {
     match id {
+        Limit::EvidenceCache => state.cache_sizes.evidence,
         Limit::ValidationCache => state.cache_sizes.validations,
         _ => state.cache_sizes.embeddings,
     }
@@ -129,7 +130,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                     source = state.memory.source;
                     Some(state.memory.limit)
                 }
-                EmbeddingCache | ValidationCache => {
+                EmbeddingCache | EvidenceCache | ValidationCache => {
                     let size = cache_size(state, id);
                     source = size.source;
                     Some(size.limit)
@@ -247,7 +248,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 used: quota.filter(|_| value.is_some()).map(|q| q.used as u64),
                 default: if id == Limit::RequestMemory {
                     Some(state.memory.default)
-                } else if matches!(id, EmbeddingCache | ValidationCache) {
+                } else if matches!(id, EmbeddingCache | EvidenceCache | ValidationCache) {
                     Some(cache_size(state, id).default)
                 } else if id == Limit::PdfWorkers {
                     Some(state.extraction.worker_default as u64)

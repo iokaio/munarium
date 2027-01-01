@@ -817,7 +817,7 @@ fn render_waits_and_caches(
         seconds(state.memory.build_wait_ns.load(Ordering::Relaxed))
     ));
 
-    let (rows, bytes) = state.evidence_rows.occupancy();
+    let (rows, bytes) = state.evidence_tables.occupancy();
     let embeddings = state.providers.cached_embeddings();
     let validations = state.shapes.cached();
     let parts = state.datastore_parts();

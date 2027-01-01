@@ -47,7 +47,6 @@ use munarium_core::evidence::{
     DEFAULT_ROW_LIMIT, EVIDENCE_PATH_PREFIX, GRANT_TTL_SECS, INLINE_SEAL_MAX_BYTES,
     MAX_ARTIFACT_BYTES, MEDIA_TYPE_CSV,
 };
-use munarium_core::evidence_csv::VerifiedCsvTable;
 use munarium_core::sources::{
     SourceDigest, SourceKey, SourceWriteError, VerifiedWrite, SOURCE_WINDOW,
 };
@@ -130,7 +129,7 @@ fn hash_mismatch(manifest: &EvidenceManifest, actual: &str) -> ApiError {
 }
 
 /// Verify the bytes are the bytes the manifest declared. Fails closed.
-fn verify_bytes(manifest: &EvidenceManifest, bytes: &[u8]) -> ApiResult<()> {
+pub(crate) fn verify_bytes(manifest: &EvidenceManifest, bytes: &[u8]) -> ApiResult<()> {
     use sha2::Digest;
     if bytes.len() as i64 != manifest.bytes_len {
         return Err(length_mismatch(manifest, bytes.len() as u64));
@@ -461,6 +460,59 @@ pub async fn op_commit(
     })
 }
 
+/// Authorize one read. A refusal is recorded here. The caller records the
+/// successful access, because that is an effect, and only after the read has
+/// been admitted.
+async fn authorize_read(
+    state: &AppState,
+    access: &munarium_access::AccessCtx,
+    audit: &mut EvidenceAccess,
+) -> ApiResult<EvidenceArtifact> {
+    let evidence = state.evidence();
+    let found = evidence.get(&audit.tenant, &audit.evidence_id).await?;
+    let Some(artifact) = found else {
+        // Deliberately NOT audited: there is no artifact to attach the row to,
+        // and recording every miss would let an unauthenticated scan fill the
+        // table. A 404 here is also the honest answer — the id does not exist
+        // in this tenant.
+        return Err(ApiError::Mesh(KernelError::NotFound {
+            kind: "evidence",
+            id: audit.evidence_id.clone(),
+        }));
+    };
+    if let Err(error) = readable(&artifact, access) {
+        if matches!(&error, ApiError::Custom(e) if e.slug == "evidence-expired") {
+            audit.outcome = "expired".into();
+        }
+        if let Err(failed) = evidence.record_access(audit).await {
+            tracing::error!(evidence_id = %audit.evidence_id, error = %failed, "a refused evidence read could not be recorded");
+        }
+        return Err(error);
+    }
+    audit.outcome = "ok".into();
+    Ok(artifact)
+}
+
+fn access_record(
+    access: &munarium_access::AccessCtx,
+    evidence_id: &str,
+    kind: &str,
+    rows: Option<(i64, i64)>,
+    mcp_invocation_id: Option<&str>,
+) -> EvidenceAccess {
+    EvidenceAccess {
+        evidence_id: evidence_id.to_string(),
+        tenant: access.tenant_id.clone(),
+        uid: access.uid.clone(),
+        kind: kind.to_string(),
+        row_from: rows.map(|r| r.0),
+        row_limit: rows.map(|r| r.1),
+        outcome: "denied".into(),
+        at: now_rfc3339(),
+        mcp_invocation_id: mcp_invocation_id.map(str::to_string),
+    }
+}
+
 /// Resolve an artifact for reading: exists, dominated, committed, not purged.
 ///
 /// One helper for both read routes so the four checks cannot drift between
@@ -471,63 +523,12 @@ pub(crate) async fn resolve_readable(
     access: &munarium_access::AccessCtx,
     evidence_id: &str,
     kind: &str,
-    row_from: Option<i64>,
-    row_limit: Option<i64>,
     mcp_invocation_id: Option<&str>,
-) -> ApiResult<(EvidenceArtifact, crate::body_budget::Reservation)> {
-    let tenant = &access.tenant_id;
-    let evidence = state.evidence();
-
-    let mut audit = EvidenceAccess {
-        evidence_id: evidence_id.to_string(),
-        tenant: tenant.to_string(),
-        uid: access.uid.clone(),
-        kind: kind.to_string(),
-        row_from,
-        row_limit,
-        outcome: "denied".into(),
-        at: now_rfc3339(),
-        mcp_invocation_id: mcp_invocation_id.map(str::to_string),
-    };
-
-    let found = evidence.get(tenant, evidence_id).await?;
-    let Some(artifact) = found else {
-        // Deliberately NOT audited: there is no artifact to attach the row to,
-        // and recording every miss would let an unauthenticated scan fill the
-        // table. A 404 here is also the honest answer — the id does not exist
-        // in this tenant.
-        return Err(ApiError::Mesh(KernelError::NotFound {
-            kind: "evidence",
-            id: evidence_id.to_string(),
-        }));
-    };
-
-    if let Err(error) = readable(&artifact, access) {
-        if matches!(&error, ApiError::Custom(e) if e.slug == "evidence-expired") {
-            audit.outcome = "expired".into();
-        }
-        let _ = evidence.record_access(&audit).await;
-        return Err(error);
-    }
-    // A successful access record is an effect. Admit the verified CSV
-    // read first. MCP already has a durable invocation at this point.
-    let bytes = if kind == "rows" {
-        artifact.manifest.bytes_len as usize
-    } else {
-        0
-    };
-    let memory = if mcp_invocation_id.is_some() {
-        state.memory.reply(if bytes > crate::body_budget::SMALL {
-            bytes.saturating_mul(2)
-        } else {
-            0
-        })
-    } else {
-        state.memory.copies(bytes, 2)?
-    };
-    audit.outcome = "ok".into();
-    evidence.record_access(&audit).await?;
-    Ok((artifact, memory))
+) -> ApiResult<EvidenceArtifact> {
+    let mut audit = access_record(access, evidence_id, kind, None, mcp_invocation_id);
+    let artifact = authorize_read(state, access, &mut audit).await?;
+    state.evidence().record_access(&audit).await?;
+    Ok(artifact)
 }
 
 /// Shared by the audited read and the locked release check.
@@ -569,16 +570,8 @@ pub async fn op_get_manifest(
     evidence_id: &str,
     mcp_invocation_id: Option<&str>,
 ) -> ApiResult<munarium_api_types::EvidenceManifestResponse> {
-    let (artifact, _) = resolve_readable(
-        state,
-        access,
-        evidence_id,
-        "manifest",
-        None,
-        None,
-        mcp_invocation_id,
-    )
-    .await?;
+    let artifact =
+        resolve_readable(state, access, evidence_id, "manifest", mcp_invocation_id).await?;
     let mut manifest = artifact.manifest;
     manifest.evidence_id = Some(artifact.evidence_id.clone());
     serde_json::to_value(&manifest).map_err(|e| ApiError::Mesh(KernelError::Storage(e.to_string())))
@@ -608,25 +601,9 @@ pub async fn op_get_rows(
         .map_err(|_| KernelError::InvalidInput("row from exceeds signed-64 range".into()))?;
     let row_limit = i64::try_from(limit)
         .map_err(|_| KernelError::InvalidInput("row limit exceeds signed-64 range".into()))?;
-    let (artifact, read_memory) = resolve_readable(
-        state,
-        access,
-        evidence_id,
-        "rows",
-        Some(row_from),
-        Some(row_limit),
-        mcp_invocation_id,
-    )
-    .await?;
-
-    if artifact.manifest.media_type != MEDIA_TYPE_CSV {
-        return Err(ApiError::Mesh(KernelError::InvalidInput(format!(
-            "rows are served for '{MEDIA_TYPE_CSV}' artifacts only; this artifact is '{}'. \
-             Its bytes are sealed and replayable, but this server does not decode them",
-            artifact.manifest.media_type
-        ))));
-    }
-
+    let rows = Some((row_from, row_limit));
+    let mut audit = access_record(access, evidence_id, "rows", rows, mcp_invocation_id);
+    let artifact = authorize_read(state, access, &mut audit).await?;
     let columns: Vec<&str> = artifact
         .manifest
         .schema
@@ -634,19 +611,37 @@ pub async fn op_get_rows(
         .iter()
         .map(|c| c.name.as_str())
         .collect();
-    validate_unique_column_names(&columns)?;
-
-    let key = SourceKey::new(
-        &access.tenant_id,
-        &artifact.blob_path,
-        trim_hash(&artifact.manifest.artifact_hash),
-    )
-    .map_err(ApiError::Mesh)?;
-    let table = state
-        .evidence_rows
-        .read(state, key, &artifact.manifest, columns.len())
-        .await?;
-    drop(read_memory);
+    let servable = if artifact.manifest.media_type == MEDIA_TYPE_CSV {
+        validate_unique_column_names(&columns)
+    } else {
+        Err(ApiError::Mesh(KernelError::InvalidInput(format!(
+            "rows are served for '{MEDIA_TYPE_CSV}' artifacts only; this artifact is '{}'. \
+             Its bytes are sealed and replayable, but this server does not decode them",
+            artifact.manifest.media_type
+        ))))
+    };
+    // A full memory pool refuses before the successful access is recorded, and
+    // the read starts after it. An MCP read already has a durable invocation.
+    let admitted = mcp_invocation_id.is_some();
+    let (tables, memory) = (&state.evidence_tables, &state.memory);
+    let found = match servable {
+        Ok(()) => {
+            let key = SourceKey::new(
+                &access.tenant_id,
+                &artifact.blob_path,
+                trim_hash(&artifact.manifest.artifact_hash),
+            )
+            .map_err(ApiError::Mesh)?;
+            let room = tables.room(memory, &key, &artifact.manifest, admitted)?;
+            Ok((key, room))
+        }
+        Err(refusal) => Err(refusal),
+    };
+    state.evidence().record_access(&audit).await?;
+    let (key, room) = found?;
+    let (store, manifest) = (state.source_store(), &artifact.manifest);
+    let read = tables.enter(store, memory, key, manifest, admitted, room)?;
+    let table = read.table().await?;
     let page_memory = state.memory.reply(table.page_bytes(from, limit, &columns));
     let page = table
         .page(from, limit, &columns)
@@ -662,114 +657,6 @@ pub async fn op_get_rows(
         },
         page_memory,
     ))
-}
-
-#[derive(Default)]
-pub(crate) struct EvidenceRowCache {
-    tables: std::sync::Mutex<CachedTables>,
-    // Only one cold read and verification at a time, while cache hits take
-    // the shorter tables lock and proceed independently of a cold read.
-    cold_read: tokio::sync::Mutex<()>,
-}
-
-#[derive(Default)]
-struct CachedTables {
-    // Least recently used first. The index is intentionally small.
-    tables: std::collections::VecDeque<(SourceKey, Arc<VerifiedCsvTable>)>,
-    purge_generation: u64,
-    bytes: usize,
-}
-
-const CSV_CACHE_ENTRIES: usize = 16;
-pub(crate) const CSV_CACHE_BYTES: usize = MAX_ARTIFACT_BYTES + 32 * 1024 * 1024;
-
-impl CachedTables {
-    fn get(&mut self, key: &SourceKey) -> Option<Arc<VerifiedCsvTable>> {
-        let index = self.tables.iter().position(|(stored, _)| stored == key)?;
-        let entry = self.tables.remove(index)?;
-        let table = Arc::clone(&entry.1);
-        self.tables.push_back(entry);
-        Some(table)
-    }
-
-    fn insert(&mut self, key: SourceKey, table: Arc<VerifiedCsvTable>, generation: u64) {
-        let size = table.resident_bytes();
-        if generation != self.purge_generation || size > CSV_CACHE_BYTES {
-            return;
-        }
-        let mut used = size
-            + self
-                .tables
-                .iter()
-                .map(|(_, entry)| entry.resident_bytes())
-                .sum::<usize>();
-        while self.tables.len() == CSV_CACHE_ENTRIES || used > CSV_CACHE_BYTES {
-            let Some((_, removed)) = self.tables.pop_front() else {
-                return;
-            };
-            used -= removed.resident_bytes();
-        }
-        self.tables.push_back((key, table));
-        self.bytes = used;
-    }
-}
-
-impl EvidenceRowCache {
-    pub(crate) fn occupancy(&self) -> (usize, usize) {
-        let tables = self.tables();
-        (tables.tables.len(), tables.bytes)
-    }
-
-    fn tables(&self) -> std::sync::MutexGuard<'_, CachedTables> {
-        self.tables
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    async fn read(
-        &self,
-        state: &AppState,
-        key: SourceKey,
-        manifest: &EvidenceManifest,
-        width: usize,
-    ) -> ApiResult<Arc<VerifiedCsvTable>> {
-        if let Some(table) = self.tables().get(&key) {
-            return Ok(table);
-        }
-        let _cold_read = self.cold_read.lock().await;
-        let generation = {
-            let mut tables = self.tables();
-            if let Some(table) = tables.get(&key) {
-                return Ok(table);
-            }
-            tables.purge_generation
-        };
-
-        let bytes = state.source_store().get(&key).await?;
-        verify_bytes(manifest, &bytes)?;
-        let table = Arc::new(
-            VerifiedCsvTable::parse(bytes, width)
-                .map_err(|detail| ApiError::Custom(CustomError::evidence_malformed(detail)))?,
-        );
-        self.tables().insert(key, Arc::clone(&table), generation);
-        Ok(table)
-    }
-
-    fn discard(&self, key: &SourceKey) {
-        let mut tables = self.tables();
-        // A read already loading bytes when a purge occurs may finish, but
-        // it cannot put its table back into the cache after invalidation.
-        tables.purge_generation = tables.purge_generation.wrapping_add(1);
-        let mut bytes = tables.bytes;
-        tables.tables.retain(|(stored, table)| {
-            if stored == key {
-                bytes -= table.resident_bytes();
-                return false;
-            }
-            true
-        });
-        tables.bytes = bytes;
-    }
 }
 
 fn validate_unique_column_names(columns: &[&str]) -> ApiResult<()> {
@@ -849,7 +736,7 @@ pub async fn purge_once(state: &AppState, limit: usize) -> ApiResult<usize> {
             );
             continue;
         }
-        state.evidence_rows.discard(&key);
+        state.evidence_tables.discard(&key);
         match state
             .evidence()
             .mark_purged(&artifact.tenant, &artifact.evidence_id, &now)
@@ -907,7 +794,7 @@ pub async fn op_purge(state: &AppState, tenant: &str, evidence_id: &str) -> ApiR
     )
     .map_err(ApiError::Mesh)?;
     state.source_store().delete(&key).await?;
-    state.evidence_rows.discard(&key);
+    state.evidence_tables.discard(&key);
     Ok(state
         .evidence()
         .mark_purged(tenant, evidence_id, &now_rfc3339())
@@ -984,42 +871,5 @@ mod tests {
     fn the_stored_hash_drops_the_algorithm_prefix() {
         assert_eq!(trim_hash("sha256:abc"), "abc");
         assert_eq!(trim_hash("abc"), "abc");
-    }
-
-    #[test]
-    fn evidence_cache_evicts_least_recently_used_at_entry_bound() {
-        let mut cache = CachedTables::default();
-        let make_key = |i: usize| {
-            SourceKey::new(
-                "tenant-default",
-                &format!("evidence/ev-{i}"),
-                &format!("{i:064x}"),
-            )
-            .unwrap()
-        };
-        let make_table = || Arc::new(VerifiedCsvTable::parse(b"a\n1\n".to_vec(), 1).unwrap());
-
-        for i in 0..CSV_CACHE_ENTRIES {
-            cache.insert(make_key(i), make_table(), 0);
-        }
-        assert_eq!(cache.tables.len(), CSV_CACHE_ENTRIES);
-        // Touch entry 0 so entry 1 becomes least recently used.
-        assert!(cache.get(&make_key(0)).is_some());
-        cache.insert(make_key(CSV_CACHE_ENTRIES), make_table(), 0);
-        assert_eq!(cache.tables.len(), CSV_CACHE_ENTRIES);
-        assert!(cache.get(&make_key(0)).is_some());
-        assert!(cache.get(&make_key(1)).is_none());
-        assert!(cache.get(&make_key(CSV_CACHE_ENTRIES)).is_some());
-        let bytes = make_table().resident_bytes();
-        let rows = EvidenceRowCache::default();
-        *rows.tables() = cache;
-        assert_eq!(
-            rows.occupancy(),
-            (CSV_CACHE_ENTRIES, CSV_CACHE_ENTRIES * bytes)
-        );
-        rows.discard(&make_key(0));
-        rows.tables().insert(make_key(0), make_table(), 0);
-        let left = CSV_CACHE_ENTRIES - 1;
-        assert_eq!(rows.occupancy(), (left, left * bytes));
     }
 }

@@ -55,6 +55,7 @@ impl CacheSize {
 pub(crate) struct CacheSizes {
     pub embeddings: CacheSize,
     pub validations: CacheSize,
+    pub evidence: CacheSize,
 }
 
 impl CacheSizes {
@@ -80,6 +81,11 @@ impl CacheSizes {
                 Limit::ValidationCache,
                 crate::settings::VALIDATION_CACHE_BYTES,
                 64,
+            )?,
+            evidence: size(
+                Limit::EvidenceCache,
+                crate::settings::EVIDENCE_CACHE_BYTES,
+                4,
             )?,
         })
     }
@@ -143,8 +149,8 @@ impl MemoryPlan {
                 ),
                 cache(
                     "evidence",
-                    crate::evidence_api::CSV_CACHE_BYTES as u64,
-                    state.evidence_rows.occupancy().1,
+                    state.cache_sizes.evidence.limit,
+                    state.evidence_tables.occupancy().1,
                 ),
                 cache(
                     "validation",
@@ -183,10 +189,13 @@ mod tests {
         let small = sizes(256 * MIB, &[]).unwrap();
         assert_eq!(small.embeddings.limit, 64 * MIB);
         assert_eq!(small.validations.limit, 8 * MIB);
+        // The largest artifact, and room for smaller ones beside it.
+        assert_eq!(small.evidence.limit, 288 * MIB);
         assert_eq!(small.embeddings.source, "default");
         let large = sizes(8192 * MIB, &[]).unwrap();
         assert_eq!(large.embeddings.limit, 1024 * MIB);
         assert_eq!(large.validations.limit, 128 * MIB);
+        assert_eq!(large.evidence.limit, 2048 * MIB);
         assert_eq!(large.validations.source, "request_memory");
         let set = sizes(
             8192 * MIB,

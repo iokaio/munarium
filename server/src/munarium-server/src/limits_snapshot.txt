@@ -36,6 +36,7 @@ vocabulary.sample_documents documents 1 12 100
 vocabulary.document_chars characters 256 4000 20000
 vocabulary.sample_chars characters 0 200000 200000
 embedding.cache_bytes bytes 0 67108864 none
+evidence.cache_bytes bytes 0 301989888 none
 validation.cache_bytes bytes 0 8388608 none
 question.bytes bytes 0 32000 32000
 session.comparison_bytes bytes 0 262144 262144

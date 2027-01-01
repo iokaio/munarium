@@ -92,6 +92,7 @@ settings! {
         DOWNLOAD_DISK_BYTES: Bytes, munarium_limits::Limit::DownloadDisk.default_text(), Value, "Shared temporary disk budget per process. Counts original download ranges and native REST evidence uploads until each staging file closes.";
         REQUEST_MEMORY_BYTES: Bytes, "half the container memory limit, minimum 1 GiB", Value, "Process pool for large requests, replies and spooled direct builds. Builds may use up to half. Defaults to 1 GiB without a container limit.";
         EMBEDDING_CACHE_BYTES: Bytes, "one eighth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 64 MiB", Value, "Memory per process for embedding responses that may be asked for again. The response unused for longest leaves first. Zero keeps none.";
+        EVIDENCE_CACHE_BYTES: Bytes, "one quarter of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 288 MiB", Value, "Memory per process for verified evidence tables, so that further pages need no new read. The table unused for longest leaves first. Zero keeps none.";
         VALIDATION_CACHE_BYTES: Bytes, "one sixty-fourth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 8 MiB", Value, "Memory per process for the results of shape validation. The result unused for longest leaves first. Zero keeps none.";
         MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PlaneRequests.default_text(), Value, "Total in-flight request slots per Server plane.";
         CONTROL_RESERVE: UnsignedInteger, munarium_limits::Limit::ControlReserve.default_text(), Value, "Request slots reserved within each plane for designated control operations.";

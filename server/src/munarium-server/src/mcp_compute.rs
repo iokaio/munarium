@@ -285,13 +285,11 @@ impl Request {
                 .describe_pause
                 .pause_if_enabled()
                 .await;
-            let (artifact, _) = evidence_api::resolve_readable(
+            let artifact = evidence_api::resolve_readable(
                 &self.state,
                 &self.caller.access,
                 &self.id,
                 "manifest",
-                None,
-                None,
                 Some(invocation),
             )
             .await

@@ -189,7 +189,7 @@ pub struct AppState {
     /// Interaction capture: the bounded channel to the writer task.
     pub interactions_tx: crate::interactions::InteractionSender,
     documents: Documents,
-    pub(crate) evidence_rows: crate::evidence_api::EvidenceRowCache,
+    pub(crate) evidence_tables: Arc<crate::evidence_tables::EvidenceTables>,
     pub(crate) extraction: Extraction,
     retrieval: Retrieval,
     /// The optional inference endpoint (ClearView IR-1 to IR-4). Off unless
@@ -1275,7 +1275,9 @@ impl AppState {
             max_tokens: crate::max_tokens_api::MaxTokensRegistry::default(),
             interactions_tx,
             documents,
-            evidence_rows: Default::default(),
+            evidence_tables: crate::evidence_tables::EvidenceTables::new(
+                cache_sizes.evidence.bytes(),
+            ),
             extraction,
             retrieval,
             metrics,
@@ -1375,6 +1377,14 @@ impl AppState {
     /// The daily token budget ledger (spending caps).
     pub fn budgets(&self) -> &Arc<dyn munarium_core::budget::BudgetStore> {
         &self.documents.budgets
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_evidence(
+        &mut self,
+        store: Arc<dyn munarium_core::evidence::EvidenceStore>,
+    ) {
+        self.documents.evidence = store;
     }
 
     #[cfg(test)]

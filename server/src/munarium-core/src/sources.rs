@@ -35,7 +35,7 @@ pub fn source_id(tenant: &str, path: &str) -> String {
 ///
 /// Constructing one validates the path, so every caller that reaches the
 /// object store has already been through the check.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceKey {
     pub tenant: String,
     pub path: String,

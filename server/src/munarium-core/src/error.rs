@@ -4,7 +4,7 @@ use thiserror::Error;
 
 /// Kernel error surface. The server maps these centrally to problem+json
 /// (REST) and tonic::Status (gRPC) — see docs/api/errors.md.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum KernelError {
     /// Optimistic head check failed — a normal, retryable conflict.
     #[error("head conflict: expected seq {expected}, actual {actual}")]

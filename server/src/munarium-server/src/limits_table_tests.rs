@@ -231,6 +231,10 @@ fn proof(limit: Limit) -> Proof {
             "server/src/limits_table_tests.rs",
             "embedding_cache_keeps_the_latest_answers_within_its_bytes",
         ),
+        EvidenceCache => Test(
+            "server/src/evidence_routes/tests/shared_loads.rs",
+            "the_evidence_cache_keeps_tables_within_its_bytes",
+        ),
         ValidationCache => Test(
             "shapes/src/lib.rs",
             "validation_results_stay_within_the_cache_bytes",
@@ -675,6 +679,11 @@ async fn cache_sizes_are_in_the_limits_and_in_the_scale_report() {
             "validation.cache_bytes",
             "validation",
             state.cache_sizes.validations,
+        ),
+        (
+            "evidence.cache_bytes",
+            "evidence",
+            state.cache_sizes.evidence,
         ),
     ] {
         let row = report.limits.iter().find(|row| row.name == name).unwrap();

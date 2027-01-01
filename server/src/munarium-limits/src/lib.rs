@@ -217,6 +217,7 @@ impl Limit {
             Self::CacheText
             | Self::CacheCoordinates
             | Self::EmbeddingCache
+            | Self::EvidenceCache
             | Self::ValidationCache
             | Self::VocabularyAdditions
             | Self::OcrPages
@@ -353,6 +354,7 @@ limits! {
     SampleDocumentChars, "vocabulary.document_chars", "characters", Spending, Tenant, 256, 4000, Some(20_000), "Characters per sampled document";
     SampleCharacters, "vocabulary.sample_chars", "characters", Spending, Fixed, 0, 200_000, Some(200_000), "Combined character budget per sample";
     EmbeddingCache, "embedding.cache_bytes", "bytes", SharedResource, Deployment, 0, 67_108_864, None, "Embedding responses kept per process. By default one eighth of request memory";
+    EvidenceCache, "evidence.cache_bytes", "bytes", SharedResource, Deployment, 0, 301_989_888, None, "Verified evidence tables kept per process. By default one quarter of request memory";
     ValidationCache, "validation.cache_bytes", "bytes", SharedResource, Deployment, 0, 8_388_608, None, "Shape validation results kept per process. By default one sixty-fourth of request memory";
     QuestionBytes, "question.bytes", "bytes", Acceptance, Fixed, 0, 32_000, Some(32_000), "Question or search text";
     ComparisonBytes, "session.comparison_bytes", "bytes", Answer, Fixed, 0, 262_144, Some(262_144), "Model reply for an attributed answer";

@@ -86,14 +86,19 @@ in bytes and drops the entry that was unused for longest:
 |---|---|---|
 | Embedding responses, so that an unchanged text is not sent again | `MUNARIUM_EMBEDDING_CACHE_BYTES` | One eighth of the request memory, at least 64 MiB |
 | Results of shape validation | `MUNARIUM_VALIDATION_CACHE_BYTES` | One sixty-fourth of the request memory, at least 8 MiB |
-| Verified evidence tables | none | 288 MiB |
+| Verified evidence tables, for further pages of the same table | `MUNARIUM_EVIDENCE_CACHE_BYTES` | One quarter of the request memory, at least 288 MiB |
 
-Zero turns either of the first two off. Every replica has its own caches, and
+Zero turns a cache off. Every replica has its own caches, and
 a smaller cache only repeats work. `GET /v1/reports/scale` and the Health page
 show what each cache keeps, its limit, and whether request memory and full
 caches together fit into the container. If they do not, Server also warns in
 its log at startup. The container must hold the program itself as well, so
 leave room above that sum.
+
+Different evidence tables load at the same time. The load of a table reserves
+twice its size from the request memory. Everyone who asks for the same table
+meanwhile waits for that load and reserves only the page. Server verifies and
+parses as many tables at once as it has processors, apart from other requests.
 
 Matrix JSON replies have a separate 1 GiB ceiling. Matrix management keeps
 its smaller 4 MiB limit. The pool never changes a completed Matrix operation

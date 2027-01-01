@@ -7,6 +7,12 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- Evidence tables now load side by side. Previously one slow read held up the
+  first page of every other table in the process, and verifying a large table
+  held up unrelated requests. Readers of the same table share one load and its
+  memory. `MUNARIUM_EVIDENCE_CACHE_BYTES` sets how much is kept for further
+  pages, and a fixed maximum of 16 tables no longer applies.
+
 - The caches for embedding responses and shape validation now have a limit in
   bytes, set by `MUNARIUM_EMBEDDING_CACHE_BYTES` and
   `MUNARIUM_VALIDATION_CACHE_BYTES`. Validation results were never removed

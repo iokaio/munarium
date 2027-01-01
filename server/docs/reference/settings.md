@@ -99,6 +99,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_DOWNLOAD_DISK_BYTES` | bytes | 137438953472 | no | yes | Shared temporary disk budget per process. Counts original download ranges and native REST evidence uploads until each staging file closes. |
 | `MUNARIUM_REQUEST_MEMORY_BYTES` | bytes | half the container memory limit, minimum 1 GiB | no | yes | Process pool for large requests, replies and spooled direct builds. Builds may use up to half. Defaults to 1 GiB without a container limit. |
 | `MUNARIUM_EMBEDDING_CACHE_BYTES` | bytes | one eighth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 64 MiB | no | yes | Memory per process for embedding responses that may be asked for again. The response unused for longest leaves first. Zero keeps none. |
+| `MUNARIUM_EVIDENCE_CACHE_BYTES` | bytes | one quarter of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 288 MiB | no | yes | Memory per process for verified evidence tables, so that further pages need no new read. The table unused for longest leaves first. Zero keeps none. |
 | `MUNARIUM_VALIDATION_CACHE_BYTES` | bytes | one sixty-fourth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 8 MiB | no | yes | Memory per process for the results of shape validation. The result unused for longest leaves first. Zero keeps none. |
 | `MUNARIUM_MAX_CONCURRENCY` | unsigned integer | 512 | no | yes | Total in-flight request slots per Server plane. |
 | `MUNARIUM_CONTROL_RESERVE` | unsigned integer | 0 | no | yes | Request slots reserved within each plane for designated control operations. |
@@ -328,6 +329,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `vocabulary.document_chars` | characters | 256 | 4000 | 20000 | refused | tenant administrator | Characters per sampled document |
 | `vocabulary.sample_chars` | characters | 0 | 200000 | 200000 | refused | fixed in Server | Combined character budget per sample |
 | `embedding.cache_bytes` | bytes | 0 | 67108864 | none | capped | deployment operator | Embedding responses kept per process. By default one eighth of request memory |
+| `evidence.cache_bytes` | bytes | 0 | 301989888 | none | capped | deployment operator | Verified evidence tables kept per process. By default one quarter of request memory |
 | `validation.cache_bytes` | bytes | 0 | 8388608 | none | capped | deployment operator | Shape validation results kept per process. By default one sixty-fourth of request memory |
 | `question.bytes` | bytes | 0 | 32000 | 32000 | refused | fixed in Server | Question or search text |
 | `session.comparison_bytes` | bytes | 0 | 262144 | 262144 | refused | fixed in Server | Model reply for an attributed answer |

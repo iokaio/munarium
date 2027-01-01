@@ -80,6 +80,7 @@ mod evidence_hierarchy;
 mod evidence_providers;
 mod evidence_reads;
 mod evidence_routes;
+mod evidence_tables;
 mod governance_api;
 #[cfg(test)]
 mod governance_baseline;

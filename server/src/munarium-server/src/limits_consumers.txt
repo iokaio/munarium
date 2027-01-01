@@ -43,4 +43,4 @@ server/service.rs RegateAttempts
 server/sessions_api.rs RegateAttempts ContextChars
 server/multi_collection.rs ComparisonBytes ComparisonPairs ComparisonQuote
 server/admission.rs OrdinaryRequests ControlReserve HeavyRequests
-server/memory_plan.rs EmbeddingCache ValidationCache
+server/memory_plan.rs EmbeddingCache EvidenceCache ValidationCache
