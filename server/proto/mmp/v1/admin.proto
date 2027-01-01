@@ -96,10 +96,14 @@ message RevokeAccessTokenResponse {
   bool revocation_check_enabled = 3;
 }
 
+// Frozen for compatibility. Existing methods and fields remain supported.
+// Use ServerApiService for new operations.
 service AdminService {
-  // Tenant lifecycle: declared, UNIMPLEMENTED (see header).
+  // Returns UNIMPLEMENTED. Provision tenants outside the API.
   rpc CreateTenant(CreateTenantRequest) returns (CreateTenantResponse);
+  // Returns UNIMPLEMENTED.
   rpc ListTenants(ListTenantsRequest) returns (ListTenantsResponse);
+  // Returns UNIMPLEMENTED.
   rpc Usage(UsageRequest) returns (UsageResponse);
   // Access tokens: SERVED.
   rpc IssueAccessToken(IssueAccessTokenRequest) returns (IssueAccessTokenResponse);

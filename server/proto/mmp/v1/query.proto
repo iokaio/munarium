@@ -87,6 +87,8 @@ message ListDigestsResponse {
   repeated Digest digests = 1;
 }
 
+// Frozen for compatibility. Existing methods and fields remain supported.
+// Use ServerApiService for new operations.
 service QueryService {
   rpc GetHead(GetHeadRequest) returns (GetHeadResponse);
   rpc GetClaim(GetClaimRequest) returns (GetClaimResponse);

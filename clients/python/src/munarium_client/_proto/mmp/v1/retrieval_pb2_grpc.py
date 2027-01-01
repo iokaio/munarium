@@ -26,7 +26,9 @@ if _version_not_supported:
 
 
 class RetrievalServiceStub:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     def __init__(self, channel):
         """Constructor.
@@ -62,7 +64,9 @@ class RetrievalServiceStub:
 
 
 class RetrievalServiceServicer:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     def HybridSearch(self, request, context):
         """Missing associated documentation comment in .proto file."""
@@ -132,7 +136,9 @@ def add_RetrievalServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class RetrievalService:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     @staticmethod
     def HybridSearch(request,

@@ -26,7 +26,9 @@ if _version_not_supported:
 
 
 class SessionServiceStub:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     def __init__(self, channel):
         """Constructor.
@@ -57,7 +59,9 @@ class SessionServiceStub:
 
 
 class SessionServiceServicer:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     def CreateSession(self, request, context):
         """Missing associated documentation comment in .proto file."""
@@ -116,7 +120,9 @@ def add_SessionServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class SessionService:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     @staticmethod
     def CreateSession(request,

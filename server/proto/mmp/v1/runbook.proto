@@ -162,6 +162,8 @@ message ConfirmRemovalResponse {
   string status = 2; // always "removed" on success
 }
 
+// Frozen for compatibility. Existing methods and fields remain supported.
+// Use ServerApiService for new operations.
 service RunbookService {
   rpc ApplyShape(ApplyShapeRequest) returns (ApplyShapeResponse);
   rpc ApplyRunbook(ApplyRunbookRequest) returns (ApplyRunbookResponse);

@@ -245,6 +245,9 @@ are never served under a pin — pinned reads rebuild deterministically.
 
 ### service CommandService
 
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
+
 | RPC | Request | Response | Notes |
 |---|---|---|---|
 | CreateVersion | CreateVersionRequest | CreateVersionResponse |  |
@@ -389,6 +392,9 @@ _(no fields)_
 
 ### service QueryService
 
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
+
 | RPC | Request | Response | Notes |
 |---|---|---|---|
 | GetHead | GetHeadRequest | GetHeadResponse |  |
@@ -528,6 +534,9 @@ _(no fields)_
 
 ### service RetrievalService
 
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
+
 | RPC | Request | Response | Notes |
 |---|---|---|---|
 | HybridSearch | HybridSearchRequest | HybridSearchResponse |  |
@@ -654,6 +663,9 @@ _(no fields)_
 
 ### service IngestService
 
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
+
 | RPC | Request | Response | Notes |
 |---|---|---|---|
 | PutSource | stream PutSourceRequest | PutSourceResponse |  |
@@ -737,6 +749,9 @@ _(no fields)_
 ## mmp/v1/runbook.proto
 
 ### service RunbookService
+
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
 
 | RPC | Request | Response | Notes |
 |---|---|---|---|
@@ -962,6 +977,9 @@ visibility-only (same contract as REST).
 
 ### service ProviderService
 
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
+
 | RPC | Request | Response | Notes |
 |---|---|---|---|
 | ApplyProviderConfig | ApplyProviderConfigRequest | ApplyProviderConfigResponse |  |
@@ -1052,11 +1070,135 @@ visibility-only (same contract as REST).
 
 ## mmp/v1/admin.proto
 
-**Reserved — declared, not served.** No server routes exist for `AdminService`; it is excluded from client libraries and this reference until it ships.
+### service AdminService
+
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
+
+| RPC | Request | Response | Notes |
+|---|---|---|---|
+| CreateTenant | CreateTenantRequest | CreateTenantResponse | Returns UNIMPLEMENTED. Provision tenants outside the API. |
+| ListTenants | ListTenantsRequest | ListTenantsResponse | Returns UNIMPLEMENTED. |
+| Usage | UsageRequest | UsageResponse | Returns UNIMPLEMENTED. |
+| IssueAccessToken | IssueAccessTokenRequest | IssueAccessTokenResponse | Access tokens: SERVED. |
+| ListAccessTokens | ListAccessTokensRequest | ListAccessTokensResponse |  |
+| RevokeAccessToken | RevokeAccessTokenRequest | RevokeAccessTokenResponse |  |
+
+### message Tenant
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | tenant_id | string |  |
+| 2 | slug | string |  |
+| 3 | cell | string |  |
+| 4 | created_at | google.protobuf.Timestamp |  |
+
+### message CreateTenantRequest
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | slug | string |  |
+
+### message CreateTenantResponse
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | tenant | Tenant |  |
+
+### message ListTenantsRequest
+
+_(no fields)_
+
+### message ListTenantsResponse
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | tenants | repeated Tenant |  |
+
+### message UsageRequest
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | tenant_id | string |  |
+
+### message UsageResponse
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | ledger_events | uint64 |  |
+| 2 | sources_bytes | uint64 |  |
+| 3 | invocations | uint64 |  |
+| 4 | invocation_cost_usd | double |  |
+
+### message IssueAccessTokenRequest
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | uid | string | end-user id; becomes the JWT sub |
+| 2 | access_level | int32 |  |
+| 3 | compartments | repeated string |  |
+| 4 | scopes | repeated string | "query" and/or "ingest" |
+| 5 | runbook_refs | repeated string | Runbook NAME allowlist; empty = any runbook the level permits. |
+| 6 | ttl_secs | uint64 | 0 = server default; clamped to the 24 h ceiling |
+| 7 | mcp_sets | repeated string | Complete list of MCP tool set names the token may enter. Each name has 1 to 32 ASCII characters matching ^[a-z][a-z0-9]*(-[a-z0-9]+)*$. At most 16 entries with no duplicates. Absent or empty means "research" only. |
+
+### message IssueAccessTokenResponse
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | token | string | the signed JWT — never persisted server-side |
+| 2 | jti | string |  |
+| 3 | expires_at | string | RFC 3339 |
+
+### message ListAccessTokensRequest
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | uid | string | empty = all uids |
+| 2 | active | bool | true = unexpired + unrevoked only |
+
+### message AccessTokenInfo
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | jti | string |  |
+| 2 | uid | string |  |
+| 3 | access_level | int32 |  |
+| 4 | compartments | repeated string |  |
+| 5 | scopes | repeated string |  |
+| 6 | runbook_refs | repeated string |  |
+| 7 | issued_by | string |  |
+| 8 | issued_at | string |  |
+| 9 | expires_at | string |  |
+| 10 | revoked_at | string | empty = not revoked |
+| 11 | mcp_sets | repeated string | Complete list of MCP tool set names carried by the token. Each name has 1 to 32 ASCII characters matching ^[a-z][a-z0-9]*(-[a-z0-9]+)*$. At most 16 entries with no duplicates. Empty when the token has no mcp_sets claim (absent or empty means "research" only). |
+
+### message ListAccessTokensResponse
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | tokens | repeated AccessTokenInfo |  |
+
+### message RevokeAccessTokenRequest
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | jti | string |  |
+
+### message RevokeAccessTokenResponse
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | jti | string |  |
+| 2 | revoked | bool |  |
+| 3 | revocation_check_enabled | bool | The deny-list is only consulted when MUNARIUM_TOKEN_REVOCATION_CHECK=true. |
 
 ## mmp/v1/session.proto
 
 ### service SessionService
+
+Frozen for compatibility. Existing methods and fields remain supported.
+Use ServerApiService for new operations.
 
 | RPC | Request | Response | Notes |
 |---|---|---|---|
@@ -1377,6 +1519,8 @@ no evidence rows appear here.
 ## mmp/v1/server_api.proto
 
 ### service ServerApiService
+
+Canonical gRPC surface for all documented REST operations. Add new RPCs here.
 
 | RPC | Request | Response | Notes |
 |---|---|---|---|

@@ -7,6 +7,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- [`ServerApiService`](docs/api/grpc.md#services) is the canonical gRPC surface.
+  The eight older services retain their methods and fields.
+
 - Runbook starts and approvals now release the PostgreSQL run lock before
   replying. An immediate approval no longer has to wait for PostgreSQL to
   notice a closed connection. Concurrent executors still receive `run-locked`.

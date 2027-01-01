@@ -26,7 +26,9 @@ if _version_not_supported:
 
 
 class ProviderServiceStub:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     def __init__(self, channel):
         """Constructor.
@@ -57,7 +59,9 @@ class ProviderServiceStub:
 
 
 class ProviderServiceServicer:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     def ApplyProviderConfig(self, request, context):
         """Missing associated documentation comment in .proto file."""
@@ -115,7 +119,9 @@ def add_ProviderServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class ProviderService:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     @staticmethod
     def ApplyProviderConfig(request,

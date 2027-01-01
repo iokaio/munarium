@@ -28,6 +28,14 @@ and is not supported is in [SUPPORT.md](../SUPPORT.md); conduct is the Contribut
 
 **The contract the clients build from is the server's own**: the eleven protos under [`server/proto/mmp/v1/`](../server/proto/mmp/v1/), the REST reference and problem-slug registry under [`server/docs/api/`](../server/docs/api/), and the two Rust wire crates under `server/src/`. A wire change on the server side reaches every client immediately, and `clients-ci` proves them against a server built from the same commit.
 
+## Choosing a gRPC service
+
+Use `mmp.v1.ServerApiService` as the canonical gRPC surface for new work.
+The generated `ServerApiClient` calls it over gRPC. Existing clients can keep
+using the [eight older typed services](../server/docs/api/grpc.md#services).
+Their method sets are frozen. Server retains their methods and fields and
+continues to fix defects. No removal date is set.
+
 ## Server 1.6 clients
 
 The client packages **1.6.0** target **Server 1.6.0** and declare support

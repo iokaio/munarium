@@ -23,6 +23,7 @@ message ServerApiResponse {
   string content_type = 2;
   bytes body = 3;
 }
+// Canonical gRPC surface for all documented REST operations. Add new RPCs here.
 service ServerApiService {
   // GET /healthai
   rpc Healthai(ServerApiRequest) returns (ServerApiResponse);

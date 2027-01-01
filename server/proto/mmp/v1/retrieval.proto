@@ -100,6 +100,8 @@ message GetCollectionRequest {
   string id = 1;
 }
 
+// Frozen for compatibility. Existing methods and fields remain supported.
+// Use ServerApiService for new operations.
 service RetrievalService {
   rpc HybridSearch(HybridSearchRequest) returns (HybridSearchResponse);
   rpc GetIndexVersion(GetIndexVersionRequest) returns (GetIndexVersionResponse);

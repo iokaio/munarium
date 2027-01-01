@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use [`ServerApiService`](README.md#choosing-a-grpc-service) for new gRPC calls.
+  Existing typed calls remain supported.
+
 - The four complete Server API clients support [report paging](docs/guides/tokens-and-reports.md#report-pages)
   over REST and gRPC. A new request can reuse the filters while changing
   the page size and continuation.

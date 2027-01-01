@@ -26,7 +26,9 @@ if _version_not_supported:
 
 
 class QueryServiceStub:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     def __init__(self, channel):
         """Constructor.
@@ -82,7 +84,9 @@ class QueryServiceStub:
 
 
 class QueryServiceServicer:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     def GetHead(self, request, context):
         """Missing associated documentation comment in .proto file."""
@@ -195,7 +199,9 @@ def add_QueryServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class QueryService:
-    """Missing associated documentation comment in .proto file."""
+    """Frozen for compatibility. Existing methods and fields remain supported.
+    Use ServerApiService for new operations.
+    """
 
     @staticmethod
     def GetHead(request,

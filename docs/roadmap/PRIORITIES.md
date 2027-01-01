@@ -297,7 +297,7 @@ Code Mode ships before tenant quotas exist. In 1.7.0 one credential may run one 
 | 1.7.3-B1 | [Capacity measurements, load scenarios and sizing receipts; the initial baseline uses existing tools](scaling.md#work-units)<br>`SC12` · M<br>**D: workloads and objectives; E for any paid baseline** | — | 2 |
 | 1.7.3-B2 | [One version source per product and suite compatibility checks](architecture.md#problems-shared-by-all-three)<br>Include the [machine-readable compatibility record](lifecycle.md#release-evidence-for-independent-consumers).<br>Unnumbered · S per product | — | 3 |
 | 1.7.3-B3 | [Support policy and public interface boundary](lifecycle.md#support-and-version-policy)<br>Define [release checks for contracts, SDKs and independent clients](lifecycle.md#release-evidence-for-independent-consumers).<br>Unnumbered · S + S<br>[Edition boundary](lifecycle.md#edition-and-licensing-boundary)<br>**D: maintainer/business decisions** | 1.7.3-B2 | 2 |
-| 1.7.3-B4 | [One API regeneration command, typed SDK models, canonical gRPC and CLI client (Server item 4)](architecture.md#4-one-endpoint-change-touches-about-24-files-across-three-api-surfaces)<br>Unnumbered · S + M + S + S<br>**D: compatibility decision before freezing older gRPC methods** | — | 5 |
+| 1.7.3-B4 | [One API regeneration command, typed SDK models, canonical gRPC and CLI client (Server item 4)](architecture.md#4-one-endpoint-change-touches-about-24-files-across-three-api-surfaces)<br>Unnumbered · S + M + S + S<br>Older gRPC methods are frozen and remain supported. | — | 5 |
 | 1.7.3-B5 | [Durable audit export to security monitoring](compliance.md#audit-export-to-security-monitoring)<br>Unnumbered · M | 1.7.2-B5 | 2 |
 
 **Release checks**
@@ -430,7 +430,7 @@ stated by a source page. This plan drops them:
 | 1.7.3 | Whether PostgreSQL stores documents larger than 256 MiB | [Server limits](limits.md#decisions-needed) | 1.7.3-A1 |
 | 1.7.3 | Which customer sizes the load tests use, and the workloads and objectives for the baseline. A paid baseline needs cost authority | [Server limits](limits.md#decisions-needed), [scaling](scaling.md#decisions-needed) | 1.7.3-B1, 1.7.3-A4 |
 | 1.7.3 | The support policy and the edition boundary. These are maintainer and business decisions | [Lifecycle](lifecycle.md#support-and-version-policy) | 1.7.3-B3 |
-| 1.7.3 | Compatibility of the older gRPC methods before they are frozen | [Architecture](architecture.md#suggested-order) | 1.7.3-B4 |
+| 1.7.3 | **Decided.** Keep the older methods and fields. Add new RPCs to `ServerApiService`. | [Architecture](architecture.md#suggested-order) | 1.7.3-B4 |
 
 ## Coverage
 
@@ -829,7 +829,7 @@ item does not authorize a publication, a paid run or a hosted service.
 
 | Decision source | What changes in the order or scope |
 |---|---|
-| [Architecture boundaries](architecture.md#suggested-order) | Older gRPC compatibility affects 1.7.3-B4; contract version/grace rules affect F82. Non-exhaustive adapter enums wait for a major interface. A separate console process stays deferred. |
+| [Architecture boundaries](architecture.md#suggested-order) | Contract version and grace rules affect F82. Non-exhaustive adapter enums wait for a major interface. A separate console process stays deferred. |
 | [Core semantics](core.md#work-units) and [agent D9](agentic.md#2-decisions) | Record/export agreed semantics before 1.7.0-A2 and F144 consume them. This is contract preparation, not reopening accepted authority decisions. |
 | [Support policy](lifecycle.md#support-and-version-policy) and [edition boundary](lifecycle.md#edition-and-licensing-boundary) | Set support, deprecation and open/separate boundaries at 1.7.3-B3, with 1.7.3, before compatibility promises, framework packages and backend support claims. |
 | [Erasure design](data-protection.md#data-residency-legal-hold-and-erasure) | Key scope, historical reads and backups govern encryption through tenant deletion. A regulated buyer can advance that chain; unresolved erasure keeps deletion deferred. |

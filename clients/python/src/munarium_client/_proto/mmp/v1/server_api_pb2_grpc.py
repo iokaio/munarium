@@ -26,7 +26,8 @@ if _version_not_supported:
 
 
 class ServerApiServiceStub:
-    """Missing associated documentation comment in .proto file."""
+    """Canonical gRPC surface for all documented REST operations. Add new RPCs here.
+    """
 
     def __init__(self, channel):
         """Constructor.
@@ -897,7 +898,8 @@ class ServerApiServiceStub:
 
 
 class ServerApiServiceServicer:
-    """Missing associated documentation comment in .proto file."""
+    """Canonical gRPC surface for all documented REST operations. Add new RPCs here.
+    """
 
     def Healthai(self, request, context):
         """GET /healthai
@@ -2975,7 +2977,8 @@ def add_ServerApiServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class ServerApiService:
-    """Missing associated documentation comment in .proto file."""
+    """Canonical gRPC surface for all documented REST operations. Add new RPCs here.
+    """
 
     @staticmethod
     def Healthai(request,

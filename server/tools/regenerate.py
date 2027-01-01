@@ -25,7 +25,7 @@ PYPROJECT = "clients/python/pyproject.toml"
 SCRIPTS = {
     "api": (
         API_SCRIPT,
-        "59cad881a082668d20ff22025d3c0b27d55e91b308d91bb480cebead5c6a68e8",
+        "c9fbd36961e1ebd1a8370597a233a433a436f65d720ac193d7838b75a71f1e37",
     ),
     "python": (
         STUB_SCRIPT,
@@ -132,6 +132,7 @@ def snapshot(root, work, steps):
                     "server/proto",
                     "server/contract",
                     "server/docs/api/errors.md",
+                    "server/docs/ops/quota-routes.tsv",
                 ],
                 cwd=root,
             )

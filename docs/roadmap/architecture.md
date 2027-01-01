@@ -122,10 +122,12 @@ four SDK method layers and Python stubs. Add `--check` to list drift without
 writing. The [inventory and selection guide](../../server/docs/guides/validation.md#regenerate-the-server-api-files)
 explains which changes still require manual review.
 
+**gRPC compatibility.** [`ServerApiService`](../../server/docs/api/grpc.md#services)
+is the canonical surface. The older typed services keep their methods and
+fields and receive corrections. New methods go on `ServerApiService`.
+
 **Remaining proposals.** Generate the SDKs' typed models from the OpenAPI schemas (M).
-Declare `ServerApiService` the canonical gRPC surface and freeze the older
-typed gRPC methods (S, needs a compatibility decision). Point `mmctl` at the
-generated Rust client (S).
+Point `mmctl` at the generated Rust client (S).
 
 ### 5. Settings are strings read anywhere
 

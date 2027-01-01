@@ -20,6 +20,14 @@ See [admission](../ops/admission.md) for the shared process budget.
 
 ## Services
 
+`mmp.v1.ServerApiService` is the canonical gRPC surface. Add new operations
+to the REST API and [regenerate the named RPCs](../guides/validation.md#regenerate-the-server-api-files).
+
+The eight typed services from `CommandService` through `AdminService` in
+the table below are frozen. They keep their methods and fields, receive
+corrections and gain no new methods. Clients built for 1.6 can continue to
+use them through 1.7.x. No removal date is set.
+
 For [application credentials](../guides/application-credentials.md),
 `ServerApiService.ManageApplication` takes management authorization.
 `ExchangeApplicationKey` and `ManageApplicationGrants` take the application
