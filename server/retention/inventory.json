@@ -3506,6 +3506,181 @@
         "src/munarium-server/src/inference.rs"
       ]
     },
+    "cq_queue": {
+      "columns": {
+        "queue_id": "bigint",
+        "environment_id": "text",
+        "queue_name": "text"
+      },
+      "content": "Named queue and installation identity. Remove only after routes, policy and live members have drained.",
+      "json_content": {},
+      "owner": "Server and database operators.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0135_compute_queue.sql"
+      ]
+    },
+    "cq_route": {
+      "columns": {
+        "environment_id": "text",
+        "tenant_id": "text",
+        "queue_id": "bigint"
+      },
+      "content": "One queue per installation and tenant. A live invocation pins its route.",
+      "json_content": {},
+      "owner": "Server and database operators.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0135_compute_queue.sql"
+      ]
+    },
+    "cq_gate": {
+      "columns": {
+        "queue_id": "bigint",
+        "enabled": "boolean",
+        "policy_epoch": "bigint",
+        "max_waiting": "integer",
+        "tenant_max": "integer",
+        "token_max": "integer",
+        "wait_ms": "integer"
+      },
+      "content": "Operator policy and activation state for one queue.",
+      "json_content": {},
+      "owner": "Server and database operators.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0135_compute_queue.sql"
+      ]
+    },
+    "cq_place": {
+      "columns": {
+        "queue_id": "bigint",
+        "place": "integer",
+        "occupied": "boolean"
+      },
+      "content": "Reusable queue places. Release on seal or earlier termination.",
+      "json_content": {},
+      "owner": "Server and database operators.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0135_compute_queue.sql"
+      ]
+    },
+    "cq_progress": {
+      "columns": {
+        "queue_id": "bigint",
+        "highest": "bigint",
+        "full_at": "timestamptz",
+        "advanced_at": "timestamptz"
+      },
+      "content": "Scheduling round and membership check times, kept while the queue exists.",
+      "json_content": {},
+      "owner": "Server and database operators.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0135_compute_queue.sql"
+      ]
+    },
+    "cq_owner": {
+      "columns": {
+        "queue_id": "bigint",
+        "owner": "uuid",
+        "alive_until": "timestamptz",
+        "dead_at": "timestamptz"
+      },
+      "content": "Server boot identifier and heartbeat. Retain while referenced by live work.",
+      "json_content": {},
+      "owner": "Server and database operators.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0135_compute_queue.sql"
+      ]
+    },
+    "cq_worker": {
+      "columns": {
+        "queue_id": "bigint",
+        "worker": "uuid",
+        "spent": "bigint",
+        "alive_until": "timestamptz",
+        "large_capable": "boolean"
+      },
+      "content": "Worker boot identifier, capability and spent ticket counter. Never reuse a boot identifier.",
+      "json_content": {},
+      "owner": "Server and database operators.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0135_compute_queue.sql"
+      ]
+    },
+    "cq_tenant": {
+      "columns": {
+        "queue_id": "bigint",
+        "tenant_id": "text"
+      },
+      "content": "Readiness lock per queue and tenant. Removed with the route.",
+      "json_content": {},
+      "owner": "Server and database operators.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0135_compute_queue.sql"
+      ]
+    },
+    "cq_run": {
+      "columns": {
+        "invocation_id": "text",
+        "queue_id": "bigint",
+        "tenant_id": "text",
+        "token_jti": "text",
+        "owner": "uuid",
+        "evidence_id": "text",
+        "artifact_hash": "text",
+        "program_sha256": "text",
+        "program_bytes": "bigint",
+        "table_bytes": "bigint",
+        "profile": "text",
+        "source_ready": "boolean",
+        "state": "text",
+        "created_at": "timestamptz",
+        "seq": "bigint",
+        "place": "integer",
+        "tenant_place": "integer",
+        "token_place": "integer",
+        "fair_round": "bigint",
+        "eligible_at": "timestamptz",
+        "misses": "integer",
+        "queued_at": "timestamptz",
+        "wait_end": "timestamptz",
+        "gen": "bigint",
+        "worker": "uuid",
+        "ticket": "bigint",
+        "claim_end": "timestamptz",
+        "run_end": "timestamptz",
+        "expire_at": "timestamptz"
+      },
+      "content": "Temporary scheduling metadata, tenant and token identifiers, source and program digests, deadlines and claim identity. Removed on completion or after cleanup. Contains no program, result or table bytes.",
+      "json_content": {},
+      "owner": "Server and database operators.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0135_compute_queue.sql"
+      ]
+    },
+    "cq_drain": {
+      "columns": {
+        "queue_id": "bigint",
+        "invocation_id": "text",
+        "worker": "uuid",
+        "permit": "bigint",
+        "until_at": "timestamptz"
+      },
+      "content": "Short volunteer intent for a large invocation. Cleared at claim, expiry or removal of the invocation.",
+      "json_content": {},
+      "owner": "Server and database operators.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0135_compute_queue.sql"
+      ]
+    },
     "mcp_compute_completions": {
       "columns": {
         "invocation_id": "text",

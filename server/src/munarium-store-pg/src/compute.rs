@@ -2,6 +2,8 @@
 //! Database-clock leases and the transaction that records one run.
 use sqlx::{PgConnection, PgPool};
 
+pub mod queue;
+
 /// A COMMIT can still be in flight when admission times out. A row lock
 /// cannot see an uncommitted INSERT. Serialize recovery with that transaction
 /// and read the invocation in the next statement, with a fresh snapshot.
