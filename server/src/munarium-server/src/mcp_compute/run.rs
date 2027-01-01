@@ -123,10 +123,16 @@ impl Run {
         if let Some(cleanup) = self.cleanup.take() {
             cleanup.confirm();
         }
-        if self.admitted {
-            r.record()
-                .interaction(&r.admission.invocation_id, status(&reply), None);
-        }
+        let code = if self.admitted { status(&reply) } else { 503 };
+        let committed = r
+            .record()
+            .interaction(&r.admission.invocation_id, code, None)
+            .await;
+        let reply = if committed || reply.is_err() {
+            reply
+        } else {
+            Err(problem::audit(None))
+        };
         r.record().metric(outcome);
         let _ = tx.send(reply);
     }

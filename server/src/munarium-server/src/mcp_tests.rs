@@ -8678,6 +8678,51 @@ async fn tool_sets_pg_versioned_store_constraints_actions_and_tenant_isolation()
 }
 
 #[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+async fn mcp_audit_before_delivery_and_refusal_before_invocation() {
+    let url = required_database();
+    let tenant = format!("mcp-audit-{}", uuid::Uuid::new_v4().simple());
+    let (state, router) = tool_sets_pg_app(&url, &tenant, "mcp-audit", enabled()).await;
+    let token = token_with_sets(&tenant, "reader-1", &["mcp", "query"], None);
+    let call = || {
+        rpc_on(
+            &router,
+            "/mcp",
+            &token,
+            "tools/call",
+            json!({"name":"list","arguments":{"kind":"collections"}}),
+        )
+    };
+    let reply = call().await;
+    assert_eq!(reply.body["result"]["isError"], false);
+    let db = state.pg_pool().unwrap();
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM interactions i JOIN mcp_invocations m
+        ON i.tenant_id=m.tenant_id AND i.request->>'invocation_id'=m.invocation_id
+        WHERE i.tenant_id=$1 AND i.plane='mcp' AND i.uid='reader-1' AND i.status=200",
+    )
+    .bind(&tenant)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    let budget = &state.audit_memory;
+    let _busy = budget
+        .reserve_exact(
+            (budget.limit - budget.current.load(std::sync::atomic::Ordering::Relaxed)) as usize,
+        )
+        .unwrap();
+    let refused = call().await;
+    assert_eq!(refused.body["result"]["isError"], true);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_invocations WHERE tenant_id=$1")
+        .bind(&tenant)
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
 async fn tool_sets_pg_admission_audit_in_flight_pin_and_cross_set_recovery() {
     let Some(url) = database() else { return };
     let settings = McpSettings {

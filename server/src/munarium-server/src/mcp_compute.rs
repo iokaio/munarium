@@ -124,6 +124,7 @@ fn unavailable() -> Value {
 }
 
 struct Request {
+    audit: Arc<std::sync::Mutex<Option<crate::interactions::Ticket>>>,
     state: Arc<AppState>,
     caller: Caller,
     revision: Revision,
@@ -282,7 +283,7 @@ impl Request {
     }
 
     fn record(&self) -> Record<'_> {
-        Record::compute(
+        let mut record = Record::compute(
             &self.state,
             &self.caller,
             self.admission.form,
@@ -290,7 +291,9 @@ impl Request {
             self.revision,
             &self.rpc_id,
             self.started.into_std(),
-        )
+        );
+        record.audit = self.audit.clone();
+        record
     }
 
     fn fits(&self, result: &Value) -> bool {
@@ -358,6 +361,7 @@ impl Request {
             ) {
                 mcp_store::mark_withheld(&self.state, invocation).await;
             }
+            self.record().interaction(invocation, 503, None).await;
             self.record().metric("refused");
             return Err(problem::audit(Some(false)));
         }
@@ -436,7 +440,9 @@ impl Request {
             },
         )
         .await;
-        self.record().interaction(invocation, status, None);
+        if !self.record().interaction(invocation, status, None).await {
+            return Err(problem::audit(None));
+        }
         self.record().metric(outcome);
         result
     }
@@ -473,6 +479,7 @@ pub(crate) async fn call(
         moved: Default::default(),
     };
     let request = Request {
+        audit: Default::default(),
         state: state.clone(),
         caller: caller.clone(),
         revision,
@@ -505,16 +512,29 @@ pub(crate) async fn call(
             Err(p)
         }
         Ok(Ok(())) => {
+            match timeout_at(
+                deadline.first,
+                request
+                    .record()
+                    .reserve(&request.admission.invocation_id, args.program.is_some()),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => return refused("refused", custom_problem(error)),
+                Err(_) => return refused("refused", problem::timeout()),
+            }
             if let Some(program) = args.program {
                 request.run(program).await
             } else {
                 let page = args.page.map(|(offset, hash)| (offset, hash.to_owned()));
-                let task = tokio::spawn(async move { request.describe(page).await });
-                match timeout_at(deadline.first, task).await {
-                    Ok(Ok(result)) => result,
-                    Ok(Err(_)) => Err(problem::audit(Some(false))),
-                    Err(_) => Err(problem::timeout()),
-                }
+                // describe bounds work internally. An outer timeout could
+                // release the reply while audit completion is still running.
+                tokio::spawn(munarium_providers::request_context::inherit(
+                    crate::limit_notice::inherit(async move { request.describe(page).await }),
+                ))
+                .await
+                .unwrap_or_else(|_| Err(problem::audit(Some(false))))
             }
         }
     };

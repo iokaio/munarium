@@ -966,6 +966,7 @@ pub(crate) async fn evidence_dispatch_for_test(
     let outcome =
         dispatch_action(&service, &caller, invocation_id, &plan, args, &mut session).await;
     let rec = Record {
+        audit: Default::default(),
         state: &state,
         caller: &caller,
         tool: spec.name,
@@ -1236,6 +1237,7 @@ fn status_of(problem: &Value) -> Option<i32> {
 
 /// Everything recorded about one call, for the interaction row and metrics.
 pub(crate) struct Record<'a> {
+    pub(crate) audit: Arc<std::sync::Mutex<Option<crate::interactions::Ticket>>>,
     state: &'a AppState,
     caller: &'a Caller,
     tool: &'static str,
@@ -1262,6 +1264,7 @@ impl<'a> Record<'a> {
             state,
             caller,
             tool: "compute_evidence",
+            audit: Default::default(),
             action,
             request_id,
             revision,
@@ -1272,28 +1275,61 @@ impl<'a> Record<'a> {
 
     /// One interaction row per ADMITTED call, plane `mcp`. Content-free on
     /// purpose: the tool name and outcome, never arguments or results.
-    pub(crate) fn interaction(&self, invocation_id: &str, status: i32, session_id: Option<String>) {
-        crate::interactions::record(
-            self.state,
-            crate::interactions::InteractionRecord {
-                tenant_id: self.caller.access.tenant_id.clone(),
-                uid: self.caller.access.uid.clone(),
-                session_id,
-                request_id: self.request_id.to_string(),
-                plane: "mcp",
-                method: format!("tools/call {}", self.tool),
-                route_template: None,
-                runbook_ref: None,
-                collection_ids: None,
-                token_jti: Some(self.caller.access.jti.clone()).filter(|j| !j.is_empty()),
-                request: Some(
-                    json!({"tool": self.tool, "action": self.action, "invocation_id": invocation_id}),
-                ),
-                response: Some(json!({"status": status})),
-                status: Some(status),
-                latency_ms: self.started.elapsed().as_millis().min(i32::MAX as u128) as i32,
-            },
-        );
+    fn row(
+        &self,
+        invocation_id: &str,
+        status: i32,
+        session_id: Option<String>,
+    ) -> crate::interactions::InteractionRecord {
+        crate::interactions::InteractionRecord {
+            tenant_id: self.caller.access.tenant_id.clone(),
+            uid: self.caller.access.uid.clone(),
+            session_id,
+            request_id: self.request_id.to_string(),
+            plane: "mcp",
+            method: format!("tools/call {}", self.tool),
+            route_template: None,
+            runbook_ref: None,
+            collection_ids: None,
+            token_jti: Some(self.caller.access.jti.clone()).filter(|j| !j.is_empty()),
+            request: Some(
+                json!({"tool": self.tool, "action": self.action, "invocation_id": invocation_id}),
+            ),
+            response: Some(json!({"status": status})),
+            status: Some(status),
+            latency_ms: self.started.elapsed().as_millis().min(i32::MAX as u128) as i32,
+        }
+    }
+
+    pub(crate) async fn reserve(
+        &self,
+        invocation_id: &str,
+        effect: bool,
+    ) -> Result<(), CustomError> {
+        if self.state.pg_pool().is_some() {
+            let row = self.row(invocation_id, 0, None);
+            let ticket = crate::interactions::Ticket::begin(self.state, row, effect).await?;
+            *self.audit.lock().unwrap_or_else(|e| e.into_inner()) = Some(ticket);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn interaction(
+        &self,
+        invocation_id: &str,
+        status: i32,
+        session_id: Option<String>,
+    ) -> bool {
+        let row = self.row(invocation_id, status, session_id);
+        let ticket = self.audit.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match ticket {
+            Some(ticket) => ticket.complete(row).await,
+            None if self.state.pg_pool().is_none() => {
+                crate::interactions::record(self.state, row);
+                true
+            }
+            None => false,
+        }
     }
 
     pub(crate) fn metric(&self, outcome: &str) {
@@ -1302,6 +1338,13 @@ impl<'a> Record<'a> {
             crate::metrics::labels(&[("tool", self.tool), ("outcome", outcome)]),
         );
     }
+}
+
+fn withheld() -> Value {
+    let mut error = CustomError::mcp_audit_unavailable();
+    error.title = "MCP completion unavailable";
+    error.detail = "The audit completion could not be confirmed. The result is withheld.".into();
+    problem_result(custom_problem(error))
 }
 
 fn ok(v: Value) -> Result<Value, RpcFailure> {
@@ -1319,6 +1362,33 @@ pub async fn call(
     request_id: &str,
     params: &Value,
 ) -> Result<Value, RpcFailure> {
+    // The Code Mode task already owns its deadline and observes disconnect.
+    if service.state.pg_pool().is_some()
+        && params.get("name").and_then(Value::as_str) != Some("compute_evidence")
+    {
+        let (service, caller, set) = (service.clone(), caller.clone(), set.clone());
+        let (rpc_id, request_id, params) = (rpc_id.clone(), request_id.to_owned(), params.clone());
+        return tokio::spawn(munarium_providers::request_context::inherit(
+            crate::limit_notice::inherit(async move {
+                crate::mcp_set_policy::scope(
+                    &set,
+                    &caller.access.tenant_id,
+                    call_in_scope(
+                        &service,
+                        &caller,
+                        &set,
+                        revision,
+                        &rpc_id,
+                        &request_id,
+                        &params,
+                    ),
+                )
+                .await
+            }),
+        ))
+        .await
+        .unwrap_or_else(|_| Ok(withheld()));
+    }
     crate::mcp_set_policy::scope(
         set,
         &caller.access.tenant_id,
@@ -1353,6 +1423,7 @@ async fn call_in_scope(
         });
     };
     let mut rec = Record {
+        audit: Default::default(),
         state,
         caller,
         tool: spec.name,
@@ -1482,6 +1553,18 @@ async fn call_in_scope(
         }),
         _ => None,
     };
+    if let Err(error) = rec
+        .reserve(
+            &invocation_id,
+            !matches!(form, Form::Recover(_)) && (spec.paid || !spec.read_only),
+        )
+        .await
+    {
+        rec.metric("audit-refused");
+        let mut problem = custom_problem(error);
+        problem["executed"] = json!(false);
+        return ok(problem_result(problem));
+    }
     let admitted = match mcp_store::admit(state, &admission, keyed).await {
         Ok(a) => a,
         Err(failure) => {
@@ -1513,6 +1596,7 @@ async fn call_in_scope(
             }
             let mut problem = custom_problem(CustomError::mcp_audit_unavailable());
             problem["executed"] = json!(false);
+            rec.interaction(&invocation_id, 503, None).await;
             return ok(problem_result(problem));
         }
     };
@@ -1567,7 +1651,7 @@ async fn call_in_scope(
             )
             .await;
             rec.metric("key-invalid");
-            rec.interaction(&invocation_id, 400, None);
+            rec.interaction(&invocation_id, 400, None).await;
             problem_result(custom_problem(CustomError::mcp_operation_key_invalid(why)))
         }
         Admitted::Execute(Claim::Existing(row)) => {
@@ -1585,7 +1669,9 @@ async fn call_in_scope(
             } else {
                 ("receipt", receipt(state, caller, &row).await)
             };
-            finish_lookup(state, &invocation_id, outcome, &rec).await;
+            if !finish_lookup(state, &invocation_id, outcome, &rec).await {
+                return ok(withheld());
+            }
             value
         }
         Admitted::Recover(row) => {
@@ -1599,7 +1685,9 @@ async fn call_in_scope(
                 }
                 _ => receipt_absent(spec, &key_id),
             };
-            finish_lookup(state, &invocation_id, "receipt", &rec).await;
+            if !finish_lookup(state, &invocation_id, "receipt", &rec).await {
+                return ok(withheld());
+            }
             value
         }
     };
@@ -1611,7 +1699,7 @@ async fn finish_lookup(
     invocation_id: &str,
     outcome: &'static str,
     rec: &Record<'_>,
-) {
+) -> bool {
     mcp_store::record_outcome(
         state,
         invocation_id,
@@ -1624,7 +1712,7 @@ async fn finish_lookup(
     )
     .await;
     rec.metric(outcome);
-    rec.interaction(invocation_id, 200, None);
+    rec.interaction(invocation_id, 200, None).await
 }
 
 /// Headroom for the JSON-RPC wrapper and the revision's `_meta`.
@@ -1753,7 +1841,7 @@ async fn execute(
             )
             .await;
             rec.metric("key-invalid");
-            rec.interaction(invocation_id, 400, None);
+            rec.interaction(invocation_id, 400, None).await;
             return problem_result(custom_problem(CustomError::mcp_operation_key_invalid(
                 "the operation key expired before dispatch; nothing ran",
             )));
@@ -1774,6 +1862,7 @@ async fn execute(
                 },
             )
             .await;
+            rec.interaction(invocation_id, 503, None).await;
             return problem_result(problem);
         }
     }
@@ -2110,17 +2199,22 @@ async fn finish_execution(
     }
     mcp_store::record_outcome(state, invocation_id, keyed, &record).await;
     rec.metric(record.outcome);
-    rec.interaction(
-        invocation_id,
-        record
-            .http_status
-            .unwrap_or(if record.outcome == "unknown" {
-                504
-            } else {
-                200
-            }),
-        record.session_id.clone(),
-    );
+    if !rec
+        .interaction(
+            invocation_id,
+            record
+                .http_status
+                .unwrap_or(if record.outcome == "unknown" {
+                    504
+                } else {
+                    200
+                }),
+            record.session_id.clone(),
+        )
+        .await
+    {
+        return withheld();
+    }
     if oversized {
         return too_large(state, spec, size);
     }
