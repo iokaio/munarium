@@ -81,6 +81,7 @@ class RegenerationTests(unittest.TestCase):
         test_only = {
             "docs/benchmark/multi-collection/expected.json",
             "docs/benchmark/multi-collection/input.json",
+            "server/docs/guides/server-1.7.md",
             "server/telemetry-profile.json",
             "server/tests/fixtures/matrix-management/refusal.json",
             "server/tests/fixtures/matrix-management/version.json",
