@@ -92,6 +92,7 @@ impl PgRetrieval {
                  WHERE c.tenant_id=$1 AND c.collection_id=$2 AND c.index_version_id=$3
                    AND p.source_path IS NOT NULL)",
             )
+            .persistent(false)
             .bind(&self.tenant_id)
             .bind(collection)
             .bind(version)

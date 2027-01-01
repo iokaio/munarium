@@ -947,10 +947,11 @@ impl PolicyFixture {
 
     async fn chunks(&self, index_id: &str) -> i64 {
         sqlx::query_scalar(
-            "SELECT count(*) FROM collection_chunks WHERE tenant_id = $1 AND index_version_id = $2",
+            "SELECT count(*) FROM collection_chunks WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $3",
         )
-        .bind(&self.tenant)
+        .persistent(false).bind(&self.tenant)
         .bind(index_id)
+        .bind(&self.collection_id)
         .fetch_one(&self.pool)
         .await
         .expect("chunks")

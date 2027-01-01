@@ -199,14 +199,19 @@ async fn source_and_statement_lifetimes() {
         "INSERT INTO source_retention(tenant_id,source_id,path,hold) SELECT tenant_id,source_id,filename,true FROM sources WHERE tenant_id=$1",
         "INSERT INTO source_retention(tenant_id,source_id,path,denied,cleanup_state) SELECT tenant_id,source_id,filename,true,'completed' FROM sources WHERE tenant_id=$1",
         "DELETE FROM collection_sources WHERE tenant_id=$1",
-        "UPDATE collection_chunks SET text='changed' WHERE tenant_id=$1",
+        "UPDATE collection_chunks SET text='changed' WHERE tenant_id=$1 AND collection_id=$2",
     ]{
         let f=Fixture::new(url.clone()).await;
         let id=f.certified_query().await;
-        f.change(action).await;
+        if action.contains("collection_chunks") {
+            let changed = sqlx::query(action).persistent(false).bind(&f.tenant).bind(&f.collection).execute(f.pool()).await.unwrap();
+            assert!(changed.rows_affected() > 0);
+        } else {
+            f.change(action).await;
+        }
         f.assert_removed(&id).await;
         if action.contains("collection_chunks") {
-            sqlx::query("UPDATE collection_chunks SET text=$2 WHERE tenant_id=$1").bind(&f.tenant).bind(TEXT).execute(f.pool()).await.unwrap();
+            sqlx::query("UPDATE collection_chunks SET text=$2 WHERE tenant_id=$1 AND collection_id=$3").persistent(false).bind(&f.tenant).bind(TEXT).bind(&f.collection).execute(f.pool()).await.unwrap();
             f.assert_removed(&id).await;
         }
         if !action.contains("denied"){
@@ -491,9 +496,11 @@ async fn publication_member_access_and_collection_set() {
         .await
         .unwrap();
     let (index, hash): (String, String) = sqlx::query_as(
-        "SELECT index_version_id,source_hash FROM collection_chunks WHERE tenant_id=$1",
+        "SELECT index_version_id,source_hash FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2",
     )
+    .persistent(false)
     .bind(&f.tenant)
+    .bind(&f.collection)
     .fetch_one(f.pool())
     .await
     .unwrap();

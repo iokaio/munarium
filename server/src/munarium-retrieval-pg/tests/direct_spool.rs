@@ -171,11 +171,13 @@ impl Fixture {
                FROM collection_chunks c JOIN chunk_provenance p
                  ON p.tenant_id = c.tenant_id AND p.index_version_id = c.index_version_id
                 AND p.chunk_id = c.chunk_id
-              WHERE c.tenant_id = $1 AND c.index_version_id = $2
+              WHERE c.tenant_id = $1 AND c.index_version_id = $2 AND c.collection_id = $3
               ORDER BY c.source_id, c.ordinal",
         )
+        .persistent(false)
         .bind(&self.fence.tenant_id)
         .bind(index)
+        .bind(&self.collection)
         .fetch_all(self.pg.pool())
         .await
         .unwrap();

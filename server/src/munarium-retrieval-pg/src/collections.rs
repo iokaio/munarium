@@ -8,6 +8,11 @@
 //! collection gets its own ANN graph and a single-collection query prunes to
 //! exactly one partition. The partition is also the unit the DBA detaches in
 //! the manual deletion runbook — no API deletes index data.
+//!
+//! Use `.persistent(false)` on reads and deletes with a bound partition key.
+//! PostgreSQL can otherwise plan without its value on the sixth execution,
+//! locking every leaf and its indexes even if it discards that plan.
+//! Inserts route each row directly. The inner ts_stat query uses a literal.
 
 use crate::EMBED_DIMS;
 use crate::{local_embed, storage_err, PgRetrieval, LOCAL_EMBEDDER};
@@ -1193,12 +1198,13 @@ impl PgRetrieval {
 
     /// Deterministic verification over the partitioned store.
     pub async fn verify_collection_index(&self, index_id: &str) -> Result<serde_json::Value> {
-        let coverage = self.index_location_coverage(index_id).await?;
+        let (collection, coverage) = self.coverage_with_collection(index_id).await?;
         let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM collection_chunks WHERE tenant_id = $1 AND index_version_id = $2",
+            "SELECT COUNT(*) FROM collection_chunks WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $3",
         )
-        .bind(&self.tenant_id)
+        .persistent(false).bind(&self.tenant_id)
         .bind(index_id)
+        .bind(&collection)
         .fetch_one(&self.pool)
         .await
         .map_err(storage_err)?;
@@ -1218,11 +1224,13 @@ impl PgRetrieval {
         }
         let first: String = sqlx::query_scalar(
             "SELECT text FROM collection_chunks
-              WHERE tenant_id = $1 AND index_version_id = $2
+              WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $3
               ORDER BY chunk_id LIMIT 1",
         )
+        .persistent(false)
         .bind(&self.tenant_id)
         .bind(index_id)
+        .bind(&collection)
         .fetch_one(&self.pool)
         .await
         .map_err(storage_err)?;
@@ -1233,12 +1241,14 @@ impl PgRetrieval {
             .join(" ");
         let hits: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM collection_chunks
-              WHERE tenant_id = $1 AND index_version_id = $2
+              WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $4
                 AND ts @@ plainto_tsquery('english', $3)",
         )
+        .persistent(false)
         .bind(&self.tenant_id)
         .bind(index_id)
         .bind(&probe)
+        .bind(&collection)
         .fetch_one(&self.pool)
         .await
         .map_err(storage_err)?;
@@ -1359,6 +1369,7 @@ impl PgRetrieval {
              )
             "#,
         )
+        .persistent(false)
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(keep as i64)
@@ -1632,7 +1643,7 @@ impl PgRetrieval {
                     AND c.ts @@ q.candidates
                   ORDER BY rank DESC, c.chunk_id LIMIT $7",
         )
-        .bind(&self.tenant_id)
+        .persistent(false).bind(&self.tenant_id)
         .bind(collection_id)
         .bind(&index_id)
         .bind(lexical_text(query).as_ref())
@@ -1752,6 +1763,7 @@ impl PgRetrieval {
                       ORDER BY distance, candidates.chunk_id",
             );
                 let vector = sqlx::query(&sql)
+                    .persistent(false)
                     .bind(&self.tenant_id)
                     .bind(collection_id)
                     .bind(&index_id)
@@ -2010,6 +2022,7 @@ impl PgRetrieval {
                  SELECT $1, $2, $3, '', 0, total.n FROM total
                  ON CONFLICT DO NOTHING",
         )
+        .persistent(false)
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(index_id)

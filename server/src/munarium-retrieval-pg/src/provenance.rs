@@ -365,6 +365,16 @@ impl PgRetrieval {
     /// Compare the stored chunks with the receipts computed from their exact
     /// source slices, without reopening originals or repeating OCR.
     pub async fn index_location_coverage(&self, index: &str) -> Result<Value> {
+        let (_, coverage) = self.coverage_with_collection(index).await?;
+        Ok(coverage)
+    }
+
+    // Verification needs the authorized version's partition key even when
+    // this version predates location receipts.
+    pub(crate) async fn coverage_with_collection(
+        &self,
+        index: &str,
+    ) -> Result<(Option<String>, Value)> {
         let row = sqlx::query("SELECT collection_id, shape_ref, manifest FROM index_versions WHERE tenant_id=$1 AND id=$2")
             .bind(&self.tenant_id).bind(index).fetch_optional(self.pool()).await.map_err(storage_err)?
             .ok_or_else(|| KernelError::NotFound { kind: "index", id: index.to_string() })?;
@@ -377,7 +387,7 @@ impl PgRetrieval {
         }
         let manifest: Value = row.get("manifest");
         let Some(intended) = manifest["location_coverage_sources"].as_u64() else {
-            return Ok(json!({ "status": "granularity unavailable" }));
+            return Ok((collection, json!({ "status": "granularity unavailable" })));
         };
         let outcomes = sqlx::query(
             "SELECT source_id, source_hash, source_path, extraction_status, partial,
@@ -433,7 +443,7 @@ impl PgRetrieval {
                     .bind(source)
                     .bind(after);
                 if let Some(collection) = &collection {
-                    page = page.bind(collection);
+                    page = page.persistent(false).bind(collection);
                 }
                 let rows = page.fetch_all(self.pool()).await.map_err(storage_err)?;
                 for chunk in &rows {
@@ -476,8 +486,8 @@ impl PgRetrieval {
         let mut total = sqlx::query_scalar(&total_query)
             .bind(&self.tenant_id)
             .bind(index);
-        if let Some(collection) = collection {
-            total = total.bind(collection);
+        if let Some(collection) = &collection {
+            total = total.persistent(false).bind(collection);
         }
         let total: i64 = total.fetch_one(self.pool()).await.map_err(storage_err)?;
         let missing_outcomes = intended.saturating_sub(outcomes.len() as u64);
@@ -486,14 +496,17 @@ impl PgRetrieval {
             && invalid_sources == 0
             && total == chunks
             && total == located;
-        Ok(json!({
-            "status": if complete { "complete" } else { "incomplete" },
-            "intended_sources": intended, "source_outcomes": outcomes.len(),
-            "missing_outcomes": missing_outcomes, "extraction_gaps": extraction_gaps,
-            "extraction_gap_reasons": extraction_gap_reasons,
-            "invalid_sources": invalid_sources, "chunks": total, "located_chunks": located,
-            "chunks_without_outcome": total.saturating_sub(chunks).max(0),
-        }))
+        Ok((
+            collection,
+            json!({
+                "status": if complete { "complete" } else { "incomplete" },
+                "intended_sources": intended, "source_outcomes": outcomes.len(),
+                "missing_outcomes": missing_outcomes, "extraction_gaps": extraction_gaps,
+                "extraction_gap_reasons": extraction_gap_reasons,
+                "invalid_sources": invalid_sources, "chunks": total, "located_chunks": located,
+                "chunks_without_outcome": total.saturating_sub(chunks).max(0),
+            }),
+        ))
     }
 
     pub(crate) async fn record_chunk_provenance(
@@ -557,7 +570,7 @@ impl PgRetrieval {
     ) -> Result<HashMap<String, String>> {
         let rows: Vec<(String, String)> = if let Some(collection) = collection {
             sqlx::query_as("SELECT DISTINCT source_id, source_hash FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2 AND index_version_id=$3 AND source_id=ANY($4)")
-                .bind(&self.tenant_id).bind(collection).bind(index).bind(ids).fetch_all(self.pool()).await
+                .persistent(false).bind(&self.tenant_id).bind(collection).bind(index).bind(ids).fetch_all(self.pool()).await
         } else {
             sqlx::query_as("SELECT DISTINCT source_id, source_hash FROM index_chunks WHERE tenant_id=$1 AND index_version_id=$2 AND source_id=ANY($3)")
                 .bind(&self.tenant_id).bind(index).bind(ids).fetch_all(self.pool()).await

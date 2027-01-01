@@ -122,7 +122,7 @@ async fn wire_integer_watermarks_are_exact_and_overflow_does_not_mutate() {
         .await
         .unwrap());
     let ordinal: i32 = sqlx::query_scalar("SELECT ordinal FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2 AND index_version_id='idx-max-ordinal'")
-        .bind(&tenant).bind(&col.id).fetch_one(store.pool()).await.unwrap();
+        .persistent(false).bind(&tenant).bind(&col.id).fetch_one(store.pool()).await.unwrap();
     assert_eq!(ordinal, i32::MAX);
     prepared.chunks[0].ordinal = i32::MAX as u32 + 1;
     assert!(matches!(

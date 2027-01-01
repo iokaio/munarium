@@ -938,10 +938,12 @@ async fn one_active_index_per_collection() {
     r.retire_old_collection(&col.id, 0).await.expect("retire");
     let leftover: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM collection_chunks
-          WHERE tenant_id = $1 AND index_version_id = $2",
+          WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $3",
     )
+    .persistent(false)
     .bind(&tenant)
     .bind(&v1.id)
+    .bind(&col.id)
     .fetch_one(r.pool())
     .await
     .expect("leftover");
@@ -1730,6 +1732,7 @@ async fn sparse_generation_exact_oracle_and_hnsw_recall() {
         .unwrap();
     // Replace only this fixture's chunks with analytically scored vectors.
     sqlx::query("DELETE FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2")
+        .persistent(false)
         .bind(&tenant)
         .bind(&col.id)
         .execute(r.pool())
@@ -1797,7 +1800,7 @@ async fn sparse_generation_exact_oracle_and_hnsw_recall() {
         );
         assert_eq!(&result.envelope.index_version, version);
         let plan: Vec<String> = sqlx::query_scalar("EXPLAIN (COSTS OFF) SELECT chunk_id FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2 AND index_version_id=$3 ORDER BY embedding <=> $4 LIMIT 10")
-            .bind(&tenant).bind(&col.id).bind(version).bind(pgvector::Vector::from(vector.clone()))
+            .persistent(false).bind(&tenant).bind(&col.id).bind(version).bind(pgvector::Vector::from(vector.clone()))
             .fetch_all(ann.pool()).await.unwrap();
         assert!(
             plan.iter()

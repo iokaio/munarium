@@ -7,6 +7,15 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- Collection queries now lock only the partitions they need. Previously
+  PostgreSQL could report `out of shared memory` on a server with many
+  collections, even during a search in one collection. In a single session
+  on PostgreSQL 16.15 with default settings, filtering sources first failed
+  at 2,519 empty collection partitions and verifying an index at 2,520.
+  Concurrent operations can exhaust lock space sooner. Planning with the
+  collection ID on each call can add one database round trip per search
+  statement. See [PostgreSQL lock capacity](docs/ops/index-deletion-runbook.md#postgresql-lock-capacity).
+
 - The local capacity suite adds a [Server limits trial](docs/guides/measuring-performance.md#run-the-server-limits-trial)
   with generated documents, mixed traffic, a second tenant and interrupted
   upload recovery. Receipts distinguish planned boundaries from observed results.

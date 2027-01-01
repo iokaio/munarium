@@ -119,7 +119,7 @@ impl PgRetrieval {
                   ORDER BY c.chunk_id
                   LIMIT $5",
             )
-            .bind(&self.tenant_id)
+            .persistent(false).bind(&self.tenant_id)
             .bind(collection_id)
             .bind(index_version_id)
             .bind(&after)
@@ -338,6 +338,7 @@ impl PgRetrieval {
               WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
               ORDER BY c.source_id",
         )
+        .persistent(false)
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(index_version_id)
@@ -473,6 +474,7 @@ impl PgRetrieval {
                                 WHERE tenant_id = $1 AND collection_id = $2
                                   AND index_version_id = $3 AND embedding IS NOT NULL)",
             )
+            .persistent(false)
             .bind(&self.tenant_id)
             .bind(cid)
             .bind(index_version_id)

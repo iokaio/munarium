@@ -66,7 +66,7 @@ impl Pins {
                     FROM collection_chunks k JOIN sources s USING(tenant_id,source_id)
                     WHERE k.tenant_id=$1 AND k.collection_id=$2 AND k.index_version_id=$3 AND k.chunk_id=ANY($4)
                     ORDER BY k.chunk_id")
-                    .bind(tenant).bind(collection).bind(&e.index_version).bind(&missing)
+                    .persistent(false).bind(tenant).bind(collection).bind(&e.index_version).bind(&missing)
                     .fetch_all(&mut **tx).await.map_err(database)?;
                 for p in extra {
                     chunks.insert(p.chunk_id.clone());
@@ -301,12 +301,7 @@ impl Record {
             }
             revisions.push((stamp, publications));
         }
-        let passages: Vec<Value> = sqlx::query_scalar(include_str!("passages.sql"))
-            .bind(tenant)
-            .bind(json!(pins.passages))
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(database)?;
+        let passages = lock_passages(tx, tenant, &pins.passages).await?;
         if passages.len() != pins.passages.len() {
             return Ok(None);
         }
@@ -342,5 +337,89 @@ impl Record {
             }
         }
         Ok(Some(json!([revisions, passages, claims, parent])))
+    }
+}
+
+async fn lock_passages(tx: &mut Tx<'_>, tenant: &str, passages: &[Passage]) -> Result<Vec<Value>> {
+    if passages.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The join to a JSON recordset alone cannot prune partitions at plan time.
+    // Pass the same keys separately and plan with the values on every call.
+    let keys: BTreeSet<_> = passages.iter().map(|p| p.collection_id.as_str()).collect();
+    sqlx::query_scalar(include_str!("passages.sql"))
+        .persistent(false)
+        .bind(tenant)
+        .bind(json!(passages))
+        .bind(keys.into_iter().collect::<Vec<_>>())
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(database)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn certified_passage_locks_cover_only_the_two_pinned_collections() {
+    let Some((_db, config)) = crate::datastore_jobs::drain_tests::isolated_postgres().await else {
+        return;
+    };
+    let state = AppState::new(config).await.unwrap();
+    let pool = state.pg_pool().unwrap();
+    let tenant = "passage-locks";
+    let retrieval = state.retrieval_for(tenant).unwrap();
+    let (source, _, _) = retrieval
+        .put_source("", "text/plain", "manual.txt", None, b"One passage.")
+        .await
+        .unwrap();
+    let mut expected = Vec::new();
+    let mut pins = Vec::new();
+    for name in ["left", "right", "other", "unused"] {
+        let id = retrieval
+            .ensure_collection(name, "text@1", 0, &[], None)
+            .await
+            .unwrap()
+            .id;
+        if name == "other" || name == "unused" {
+            continue;
+        }
+        retrieval.bind_source(&id, &source, None).await.unwrap();
+        retrieval
+            .build_collection_index(&id, 500, 1, true)
+            .await
+            .unwrap();
+        let pin: Passage = sqlx::query_as(
+            "SELECT collection_id,index_version_id AS index_version,source_id,
+                    'manual.txt' AS source_path,source_hash,chunk_id,text AS body
+             FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2",
+        )
+        .persistent(false)
+        .bind(tenant)
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        pins.push(pin);
+        let leaf: i64 = sqlx::query_scalar(
+            "SELECT tableoid::bigint FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2"
+        ).persistent(false).bind(tenant).bind(&id).fetch_one(pool).await.unwrap();
+        expected.push(leaf);
+    }
+    expected.sort_unstable();
+    let mut conn = pool.acquire().await.unwrap();
+    for _ in 0..7 {
+        use sqlx::Connection;
+        let mut tx = conn.begin().await.unwrap();
+        let stamps = lock_passages(&mut tx, tenant, &pins).await.unwrap();
+        assert_eq!(stamps.len(), 2);
+        let locked: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT relation::bigint FROM pg_locks JOIN pg_inherits ON inhrelid=relation
+             WHERE pid=pg_backend_pid() AND granted AND inhparent='collection_chunks'::regclass
+             ORDER BY 1",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(locked, expected);
+        tx.rollback().await.unwrap();
     }
 }

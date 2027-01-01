@@ -19,6 +19,7 @@ sources are the guide chapters and script comments cited inline.
 
 | Symptom | Meaning | Fix |
 |---|---|---|
+| PostgreSQL `out of shared memory` with a hint about `max_locks_per_transaction` | concurrent operations or a scan across collections exhausted shared lock space | check [partition and index locks](index-deletion-runbook.md#postgresql-lock-capacity) before changing the setting |
 | 400 `uid-required` | the contract: every /v1 call carries `X-Munarium-Uid` | send the header and use the returned request ID to find the refusal in the logs |
 | 403 `uid-mismatch` | JWT `sub` disagrees with the asserted uid | use the token owner's uid |
 | 409 `head-conflict` | NORMAL optimistic concurrency, not an error to page on | read again, decide again, retry with a fresh Idempotency-Key |

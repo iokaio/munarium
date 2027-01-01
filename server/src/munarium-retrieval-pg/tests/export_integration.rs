@@ -106,6 +106,7 @@ async fn an_export_reproduces_the_committed_chunks_in_stable_order() {
         "SELECT COUNT(*) FROM collection_chunks
           WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3",
     )
+    .persistent(false)
     .bind("tenant-export-a")
     .bind(&col)
     .bind(&version)
@@ -180,6 +181,7 @@ async fn the_walk_crosses_page_boundaries_without_gaps_or_repeats() {
         "SELECT COUNT(*) FROM collection_chunks
           WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3",
     )
+    .persistent(false)
     .bind("tenant-export-c")
     .bind(&col)
     .bind(&version)
