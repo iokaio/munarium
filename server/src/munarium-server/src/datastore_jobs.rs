@@ -999,10 +999,12 @@ pub async fn list_jobs(
             "build jobs require the postgres store".into(),
         ))
     })?;
-    let jobs = BuildJobs::new(pool.clone())
-        .list(&ctx.tenant_id, 50)
+    const LISTED: usize = 50;
+    let mut jobs = BuildJobs::new(pool.clone())
+        .list(&ctx.tenant_id, LISTED as i64 + 1)
         .await?;
     Ok(axum::Json(dto::IndexBuildJobListResponse {
+        truncated: crate::report_page::cut(&mut jobs, LISTED),
         jobs: jobs.into_iter().map(job_dto).collect(),
     }))
 }
@@ -1600,6 +1602,7 @@ mod tests {
         let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
         let rows = fixture["rows"].as_array().unwrap();
         let list = dto::IndexBuildJobListResponse {
+            truncated: false,
             jobs: rows.iter().map(|r| job_dto(job_from_row(r))).collect(),
         };
         let got = serde_json::to_value(list).unwrap();

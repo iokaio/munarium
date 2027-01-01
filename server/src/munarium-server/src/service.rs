@@ -248,8 +248,16 @@ pub async fn get_findings(
     version_id: &str,
     q: &munarium_core::storage::FindingsQuery,
 ) -> Result<dto::FindingsResponse> {
-    let rows = store.findings(version_id, q).await?;
+    let most = q.limit.unwrap_or(1_000);
+    let mut q = q.clone();
+    q.limit = Some(match most {
+        // The store takes a signed number.
+        most if most < i64::MAX as usize => most + 1,
+        most => most,
+    });
+    let mut rows = store.findings(version_id, &q).await?;
     Ok(dto::FindingsResponse {
+        truncated: crate::report_page::cut(&mut rows, most),
         findings: rows
             .into_iter()
             .map(|r| dto::StoredFindingDto {

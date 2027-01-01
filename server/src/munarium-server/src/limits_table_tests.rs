@@ -643,3 +643,84 @@ async fn embedding_cache_stays_within_its_limit() {
         assert!(state.providers.embedding_entries().unwrap() <= most);
     }
 }
+
+/// A list that Server cuts says so, and the same list at its length does not.
+#[tokio::test]
+async fn a_cut_list_says_so() {
+    use munarium_proto::mmp::v1::{self as pb, admin_service_server::AdminService};
+    let Some(state) = state().await else {
+        return;
+    };
+    let pool = state.pg_pool().unwrap().clone();
+    let AuthMode::Static(tokens) = &state.config.auth else {
+        unreachable!()
+    };
+    let tenant = tokens[0].1.clone();
+    let app = crate::rest::router(state.clone());
+    let store = state.store_for(&tenant).await.unwrap();
+    let memory = store.create_version(None, None).await.unwrap();
+    let memory: &str = &memory;
+    for (insert, remove, path, rows, most) in [
+        (
+            "INSERT INTO access_tokens (tenant_id, jti, uid, access_level, scopes, issued_by, expires_at)
+             SELECT $1, 'tok-' || n, $2, 0, '{query}', 'test', now() FROM generate_series(1, 501) n",
+            "DELETE FROM access_tokens WHERE tenant_id = $1 AND jti = 'tok-1'",
+            "/v1/access-tokens".to_string(),
+            "tokens",
+            500,
+        ),
+        (
+            "INSERT INTO index_build_jobs (tenant_id, job_id, kind, index_version_id, requested_by)
+             SELECT $1, 'job-' || n, 'rebuild', 'index-' || n, $2 FROM generate_series(1, 51) n",
+            "DELETE FROM index_build_jobs WHERE tenant_id = $1 AND job_id = 'job-1'",
+            "/v1/index-build-jobs".to_string(),
+            "jobs",
+            50,
+        ),
+        (
+            "INSERT INTO evidence_access (tenant_id, evidence_id, uid, kind, outcome, at)
+             SELECT $1, 'ev-1', $2, 'rows', 'ok', to_timestamp(n) FROM generate_series(1, 3) n",
+            "DELETE FROM evidence_access WHERE tenant_id = $1 AND at = to_timestamp(1)",
+            "/v1/evidence/ev-1/accesses?limit=2".to_string(),
+            "accesses",
+            2,
+        ),
+        (
+            "INSERT INTO gate_findings (tenant_id, version_id, seq, rule_id, severity, message)
+             SELECT $1, $2, 1, 'rule-' || n, 'warn', 'm' FROM generate_series(1, 1001) n",
+            "DELETE FROM gate_findings WHERE tenant_id = $1 AND rule_id = 'rule-1'",
+            format!("/v1/versions/{memory}/findings"),
+            "findings",
+            1_000,
+        ),
+    ] {
+        sqlx::query(insert)
+            .bind(&tenant)
+            .bind(memory)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for cut in [true, false] {
+            let (status, _, body) = answered(&app, get(path.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(body[rows].as_array().unwrap().len(), most, "{path}");
+            assert_eq!(body.get("truncated"), cut.then_some(&json!(true)), "{path}");
+            if rows == "tokens" {
+                let admin = crate::grpc_platform::AdminSvc {
+                    state: state.clone(),
+                };
+                let mut all = tonic::Request::new(pb::ListAccessTokensRequest::default());
+                let bearer = "Bearer m".parse().unwrap();
+                all.metadata_mut().insert("authorization", bearer);
+                let list = admin.list_access_tokens(all).await.unwrap().into_inner();
+                assert_eq!((list.tokens.len(), list.truncated), (most, cut));
+            }
+            sqlx::query(remove)
+                .bind(&tenant)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    }
+}

@@ -230,9 +230,12 @@ pub async fn get_accesses(
         .unwrap_or(munarium_core::evidence::DEFAULT_ACCESSES_LIMIT);
     let limit =
         crate::limit_notice::adjust(munarium_limits::Limit::EvidenceAccess, limit as i128) as usize;
-    let rows = evidence_api::op_accesses(&state, &ctx.tenant_id, &evidence_id, limit).await?;
+    let mut rows =
+        evidence_api::op_accesses(&state, &ctx.tenant_id, &evidence_id, limit + 1).await?;
+    let truncated = crate::report_page::cut(&mut rows, limit);
     Ok(Json(dto::EvidenceAccessesResponse {
         evidence_id,
+        truncated,
         accesses: rows
             .into_iter()
             .map(|a| dto::EvidenceAccessDto {

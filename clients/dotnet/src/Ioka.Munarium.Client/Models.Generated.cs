@@ -1123,6 +1123,7 @@ public sealed record EvidenceAccessesResponse
 {
     [JsonPropertyName("accesses")] public required List<EvidenceAccessDto> Accesses { get; init; }
     [JsonPropertyName("evidence_id")] public required string EvidenceId { get; init; }
+    [JsonPropertyName("truncated")] public bool? Truncated { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
@@ -1217,6 +1218,7 @@ public sealed record FeedbackSnapshot
 public sealed record FindingsResponse
 {
     [JsonPropertyName("findings")] public required List<StoredFindingDto> Findings { get; init; }
+    [JsonPropertyName("truncated")] public bool? Truncated { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
@@ -1424,6 +1426,7 @@ public sealed record IndexBuildJobEventsResponse
 public sealed record IndexBuildJobListResponse
 {
     [JsonPropertyName("jobs")] public required List<IndexBuildJobDto> Jobs { get; init; }
+    [JsonPropertyName("truncated")] public bool? Truncated { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
@@ -2832,6 +2835,7 @@ public sealed record TokenInfoDto
 public sealed record TokensResponse
 {
     [JsonPropertyName("tokens")] public required List<TokenInfoDto> Tokens { get; init; }
+    [JsonPropertyName("truncated")] public bool? Truncated { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 

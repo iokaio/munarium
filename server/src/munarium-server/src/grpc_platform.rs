@@ -539,7 +539,7 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         let ctx = mgmt_principal(&self.state, req.metadata())?;
         let inner = req.into_inner();
         let uid = crate::grpc::none_if_empty(&inner.uid);
-        let tokens = crate::reports_api::op_list_tokens(
+        let list = crate::reports_api::op_list_tokens(
             &self.state,
             &ctx.tenant_id,
             uid.as_deref(),
@@ -548,7 +548,9 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         .await
         .map_err(|e| to_status(&e))?;
         Ok(Response::new(pb::ListAccessTokensResponse {
-            tokens: tokens
+            truncated: list.truncated,
+            tokens: list
+                .tokens
                 .into_iter()
                 .map(|t| pb::AccessTokenInfo {
                     jti: t.jti,

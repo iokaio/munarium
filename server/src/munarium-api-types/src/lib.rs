@@ -852,6 +852,9 @@ pub struct StoredFindingDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct FindingsResponse {
     pub findings: Vec<StoredFindingDto>,
+    /// True if more findings match than `limit`, or than 1,000 without a `limit`. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// `POST /v1/versions/{id}/findings`: file findings a service
@@ -1832,6 +1835,9 @@ pub struct TokenInfoDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct TokensResponse {
     pub tokens: Vec<TokenInfoDto>,
+    /// True if more tokens match than the newest 500 in this list. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -3252,6 +3258,9 @@ pub struct EvidenceAccessesResponse {
     pub evidence_id: String,
     /// Newest first.
     pub accesses: Vec<EvidenceAccessDto>,
+    /// True if older accesses exist beyond `limit`. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// `POST /v1/evidence/{id}/legal-hold` — place or lift a hold.
@@ -3378,6 +3387,9 @@ pub struct IndexBuildJobDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct IndexBuildJobListResponse {
     pub jobs: Vec<IndexBuildJobDto>,
+    /// True if older jobs exist beyond the newest 50. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// What one build job did to one index version, from its durable records

@@ -298,6 +298,7 @@ async fn two_person_different_named_operators_execute_once() {
         crate::reports_api::op_list_tokens(&f.state, &f.tenant, None, false)
             .await
             .unwrap()
+            .tokens
             .len()
     };
     for person in [&first, &alias] {
@@ -356,7 +357,8 @@ async fn two_person_different_named_operators_execute_once() {
     assert_eq!(b.status(), StatusCode::OK);
     let rows = crate::reports_api::op_list_tokens(&f.state, &f.tenant, None, false)
         .await
-        .unwrap();
+        .unwrap()
+        .tokens;
     assert_eq!(rows.len(), 1);
     let mut disclosures = 0;
     for response in [a, b, f.decide(&second, &url, &digest, "approve").await] {
@@ -466,6 +468,7 @@ async fn two_person_typed_admin_cannot_issue_or_revoke() {
         crate::reports_api::op_list_tokens(&f.state, &f.tenant, None, false)
             .await
             .unwrap()
+            .tokens
             .is_empty()
     );
 }
@@ -770,6 +773,7 @@ async fn two_person_shared_session_cannot_file_or_self_approve() {
         crate::reports_api::op_list_tokens(&f.state, &f.tenant, None, false)
             .await
             .unwrap()
+            .tokens
             .is_empty()
     );
 }
@@ -866,6 +870,7 @@ async fn two_person_expired_request_fails_and_cannot_be_looked_up_by_another_ten
         crate::reports_api::op_list_tokens(&f.state, &f.tenant, None, false)
             .await
             .unwrap()
+            .tokens
             .is_empty()
     );
 }
@@ -1243,6 +1248,7 @@ async fn two_person_latest_verified_group_loss_blocks_a_pending_request() {
         crate::reports_api::op_list_tokens(&f.state, &f.tenant, None, false)
             .await
             .unwrap()
+            .tokens
             .is_empty()
     );
 }
@@ -1458,6 +1464,7 @@ operators:
         crate::reports_api::op_list_tokens(&f.state, &f.tenant, None, false)
             .await
             .unwrap()
+            .tokens
             .is_empty()
     );
     std::fs::write(&f.path, rules).unwrap();

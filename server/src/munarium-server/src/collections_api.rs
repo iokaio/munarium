@@ -86,6 +86,9 @@ pub async fn op_get_collection(
     collection_dto(&retrieval, info).await
 }
 
+/// Index versions on the collection page of the console.
+pub const INDEX_VERSIONS_SHOWN: i64 = 50;
+
 /// One built index version of a collection, for the /admin collection
 /// viewer (2026-08-27). Manifests stay resolvable after `retireOld` reclaims
 /// chunk storage, so a retired version still lists here — the operator sees
@@ -98,18 +101,22 @@ pub struct IndexVersionRow {
     pub manifest: serde_json::Value,
 }
 
+/// The newest `INDEX_VERSIONS_SHOWN`, or only `version`.
 pub async fn op_collection_indexes(
     state: &AppState,
     tenant_id: &str,
     collection_id: &str,
+    version: Option<&str>,
 ) -> Result<Vec<IndexVersionRow>> {
     let rows: Vec<(String, bool, i64, String, serde_json::Value)> = sqlx::query_as(
         "SELECT id, active, watermark_seq, built_at::text, manifest FROM index_versions
-          WHERE tenant_id = $1 AND collection_id = $2
-          ORDER BY built_at DESC LIMIT 50",
+          WHERE tenant_id = $1 AND collection_id = $2 AND ($3::text IS NULL OR id = $3)
+          ORDER BY built_at DESC LIMIT $4",
     )
     .bind(tenant_id)
     .bind(collection_id)
+    .bind(version)
+    .bind(INDEX_VERSIONS_SHOWN)
     .fetch_all(crate::runbooks_api::pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;

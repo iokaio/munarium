@@ -84,6 +84,8 @@ message AccessTokenInfo {
 }
 message ListAccessTokensResponse {
   repeated AccessTokenInfo tokens = 1;
+  // More tokens match than the newest 500 in this list.
+  bool truncated = 2;
 }
 
 message RevokeAccessTokenRequest {

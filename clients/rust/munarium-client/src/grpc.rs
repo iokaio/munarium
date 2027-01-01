@@ -2091,6 +2091,7 @@ impl TokensPlane for GrpcTransport {
             .into_inner();
         Ok(dto::TokensResponse {
             tokens: resp.tokens.into_iter().map(access_token_info_dto).collect(),
+            truncated: resp.truncated,
         })
     }
 

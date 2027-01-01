@@ -1088,7 +1088,8 @@ public final class OpenApiModels {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record EvidenceAccessesResponse(
             @JsonProperty("accesses") List<EvidenceAccessDto> accesses,
-            @JsonProperty("evidence_id") String evidenceId) {}
+            @JsonProperty("evidence_id") String evidenceId,
+            @JsonProperty("truncated") Boolean truncated) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record EvidenceGrantDto(
@@ -1178,7 +1179,8 @@ public final class OpenApiModels {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record FindingsResponse(
-            @JsonProperty("findings") List<StoredFindingDto> findings) {}
+            @JsonProperty("findings") List<StoredFindingDto> findings,
+            @JsonProperty("truncated") Boolean truncated) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record FulfillPromiseResponse(
@@ -1351,7 +1353,8 @@ public final class OpenApiModels {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record IndexBuildJobListResponse(
-            @JsonProperty("jobs") List<IndexBuildJobDto> jobs) {}
+            @JsonProperty("jobs") List<IndexBuildJobDto> jobs,
+            @JsonProperty("truncated") Boolean truncated) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record IndexBuildJobProgressDto(
@@ -2753,7 +2756,8 @@ public final class OpenApiModels {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record TokensResponse(
-            @JsonProperty("tokens") List<TokenInfoDto> tokens) {}
+            @JsonProperty("tokens") List<TokenInfoDto> tokens,
+            @JsonProperty("truncated") Boolean truncated) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record TurnCompletionDto(

@@ -1474,22 +1474,23 @@ impl ArtifactDamageLedger {
         Ok(row.map(|r| to_pin(&r)))
     }
 
-    /// Every pin with a finding, blocked first.
+    /// Pins with a finding, blocked first: at most one more than `LIST_ROWS`.
     pub async fn pins(&self) -> Result<Vec<PinState>> {
         let rows = sqlx::query(
             "SELECT index_version_id, artifact_id, generation, state, active_incident_id
                FROM artifact_integrity_pins WHERE tenant_id = $1
               ORDER BY (state = 'blocked') DESC, updated_at DESC
-              LIMIT 500",
+              LIMIT $2",
         )
         .bind(&self.tenant_id)
+        .bind(LIST_ROWS as i64 + 1)
         .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
         Ok(rows.iter().map(to_pin).collect())
     }
 
-    /// Incidents, newest first.
+    /// Incidents, newest first: at most one more than `LIST_ROWS`.
     pub async fn incidents(&self) -> Result<Vec<Incident>> {
         let rows = sqlx::query(
             "SELECT i.incident_id, i.index_version_id, i.artifact_id, i.object_key,
@@ -1503,9 +1504,10 @@ impl ArtifactDamageLedger {
                  ON a.tenant_id = i.tenant_id AND a.attempt_id = i.clearing_attempt_id
               WHERE i.tenant_id = $1
               ORDER BY i.blocked_at DESC, i.incident_id
-              LIMIT 500",
+              LIMIT $2",
         )
         .bind(&self.tenant_id)
+        .bind(LIST_ROWS as i64 + 1)
         .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
@@ -1568,6 +1570,10 @@ impl ArtifactDamageLedger {
             .collect())
     }
 }
+
+/// The rows that one list shows an operator. The reads return one more, so
+/// that the caller can say when the list was cut.
+pub const LIST_ROWS: usize = 500;
 
 /// Every repair attempt currently verifying, across tenants: `(tenant,
 /// attempt)`. Environment-scoped like the serving warmer's selector read,
@@ -1704,12 +1710,13 @@ pub async fn revoke_verifier(
         })
 }
 
-/// Every enrolled verifier key, active first.
+/// Enrolled verifier keys, active first: at most one more than `LIST_ROWS`.
 pub async fn verifier_keys(pool: &PgPool) -> Result<Vec<VerifierKeyRecord>> {
     let rows = sqlx::query(&format!(
         "SELECT {KEY_COLUMNS} FROM artifact_verifier_keys
-          ORDER BY (revoked_at IS NULL) DESC, enrolled_at DESC, fingerprint LIMIT 500"
+          ORDER BY (revoked_at IS NULL) DESC, enrolled_at DESC, fingerprint LIMIT $1"
     ))
+    .bind(LIST_ROWS as i64 + 1)
     .fetch_all(pool)
     .await
     .map_err(storage_err)?;

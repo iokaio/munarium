@@ -16,13 +16,17 @@ pub struct Request {
     pub live: bool,
 }
 
+/// The newest requests that one list shows.
+pub const RECENT: i64 = 100;
+
 pub async fn recent(pool: &PgPool, tenant: &str) -> Result<Vec<Request>> {
     tenant_query(
         "SELECT id, request, digest, outcome, receipt, expires_at > clock_timestamp() AS live
             FROM console_approvals",
         tenant,
     )
-    .push(" ORDER BY created_at DESC, id DESC LIMIT 100")
+    .push(" ORDER BY created_at DESC, id DESC LIMIT ")
+    .push_bind(RECENT)
     .build_query_as()
     .fetch_all(pool)
     .await

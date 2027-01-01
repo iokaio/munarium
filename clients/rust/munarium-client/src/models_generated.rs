@@ -1434,6 +1434,8 @@ pub struct EvidenceAccessDto {
 pub struct EvidenceAccessesResponse {
     pub accesses: Vec<EvidenceAccessDto>,
     pub evidence_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }
@@ -1541,6 +1543,8 @@ pub struct FeedbackSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FindingsResponse {
     pub findings: Vec<StoredFindingDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }
@@ -1796,6 +1800,8 @@ pub struct IndexBuildJobEventsResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexBuildJobListResponse {
     pub jobs: Vec<IndexBuildJobDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }
@@ -3569,6 +3575,8 @@ pub struct TokenInfoDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TokensResponse {
     pub tokens: Vec<TokenInfoDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }

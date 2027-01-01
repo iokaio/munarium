@@ -926,6 +926,7 @@ class EvidenceAccessDto(_Model):
 class EvidenceAccessesResponse(_Model):
     accesses: list[EvidenceAccessDto]
     evidence_id: str
+    truncated: bool | None = None
 
 
 class EvidenceGrantDto(_Model):
@@ -1002,6 +1003,7 @@ class FeedbackSnapshot(_Model):
 
 class FindingsResponse(_Model):
     findings: list[StoredFindingDto]
+    truncated: bool | None = None
 
 
 class FulfillPromiseResponse(_Model):
@@ -1163,6 +1165,7 @@ class IndexBuildJobEventsResponse(_Model):
 
 class IndexBuildJobListResponse(_Model):
     jobs: list[IndexBuildJobDto]
+    truncated: bool | None = None
 
 
 class IndexBuildJobProgressDto(_Model):
@@ -2295,6 +2298,7 @@ class TokenInfoDto(_Model):
 
 class TokensResponse(_Model):
     tokens: list[TokenInfoDto]
+    truncated: bool | None = None
 
 
 class TurnCompletionDto(_Model):

@@ -163,7 +163,7 @@ pub struct ShadowView {
 
 /// How many rows the page will render per table. A bounded page stays useful
 /// during an incident; an unbounded one becomes part of it.
-const MAX_ROWS: i64 = 200;
+pub const MAX_ROWS: i64 = 200;
 /// Beyond this a snapshot is stale; beyond twice this it is unknown. Derived
 /// from the heartbeat interval by the caller in a later slice — fixed here so
 /// the page has one definition rather than three.
@@ -241,7 +241,8 @@ pub async fn op_storage_snapshot(state: &AppState, tenant: &str) -> Result<Stora
 
     let rollout_rows = sqlx::query(
         "SELECT scope_kind, scope_id, serving, prewarm_staged,
-                required_versions_policy, generation
+                required_versions_policy, generation,
+                count(*) FILTER (WHERE serving = 'datastore') OVER () AS datastore_scopes
            FROM retrieval_rollout
           WHERE tenant_id = $1
           ORDER BY scope_kind, scope_id
@@ -253,6 +254,9 @@ pub async fn op_storage_snapshot(state: &AppState, tenant: &str) -> Result<Stora
     .await
     .map_err(store_err)?;
 
+    let rollout_datastore_scopes = rollout_rows
+        .first()
+        .map_or(0, |r| r.get("datastore_scopes"));
     let rollout: Vec<RolloutRow> = rollout_rows
         .into_iter()
         .map(|r| RolloutRow {
@@ -264,8 +268,6 @@ pub async fn op_storage_snapshot(state: &AppState, tenant: &str) -> Result<Stora
             generation: r.get("generation"),
         })
         .collect();
-    let rollout_datastore_scopes =
-        rollout.iter().filter(|r| r.serving == "datastore").count() as i64;
 
     // Node snapshots are environment-scoped, not tenant-scoped: a process
     // serves every tenant. They carry no tenant identifier at all, which is

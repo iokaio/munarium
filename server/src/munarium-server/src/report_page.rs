@@ -226,6 +226,13 @@ pub(crate) fn visible_sql(raw: &str, created: &str, at: &str, snap: &str, next: 
               END)")
 }
 
+/// Cut a list that was read with one row more than `most`. True if it had it.
+pub(crate) fn cut<T>(rows: &mut Vec<T>, most: usize) -> bool {
+    let more = rows.len() > most;
+    rows.truncate(most);
+    more
+}
+
 pub(crate) fn visible(table: &str, at: &str, snap: &str) -> String {
     visible_sql(
         &format!("{table}xmin"),

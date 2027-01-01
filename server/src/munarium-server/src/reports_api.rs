@@ -1487,15 +1487,9 @@ pub async fn list_tokens(
 ) -> ApiResult<Json<dto::TokensResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    Ok(Json(dto::TokensResponse {
-        tokens: op_list_tokens(
-            &state,
-            &ctx.tenant_id,
-            q.uid.as_deref(),
-            q.active.unwrap_or(false),
-        )
-        .await?,
-    }))
+    let uid = q.uid.as_deref();
+    let tokens = op_list_tokens(&state, &ctx.tenant_id, uid, q.active.unwrap_or(false)).await?;
+    Ok(Json(tokens))
 }
 
 /// The issuance-audit read, shared by both planes (never token material).
@@ -1505,8 +1499,9 @@ pub async fn op_list_tokens(
     tenant: &str,
     uid: Option<&str>,
     active: bool,
-) -> std::result::Result<Vec<dto::TokenInfoDto>, KernelError> {
-    let rows: Vec<(
+) -> std::result::Result<dto::TokensResponse, KernelError> {
+    const MOST: usize = 500;
+    let mut rows: Vec<(
         String,
         String,
         i32,
@@ -1525,15 +1520,17 @@ pub async fn op_list_tokens(
           WHERE tenant_id = $1
             AND ($2::text IS NULL OR uid = $2)
             AND (NOT $3 OR (revoked_at IS NULL AND expires_at > now()))
-          ORDER BY issued_at DESC LIMIT 500",
+          ORDER BY issued_at DESC LIMIT $4",
     )
     .bind(tenant)
     .bind(uid)
     .bind(active)
+    .bind(MOST as i64 + 1)
     .fetch_all(pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
-    Ok(rows
+    let truncated = crate::report_page::cut(&mut rows, MOST);
+    let tokens = rows
         .into_iter()
         .map(
             |(
@@ -1564,7 +1561,8 @@ pub async fn op_list_tokens(
                 }
             },
         )
-        .collect())
+        .collect();
+    Ok(dto::TokensResponse { tokens, truncated })
 }
 
 /// POST /v1/access-tokens/{jti}/revoke records revocation. The response

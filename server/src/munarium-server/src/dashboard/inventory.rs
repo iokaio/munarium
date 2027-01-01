@@ -12,6 +12,7 @@ use super::{
     stale_form, store_note, window_of, CsrfOnlyForm, Tone,
 };
 use crate::charts::{self, esc};
+use crate::collections_api::{op_collection_indexes, INDEX_VERSIONS_SHOWN};
 use crate::console_audit::{self, Completion, ServerAction};
 use crate::reports_api;
 use crate::state::AppState;
@@ -476,8 +477,8 @@ pub(super) async fn collection(
         Err(e) => return error_panel(&admin, "collections", "Collection", &e),
     };
     let collection_path = collection_path(&c.id);
-    let indexes = match crate::collections_api::op_collection_indexes(&state, tenant, &c.id).await {
-        Ok(rows) => states::stacked_table(
+    let indexes = match op_collection_indexes(&state, tenant, &c.id, None).await {
+        Ok(rows) => newest(rows.len(), INDEX_VERSIONS_SHOWN, "index versions") + &states::stacked_table(
             &[
                 "index version",
                 "active",
@@ -785,7 +786,7 @@ async fn collection_action_plan(
         });
     }
     if matches!(operation, CollectionAction::ActivateIndex) {
-        let versions = crate::collections_api::op_collection_indexes(state, tenant, id).await?;
+        let versions = op_collection_indexes(state, tenant, id, Some(version)).await?;
         let selected = versions
             .iter()
             .find(|row| row.id == version)
@@ -1772,6 +1773,14 @@ fn csv(s: &str) -> Vec<String> {
         .filter(|p| !p.is_empty())
         .map(String::from)
         .collect()
+}
+
+/// Says that a list is at its length, so older rows may be missing.
+pub(super) fn newest(shown: usize, most: i64, what: &str) -> String {
+    if (shown as i64) < most {
+        return String::new();
+    }
+    format!(r#"<p class="muted">The newest {most} {what} are shown.</p>"#)
 }
 
 /// The rows that a list page shows, and a message if the address asked for a

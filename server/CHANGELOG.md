@@ -363,6 +363,12 @@ for registry availability, digests and public signing instructions. The detailed
   them. `GET /v1/limits` says for each limit what happens outside its range.
   [The full list](docs/api/rest.md#requests-that-server-18-refuses)
 
+- Lists of findings, access tokens, evidence accesses and index build jobs say
+  `"truncated": true` when more rows match than they hold. The console and the
+  `artifact-damage` commands say it too. The console can activate an index
+  version that is older than the newest 50.
+  [Lists that end early](docs/api/rest.md#lists-that-end-early)
+
 - [Code Mode](docs/ops/code-mode.md) adds an optional worker for computing
   over a sealed CSV table. The `evidence` tool set and the tenant switch
   start off. Server builds include `compute_evidence` by default. This

@@ -1178,6 +1178,7 @@ _(no fields)_
 | # | Field | Type | Notes |
 |---|---|---|---|
 | 1 | tokens | repeated AccessTokenInfo |  |
+| 2 | truncated | bool | More tokens match than the newest 500 in this list. |
 
 ### message RevokeAccessTokenRequest
 

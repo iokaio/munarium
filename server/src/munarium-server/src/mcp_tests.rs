@@ -9016,7 +9016,8 @@ async fn tool_sets_pg_token_issuance_audit_and_rest_grpc_listing_parity() {
     // REST listing and single-token read.
     let rest_list = crate::reports_api::op_list_tokens(&state, &tenant, Some("alice"), false)
         .await
-        .unwrap();
+        .unwrap()
+        .tokens;
     let find_rest = |jti: &str| rest_list.iter().find(|t| t.jti == jti).unwrap().clone();
     assert_eq!(find_rest(&jti_rest_omitted).mcp_sets, None);
     assert_eq!(find_rest(&jti_grpc_empty).mcp_sets, None);

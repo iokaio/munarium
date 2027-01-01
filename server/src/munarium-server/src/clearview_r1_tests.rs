@@ -345,7 +345,7 @@ async fn metadata_filter_precedes_limits_and_preserves_version() {
         .await
         .unwrap()
         .id;
-    let history = crate::collections_api::op_collection_indexes(&state, &tenant, &col.id)
+    let history = crate::collections_api::op_collection_indexes(&state, &tenant, &col.id, None)
         .await
         .unwrap();
     assert_eq!(history[0].id, pin);

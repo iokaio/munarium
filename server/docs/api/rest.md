@@ -550,6 +550,21 @@ Three settings give a warning instead of a header:
 - `mmctl bulk upload --chunk-files` above 500 sends 500 files at a time and
   prints a warning.
 
+### Lists that end early
+
+Some lists have no cursor. When more rows match than the answer holds, it
+has `"truncated": true`. Without that field the list is complete.
+
+| List | Rows | To see others |
+|---|---|---|
+| `GET /v1/versions/{id}/findings` | `limit`, or 1,000 | Narrow with `severity`, `rule_id`, `rule_prefix` or `as_of_seq`, or raise `limit`. |
+| `GET /v1/access-tokens` | The newest 500 | Narrow with `uid` or `active=true`. |
+| `GET /v1/evidence/{id}/accesses` | `limit`, or 100 | Raise `limit`, up to 1,000. |
+| `GET /v1/index-build-jobs` | The newest 50 | Read a job by its ID. |
+
+`ServerApiService` returns the REST answer with this field, and the typed
+gRPC list of access tokens has it too. Servers before 1.7 never send it.
+
 ### Upgrading request limits
 
 Before using multipart bulk uploads, check that every replica reports

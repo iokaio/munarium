@@ -520,11 +520,14 @@ fn outcome(admin: &AdminCtx, status: &str, receipt: &Value, secret: Option<Strin
 async fn queue(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ResultPage<Response> {
     let admin = admin_auth(&state, &headers).await.map_err(|_| DENIED)?;
     let pool = database(&state, &admin)?;
-    let mut body = String::from("<h2>Recent requests</h2><ul>");
-    for row in store::recent(pool, &admin.tenant.tenant_id)
+    let rows = store::recent(pool, &admin.tenant.tenant_id)
         .await
-        .map_err(failure)?
-    {
+        .map_err(failure)?;
+    let mut body = format!(
+        "<h2>Recent requests</h2>{}<ul>",
+        super::inventory::newest(rows.len(), store::RECENT, "requests")
+    );
+    for row in rows {
         let proposal: Proposal = serde_json::from_value(row.request).map_err(|_| UNAVAILABLE)?;
         if !admin.custom_action_allowed(proposal.command.key()?) {
             continue;
