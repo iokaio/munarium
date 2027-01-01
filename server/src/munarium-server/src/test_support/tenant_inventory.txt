@@ -1,0 +1,52 @@
+# file function table count: reason. See tenant_inventory.rs.
+munarium-server/src/audit_export/store.rs PAGE audit_export_events 1: the export sends the audit records of all tenants to the operator
+munarium-server/src/audit_export/store.rs PAGE interactions 1: the audit record being sent names the tenant and the row
+munarium-server/src/audit_export/store.rs flush audit_export_events 1: a record of lost events belongs to no tenant
+munarium-server/src/audit_export/store.rs prepare audit_export_events 1: the export sends the audit records of all tenants to the operator
+munarium-server/src/audit_export/store.rs register audit_export_events 1: the record of a configuration change belongs to no tenant
+munarium-server/src/audit_export/store.rs sweep audit_export_events 2: removes sent records of all tenants by age
+munarium-server/src/command_recovery.rs prune_completed command_receipts 1: removes old receipts of all tenants by age
+munarium-server/src/console_sessions.rs create_bound console_sessions 1: removes expired sessions of all tenants by age
+munarium-server/src/console_sessions.rs end_in console_sessions 2: the target names the tenant, or the secret session handle at sign-out
+munarium-server/src/console_sessions.rs resolve_bound console_sessions 2: the secret session handle finds the tenant, a proxy session must match its tenant too
+munarium-server/src/console_sessions.rs resolve_direct console_sessions 1: the secret session handle finds the session, its tenant is checked afterwards
+munarium-server/src/datastore_serving.rs warm_once retrieval_rollout 1: a replica loads the indexes of every tenant it serves
+munarium-server/src/interactions.rs insert access_tokens 1: joined on the tenant of each row to insert, in the other part of the statement
+munarium-server/src/mcp_generation.rs admit_attempt mcp_token_attempts 1: joined on its primary key to a scope row that has the tenant
+munarium-server/src/mcp_generation.rs release mcp_token_attempts 1: the ID is a primary key that Server created for this call
+munarium-server/src/mcp_generation.rs settle mcp_token_attempts 2: the ID is a primary key that Server created for this call
+munarium-server/src/mcp_store.rs begin_dispatch mcp_invocations 1: the ID is a primary key that Server created for this call
+munarium-server/src/mcp_store.rs mark_withheld mcp_invocations 1: the ID is a primary key that Server created for this call
+munarium-server/src/mcp_store.rs mark_withheld mcp_operations 1: the invocation ID is one that Server created for this call
+munarium-server/src/mcp_store.rs prune_keys mcp_operations 1: removes expired keys of all tenants by age
+munarium-server/src/mcp_store.rs record_opened_session mcp_operations 1: the invocation ID is one that Server created for this call
+munarium-server/src/mcp_store.rs record_outcome mcp_invocations 1: the ID is a primary key that Server created for this call
+munarium-server/src/mcp_store.rs record_outcome mcp_operations 1: the invocation ID is one that Server created for this call
+munarium-server/src/quotas.rs initialize quota_policies 1: a start looks for quotas of tenants that have no operator
+munarium-server/src/reports_api.rs usage_page sessions 1: joined on the tenant of the turns, in the other part of the statement
+munarium-server/src/scale_diagnostics.rs read_build_queue index_build_jobs 1: the operator metric counts all tenants, a tenant report passes its tenant
+munarium-server/src/state.rs open_platform platform_authority 1: a start asks whether any tenant is enrolled
+munarium-server/src/state.rs start idempotency_keys 1: removes old keys of all tenants by age
+munarium-server/src/state.rs start sessions 1: closes idle sessions of all tenants by age
+munarium-server/src/vocabulary_api.rs worker collections 1: the worker lists the tenants and then works on one at a time
+munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_candidates 1: a replica checks the files of every tenant it serves
+munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_pins 1: joined on the tenant of each candidate
+munarium-store-pg/src/artifact_damage.rs verifying_attempts artifact_integrity_incidents 1: joined on the tenant of each attempt
+munarium-store-pg/src/artifact_damage.rs verifying_attempts artifact_repair_attempts 1: a replica verifies for every tenant it serves
+munarium-store-pg/src/attempts.rs retire_orphaned_direct_stage index_build_attempts 2: the attempt ID of a local directory finds its tenant, an ID that is not unique is refused
+munarium-store-pg/src/attempts.rs tenants_with_sealed_attempts index_build_attempts 1: lists the tenants with unfinished work on this node
+munarium-store-pg/src/budget.rs sweep_stale token_budget_reservations 1: settles abandoned reservations of all tenants by age
+munarium-store-pg/src/bulk.rs cleanup {table} 1: deletes only the rows that the subquery selects with the tenant
+munarium-store-pg/src/console_approvals.rs observe console_sessions 1: the secret session handle finds the session, the tenant is not known here
+munarium-store-pg/src/document_defaults/adoption.rs impact collection_sources 2: the preview for the database operator counts the sources of all tenants
+munarium-store-pg/src/document_defaults/adoption.rs impact collections 3: the preview for the database operator counts the collections of all tenants
+munarium-store-pg/src/document_defaults/adoption.rs impact index_versions 2: the preview for the database operator counts the active indexes of all tenants
+munarium-store-pg/src/document_defaults/adoption.rs impact source_retention 2: joined on the tenant of each source
+munarium-store-pg/src/document_defaults/adoption.rs impact sources 2: the preview for the database operator counts the sources of all tenants
+munarium-store-pg/src/document_defaults/adoption.rs snapshot index_build_jobs 1: the change for the whole Server waits for the running jobs of all tenants
+munarium-store-pg/src/evidence.rs purge_due evidence_artifacts 1: retention removes expired evidence of all tenants by age
+munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_jobs 2: a builder takes the next job of any tenant
+munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_tenant_turns 1: joined on the tenant of each job
+munarium-store-pg/src/jobs.rs fail_expired_final_claims index_build_jobs 2: ends abandoned jobs of all tenants by age
+munarium-store-pg/src/partitions.rs ensure_ledger_partitions ledger_events 1: the table needs new partitions for the highest number of any tenant
+munarium-store-pg/src/source_retention.rs sweep source_retention 1: lists pending removals of all tenants, each one runs with its tenant

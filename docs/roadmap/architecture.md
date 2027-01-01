@@ -78,6 +78,14 @@ starts a single-table statement with a bound tenant condition.
 [`PgSourceStore`](../../server/src/munarium-store-pg/src/sources.rs)
 uses it to read, check and delete blobs by tenant and name.
 
+The [tenant inventory](../../server/src/munarium-server/src/test_support/tenant_inventory.rs)
+reads the SQL of the three crates that hold queries. Each query on a table
+with a tenant column must compare that column with a bound value, for every
+such table in it. Otherwise it needs a row with a reason in the
+[list](../../server/src/munarium-server/src/test_support/tenant_inventory.txt),
+for example a cleanup job over all tenants. The test cannot tell whether the
+bound value is the caller's tenant.
+
 **Why it slows change.** A feature's schema, SQL and handler sit in two
 crates with no interface between them. Memory mode loses features one at a
 time, often without saying so. Most features still supply tenant conditions
