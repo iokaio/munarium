@@ -350,6 +350,9 @@ impl HistoryStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobVersionOutcome {
     pub index_version_id: String,
+    /// Omitted documents in this exact version. Missing or malformed
+    /// manifests do not establish a count.
+    pub deferred_documents: Option<i32>,
     /// Position in the job's selected set, when the job selected it.
     pub selected_ordinal: Option<i32>,
     /// The generation that committed this logical version (a direct build).
@@ -1402,6 +1405,12 @@ impl BuildJobs {
              SELECT v.index_version_id,
                     sel.ordinal, sel.disposition,
                     c.job_generation AS committed_generation,
+                    CASE
+                      WHEN jsonb_typeof(doc.manifest) IS DISTINCT FROM 'object' THEN NULL
+                      WHEN NOT (doc.manifest ? 'deferred_sources') THEN 0
+                      WHEN jsonb_typeof(doc.manifest->'deferred_sources') = 'array'
+                        THEN jsonb_array_length(doc.manifest->'deferred_sources')
+                    END AS deferred_documents,
                     (SELECT count(*) FROM index_build_attempt_jobs n
                       WHERE n.tenant_id = $1 AND n.job_id = $2
                         AND n.index_version_id = v.index_version_id) AS attempt_count,
@@ -1411,6 +1420,8 @@ impl BuildJobs {
                     art.state AS artifact_state,
                     COALESCE(b.artifact_id = i.artifact_id, false) AS staged_bound
                FROM v
+               LEFT JOIN index_versions doc
+                 ON doc.tenant_id = $1 AND doc.id = v.index_version_id
                LEFT JOIN index_build_job_versions sel
                  ON sel.tenant_id = $1 AND sel.job_id = $2
                 AND sel.index_version_id = v.index_version_id
@@ -1448,6 +1459,7 @@ impl BuildJobs {
             .into_iter()
             .map(|r| JobVersionOutcome {
                 index_version_id: r.get("index_version_id"),
+                deferred_documents: r.get("deferred_documents"),
                 selected_ordinal: r.get("ordinal"),
                 committed_generation: r.get("committed_generation"),
                 disposition: r.get("disposition"),

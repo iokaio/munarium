@@ -88,6 +88,9 @@ original grouping.
 
 Open **Collections** to inspect indexes and their active versions. **Tiered
 storage** describes storage use, and **Build jobs** shows queued builds.
+Select a job to see how many [deferred documents](document-intelligence.md#isolated-pdf-extraction)
+each listed index version omitted. If the version is unavailable, so is
+the count. A successful job can still need a rebuild.
 An in-process build does not create a build-job row. Use **Sessions** to
 inspect a turn and its skipped collections. A turn written before 1.6
 may have no recorded skip list.

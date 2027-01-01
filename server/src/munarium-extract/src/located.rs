@@ -117,12 +117,7 @@ impl ExtractorRegistry {
         }
         WorkbookFormat::from_extension(table)?;
         let limits = self.workbook_worker.as_ref()?.limits();
-        let child = usize::try_from(limits.memory_bytes).unwrap_or(usize::MAX);
-        let frame = limits.max_output_bytes;
-        // Two frames while reading. During decode allow for text, sheet
-        // names, Arc allocations, and spare capacity in the cell vector.
-        let buffers = frame.saturating_mul(8);
-        Some(bytes.saturating_add(buffers.max(child.saturating_add(frame.saturating_mul(2)))))
+        Some(limits.workbook_reservation(bytes))
     }
 
     /// The located profile preserves parser-supplied coordinates. File

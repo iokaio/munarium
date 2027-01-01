@@ -63,7 +63,7 @@ fn parse(args: &[String]) -> Result<Request, String> {
                 .into_iter()
                 .map(|limit| limit.cache_bound(true) - limit.cache_bound(false))
                 .sum(),
-            cache_read_bytes: crate::state::Extraction::full_cache_read_bytes(),
+            cache_read_bytes: crate::state::Extraction::full_cache_read_bytes(true) as i64,
         },
         acceptance,
     })

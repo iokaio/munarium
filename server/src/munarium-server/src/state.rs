@@ -281,12 +281,12 @@ impl Extraction {
         }
     }
 
-    pub(crate) fn full_cache_read_bytes() -> i64 {
+    pub(crate) fn full_cache_read_bytes(larger: bool) -> usize {
         use munarium_limits::Limit;
         munarium_retrieval_pg::cache_reservation(
-            Limit::CacheText.cache_bound(true) as usize,
-            Limit::CacheCoordinates.cache_bound(true) as usize,
-        ) as i64
+            Limit::CacheText.cache_bound(larger) as usize,
+            Limit::CacheCoordinates.cache_bound(larger) as usize,
+        )
     }
 
     fn initialize(
@@ -321,6 +321,12 @@ impl Extraction {
             _ => munarium_extract::IsolatedPdfLimits::DEFAULT_PROFILE.worker_count(cpus, pool),
         };
         let extractors = build_extractors(pdf_extraction, defaults.larger_workers)?;
+        crate::document_capacity::report(
+            pdf_extraction,
+            defaults.larger_cache,
+            extraction_reuse,
+            pool,
+        );
         match pdf_extraction {
             crate::config::PdfExtractionConfig::Inline => {}
             crate::config::PdfExtractionConfig::Isolated(limits, policy) => tracing::info!(

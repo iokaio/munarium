@@ -59,6 +59,11 @@ for registry availability, digests and public signing instructions. The detailed
   Allow at least 60 seconds for client and proxy timeouts. A download that
   times out waiting for capacity or staging returns 503 with `Retry-After`.
 
+- The startup log reports [document memory requirements](docs/guides/document-intelligence.md#isolated-pdf-extraction)
+  and warns when the default skip policy can omit a full-size document.
+  The console shows deferred document counts for each version on a
+  tenant's build job page and explains how to recover.
+
 - [Isolated workers](docs/guides/document-intelligence.md#isolated-pdf-extraction)
   now use smaller defaults when the process pool cannot hold one full job.
   This keeps small workbooks and PDFs searchable on fresh installations

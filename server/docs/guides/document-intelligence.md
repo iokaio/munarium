@@ -356,6 +356,28 @@ The default `MUNARIUM_PDF_EXTRACTION_DEFERRED=skip` leaves that document
 out of the index. Increase the pool within the host's available memory or
 choose `fail` to stop the build instead of publishing an incomplete index.
 
+**Check the pool at startup.** In each process's info log, find
+`Document memory in bytes`. The `pool` field gives the process limit.
+The other fields give the reservation in bytes and how many jobs of
+that kind fit if the pool is otherwise empty. These counts are separate.
+They do not account for contention, other build stages or worker slots.
+
+| Job | Reservation and count fields | Full job with larger defaults |
+| --- | --- | --- |
+| Isolated workbook on 64-bit Linux | `workbook`, `workbook_jobs` | 2,816 MiB |
+| Isolated PDF | `pdf`, `pdf_jobs` | 2,816 MiB plus 8 KiB |
+| Word document | `word`, `word_jobs` | 3,328 MiB |
+| Extraction cache read | `cache_hit`, `cache_hits` | 768 MiB |
+
+The first three examples include a 256 MiB input. The Word example
+allows 512 MiB of XML. The cache example allows 128 MiB of text and
+16 MiB of coordinates. The log uses the running limits, omits disabled
+worker types and shows whether the cache is used (`reuse`). Under
+`skip`, a warning names each enabled kind whose full reservation exceeds
+the pool, with `required` and `pool` in bytes. For example, with no
+overrides a fresh 1 GiB process warns for Word alone. Smaller files can
+still fit. A warning does not establish that a build skipped a document.
+
 **Upgrade.** Migration 0125 keeps the [previous profile](../design/pdf-isolation-measurements.md)
 on databases with existing collections, sources, versions or cache rows.
 The prior defaults are 512 MiB, 30 CPU seconds, 60 seconds elapsed, 64 MiB
@@ -417,6 +439,14 @@ gRPC `RESOURCE_EXHAUSTED`), with guidance to retry when extraction capacity
 returns. It names no document. A queued build job records
 [`extraction_deferred`](../api/errors.md#job-failure-extraction_deferred).
 Neither policy is part of the identity.
+
+Open **Build jobs** in the console and select the job. Each listed
+version shows its deferred document count when available. Even a
+successful build can have omissions. Check the worker logs for the
+cause. Wait for capacity or adjust the worker limits or process pool
+and restart affected processes. Rebuild with the same inputs, check
+that the new version has no omissions, then verify and activate it.
+An earlier version stays unchanged.
 
 ## Review document defaults
 

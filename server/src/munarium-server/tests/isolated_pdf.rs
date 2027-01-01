@@ -134,7 +134,11 @@ async fn compare_small_documents(url: String) {
     ];
     let previous = IsolatedPdfLimits::LEGACY_PROFILE;
     let fresh = IsolatedPdfLimits::DEFAULT_PROFILE.defaults_for_pool(pool);
-    for (name, limits) in [("previous", previous), ("fresh", fresh)] {
+    for (name, limits, pool) in [
+        ("previous", previous, pool),
+        ("fresh", fresh, pool),
+        ("retry", IsolatedPdfLimits::DEFAULT_PROFILE, 3 << 30),
+    ] {
         let registry = ExtractorRegistry::new().with_isolated_pdf(extractor(limits));
         let pg = PgRetrieval::new(store.pool().clone(), "harbor")
             .with_exact_spans(64)
@@ -157,10 +161,55 @@ async fn compare_small_documents(url: String) {
             pg.bind_source(&col.id, &id, None).await.unwrap();
             ids.push(id);
         }
+        let mut incomplete = None;
+        if name == "retry" {
+            // Explicit larger limits in a 1 GiB pool. Change only the
+            // pool for the retry, keeping the same files and identity.
+            let small =
+                pg.clone()
+                    .with_extraction_pool(ExtractionMemory::new(1 << 30, |bytes, _| {
+                        (bytes <= 1 << 30)
+                            .then_some(())
+                            .ok_or_else(|| "pool full".to_owned())
+                    }));
+            let skipped = small
+                .build_collection_index(&col.id, 400, 7, false)
+                .await
+                .unwrap();
+            let omitted = skipped.manifest["deferred_sources"].as_array().unwrap();
+            assert_eq!(omitted.len(), 2);
+            for id in &ids[..2] {
+                assert!(omitted.contains(&serde_json::json!(id)));
+                assert_eq!(
+                    small
+                        .source_info(id)
+                        .await
+                        .unwrap()
+                        .extraction_status
+                        .as_deref(),
+                    Some("deferred")
+                );
+            }
+            let mut text = String::new();
+            small
+                .export_collection_chunks(&col.id, &skipped.id, |chunk| {
+                    text.push_str(&chunk.text);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(
+                text.contains("Pier")
+                    && !text.contains("quarterly settlement")
+                    && !text.contains('9')
+            );
+            incomplete = Some(skipped.id);
+        }
         let version = pg
             .build_collection_index(&col.id, 400, 7, false)
             .await
             .unwrap();
+        assert_ne!(incomplete.as_ref(), Some(&version.id));
         let mut chunks = Vec::new();
         pg.export_collection_chunks(&col.id, &version.id, |chunk| {
             chunks.push(chunk.text);

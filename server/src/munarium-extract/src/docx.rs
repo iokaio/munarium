@@ -25,6 +25,14 @@ const MAX_DOCUMENT_XML: u64 = munarium_limits::Limit::DocxXml.max();
 #[derive(Default)]
 pub struct DocxExtractor;
 
+impl DocxExtractor {
+    /// A single token or paragraph can span nearly the whole body. Include
+    /// growing buffers, output and paragraph coordinates alongside the input.
+    pub fn reservation(input: usize, xml: usize) -> usize {
+        input.saturating_add(xml.saturating_mul(6))
+    }
+}
+
 impl TextExtractor for DocxExtractor {
     fn media_types(&self) -> &[&str] {
         &[DOCX_MEDIA]
@@ -70,11 +78,7 @@ impl TextExtractor for DocxExtractor {
         // declared size, so today that entry is refused after 101 bytes, with
         // zip's error under the read label below. The `take` stays so the
         // ceiling holds on our side whatever the zip reader enforces.
-        // A single token or paragraph can span nearly the whole body.
-        // Include their growing buffers, output and paragraph coordinates.
-        let charge = bytes
-            .len()
-            .saturating_add((entry.size() as usize).saturating_mul(6));
+        let charge = Self::reservation(bytes.len(), entry.size() as usize);
         let _guard = match memory
             .map(|pool| pool.acquire(charge, ExtractionMethod::Docx, wait, cancel))
             .transpose()

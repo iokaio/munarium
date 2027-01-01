@@ -122,11 +122,20 @@ impl IsolatedPdfLimits {
     // the child plus receiving buffer or the frame plus decoded allocations.
     pub fn reservation(&self, input: usize) -> usize {
         let frame = self.max_output_bytes.saturating_add(FRAME_OVERHEAD);
+        self.worker_reservation(input, frame, 4)
+    }
+
+    /// Workbook decoding also holds sheet names and a growing cell vector.
+    pub fn workbook_reservation(&self, input: usize) -> usize {
+        self.worker_reservation(input, self.max_output_bytes, 8)
+    }
+
+    fn worker_reservation(&self, input: usize, frame: usize, decode_frames: usize) -> usize {
         let child = usize::try_from(self.memory_bytes).unwrap_or(usize::MAX);
         input.saturating_add(
             child
                 .saturating_add(frame.saturating_mul(2))
-                .max(frame.saturating_mul(4)),
+                .max(frame.saturating_mul(decode_frames)),
         )
     }
 
@@ -223,7 +232,7 @@ pub fn os_limits() -> &'static str {
     }
 }
 
-pub(crate) const fn workbook_isolation_supported() -> bool {
+pub const fn workbook_isolation_supported() -> bool {
     cfg!(all(target_os = "linux", target_pointer_width = "64"))
 }
 

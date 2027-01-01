@@ -11152,6 +11152,70 @@ operators:
         let body = body_string(resp).await;
         assert!(!body.contains("builder-a"), "{body}");
 
+        // A version ID may exist in several tenants. Show only the local
+        // count, without exposing source IDs or the operator's pool.
+        for (owner, deferred) in [
+            (&tenant, serde_json::json!(["hidden-a", "hidden-b"])),
+            (&other, serde_json::json!(["other-a"])),
+        ] {
+            sqlx::query(
+                "INSERT INTO index_versions (tenant_id,id,shape_ref,manifest)
+                 VALUES ($1,'version-u12','para',jsonb_build_object('deferred_sources',$2::jsonb))",
+            )
+            .bind(owner)
+            .bind(deferred)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO index_version_job_commits
+                (tenant_id,index_version_id,job_id,job_generation)
+             VALUES ($1,'version-u12','bjob-u12-run',1)",
+        )
+        .bind(&tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let path = "/admin/build-jobs/bjob-u12-run";
+        let skipped = body_string(get(&state, path, Some("m"), false).await).await;
+        assert!(skipped.contains("2 deferred documents"), "{skipped}");
+        assert!(
+            skipped.contains("rebuild, verify and activate"),
+            "{skipped}"
+        );
+        for private in [
+            "hidden-a",
+            "hidden-b",
+            "other-a",
+            "1 deferred document",
+            "pool=",
+        ] {
+            assert!(!skipped.contains(private), "{skipped}");
+        }
+        assert_eq!(
+            get(&state, path, Some("mo"), false).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        for (manifest, expected) in [
+            (
+                serde_json::json!({"deferred_sources": false}),
+                "deferred count unavailable",
+            ),
+            (serde_json::json!({}), "0 deferred documents"),
+        ] {
+            sqlx::query(
+                "UPDATE index_versions SET manifest=$2 WHERE tenant_id=$1 AND id='version-u12'",
+            )
+            .bind(&tenant)
+            .bind(manifest)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let html = body_string(get(&state, path, Some("m"), false).await).await;
+            assert!(html.contains(expected), "{html}");
+        }
+
         // A malformed id is refused before any read.
         let resp = get(&state, "/admin/build-jobs/a%20b", Some("m"), false).await;
         let body = body_string(resp).await;
