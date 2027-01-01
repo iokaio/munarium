@@ -1472,7 +1472,7 @@ mod tests {
              inference: {{embedDimensions: 768}}\n  budgets: {{dailyTotalTokens: 5000}}\n",
             stub.url()
         );
-        state.providers.apply(state, tenant, &yaml).await.unwrap();
+        state.providers.apply(tenant, &yaml).await.unwrap();
     }
 
     async fn request(

@@ -116,7 +116,7 @@ async fn fixture_with_window(url: String, window: Option<u32>) -> Fixture {
     }));
     state
         .providers
-        .apply(&state, &tenant, &format!(
+        .apply(&tenant, &format!(
             "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: fixture }}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{ fast: fixture, capable: fixture }}\n{window}"
         ))
         .await

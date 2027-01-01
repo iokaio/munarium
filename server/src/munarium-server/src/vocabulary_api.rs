@@ -593,10 +593,7 @@ async fn generate(
         .as_ref()
         .is_some_and(|g| !g.query.allow_external_processing)
     {
-        let entry = state
-            .providers
-            .resolve(state, tenant, provider, None)
-            .await?;
+        let entry = state.providers.resolve(tenant, provider, None).await?;
         if !matches!(entry.doc.spec.provider.as_str(), "ollama" | "local") {
             return Err(KernelError::Forbidden(
                 "external vocabulary processing is disabled for this collection".into(),

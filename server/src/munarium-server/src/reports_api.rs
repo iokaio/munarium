@@ -763,7 +763,7 @@ pub async fn op_budgets(state: &AppState, tenant: &str) -> Result<Vec<dto::Budge
     let ledger = state.budgets().ledger(tenant).await?;
     let mut limits: std::collections::HashMap<(String, String), u64> =
         std::collections::HashMap::new();
-    for entry in state.providers.list(state, tenant).await? {
+    for entry in state.providers.list(tenant).await? {
         if let Some(limit) = entry.doc.spec.budgets.daily_total_tokens {
             limits.insert(
                 (entry.doc.metadata.name.clone(), "all".into()),

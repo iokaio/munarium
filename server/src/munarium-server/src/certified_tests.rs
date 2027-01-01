@@ -133,7 +133,7 @@ impl Fixture {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
-        state.providers.apply(&state,&tenant,&format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models:\n    complete: [fixture-model]\n    fast: fixture-model\n")).await.unwrap();
+        state.providers.apply(&tenant,&format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models:\n    complete: [fixture-model]\n    fast: fixture-model\n")).await.unwrap();
         let retrieval = state.retrieval_for(&tenant).unwrap();
         let collection = retrieval
             .ensure_collection("manuals", "text@1", 1, &[], None)

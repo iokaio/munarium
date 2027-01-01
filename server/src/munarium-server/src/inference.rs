@@ -3248,7 +3248,7 @@ mod tests {
              spec:\n  provider: openai-compatible\n  endpoint: https://{addr}\n  models: {{embed: [fixture]}}\n  \
              inference: {{embedDimensions: 1024}}\n  budgets: {{dailyTotalTokens: 1000}}\n"
         );
-        state.providers.apply(&state, &tenant, &yaml).await.unwrap();
+        state.providers.apply(&tenant, &yaml).await.unwrap();
         let router = crate::rest::router(state.clone());
         let request = |token, path| {
             let router = router.clone();
@@ -3297,7 +3297,7 @@ mod tests {
         status_certificates(&untrusted, chrono::Utc::now().date_naive());
         let (untrusted_addr, untrusted_task) = status_stub(&untrusted, axum::Router::new()).await;
         let yaml = yaml.replace(&addr.to_string(), &untrusted_addr.to_string());
-        state.providers.apply(&state, &tenant, &yaml).await.unwrap();
+        state.providers.apply(&tenant, &yaml).await.unwrap();
         state.inference.set_enabled(true);
         let probe = op_probe(&state, &tenant, "operator", "s13").await.unwrap();
         assert!(!probe.passed);

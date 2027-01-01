@@ -607,7 +607,7 @@ async fn requests_outside_a_limit_get_one_notice() {
         unreachable!()
     };
     let tenant = tokens[0].1.clone();
-    state.providers.apply(&state, &tenant, yaml).await.unwrap();
+    state.providers.apply(&tenant, yaml).await.unwrap();
     // Nothing answers at this address. The notice belongs to the request.
     for (asked, expected) in [
         (
@@ -668,7 +668,13 @@ fn embedding_cache_keeps_the_latest_answers_within_its_bytes() {
     };
     // Each answer takes 4 MiB, so 16 MiB hold three of them with their names.
     let most = 16 * 1024 * 1024;
-    let providers = crate::providers_api::ProviderRegistry::new(most);
+    let providers =
+        crate::providers_api::ProviderRegistry::new(crate::providers_api::RegistrySettings {
+            pool: None,
+            refresh_secs: 0,
+            outbound: munarium_providers::outbound::OutboundPolicy::required(),
+            cache_bytes: most,
+        });
     for n in 0..8 {
         providers.cache_embedding("t", &n.to_string(), &answer(n));
         assert!(providers.cached_embeddings().1 <= most);

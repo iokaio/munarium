@@ -119,7 +119,7 @@ async fn anthropic_turn_retry_preserves_usage_and_rejects_non_exhaustion() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        state.providers.apply(&state, &tenant, &format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: anthropic\n  endpoint: {endpoint}\n  credentialRef: {{env: MUNARIUM_TURN_POLICY_FIXTURE_KEY}}\n  models: {{capable: claude-sonnet-5}}\n  anthropic:\n    models:\n      claude-sonnet-5: {{effort: low, thinking: adaptive}}\n  budgets:\n    dailyTokens: {{capable: {cap}}}\n")).await.unwrap();
+        state.providers.apply(&tenant, &format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: anthropic\n  endpoint: {endpoint}\n  credentialRef: {{env: MUNARIUM_TURN_POLICY_FIXTURE_KEY}}\n  models: {{capable: claude-sonnet-5}}\n  anthropic:\n    models:\n      claude-sonnet-5: {{effort: low, thinking: adaptive}}\n  budgets:\n    dailyTokens: {{capable: {cap}}}\n")).await.unwrap();
         let store = state.store_for(&tenant).await.unwrap();
         let version = store.create_version(None, None).await.unwrap();
         let invoke = |prompt: String, budget| {
@@ -214,7 +214,7 @@ async fn turn_model_routing_calls_selected_provider_and_rejects_before_spending(
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let provider_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     for name in ["baseline", "selected"] {
-        state.providers.apply(&state, &tenant, &format!(
+        state.providers.apply(&tenant, &format!(
             "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: {name} }}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models:\n    complete: [{name}-fast, {name}-capable, explicit]\n    fast: {name}-fast\n    capable: {name}-capable\n"
         )).await.unwrap();
     }
@@ -317,7 +317,7 @@ spec:
     let question = "orchid nebula   ".repeat(2_000);
     for bounded in [false, true] {
         if bounded {
-            state.providers.apply(&state,&tenant,&format!(
+            state.providers.apply(&tenant,&format!(
                 "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: baseline}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{complete: [baseline-fast, baseline-capable], fast: baseline-fast, capable: baseline-capable}}\n  contextWindows: {{baseline-fast: 1024}}\n"
             )).await.unwrap();
         }
@@ -405,7 +405,6 @@ async fn session_window_verifies_only_sealed_rows_sent_to_the_model() {
     state
         .providers
         .apply(
-            &state,
             &tenant,
             &format!(
                 r#"
@@ -574,7 +573,7 @@ async fn turn_retry_attempts_and_ceiling_are_bounded() {
             }
         }
         let _task = Abort(task);
-        state.providers.apply(&state, &tenant, &format!(
+        state.providers.apply(&tenant, &format!(
             "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: fixture }}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{ capable: fixture }}\n"
         )).await.unwrap();
         let yaml = format!(

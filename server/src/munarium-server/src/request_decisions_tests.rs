@@ -385,11 +385,7 @@ async fn a_turn_reads_its_decisions_again_after_a_model() {
     let provider = format!(
         "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: local}}\nspec: {{provider: ollama, endpoint: '{endpoint}', models: {{complete: [m], fast: m, capable: m}}}}\n"
     );
-    state
-        .providers
-        .apply(&state, &tenant, &provider)
-        .await
-        .unwrap();
+    state.providers.apply(&tenant, &provider).await.unwrap();
     execute(
         &state,
         "UPDATE runbooks SET yaml=jsonb_set(jsonb_set(yaml::jsonb,

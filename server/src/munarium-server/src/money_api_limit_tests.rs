@@ -1064,11 +1064,7 @@ async fn gateway_call_after_a_large_reply() {
     }));
     let yaml = format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{fast: fixture}}\n");
     let state = &db.state;
-    state
-        .providers
-        .apply(state, &db.tenant, &yaml)
-        .await
-        .unwrap();
+    state.providers.apply(&db.tenant, &yaml).await.unwrap();
     let store = state.store_for(&db.tenant).await.unwrap();
     let call = |context: Arc<CallContext>| {
         crate::mcp_generation::scope(
@@ -1216,11 +1212,7 @@ async fn a_stored_provider_ceiling_above_the_limit_acts_as_the_limit() {
         .await
         .unwrap();
     let state = &db.state;
-    state
-        .providers
-        .get(state, &db.tenant, "earlier")
-        .await
-        .unwrap();
+    state.providers.get(&db.tenant, "earlier").await.unwrap();
     let report = || async {
         let rows = crate::reports_api::op_budgets(state, &db.tenant)
             .await

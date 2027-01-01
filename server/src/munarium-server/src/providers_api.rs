@@ -148,6 +148,58 @@ mod outbound_tests {
     }
 }
 
+/// The registry works without a Server.
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_change_reaches_another_replica_within_the_refresh_time() {
+        let Some((_db, config)) = crate::datastore_jobs::drain_tests::isolated_postgres().await
+        else {
+            return;
+        };
+        let pool = sqlx::PgPool::connect(config.database_url.as_deref().unwrap())
+            .await
+            .unwrap();
+        drop(AppState::new(config).await.unwrap());
+        let [here, there] = [1, 1].map(|refresh_secs| {
+            ProviderRegistry::new(RegistrySettings {
+                pool: Some(pool.clone()),
+                refresh_secs,
+                outbound: munarium_providers::outbound::OutboundPolicy::required(),
+                cache_bytes: 0,
+            })
+        });
+        let yaml = |rpm| {
+            format!(
+                "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: p}}\nspec:\n  provider: ollama\n  endpoint: http://127.0.0.1:1\n  models: {{fast: fixture}}\n  budgets: {{rpm: {rpm}}}\n"
+            )
+        };
+        let permitted = |entry: &ProviderEntry| {
+            (0..20)
+                .take_while(|_| entry.budget.check(1).is_ok())
+                .count()
+        };
+        here.apply("t", &yaml(4)).await.unwrap();
+        let first = there.get("t", "p").await.unwrap();
+        assert_eq!(permitted(&first), 4);
+
+        let refresh = std::time::Duration::from_millis(1100);
+        tokio::time::sleep(refresh).await;
+        let same = there.get("t", "p").await.unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &same),
+            "unchanged text keeps its window"
+        );
+
+        here.apply("t", &yaml(8)).await.unwrap();
+        tokio::time::sleep(refresh).await;
+        let changed = there.get("t", "p").await.unwrap();
+        assert_eq!(permitted(&changed), 8);
+    }
+}
+
 /// Reserved config name engaging the default-provider rule.
 pub const DEFAULT_SELECTOR: &str = "default";
 
@@ -185,7 +237,22 @@ impl ProviderEntry {
     }
 }
 
+/// What the registry needs from the configuration of the process.
+pub struct RegistrySettings {
+    /// None on the memory store, where a configuration lives in this process.
+    pub pool: Option<sqlx::PgPool>,
+    /// `MUNARIUM_REGISTRY_TTL_SECS`. 0 reads each tenant once.
+    pub refresh_secs: u64,
+    /// The rule for endpoints, applied when a configuration is stored.
+    pub outbound: munarium_providers::outbound::OutboundPolicy,
+    /// The bytes kept are `embedding.cache_bytes`.
+    pub cache_bytes: usize,
+}
+
 pub struct ProviderRegistry {
+    pool: Option<sqlx::PgPool>,
+    refresh_secs: u64,
+    outbound: munarium_providers::outbound::OutboundPolicy,
     entries: RwLock<HashMap<(String, String), Arc<ProviderEntry>>>,
     /// tenant -> last table load. Entries older than MUNARIUM_REGISTRY_TTL_SECS
     /// are re-read so a config applied on ANOTHER instance converges here
@@ -200,24 +267,26 @@ pub struct ProviderRegistry {
     /// the chunker changed. In-memory demo posture (table-backed documented);
     /// per-process on purpose: it is a pure cache, so N replicas just mean N
     /// cold caches.
-    /// The bytes kept are `embedding.cache_bytes`.
     embed_cache: std::sync::Mutex<EmbeddingCache>,
 }
 
 type EmbeddingCache = ByteLru<(String, String), Arc<munarium_core::provider::EmbeddingResponse>>;
 
 impl ProviderRegistry {
-    pub fn new(cache_bytes: usize) -> Self {
+    pub fn new(settings: RegistrySettings) -> Self {
         Self {
+            pool: settings.pool,
+            refresh_secs: settings.refresh_secs,
+            outbound: settings.outbound,
             entries: Default::default(),
             loaded: Default::default(),
             yaml_hashes: Default::default(),
             defaults: Default::default(),
-            embed_cache: std::sync::Mutex::new(ByteLru::new(cache_bytes)),
+            embed_cache: std::sync::Mutex::new(ByteLru::new(settings.cache_bytes)),
         }
     }
 
-    pub async fn apply(&self, state: &AppState, tenant: &str, yaml: &str) -> Result<String> {
+    pub async fn apply(&self, tenant: &str, yaml: &str) -> Result<String> {
         let doc = parse_provider_config(yaml).map_err(KernelError::InvalidInput)?;
         doc.spec
             .budgets
@@ -225,11 +294,8 @@ impl ProviderRegistry {
             .map_err(KernelError::InvalidInput)?;
         // The outbound rule (1.6.0, S-22): a plain http:// openai-compatible
         // endpoint is refused under MUNARIUM_OUTBOUND_TLS=required.
-        munarium_providers::openai_compatible::check_endpoint_policy(
-            &doc.spec,
-            &state.config.outbound,
-        )
-        .map_err(KernelError::InvalidInput)?;
+        munarium_providers::openai_compatible::check_endpoint_policy(&doc.spec, &self.outbound)
+            .map_err(KernelError::InvalidInput)?;
         if doc.metadata.name == DEFAULT_SELECTOR {
             return Err(KernelError::InvalidInput(
                 "config name 'default' is reserved for the default-provider rule".into(),
@@ -251,7 +317,7 @@ impl ProviderRegistry {
             (tenant.to_string(), name.clone()),
             crate::state::request_hash(yaml.as_bytes()),
         );
-        if let Some(pool) = state.pg_pool() {
+        if let Some(pool) = &self.pool {
             sqlx::query(
                 "INSERT INTO provider_configs (tenant_id, name, yaml) VALUES ($1, $2, $3)
                  ON CONFLICT (tenant_id, name) DO UPDATE SET yaml = EXCLUDED.yaml,
@@ -269,13 +335,8 @@ impl ProviderRegistry {
         Ok(name)
     }
 
-    pub async fn get(
-        &self,
-        state: &AppState,
-        tenant: &str,
-        name: &str,
-    ) -> Result<Arc<ProviderEntry>> {
-        self.ensure_loaded(state, tenant).await?;
+    pub async fn get(&self, tenant: &str, name: &str) -> Result<Arc<ProviderEntry>> {
+        self.ensure_loaded(tenant).await?;
         self.entries
             .read()
             .await
@@ -294,7 +355,6 @@ impl ProviderRegistry {
     /// precedence over the synthesized env-backed default.
     pub async fn resolve(
         &self,
-        state: &AppState,
         tenant: &str,
         name: &str,
         provider_hint: Option<&str>,
@@ -305,11 +365,11 @@ impl ProviderRegistry {
                     "the provider field requires the reserved 'default' config name".into(),
                 ));
             }
-            return self.get(state, tenant, name).await;
+            return self.get(tenant, name).await;
         }
         if let Some(family) = provider_hint {
             return self
-                .family_entry(state, tenant, family)
+                .family_entry(tenant, family)
                 .await?
                 .ok_or_else(|| {
                     if family == "ollama" {
@@ -322,7 +382,7 @@ impl ProviderRegistry {
                 });
         }
         for family in DEFAULT_PROVIDER_PRIORITY {
-            if let Some(entry) = self.family_entry(state, tenant, family).await? {
+            if let Some(entry) = self.family_entry(tenant, family).await? {
                 return Ok(entry);
             }
         }
@@ -336,18 +396,13 @@ impl ProviderRegistry {
     /// The best usable entry for one provider family, or None when no
     /// credential resolves. Deterministic: applied configs sorted by name,
     /// then the env-backed default.
-    async fn family_entry(
-        &self,
-        state: &AppState,
-        tenant: &str,
-        family: &str,
-    ) -> Result<Option<Arc<ProviderEntry>>> {
+    async fn family_entry(&self, tenant: &str, family: &str) -> Result<Option<Arc<ProviderEntry>>> {
         if family != "ollama" && default_env_var(family).is_none() {
             return Err(KernelError::InvalidInput(format!(
                 "unsupported provider '{family}' (anthropic|openai|openrouter|ollama)"
             )));
         }
-        self.ensure_loaded(state, tenant).await?;
+        self.ensure_loaded(tenant).await?;
         let mut candidates: Vec<Arc<ProviderEntry>> = self
             .entries
             .read()
@@ -387,8 +442,8 @@ impl ProviderRegistry {
         Some(entry)
     }
 
-    async fn ensure_loaded(&self, state: &AppState, tenant: &str) -> Result<()> {
-        let ttl = state.config.registry_ttl_secs;
+    async fn ensure_loaded(&self, tenant: &str) -> Result<()> {
+        let ttl = self.refresh_secs;
         {
             let loaded = self.loaded.lock().await;
             if let Some(at) = loaded.get(tenant) {
@@ -397,7 +452,7 @@ impl ProviderRegistry {
                 }
             }
         }
-        if let Some(pool) = state.pg_pool() {
+        if let Some(pool) = &self.pool {
             let rows: Vec<(String,)> =
                 sqlx::query_as("SELECT yaml FROM provider_configs WHERE tenant_id = $1")
                     .bind(tenant)
@@ -441,8 +496,8 @@ impl ProviderRegistry {
 
     /// All applied configs for a tenant, name-sorted. Free — no provider
     /// calls; used by the read-only introspection plane.
-    pub async fn list(&self, state: &AppState, tenant: &str) -> Result<Vec<Arc<ProviderEntry>>> {
-        self.ensure_loaded(state, tenant).await?;
+    pub async fn list(&self, tenant: &str) -> Result<Vec<Arc<ProviderEntry>>> {
+        self.ensure_loaded(tenant).await?;
         let mut entries: Vec<Arc<ProviderEntry>> = self
             .entries
             .read()
@@ -581,7 +636,7 @@ async fn complete_guarded(
         .map_err(KernelError::InvalidInput)?;
     let entry = state
         .providers
-        .resolve(state, tenant, name, req.provider.as_deref())
+        .resolve(tenant, name, req.provider.as_deref())
         .await?;
     crate::inference::refuse_ungoverned(&entry.doc)?;
     // Bind managed-probe policy to the exact resolved entry that will dispatch,
@@ -755,7 +810,7 @@ pub async fn op_embed(
 ) -> Result<dto::EmbedResponse> {
     let entry = state
         .providers
-        .resolve(state, tenant, name, req.provider.as_deref())
+        .resolve(tenant, name, req.provider.as_deref())
         .await?;
     // Before the cache too: an inference endpoint's vectors are never served
     // or produced here.
@@ -965,7 +1020,7 @@ pub async fn op_provider_health(
     tenant: &str,
     name: &str,
 ) -> Result<dto::ProviderHealthResponse> {
-    let entry = state.providers.get(state, tenant, name).await?;
+    let entry = state.providers.get(tenant, name).await?;
     crate::inference::refuse_ungoverned(&entry.doc)?;
     let health = entry.provider.health().await?;
     Ok(dto::ProviderHealthResponse {
@@ -985,7 +1040,7 @@ async fn managed_healthai(
 ) -> Result<dto::HealthAiResponse> {
     let store = state.store_for(tenant).await?;
     let mut checks = Vec::new();
-    for entry in state.providers.list(state, tenant).await? {
+    for entry in state.providers.list(tenant).await? {
         for tier in ModelTier::ALL {
             let Ok(model) = resolve_complete_model(&entry.doc.spec, None, Some(tier)) else {
                 continue;
@@ -1111,7 +1166,7 @@ pub async fn provider_diagnostics(
 ) -> ApiResult<Json<dto::ProviderDiagnosticsResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
     ctx.require_mgmt()?;
-    let entry = state.providers.get(&state, &ctx.tenant_id, &name).await?;
+    let entry = state.providers.get(&ctx.tenant_id, &name).await?;
     Ok(Json(dto::ProviderDiagnosticsResponse {
         config_name: entry.doc.metadata.name.clone(),
         provider: entry.doc.spec.provider.clone(),
@@ -1134,7 +1189,7 @@ pub async fn op_list_providers(
     tenant: &str,
 ) -> Result<Vec<dto::ProviderModelsDto>> {
     let mut providers = Vec::new();
-    for entry in state.providers.list(state, tenant).await? {
+    for entry in state.providers.list(tenant).await? {
         let (fast, capable, frontier) = tier_models(&entry.doc.spec);
         providers.push(dto::ProviderModelsDto {
             name: entry.doc.metadata.name.clone(),
@@ -1174,7 +1229,7 @@ pub async fn apply_provider(
 ) -> ApiResult<Json<dto::ApplyProviderConfigResponse>> {
     let (ctx, _store) = rest_auth(&state, &headers).await?;
     ctx.require_rw()?;
-    let name = state.providers.apply(&state, &ctx.tenant_id, &yaml).await?;
+    let name = state.providers.apply(&ctx.tenant_id, &yaml).await?;
     Ok(Json(dto::ApplyProviderConfigResponse { config_name: name }))
 }
 
@@ -1274,7 +1329,7 @@ impl pb::provider_service_server::ProviderService for ProviderSvc {
         let name = self
             .state
             .providers
-            .apply(&self.state, &ctx.tenant_id, &inner.yaml)
+            .apply(&ctx.tenant_id, &inner.yaml)
             .await
             .map_err(|e| to_status(&e))?;
         Ok(Response::new(pb::ApplyProviderConfigResponse {
@@ -1314,12 +1369,7 @@ impl pb::provider_service_server::ProviderService for ProviderSvc {
             let entry = self
                 .state
                 .providers
-                .resolve(
-                    &self.state,
-                    &ctx.tenant_id,
-                    &inner.config_name,
-                    hint.as_deref(),
-                )
+                .resolve(&ctx.tenant_id, &inner.config_name, hint.as_deref())
                 .await
                 .map_err(|e| to_status(&e))?;
             if entry.doc.spec.provider == "ollama" {

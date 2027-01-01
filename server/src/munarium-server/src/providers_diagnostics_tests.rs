@@ -103,11 +103,7 @@ async fn managed_probes_and_aliases_enforce_authority_and_shared_caps() {
     };
     state
         .providers
-        .apply(
-            &state,
-            "tenant",
-            &yaml("  budgets: {dailyTotalTokens: 10000}"),
-        )
+        .apply("tenant", &yaml("  budgets: {dailyTotalTokens: 10000}"))
         .await
         .unwrap();
     let router = crate::rest::router(state.clone());
@@ -189,7 +185,7 @@ async fn managed_probes_and_aliases_enforce_authority_and_shared_caps() {
     );
     state
         .providers
-        .apply(&state, "tenant", &yaml("  budgets: {dailyTotalTokens: 0}"))
+        .apply("tenant", &yaml("  budgets: {dailyTotalTokens: 0}"))
         .await
         .unwrap();
     let denied = grpc
@@ -203,11 +199,7 @@ async fn managed_probes_and_aliases_enforce_authority_and_shared_caps() {
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     // Omission does not select an uncapped env-backed fallback in managed mode.
-    state
-        .providers
-        .apply(&state, "tenant", &yaml(""))
-        .await
-        .unwrap();
+    state.providers.apply("tenant", &yaml("")).await.unwrap();
     let (_, skipped) = rest(&router, "/healthai", "admin").await;
     assert_eq!(skipped["healthy"], false);
     assert_eq!(skipped["checks"][0]["skipped"], true);
@@ -242,7 +234,7 @@ async fn legacy_health_access_is_preserved_without_disclosing_missing_references
         )]),
     )
     .await;
-    state.providers.apply(&state, "tenant", "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {name: fixture}\nspec:\n  provider: ollama\n  endpoint: http://127.0.0.1:1\n  credentialRef: {env: FICTIONAL_DIAGNOSTIC_MISSING_REFERENCE}\n").await.unwrap();
+    state.providers.apply("tenant", "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {name: fixture}\nspec:\n  provider: ollama\n  endpoint: http://127.0.0.1:1\n  credentialRef: {env: FICTIONAL_DIAGNOSTIC_MISSING_REFERENCE}\n").await.unwrap();
     let router = crate::rest::router(state);
     let (status, body) = rest(&router, "/v1/providers/fixture/health", "reader").await;
     assert_eq!(
@@ -321,7 +313,7 @@ async fn provider_diagnostics_redact_references_and_upstream_secrets_across_tran
     };
     state
         .providers
-        .apply(&state, "tenant", &yaml(&format!("env: {reference}")))
+        .apply("tenant", &yaml(&format!("env: {reference}")))
         .await
         .unwrap();
     let router = crate::rest::router(state.clone());
@@ -366,7 +358,7 @@ async fn provider_diagnostics_redact_references_and_upstream_secrets_across_tran
     let file = "fictional-missing-credential-sentinel";
     state
         .providers
-        .apply(&state, "tenant", &yaml(&format!("file: {file}")))
+        .apply("tenant", &yaml(&format!("file: {file}")))
         .await
         .unwrap();
     let (_, diagnostic) = rest(&router, "/v1/providers/fixture/diagnostics", "admin").await;

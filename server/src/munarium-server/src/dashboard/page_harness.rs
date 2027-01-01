@@ -1498,7 +1498,7 @@ mod tests {
             );
             state
                 .providers
-                .apply(&state, owner, &yaml)
+                .apply(owner, &yaml)
                 .await
                 .expect("fixture provider must be accepted");
         }
@@ -1842,11 +1842,7 @@ mod tests {
         assert_eq!(pointer.as_deref(), Some("s15-v1"));
 
         let provider = "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {name: s15-endpoint}\nspec:\n  provider: openai-compatible\n  endpoint: https://127.0.0.1:9\n  models: {rerank: [s15-model]}\n  budgets: {dailyTotalTokens: 5000}\n";
-        state
-            .providers
-            .apply(&state, &tenant, provider)
-            .await
-            .unwrap();
+        state.providers.apply(&tenant, provider).await.unwrap();
         sqlx::query(
             "INSERT INTO collection_inference_bindings
               (tenant_id, collection_id, revision, state, provider_config, rerank, timeout_ms, prior_index_id, updated_by)

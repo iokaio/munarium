@@ -259,11 +259,7 @@ async fn fan(url: String) -> Fan {
         "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: lens}}\nspec:\n  provider: openai-compatible\n  endpoint: {}\n  models:\n    embed: [{EMBED_MODEL}]\n    rerank: [{RERANK_MODEL}, {RERANK_B}]\n  inference: {{embedDimensions: {DIMS}, allowTestBackend: true}}\n  budgets: {{dailyTotalTokens: 1000000, shadowDailyTokens: 50000}}\n",
         f.stub.base
     );
-    f.state
-        .providers
-        .apply(&f.state, &f.tenant, &yaml)
-        .await
-        .unwrap();
+    f.state.providers.apply(&f.tenant, &yaml).await.unwrap();
     let (status, probe) = call(
         &f.router,
         "POST",
@@ -872,7 +868,7 @@ impl Fan {
         );
         self.state
             .providers
-            .apply(&self.state, &self.tenant, &yaml)
+            .apply(&self.tenant, &yaml)
             .await
             .unwrap();
         let (status, mut settings) = call(
@@ -1422,7 +1418,7 @@ async fn support_session_with_window(
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let name = format!("fixture-{mode}");
-    f.state.providers.apply(&f.state,&f.tenant,&format!(
+    f.state.providers.apply(&f.tenant,&format!(
         "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: {name} }}\nspec:\n  provider: ollama\n  endpoint: http://{addr}\n  models: {{ complete: [fixed], fast: fixed }}\n{windows}"
     )).await.unwrap();
     let yaml = format!(

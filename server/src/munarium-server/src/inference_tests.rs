@@ -562,11 +562,7 @@ async fn seed_named_harness(
 }
 
 async fn apply_config(h: &Harness, yaml: &str) {
-    h.state
-        .providers
-        .apply(&h.state, &h.tenant, yaml)
-        .await
-        .unwrap();
+    h.state.providers.apply(&h.tenant, yaml).await.unwrap();
 }
 
 async fn bind(h: &Harness, expected: u64, policy: Option<&str>, shadow: Value) -> (u16, Value) {

@@ -330,7 +330,7 @@ async fn expand_query_with_model(
     };
     let entry = state
         .providers
-        .resolve(state, tenant, &resolved.provider_name, None)
+        .resolve(tenant, &resolved.provider_name, None)
         .await?;
     let tier = resolved
         .tier
@@ -1725,7 +1725,7 @@ pub async fn op_turn_covered(
         };
         let entry = state
             .providers
-            .resolve(state, tenant, &resolved.provider_name, None)
+            .resolve(tenant, &resolved.provider_name, None)
             .await?;
         let tier = resolved
             .tier

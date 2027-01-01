@@ -521,7 +521,7 @@ async fn retention_authority_sessions_and_provider_effect_denial() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let provider = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    state.providers.apply(&state,&tenant,&format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{fast: fixture, capable: fixture}}\n")).await.unwrap();
+    state.providers.apply(&tenant,&format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{fast: fixture, capable: fixture}}\n")).await.unwrap();
     let yaml="apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {name: retention, version: 1}\nspec:\n  collections: [{name: articles, shape: article@1}]\n  models:\n    tasks:\n      completion: {provider: fixture, tier: fast}\n  completion: {promptTemplate: '{query} {context}', maxTokens: 64}\n  steps: [{buildIndex: {}}]\n";
     sqlx::query("INSERT INTO runbooks(tenant_id,runbook_ref,yaml) VALUES($1,'retention@1',$2)")
         .bind(&tenant)

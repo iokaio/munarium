@@ -517,7 +517,7 @@ async fn answer_route(
         munarium_providers::ModelTier::parse(&config.tier).map_err(KernelError::InvalidInput)?;
     let entry = state
         .providers
-        .resolve(state, tenant, &config.provider, None)
+        .resolve(tenant, &config.provider, None)
         .await?;
     if policy.is_some_and(|p| !p.allow_external_processing)
         && !matches!(entry.doc.spec.provider.as_str(), "ollama" | "local")

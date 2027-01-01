@@ -2884,7 +2884,7 @@ async fn apply_named(state: &AppState, tenant: &str, name: &str, endpoint: &str)
     {
         state
             .providers
-            .apply(state, tenant, &format!(
+            .apply(tenant, &format!(
                 "apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{ name: {name} }}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models: {{ complete: [fixture], fast: fixture, capable: fixture }}\n"
             ))
             .await

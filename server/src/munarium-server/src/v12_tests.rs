@@ -221,11 +221,7 @@ async fn vocabulary_scenario(grpc: bool) {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
     let fixture = format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models:\n    complete: [fixture-model]\n    fast: fixture-model\n");
-    state
-        .providers
-        .apply(&state, &tenant, &fixture)
-        .await
-        .unwrap();
+    state.providers.apply(&tenant, &fixture).await.unwrap();
     let retrieval = state.retrieval_for(&tenant).unwrap();
     let collection = retrieval
         .ensure_collection("manuals", "text@1", 1, &["manuals".into()], None)
@@ -759,7 +755,7 @@ async fn vocabulary_scenario(grpc: bool) {
     )
     .unwrap();
     let governance_path = format!("/v1.2/collections/{}/governance", governed.id);
-    state.providers.apply(&state,&tenant,&format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture-review}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models:\n    complete: [review-model]\n    fast: review-model\n")).await.unwrap();
+    state.providers.apply(&tenant,&format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture-review}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  models:\n    complete: [review-model]\n    fast: review-model\n")).await.unwrap();
     let governance = json!({"revision":0,"publications":[{"id":"edition-one","document_id":"ordering",
         "collection":collection.id,"index_version":index.id,"source_id":source,"source_content_hash":hash,
         "effective_from":"2020-01-01","effective_until":null,"published_at":"2020-01-01T00:00:00Z","state":"approved"}],
@@ -907,11 +903,7 @@ async fn vocabulary_scenario(grpc: bool) {
     assert_eq!(code, StatusCode::OK, "{long_query}");
     assert_eq!(long_query["model_context"]["passages_sent"], 1);
     let bounded = format!("{fixture}  contextWindows: {{fixture-model: 5000}}\n");
-    state
-        .providers
-        .apply(&state, &tenant, &bounded)
-        .await
-        .unwrap();
+    state.providers.apply(&tenant, &bounded).await.unwrap();
     let before = calls.lock().unwrap().len();
     let mut oversized = answer_body.clone();
     oversized["question"] = json!(large);
@@ -943,11 +935,7 @@ async fn vocabulary_scenario(grpc: bool) {
     )
     .unwrap();
     assert_eq!(prompt["passages"].as_array().unwrap().len(), sent as usize);
-    state
-        .providers
-        .apply(&state, &tenant, &fixture)
-        .await
-        .unwrap();
+    state.providers.apply(&tenant, &fixture).await.unwrap();
     let before = calls.lock().unwrap().len();
     many["collections"][63] = json!(other.id);
     assert_eq!(
