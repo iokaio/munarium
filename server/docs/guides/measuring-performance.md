@@ -1051,6 +1051,46 @@ level and shows a shape: how the kinds behave together and what fills first.
 It shows no level, and the receipt says so. Leave the three options out for a
 run at full size.
 
+`--fixture FILE` keeps a built fixture for later runs. Building a level
+through the API takes hours, and the mix and the runs of the variants need
+the same fixture. The run that finds no such file builds the fixture and then
+writes the file: the prefix, the collections of each tenant with their
+documents and the sources that the Server gave them, and the lineages with
+what the replies to their appends showed, which is the number of facts, the
+highest sequence number and the newest 50 facts. It holds no credential; it
+names things of that installation, so keep it with the receipts. Every later
+run that names the file ingests no document of the fixture again and builds
+no index. Its windows ingest their own documents, as in any run.
+
+Such a run first checks the file by itself: it is of the same level, divisor
+and sizes, its documents are the ones the runner generates, every document
+number and every lineage is in it once, and it matches the digest that it
+carries of itself, so a file changed by hand is refused. Then the run reads
+from the Server with its credentials, for every tenant: the settings, a
+search in each collection, which must answer with a document of that
+collection under the source in the file, and the newest 50 facts of each
+lineage. These must reach the highest fact that the file knows, be as many as
+it knows up to 50, and carry the keys that it holds. Facts above the highest
+known one are what a run that ended early left; they are taken as read. Facts
+below the newest 50 are not read again: the receipt says so under
+`not_reached` and gives the number of facts read under
+`fixture.facts_read_again`. A file that does not fit fails the run with
+`fixture` before the run changes anything: it has only read, no provider is
+set and no token is issued.
+
+Only then the run sets its own answer fixture as the provider, issues fresh
+tokens, starts its own sessions and seals its own table. Before its windows
+it writes into the file which document numbers it takes and a mark for the
+keys of its appends, so a run that ends early leaves nothing that the next
+run writes again. After its windows it writes what it then knows of each
+lineage. Each time the file is replaced as a whole, through a file of its own
+beside it. The receipt gives under `fixture` whether the fixture was used
+again (`reused`), how many runs used it before (`runs_before`) and how many
+document numbers they took (`documents_before`); a used fixture is larger
+than its case by what those runs appended and ingested. Use one run at a
+time on a file, with the same credentials in the same order, and build the
+fixture again after a change of the runner's documents.
+
 A window holds the whole requests that a rate gives: the rate in thousandths,
 times the factor of the window, times its seconds, divided by 1000 and rounded
 down. A kind that gets less than one request is named as not reached. The
@@ -1160,6 +1200,8 @@ Limits of the present runner:
   little about originals that no cache holds. An original with no citation
   yet does not start.
 - It writes lineages and facts through the API, which is slow at full size.
+  `--fixture` lets later runs use what one run built. A run that fails
+  while it builds leaves no file, and its documents stay in the tenant.
 - One generator process offers the whole mix with at most 512 threads. That
   is a limit of threads, not a statement about load. A generator that falls
   behind shows as requests that did not start. Whether one process carries

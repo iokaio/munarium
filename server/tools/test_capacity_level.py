@@ -9,6 +9,7 @@ not measurements of a Server.
 import base64
 import contextlib
 import json
+import os
 import re
 import tempfile
 import threading
@@ -47,6 +48,7 @@ class StandIn(ThreadingHTTPServer):
         other_reply=(0, 1),
         odd_reply=(0, ""),
         no_code_mode="",
+        old_facts=False,
     ):
         super().__init__(("127.0.0.1", 0), Handler)
         self.faults = {
@@ -65,6 +67,7 @@ class StandIn(ThreadingHTTPServer):
             "reply": other_reply,
             "odd": odd_reply,
             "offer": no_code_mode,
+            "old": old_facts,
         }
         self.lock = threading.Lock()
         self.log = {}
@@ -73,6 +76,7 @@ class StandIn(ThreadingHTTPServer):
             ("search", "append", "read", "turn", "original", "compute"), 0
         )
         self.tables = {}
+        self.providers = []
         self.refused = 0
         self.documents = {}
         self.facts = {}
@@ -222,7 +226,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(status, data, content="application/octet-stream", digest=digest)
         elif path.endswith("/facts"):
             n = server.number("read")
+            if path.split("/")[3] not in server.facts:
+                return self.problem(404, "not-found")
             facts = server.facts[path.split("/")[3]][-50:]
+            if server.faults["old"]:
+                # Every read gives the same old state: the first fact alone.
+                facts = server.facts[path.split("/")[3]][:1]
             if n == server.faults["fact"]:
                 facts = [*facts[:-1], dict(facts[-1], key="other1")]
             record = n != server.faults["read"]
@@ -232,7 +241,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/v1/limits":
             self.reply(200, {"limits": [{"name": "requests", "value": 1}]})
         elif path == "/v1/reports/scale":
-            self.reply(200, {"db_pool": {"max_connections": 4}})
+            scale = {"db_pool": {"max_connections": 4}, "replica_count": 1}
+            self.reply(200, dict(scale, admission=[]))
         elif path.split("/")[3:] and path.split("/")[3] in server.sessions:
             self.reply(200, server.sessions[path.split("/")[3]])
         else:
@@ -271,6 +281,8 @@ class Handler(BaseHTTPRequestHandler):
                         noted=200,
                     )
                 return self.problem(503, "overloaded", record=False if ids else None)
+            if body["collection"] not in server.documents:
+                return self.problem(404, "not-found")
             hit, envelope = self.passage(body["collection"], body["query"])
             self.reply(200, {"hits": [hit], "envelope": envelope})
         elif path == "/v1/access-tokens":
@@ -324,6 +336,10 @@ class Handler(BaseHTTPRequestHandler):
                     "result_sha256": "sha256:" + cap.sha(str(ready).encode()),
                 },
             )
+        elif path == "/v1/providers":
+            with server.lock:
+                server.providers.append(body["spec"]["endpoint"])
+            self.reply(200, {})
         elif path == "/v1/versions":
             with server.lock:
                 version = f"v{len(server.facts)}"
@@ -424,10 +440,14 @@ class Shelf:
         return {"claim": self.write(lineage, body["key"])}
 
 
-def small(seconds, peak_seconds, tenants=1, variant=None):
-    """level-small with its rates kept and a fixture of a few rows."""
+def small(seconds, peak_seconds, tenants=1, variant=None, document=None):
+    """level-small with its rates kept and a fixture of a few rows. `document`
+    is another rate of ingested documents, taken from the fact reads."""
     doc = json.loads(cap.FILE.read_bytes())
     row = doc["levels"]["level-small"]
+    if document:
+        row["mix"]["fact_read"] -= document - row["mix"]["document"]
+        row["mix"]["document"] = document
     row.update(
         tenants=tenants,
         users=4 * tenants,
@@ -449,14 +469,38 @@ def small(seconds, peak_seconds, tenants=1, variant=None):
     )
 
 
+@contextlib.contextmanager
+def serving(**faults):
+    with StandIn(**faults) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 class Run:
     """One short run of a level case against the stand-in, with its receipt."""
 
-    def __init__(self, case, settings=None, named=True, documents=1, **faults):
+    def __init__(
+        self,
+        case,
+        settings=None,
+        named=True,
+        documents=1,
+        server=None,
+        fixture=None,
+        **faults,
+    ):
+        """`server` is a stand-in that outlives the run and `fixture` the file
+        of a built fixture: the run builds it, or uses what the file names."""
         self.levels = []
         self.documents = documents
         self.named_tenants = named
         self.settings = settings
+        self.fixture = fixture
         outer = self
 
         class Watched(cap.Level):
@@ -467,11 +511,7 @@ class Run:
                 outer.levels.append(self)
 
         with contextlib.ExitStack() as stack:
-            self.server = server = stack.enter_context(StandIn(**faults))
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            stack.callback(thread.join)
-            stack.callback(server.shutdown)
+            self.server = server or stack.enter_context(serving(**faults))
             stack.enter_context(patch.object(cap, "Level", Watched))
             path = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "receipt"
             self.exit = cap.record(path, case, None, runner=self.drive)
@@ -481,9 +521,18 @@ class Run:
         origin = cap.target(f"http://127.0.0.1:{self.server.server_port}", None)
         pairs = [{"rw": f"rw{i}", "mgmt": f"mgmt{i}"} for i in range(case["tenants"])]
         self.client = client = cap.Client(origin, pairs)
-        fixture = types.SimpleNamespace(answer=self.server.answer)
+        fixture = types.SimpleNamespace(answer=self.server.answer, server_port=9)
+        store = self.fixture and cap.Built(self.fixture, case)
         with contextlib.closing(client):
             tenants = []
+            if store and store.saved:
+                tenants = cap.reuse(case, pairs, client, fixture, data, store)
+                for i, tenant in enumerate(tenants):
+                    tenant.name = f"tenant{i}"
+                    self.server.public[tenant.cols[0]] = tenant.cols[:-1]
+                return cap.level_scenarios(
+                    case, tenants, None, fixture, data, client, store=store
+                )
             for i in range(case["tenants"]):
                 cols = [f"t{i}c{j}" for j in range(3)]
                 tenant = cap.Tenant(
@@ -497,15 +546,19 @@ class Run:
                 if self.named_tenants:
                     tenant.name = f"tenant{i}"
                 for j, col in enumerate(cols):
-                    tenant.ingest(col, 10 * i + j)
+                    # With a file the numbers are the ones of a build.
+                    tenant.ingest(col, (3 if self.fixture else 10) * i + j)
                     for d in range(1, self.documents):
                         tenant.ingest(col, 1000 + 100 * i + 10 * j + d)
                 self.server.public[cols[0]] = cols[:-1]
                 tenants.append(tenant)
             data["fixture"] = {"largest_collection": 10}
+            data.update(prefix="orchard", verified_chunks=case["chunks"])
             if self.settings is not None:
                 data["settings"] = self.settings
-            cap.level_scenarios(case, tenants, None, fixture, data, client)
+            cap.level_scenarios(
+                case, tenants, None, fixture, data, client, store=store or None
+            )
 
     def rows(self, **where):
         return [
@@ -520,6 +573,297 @@ class Run:
             for e in self.receipt["level"]["not_reached"]
             if all(e.get(k) == v for k, v in where.items())
         ]
+
+
+def written(server, path):
+    return [p for p, _ in server.log.values() if p == path]
+
+
+def sketch(case):
+    """What a build of the smallest case with one tenant hands to the file."""
+    cols = ["c0", "c1", "c2"]
+    sources = {f"{col}/{n}.txt": (f"source-{n}", "") for n, col in enumerate(cols)}
+    books = []
+    for size in cap.lineage_sizes(case):
+        book = cap.Level.book()
+        book.update(
+            keys={seq: f"k{seq - 1}" for seq in range(1, size + 1)},
+            order=list(range(1, size + 1)),
+            count=size,
+            top=size,
+        )
+        books.append(book)
+    level = types.SimpleNamespace(
+        tenants=[types.SimpleNamespace(cols=cols, sources=sources)],
+        lineages=[[f"v{n}" for n in range(len(books))]],
+        books=[books],
+    )
+    data = {
+        "prefix": "orchard",
+        "verified_chunks": 30,
+        "facts_loaded": 16,
+        "fixture": {"largest_collection": 10, "largest_lineage": 10},
+        "started_utc": "2027-01-01T00:00:00Z",
+    }
+    return level, data
+
+
+class Reuse(unittest.TestCase):
+    def test_a_built_fixture_is_used_again(self):
+        case = small(3, 1, document=1000)
+        with serving() as server, tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "fixture.json"
+            first = Run(case, server=server, fixture=file)
+            self.assertEqual((first.exit, first.receipt["state"]), (0, "complete"))
+            built = first.receipt["fixture"]
+            self.assertEqual(
+                (built["reused"], built["runs_before"], built["documents_before"]),
+                (False, 0, 0),
+            )
+            saved = json.loads(file.read_bytes())
+            sent = sum(
+                cap.planned(case, p)[0]["document"] for p in ("sustained", "peak")
+            )
+            self.assertGreater(sent, 0)
+            self.assertEqual(
+                (saved["runs"], saved["next_document"]), (0, case["documents"] + sent)
+            )
+            self.assertNotIn("rw0", file.read_text())
+            # After its windows the file holds what the run knows of each
+            # lineage: the facts of the build and its own appends.
+            held = {p["id"]: p for p in saved["tenants"][0]["lineages"]}
+            self.assertEqual(
+                {k: (p["count"], p["top"]) for k, p in held.items()},
+                {k: (len(f), f[-1]["seq"]) for k, f in server.facts.items()},
+            )
+            self.assertGreater(sum(p["count"] for p in held.values()), case["facts"])
+            lineages = len(server.facts)
+            facts = sum(map(len, server.facts.values()))
+            ingested = sum(map(len, server.documents.values()))
+
+            # The second run builds nothing: no lineage, no document of the
+            # fixture, and it sets its own stand-in as the provider.
+            second = Run(
+                small(3, 1, variant="hot-lineage", document=1000),
+                server=server,
+                fixture=file,
+            )
+            receipt = second.receipt
+            self.assertEqual((second.exit, receipt["state"]), (0, "complete"))
+            self.assertEqual(
+                receipt["fixture"],
+                dict(
+                    built,
+                    reused=True,
+                    runs_before=1,
+                    documents_before=sent,
+                    facts_read_again=facts,
+                ),
+            )
+            self.assertEqual(
+                len(second.named(what="fixture")), len(cap.FIXTURE_LIMITS) + 1
+            )
+            self.assertEqual(len(server.facts), lineages)
+            self.assertEqual(server.providers, ["http://127.0.0.1:9"])
+            numbers = [r[0] for rows in server.documents.values() for r in rows]
+            self.assertEqual(len(numbers), ingested + sent)
+            self.assertEqual(len(numbers), len(set(numbers)))
+            # Its appends have keys of their own, and its fact reads were
+            # compared with what the file held and what it added.
+            keys = [[f["key"] for f in facts] for facts in server.facts.values()]
+            for of_one in keys:
+                self.assertEqual(len(of_one), len(set(of_one)))
+            self.assertTrue(
+                any(k.startswith("r1.sustained") for of_one in keys for k in of_one)
+            )
+            self.assertTrue(second.rows(kind="fact_read", outcome="completed"))
+            self.assertFalse([r for r in receipt["raw"] if "rule" in r])
+            saved = json.loads(file.read_bytes())
+            self.assertEqual(
+                (saved["runs"], saved["next_document"]),
+                (1, case["documents"] + 2 * sent),
+            )
+            self.assertEqual(
+                sum(p["count"] for p in saved["tenants"][0]["lineages"]),
+                sum(map(len, server.facts.values())),
+            )
+
+    def test_a_fixture_that_does_not_fit_changes_nothing(self):
+        with serving() as server, tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "fixture.json"
+            Run(small(3, 1, tenants=2), server=server, fixture=file)
+            whole = file.read_bytes()
+            before = len(server.log)
+            other = Run(small(3, 1), server=server, fixture=file)
+            self.assertEqual((other.exit, other.receipt["failure"]), (1, "fixture"))
+            self.assertEqual(len(server.log), before)
+            # A Server that holds nothing of what the file names gets no
+            # provider and issues no token.
+            with serving() as empty:
+                run = Run(small(3, 1, tenants=2), server=empty, fixture=file)
+                self.assertEqual((run.exit, run.receipt["failure"]), (1, "fixture"))
+                self.assertFalse(run.receipt["raw"])
+                self.assertFalse(empty.providers)
+                self.assertFalse(written(empty, "/v1/access-tokens"))
+            # Neither does one that lacks the last lineage of the last tenant,
+            # or that answers every read of facts with an old state.
+            grants = len(written(server, "/v1/access-tokens"))
+            last = json.loads(whole)["tenants"][1]["lineages"][-1]["id"]
+            gone = server.facts.pop(last)
+            run = Run(small(3, 1, tenants=2), server=server, fixture=file)
+            self.assertEqual((run.exit, run.receipt["failure"]), (1, "fixture"))
+            server.facts[last] = gone
+            server.faults["old"] = True
+            run = Run(small(3, 1, tenants=2), server=server, fixture=file)
+            self.assertEqual((run.exit, run.receipt["failure"]), (1, "fixture"))
+            server.faults["old"] = False
+            self.assertFalse(server.providers)
+            self.assertEqual(len(written(server, "/v1/access-tokens")), grants)
+            self.assertEqual(file.read_bytes(), whole)
+            # The file fits again, and a file whose documents were changed
+            # is refused before any request.
+            run = Run(small(3, 1, tenants=2), server=server, fixture=file)
+            self.assertEqual((run.exit, run.receipt["state"]), (0, "complete"))
+            self.assertEqual(len(server.providers), 2)
+            saved = json.loads(file.read_bytes())
+            saved["tenants"][0]["collections"][0]["documents"][0][1] = "source-9"
+            file.write_bytes(cap.canonical(saved))
+            before = len(server.log)
+            run = Run(small(3, 1, tenants=2), server=server, fixture=file)
+            self.assertEqual((run.exit, run.receipt["failure"]), (1, "fixture"))
+            self.assertEqual(len(server.log), before)
+
+    def test_the_file_is_whole_or_refused_without_the_server(self):
+        case = small(3, 1)
+
+        def changed(change, sealed=True):
+            with tempfile.TemporaryDirectory() as folder:
+                store = cap.Built(Path(folder) / "fixture.json", case)
+                store.save(case, sketch(case)[1], sketch(case)[0])
+                # As saved, before any run has taken numbers, it is read.
+                cap.Built(store.path, case).reserve(case, sketch(case)[0])
+                saved = json.loads(store.path.read_bytes())
+                change(saved)
+                if sealed:
+                    saved["sha256"] = cap.Built.seal(saved)
+                store.path.write_bytes(cap.canonical(saved))
+                return cap.Built(store.path, case).saved
+
+        self.assertEqual(changed(lambda saved: None)["runs"], 0)
+
+        def lineages(saved):
+            return saved["tenants"][0]["lineages"]
+
+        for sealed, change in (
+            # Anything changed by hand, here what the runs have taken.
+            (False, lambda saved: saved.update(runs=5)),
+            # With the digest made anew: one lineage named twice,
+            (
+                True,
+                lambda saved: lineages(saved)[1].update(id=lineages(saved)[0]["id"]),
+            ),
+            # fewer facts than the build wrote, no newest facts,
+            (True, lambda saved: lineages(saved)[0].update(count=9)),
+            (True, lambda saved: lineages(saved)[0].update(tail=[], top=0)),
+            # numbers of the build taken again, runs that were never made,
+            (True, lambda saved: saved.update(next_document=case["documents"] - 1)),
+            (True, lambda saved: saved.update(runs=-2)),
+            (True, lambda saved: saved.update(runs=-1, next_document=9)),
+            # a document named twice, and a part that is not there.
+            (
+                True,
+                lambda saved: saved["tenants"][0]["collections"][1].update(
+                    documents=saved["tenants"][0]["collections"][0]["documents"]
+                ),
+            ),
+            (True, lambda saved: saved["tenants"][0].pop("lineages")),
+            (True, lambda saved: saved.pop("built")),
+        ):
+            with self.assertRaises(cap.Broken) as caught:
+                changed(change, sealed)
+            self.assertEqual(str(caught.exception), "fixture")
+
+    def test_each_run_takes_its_numbers_before_it_sends(self):
+        # One document in each window.
+        case = small(10, 5)
+        step = sum(cap.planned(case, p)[0]["document"] for p in ("sustained", "peak"))
+        self.assertEqual(step, 2)
+        with tempfile.TemporaryDirectory() as folder:
+            store = cap.Built(Path(folder) / "fixture.json", case)
+            level, data = sketch(case)
+            store.save(case, data, level)
+            # A file of this name beside the fixture is not the tool's.
+            beside = Path(folder) / "fixture.json.next"
+            beside.write_bytes(b"kept")
+            taken = []
+            for run in range(3):
+                # Each run reads the file anew, as a new process does.
+                store = cap.Built(store.path, case)
+                note = store.reserve(case, level)
+                taken.append((note["runs_before"], next(level.numbers), level.mark))
+            self.assertEqual(taken, [(0, 3, ""), (1, 5, "r1."), (2, 7, "r2.")])
+            # A reservation that cannot be written leaves the one before.
+            whole = store.path.read_bytes()
+            with (
+                patch.object(cap.os, "replace", side_effect=OSError),
+                self.assertRaises(OSError),
+            ):
+                cap.Built(store.path, case).reserve(case, level)
+            self.assertEqual(store.path.read_bytes(), whole)
+            self.assertEqual(beside.read_bytes(), b"kept")
+            self.assertEqual(
+                sorted(os.listdir(folder)), ["fixture.json", "fixture.json.next"]
+            )
+
+    def test_the_newest_facts_agree_with_what_the_file_holds(self):
+        def row(seq, key=None):
+            return {
+                "version_id": "v0",
+                "status": "accepted",
+                "claim_type": "fact",
+                "subject": "orchard",
+                "value": "cedar",
+                "seq": seq,
+                "key": key or f"k{seq}",
+            }
+
+        def known(rows, proof):
+            t = types.SimpleNamespace(rw=None, call=lambda actor, path: {"facts": rows})
+            return cap.Level.known(t, proof)
+
+        # 60 facts were acknowledged, and the file holds the newest 50.
+        proof = {
+            "id": "v0",
+            "count": 60,
+            "top": 60,
+            "tail": [[seq, f"k{seq}"] for seq in range(11, 61)],
+            "open": ["r1.peak0"],
+        }
+        book = known([row(seq) for seq in range(11, 61)], proof)
+        self.assertEqual((book["count"], book["top"], len(book["keys"])), (60, 60, 50))
+        # A run that ended early left two facts more.
+        book = known([row(seq) for seq in range(13, 63)], proof)
+        self.assertEqual((book["count"], book["top"]), (62, 62))
+        self.assertEqual(book["keys"][62], "k62")
+        # A write without a reply has arrived below the highest known fact.
+        holed = dict(proof, tail=[[s, f"k{s}"] for s in range(10, 61) if s != 30])
+        rows = [row(s, "r1.peak0" if s == 30 else None) for s in range(11, 61)]
+        book = known(rows, holed)
+        self.assertEqual((book["count"], book["begun"]), (61, set()))
+        for rows in (
+            # The oldest fact alone, and an old state of 50 facts.
+            [row(1)],
+            [row(seq) for seq in range(1, 51)],
+            # A fact of the file under another key, one left out, one that
+            # nothing accounts for, a key twice.
+            [row(seq, "other" if seq == 40 else None) for seq in range(11, 61)],
+            [row(seq) for seq in range(11, 62) if seq != 30],
+            [row(seq) for seq in range(10, 60)] + [row(61)],
+            [row(seq) for seq in range(12, 61)] + [row(61, "k60")],
+        ):
+            with self.assertRaises(cap.Broken) as caught:
+                known(rows, proof)
+            self.assertEqual(str(caught.exception), "fixture")
 
 
 class Cases(unittest.TestCase):

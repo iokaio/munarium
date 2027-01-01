@@ -16,6 +16,7 @@ import os
 import platform
 import re
 import secrets
+import tempfile
 import threading
 import time
 from collections import Counter, deque
@@ -175,6 +176,10 @@ FIXTURE_LIMITS = (
     "lineages and facts are written through the API, not built in place",
     "no index build and no learned vectors during the run",
     "the state of the fact read statement and the keyed gates is not checked",
+)
+# What a run on a fixture of an earlier run does not see.
+REUSE_LIMIT = (
+    "facts of earlier runs below the newest 50 of each lineage are not read again"
 )
 LEVEL_OBJECTIVES = (
     "success_per_mille",
@@ -368,6 +373,15 @@ def load_level(
     return case
 
 
+def lineage_sizes(case):
+    """How many facts each lineage of a level gets, the largest first."""
+    count, big = case["lineages"], case["largest_lineage"]
+    rest, extra = divmod(case["facts"] - big, count - 1) if count > 1 else (0, 0)
+    return [big if count > 1 else case["facts"]] + [
+        rest + int(i < extra) for i in range(count - 1)
+    ]
+
+
 def document(seed, n):
     # Blank lines and the 256-byte paragraph budget force ten para@1 chunks.
     return b"\n\n".join(
@@ -378,6 +392,12 @@ def document(seed, n):
         ).encode()
         for piece in range(10)
     )
+
+
+def words(seed, n):
+    """A query that names one document: its folio and the route of its first
+    passage."""
+    return f"folio {n:06d} " + sha(f"{seed}/{n}/0".encode())
 
 
 def target(url, allow):
@@ -864,23 +884,23 @@ class Tenant:
             "history",
         )
 
-    def configure(self, endpoint, *, completion=None, retrieval=None, chunk_chars=256):
-        name = self.cols[0]
+    def apply(self, route, kind, spec):
+        self.call(
+            self.rw,
+            "/v1/" + route,
+            {
+                "apiVersion": "munarium.ioka.io/v1",
+                "kind": kind,
+                "metadata": {"name": self.cols[0], "version": 1},
+                "spec": spec,
+            },
+            yaml=True,
+        )
 
-        def apply(route, kind, spec):
-            self.call(
-                self.rw,
-                "/v1/" + route,
-                {
-                    "apiVersion": "munarium.ioka.io/v1",
-                    "kind": kind,
-                    "metadata": {"name": name, "version": 1},
-                    "spec": spec,
-                },
-                yaml=True,
-            )
-
-        apply(
+    def provider(self, endpoint):
+        """Where the answers of this run come from. The Server keeps one
+        provider of a name, so a later run sets its own stand-in."""
+        self.apply(
             "providers",
             "ProviderConfig",
             {
@@ -889,6 +909,20 @@ class Tenant:
                 "models": {"complete": ["orchard"], "fast": "orchard"},
             },
         )
+
+    def reader(self, uid, life):
+        """A token of a user who may read what every user may read."""
+        grant = self.call(
+            self.manager,
+            "/v1/access-tokens",
+            {"uid": uid, "access_level": 0, "scopes": ["query"], "ttl_secs": life},
+        )
+        return grant["token"], uid, self.rw[2]
+
+    def configure(self, endpoint, *, completion=None, retrieval=None, chunk_chars=256):
+        name = self.cols[0]
+        apply = self.apply
+        self.provider(endpoint)
         apply(
             "shapes",
             "Shape",
@@ -1370,6 +1404,9 @@ class Level:
         self.opened = [set() for _ in tenants]
         self.order = {k: [itertools.count() for _ in tenants] for k in KINDS}
         self.numbers = itertools.count(case["documents"])
+        # Before the keys of this run's appends, so that a later run on the
+        # same fixture writes other keys.
+        self.mark = ""
         # A read takes the session started about five seconds of starts before,
         # so that it is open. Turns go to the seven newest open sessions. A
         # session is closed after eight newer ones and 30 more seconds of starts.
@@ -1391,11 +1428,7 @@ class Level:
     def fill(self, data):
         """Lineages and their facts, the largest first and on the hot tenant."""
         case = self.case
-        count, big = case["lineages"], case["largest_lineage"]
-        rest, extra = divmod(case["facts"] - big, count - 1) if count > 1 else (0, 0)
-        sizes = [big if count > 1 else case["facts"]] + [
-            rest + int(i < extra) for i in range(count - 1)
-        ]
+        sizes = lineage_sizes(case)
         start = clock()
         data["facts_loaded"] = 0
         data.setdefault("fixture", {})["largest_lineage"] = max(sizes)
@@ -1413,6 +1446,75 @@ class Level:
                     self.client.drain(t.manager)
         data["fact_load_ms"] = (clock() - start) * 1000
         require(data["facts_loaded"] == case["facts"], "facts")
+
+    def adopt(self, store, data):
+        """The lineages of a fixture that an earlier run built, with the books
+        that `reuse` made of them. Nothing is written."""
+        built = store.saved["built"]
+        data["facts_loaded"] = built["facts_loaded"]
+        data.setdefault("fixture", {}).update(
+            largest_lineage=built["largest_lineage"],
+            facts_read_again=sum(len(b["order"]) for row in store.books for b in row),
+        )
+        for i, held in enumerate(store.saved["tenants"]):
+            self.lineages[i] = [proof["id"] for proof in held["lineages"]]
+            self.books[i] = store.books[i]
+
+    @staticmethod
+    def known(t, proof):
+        """The book of a lineage that earlier runs wrote.
+
+        The file holds what the replies to their appends showed: how many
+        facts the lineage had at least, the highest acknowledged sequence
+        number, the newest acknowledged facts and the keys whose write got no
+        reply. The newest 50 facts are read once and must agree with that. The
+        answer has as many facts as were known, up to 50, and reaches the
+        highest acknowledged one. A fact that the file holds has its key, and
+        none of them is left out between the first row and the last. Any other
+        fact lies above the highest acknowledged one, where a run that ended
+        early left it, or has a key whose write got no reply. Facts older than
+        the answer are not read again.
+        """
+        lineage, top, had = proof["id"], proof["top"], proof["count"]
+        held = {seq: key for seq, key in proof["tail"]}
+        facts = t.call(t.rw, f"/v1/versions/{lineage}/facts?limit=50")["facts"]
+        require(isinstance(facts, list) and min(50, had) <= len(facts) <= 50, "fixture")
+        book = Level.book()
+        book["begun"] = set(proof["open"])
+        seen = set()
+        for row in facts:
+            require(isinstance(row, dict), "fixture")
+            seq, key = row.get("seq"), row.get("key")
+            require(
+                row.get("version_id") == lineage
+                and row.get("status") == "accepted"
+                and (row.get("claim_type"), row.get("subject"), row.get("value"))
+                == ("fact", "orchard", "cedar")
+                and type(seq) is int
+                and seq > book["top"]
+                and isinstance(key, str)
+                and key not in seen
+                and (
+                    held[seq] == key
+                    if seq in held
+                    else seq > top or key in book["begun"]
+                ),
+                "fixture",
+            )
+            seen.add(key)
+            book["begun"].discard(key)
+            book["keys"][seq] = key
+            book["order"].append(seq)
+            book["top"] = seq
+        # Fewer than 50 rows are the whole lineage.
+        first = book["order"][0] if len(facts) == 50 else 0
+        require(
+            book["top"] >= top
+            and all(seq in book["keys"] for seq in held if seq >= first),
+            "fixture",
+        )
+        book["count"] = had + sum(seq not in held for seq in book["order"])
+        return book
 
     @staticmethod
     def book():
@@ -1499,25 +1601,13 @@ class Level:
             return
         private = t.cols[-1] + "/"
         paths = sorted(p for p in t.sources if not p.startswith(private))
-        _, uid, idx = t.readers[0]
         born = None
         for path in paths[:: max(1, len(paths) // want)][:want]:
             if born is None or clock() - born > 1800:
-                grant = t.call(
-                    t.manager,
-                    "/v1/access-tokens",
-                    {
-                        "uid": uid,
-                        "access_level": 0,
-                        "scopes": ["query"],
-                        "ttl_secs": 3600,
-                    },
-                )
-                actor, born = (grant["token"], uid, idx), clock()
+                actor, born = t.reader(t.readers[0][1], 3600), clock()
             col, name = path.split("/")
             n = int(name.split(".")[0])
-            words = f"folio {n:06d} " + sha(f"{t.seed}/{n}/0".encode())
-            t.search(actor, col, query=words)
+            t.search(actor, col, query=words(t.seed, n))
             if len(self.client.pending[t.manager[2]]) >= 500:
                 self.client.drain(t.manager)
 
@@ -1860,7 +1950,8 @@ class Level:
 
     def append(self, t, i, n, held):
         at = self.lineage(i, n)
-        self.fact(t, self.lineages[i][at], f"{self.phase}{n}", self.books[i][at])
+        key = f"{self.mark}{self.phase}{n}"
+        self.fact(t, self.lineages[i][at], key, self.books[i][at])
 
     def document(self, t, i, n, held):
         with self.lock:
@@ -1929,12 +2020,20 @@ class Level:
         return unrecorded, len(lost)
 
 
-def level_scenarios(case, tenants, foreign, fixture, data, client):
+def level_scenarios(case, tenants, foreign, fixture, data, client, store=None):
     """The mix at the sustained rate and then at the peak, with every kind counted."""
     level = Level(case, tenants, fixture, client)
     rows = data["raw"]
     data["stage"] = "facts"
-    level.fill(data)
+    reused = bool(store and store.saved)
+    if reused:
+        level.adopt(store, data)
+    else:
+        level.fill(data)
+    if store:
+        if not reused:
+            store.save(case, data, level)
+        data["fixture"].update(store.reserve(case, level), reused=reused)
     level.open()
     try:
         for phase in ("sustained", "peak"):
@@ -1952,6 +2051,8 @@ def level_scenarios(case, tenants, foreign, fixture, data, client):
             }
     finally:
         level.close()
+    if store:
+        store.record(level)
     # How many documents the run could open and how many it did open. With few
     # different ones the windows open the same originals again and again.
     data["originals"] = {
@@ -2066,6 +2167,8 @@ def level_grade(case, data):
     if run:
         missing.append({"what": "run", "reason": "a variant run is not the level"})
     missing += [{"what": "fixture", "reason": reason} for reason in FIXTURE_LIMITS]
+    if data.get("fixture", {}).get("reused"):
+        missing.append({"what": "fixture", "reason": REUSE_LIMIT})
     broken = any("rule" in r for r in rows)
     if data.get("failure") == "audit" or data.get("answered_without_audit"):
         outcomes["lost_audit"] = "missed"
@@ -2338,6 +2441,317 @@ def user_counts(case):
     return [base + int(i < extra) for i in range(count)]
 
 
+def installed(case, client, tenant):
+    """The settings that the installation reports for one tenant. The number
+    of Servers must be the one of the run."""
+    limits = client.call(tenant.rw, "/v1/limits")["limits"]
+    scale = client.call(tenant.manager, "/v1/reports/scale")
+    require(
+        limits and scale["db_pool"] and scale["replica_count"] == servers(case),
+        "settings",
+    )
+    return {
+        "limits": {r["name"]: r["value"] for r in limits},
+        "max_connections": scale["db_pool"]["max_connections"],
+        "replicas": scale["replica_count"],
+        "admission": [
+            {k: r[k] for k in ("plane", "pool", "capacity")} for r in scale["admission"]
+        ],
+    }
+
+
+class Built:
+    """A built fixture, described in a file so that later runs use it again.
+
+    Building a level through the API takes hours, and the runs of the variants
+    need the same fixture. The file names what the run that built it made: the
+    prefix, the collections of each tenant with their documents and the
+    sources that the Server gave them, and the lineages with what the replies
+    to their appends showed. It holds no credential. A run that uses the
+    fixture first writes into the file which document numbers and which mark
+    for its keys it takes, so that a run which ends early leaves nothing that
+    the next run would write again. After its windows it writes what it knows
+    of the lineages. The file carries a digest of itself, and it is replaced
+    as a whole.
+    """
+
+    KIND = "munarium level fixture"
+    SIZES = (
+        "name",
+        "divided_by",
+        "seed",
+        "tenants",
+        "users",
+        "collections",
+        "documents",
+        "chunks",
+        "lineages",
+        "facts",
+        "largest_lineage",
+        "largest_collection",
+    )
+
+    def __init__(self, path, case):
+        self.path = path
+        self.sizes = {k: case[k] for k in self.SIZES}
+        self.saved = None
+        # The books of the lineages, which `reuse` makes for the run.
+        self.books = []
+        if path.exists():
+            try:
+                saved = json.loads(path.read_bytes(), object_pairs_hook=unique)
+                self.check(case, saved)
+            except (ValueError, LookupError, TypeError, AttributeError):
+                # Whatever is not the file that this tool wrote.
+                raise Broken("fixture") from None
+            self.saved = saved
+
+    @staticmethod
+    def seal(saved):
+        """The digest of everything in the file but the digest itself."""
+        return sha(canonical({k: v for k, v in saved.items() if k != "sha256"}))
+
+    def check(self, case, saved):
+        """Everything that the file shows without the Server.
+
+        It is of this tool, for this level, divisor and sizes, and unchanged
+        since the tool wrote it: the digest covers the documents, the
+        lineages, what is known of their facts and what the runs have taken. A
+        fixture of other sizes is another fixture. The layout is the one of a
+        build: the tenants with their collections, each document number of
+        the case once and under the document that the runner generates, the
+        lineages of each tenant, each once, with at least the facts of the
+        build. The runs have taken numbers only above the ones of the build.
+        """
+        require(
+            saved["schema"] == 1
+            and saved["kind"] == self.KIND
+            and saved["case"] == self.sizes
+            and saved["sha256"] == self.seal(saved)
+            and isinstance(saved["prefix"], str),
+            "fixture",
+        )
+        count = case["tenants"]
+        tenants, built = saved["tenants"], saved["built"]
+        runs, following = saved["runs"], saved["next_document"]
+        sizes = lineage_sizes(case)
+        digest = hashlib.sha256()
+        numbers, names, ids, widest = [], [], [], 0
+        require(len(tenants) == count, "fixture")
+        for i, held in enumerate(tenants):
+            require(len(held["collections"]) >= 2, "fixture")
+            for j, col in enumerate(held["collections"]):
+                names.append(col["name"])
+                widest = max(widest, len(col["documents"]))
+                for n, source in col["documents"]:
+                    require(
+                        type(n) is int and isinstance(source, str) and source, "fixture"
+                    )
+                    numbers.append(n)
+                    digest.update(self.line(case, i, j, n, source))
+            due = sizes[i::count]
+            require(len(held["lineages"]) == len(due), "fixture")
+            for proof, size in zip(held["lineages"], due):
+                seqs = [seq for seq, _ in proof["tail"]]
+                words = [key for _, key in proof["tail"]] + proof["open"]
+                require(
+                    set(proof) == {"id", "count", "top", "tail", "open"}
+                    and isinstance(proof["id"], str)
+                    and type(proof["count"]) is int
+                    and proof["count"] >= size
+                    and all(type(seq) is int for seq in seqs)
+                    and seqs == sorted(set(seqs))
+                    and len(seqs) == min(50, proof["count"])
+                    and proof["top"] == seqs[-1]
+                    and all(isinstance(key, str) for key in words)
+                    and len(set(words)) == len(words),
+                    "fixture",
+                )
+                ids.append(proof["id"])
+        require(
+            len(names) == case["collections"]
+            and all(isinstance(name, str) and name for name in names)
+            and len(set(names)) == len(names)
+            and len(numbers) == case["documents"]
+            and set(numbers) == set(range(case["documents"]))
+            and digest.hexdigest() == saved["documents_sha256"]
+            and all(ids)
+            and len(set(ids)) == len(ids)
+            and built["verified_chunks"] == case["chunks"]
+            and built["facts_loaded"] == case["facts"]
+            and built["largest_lineage"] == max(sizes)
+            and built["largest_collection"] == 10 * widest
+            and type(runs) is int
+            and type(following) is int
+            and runs >= -1
+            and following >= case["documents"]
+            and (runs >= 0 or following == case["documents"]),
+            "fixture",
+        )
+
+    def write(self, saved):
+        saved = dict(saved)
+        saved["sha256"] = self.seal(saved)
+        if self.saved is None:
+            with self.path.open("xb") as output:
+                output.write(canonical(saved))
+        else:
+            # A file of its own beside the fixture, so that nothing else is
+            # written over and the fixture is whole at every moment.
+            handle, step = tempfile.mkstemp(
+                prefix=self.path.name + ".", dir=self.path.parent
+            )
+            try:
+                with os.fdopen(handle, "wb") as output:
+                    output.write(canonical(saved))
+                os.replace(step, self.path)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(step)
+                raise
+        self.saved = saved
+
+    @staticmethod
+    def proof(lineage, book):
+        """What the replies to the appends of a lineage showed, for the run
+        that uses the fixture next."""
+        newest = book["order"][-50:]
+        return {
+            "id": lineage,
+            "count": book["count"],
+            "top": book["top"],
+            "tail": [[seq, book["keys"][seq]] for seq in newest],
+            "open": sorted(book["begun"]),
+        }
+
+    def lineages(self, level, i):
+        return [self.proof(*pair) for pair in zip(level.lineages[i], level.books[i])]
+
+    def save(self, case, data, level):
+        """Describe the fixture that this run has built."""
+        digest = hashlib.sha256()
+        tenants = []
+        for i, t in enumerate(level.tenants):
+            held = {col: [] for col in t.cols}
+            for path, (source, _) in t.sources.items():
+                col, name = path.split("/")
+                held[col].append([int(name.split(".")[0]), source])
+            for j, col in enumerate(t.cols):
+                held[col].sort()
+                for n, source in held[col]:
+                    digest.update(self.line(case, i, j, n, source))
+            tenants.append(
+                {
+                    "collections": [{"name": c, "documents": held[c]} for c in t.cols],
+                    "lineages": self.lineages(level, i),
+                }
+            )
+        self.write(
+            {
+                "schema": 1,
+                "kind": self.KIND,
+                "case": self.sizes,
+                "prefix": data["prefix"],
+                "documents_sha256": digest.hexdigest(),
+                "built": {
+                    "verified_chunks": data["verified_chunks"],
+                    "facts_loaded": data["facts_loaded"],
+                    "largest_collection": data["fixture"]["largest_collection"],
+                    "largest_lineage": data["fixture"]["largest_lineage"],
+                    "started_utc": data["started_utc"],
+                },
+                "tenants": tenants,
+                "next_document": case["documents"],
+                "runs": -1,
+            }
+        )
+
+    @staticmethod
+    def line(case, i, j, n, source):
+        return canonical([i, j, n, source, sha(document(case["seed"], n))]) + b"\n"
+
+    def reserve(self, case, level):
+        """Take the document numbers and the mark of this run, and say so in
+        the file before the run sends anything that uses them."""
+        saved = dict(self.saved)
+        run, first = saved["runs"] + 1, saved["next_document"]
+        count = sum(planned(case, p)[0]["document"] for p in ("sustained", "peak"))
+        saved.update(runs=run, next_document=first + count)
+        self.write(saved)
+        level.numbers = itertools.count(first)
+        level.mark = f"r{run}." if run else ""
+        return {"runs_before": run, "documents_before": first - case["documents"]}
+
+    def record(self, level):
+        """After the windows: what this run knows of every lineage. A run
+        that ends before leaves what the file held, and the next run takes
+        the facts above that as they are."""
+        saved = dict(self.saved)
+        saved["tenants"] = [
+            dict(held, lineages=self.lineages(level, i))
+            for i, held in enumerate(saved["tenants"])
+        ]
+        self.write(saved)
+
+
+def reuse(case, credentials, client, fixture, data, store):
+    """The tenants of a fixture that an earlier run built, as `setup` returns
+    them. No document of the fixture is ingested and no index is built.
+
+    The file was compared with the runner when it was read. Here it is
+    compared with the Server, and first by reading only, with the credentials
+    of the run: the settings of every tenant, a search in each of its
+    collections, which answers with a document of that collection under the
+    source that the file names, and the newest facts of each of its lineages.
+    Only when all tenants have passed does the run set its provider and issue
+    tokens; then a user searches every collection that all users may read.
+    """
+    saved = store.saved
+    prefix, built = saved["prefix"], saved["built"]
+    data.update(
+        prefix=prefix, settings=[], loaded=0, verified_chunks=built["verified_chunks"]
+    )
+    data["fixture"] = {"largest_collection": built["largest_collection"]}
+    tenants, asked = [], []
+    store.books = []
+    for i, (pair, held) in enumerate(zip(credentials, saved["tenants"])):
+        rw = (pair["rw"], prefix + "-writer", i)
+        manager = (pair["mgmt"], prefix + "-manager", i)
+        cols = [col["name"] for col in held["collections"]]
+        tenant = Tenant(client.call, rw, manager, cols, [], case["seed"])
+        data["settings"].append(installed(case, client, tenant))
+        queries = {}
+        for col in held["collections"]:
+            for n, source in col["documents"]:
+                path = f"{col['name']}/{n}.txt"
+                tenant.sources[path] = (source, sha(document(case["seed"], n)))
+                tenant.counts[col["name"]] += 10
+                queries.setdefault(col["name"], words(tenant.seed, n))
+        try:
+            for col, query in queries.items():
+                tenant.search(rw, col, query=query)
+            store.books.append([Level.known(tenant, p) for p in held["lineages"]])
+        except (Broken, Problem):
+            raise Broken("fixture") from None
+        client.drain(manager)
+        tenants.append(tenant)
+        asked.append(queries)
+    data["users_per_tenant"] = user_counts(case)
+    for t, size, queries in zip(tenants, data["users_per_tenant"], asked):
+        t.provider(f"http://127.0.0.1:{fixture.server_port}")
+        # The tokens of the users are issued when the run opens.
+        t.readers = [(None, f"{t.cols[0]}u{n}", t.rw[2]) for n in range(size)]
+        actor = t.reader(t.readers[0][1], 3600)
+        for col in t.cols[:-1]:
+            if col in queries:
+                try:
+                    t.search(actor, col, query=queries[col])
+                except (Broken, Problem):
+                    raise Broken("fixture") from None
+        client.drain(t.manager)
+    return tenants
+
+
 def setup(case, credentials, client, fixture, data):
     tenants = []
     prefix = "orchard" + secrets.token_hex(6)
@@ -2351,23 +2765,7 @@ def setup(case, credentials, client, fixture, data):
         ncols = 2 if i else case["collections"] - 2 * (count - 1)
         cols = [f"{prefix}t{i}c{j}" for j in range(ncols)]
         tenant = Tenant(client.call, rw, manager, cols, [], case["seed"])
-        limits = client.call(rw, "/v1/limits")["limits"]
-        scale = client.call(manager, "/v1/reports/scale")
-        require(
-            limits and scale["db_pool"] and scale["replica_count"] == servers(case),
-            "settings",
-        )
-        data["settings"].append(
-            {
-                "limits": {r["name"]: r["value"] for r in limits},
-                "max_connections": scale["db_pool"]["max_connections"],
-                "replicas": scale["replica_count"],
-                "admission": [
-                    {k: r[k] for k in ("plane", "pool", "capacity")}
-                    for r in scale["admission"]
-                ],
-            }
-        )
+        data["settings"].append(installed(case, client, tenant))
         tenant.configure(f"http://127.0.0.1:{fixture.server_port}")
         tenants.append(tenant)
 
@@ -2508,7 +2906,9 @@ def scenarios(case, tenants, foreign, fixture, data):
     data["checks"]["provenance"] = "passed"
 
 
-def execute(case, args, data, *, credentials=None, extra=None, scenario=None):
+def execute(
+    case, args, data, *, credentials=None, extra=None, scenario=None, prepare=None
+):
     data["stage"] = "inputs"
     creds = (
         credentials
@@ -2546,7 +2946,7 @@ def execute(case, args, data, *, credentials=None, extra=None, scenario=None):
         stage="setup",
     )
     with contextlib.closing(client), stand_in() as fixture:
-        tenants = setup(case, creds, client, fixture, data)
+        tenants = (prepare or setup)(case, creds, client, fixture, data)
         foreign = (creds[1]["rw"], data["prefix"] + "-other", 1)
         if scenario:
             scenario(case, tenants, foreign, fixture, data, client)
@@ -2566,14 +2966,22 @@ def execute(case, args, data, *, credentials=None, extra=None, scenario=None):
 
 
 def level_execute(case, args, data):
+    path = getattr(args, "fixture", None)
+    store = Built(path, case) if path else None
+
     def named(case, tenants, *rest):
         # The installation's names of the tenants, which a sealed table carries.
         prefix = getattr(args, "tenant_prefix", None)
         for i, tenant in enumerate(tenants):
             tenant.name = prefix and f"{prefix}{i}"
-        level_scenarios(case, tenants, *rest)
+        level_scenarios(case, tenants, *rest, store=store)
 
-    execute(case, args, data, scenario=named)
+    def prepare(*parts):
+        if store and store.saved:
+            return reuse(*parts, store)
+        return setup(*parts)
+
+    execute(case, args, data, scenario=named, prepare=prepare)
 
 
 def main():
@@ -2594,6 +3002,12 @@ def main():
         "--tenant-prefix",
         help="level cases: tenant i is named by this prefix and i; needed for Code Mode",
     )
+    parser.add_argument(
+        "--fixture",
+        type=Path,
+        help="level cases: file of the built fixture; written by the run that "
+        "builds it, used again by every later run that names it",
+    )
     parser.add_argument("--seconds", type=int, help="level cases: sustained window")
     parser.add_argument("--peak-seconds", type=int, help="level cases: peak window")
     parser.add_argument("--target", required=True)
@@ -2613,8 +3027,9 @@ def main():
     ):
         parser.error("invalid build or hardware identity")
     shape = (args.divide, args.seconds, args.peak_seconds, args.variant)
-    if args.name in NAMES and shape != (1, None, None, None):
-        parser.error("sizes and windows are parameters of the level cases only")
+    shape += (args.tenant_prefix, args.fixture)
+    if args.name in NAMES and shape != (1, None, None, None, None, None):
+        parser.error("these options belong to the level cases only")
     try:
         if args.name in LEVELS:
             case = load_level(
