@@ -422,7 +422,7 @@ impl Retrieval {
         workers: &crate::lifecycle::Workers,
         metrics: &Arc<crate::metrics::Metrics>,
         index_memory: u64,
-    ) -> Self {
+    ) -> Result<Self> {
         use munarium_retrieval::RetrievalMode;
         if capabilities.effective_mode != RetrievalMode::Postgres {
             if let StoreRegistry::Pg(base) = stores {
@@ -451,6 +451,22 @@ impl Retrieval {
             }
             _ => None,
         };
+        let parts = match parts {
+            Some(parts) => match parts.take_local_directory(workers) {
+                Ok(()) => Some(parts),
+                // Only comparisons depend on it in shadow mode.
+                Err(why) if capabilities.effective_mode == RetrievalMode::Shadow => {
+                    tracing::error!(%why, "datastore infrastructure unavailable");
+                    None
+                }
+                Err(why) => {
+                    return Err(KernelError::InvalidInput(format!(
+                        "MUNARIUM_DATASTORE_LOCAL_ROOT: {why}"
+                    )))
+                }
+            },
+            None => None,
+        };
         let shadow = if capabilities.effective_mode == RetrievalMode::Shadow {
             crate::shadow_plane::ShadowPlane::build(parts.as_ref())
         } else {
@@ -458,13 +474,13 @@ impl Retrieval {
         };
         let builder =
             crate::datastore_jobs::builder_settings(matches!(stores, StoreRegistry::Pg(_)));
-        Self {
+        Ok(Self {
             capabilities,
             parts,
             shadow,
             readiness: Default::default(),
             builder,
-        }
+        })
     }
 
     fn start(&self, state: &Arc<AppState>) {
@@ -1354,7 +1370,7 @@ impl AppState {
             &workers,
             &metrics,
             cache_sizes.indexes.limit,
-        );
+        )?;
         if let Some(spool) = retrieval.builder.and_then(|builder| builder.direct_spool) {
             memory
                 .validate_build(spool.bounds().1 as u64)

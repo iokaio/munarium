@@ -160,6 +160,57 @@ impl DatastoreParts {
         ))
     }
 
+    /// Take the local directory for this process, keep the artifacts that an
+    /// earlier one left there, and remove later what nobody asked for.
+    pub(crate) fn take_local_directory(
+        &self,
+        workers: &crate::lifecycle::Workers,
+    ) -> std::result::Result<(), munarium_datastore::Error> {
+        const QUIET: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+        let removed = self.cache.reconcile_startup()?;
+        let found = self.cache.disk_reuse().waiting;
+        if found + removed > 0 {
+            tracing::info!(
+                found,
+                bytes = self.cache.used_bytes(),
+                removed,
+                "local datastore artifacts of an earlier run; each is checked before its first use"
+            );
+        }
+        if found == 0 {
+            return Ok(());
+        }
+        let cache = Arc::clone(&self.cache);
+        workers.start(async move {
+            loop {
+                tokio::time::sleep(QUIET / 6).await;
+                let cache = Arc::clone(&cache);
+                let discard = move || cache.discard_unchecked(QUIET);
+                match tokio::task::spawn_blocking(discard).await {
+                    Ok(Ok(left)) if left.waiting > 0 => {}
+                    Ok(Ok(done)) if done.rejected > 0 => {
+                        tracing::warn!(
+                            reused = done.reused,
+                            rejected = done.rejected,
+                            "local datastore artifacts differed from their manifest or could not \
+                             be read, and were fetched again; check the local disk"
+                        );
+                        return;
+                    }
+                    Ok(Ok(done)) => {
+                        tracing::info!(reused = done.reused, "local datastore artifacts settled");
+                        return;
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "removing unused local datastore artifacts failed");
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        Ok(())
+    }
+
     /// Assemble parts from already-built pieces. `build` uses it after
     /// reading the environment; tests use it to stand up several replicas'
     /// parts over one database without process-global configuration.

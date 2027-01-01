@@ -85,7 +85,7 @@ on malformed input. Environment changes require container recreation.
 | Variable | Default | Meaning and constraints |
 |---|---|---|
 | `MUNARIUM_RETRIEVAL_MODE` | `postgres` | `postgres`, `mirror`, `shadow` or `datastore`; see mode table |
-| `MUNARIUM_DATASTORE_LOCAL_ROOT` | Unset | Writable local base directory, required outside PostgreSQL mode. L1 is stored beneath `<root>/l1` |
+| `MUNARIUM_DATASTORE_LOCAL_ROOT` | Unset | Writable local base directory, required outside PostgreSQL mode, for one Server process only. L1 is stored beneath `<root>/l1` |
 | `MUNARIUM_DATASTORE_ARTIFACT_STORE` | Unset in capability detection | Set explicitly to `file`, `az`, `s3` or `gcs`. The factory defaults an omitted value to `file`, but capability detection treats omission as unavailable. `pg` is not implemented by the artifact factory |
 | `MUNARIUM_DATASTORE_ARTIFACT_CONTAINER` | `indexes` | Separate artifact container/bucket for cloud storage; provision it and grant access |
 | `MUNARIUM_DATASTORE_ARTIFACT_PREFIX` | `v1` | Object-key prefix for published artifacts; keep consistent across readers and builders |
@@ -98,6 +98,24 @@ The `file` artifact store is a useful single-machine choice. Keep L2 separate
 from `<LOCAL_ROOT>/l1`; do not point durable artifacts at an eviction directory.
 Separate sibling directories on a persistent volume are sufficient for the local
 walkthrough. Keep enough free space for L2, L1 and staging together.
+
+Put `<LOCAL_ROOT>` on a volume that outlives the container if indexes are large.
+After a restart, Server then uses the artifacts in L1 again instead of fetching
+all of them from L2. It compares every byte of an artifact with its manifest
+before the first use. One that was changed or cannot be read is removed and
+fetched again, and the log says how many there were. Artifacts that no search
+or readiness check asked for are removed when an hour has passed without a
+request for any of them.
+
+Each Server process needs its own `<LOCAL_ROOT>`. A second process on the same
+directory does not start in Datastore mode, and its message names the directory.
+In shadow mode it starts without comparisons. Therefore stop a container on a
+persistent volume before you start its successor. In Kubernetes, give each
+replica its own volume with a StatefulSet, or keep `emptyDir`. Releases before
+this one do not hold the directory, so stop them yourself before an update. The
+file system of `<LOCAL_ROOT>` must support file locks. Replicas can share the
+artifact store and its directory `MUNARIUM_DATASTORE_ARTIFACT_ROOT`, which this
+rule does not concern.
 
 Cloud artifacts reuse the source-store configuration's account/region/endpoint
 and credential mechanism, replacing its container/bucket with the artifact

@@ -64,6 +64,15 @@ for registry availability, digests and public signing instructions. The detailed
   [PgBouncer in transaction mode](docs/ops/connection-pooler.md). The new
   setting `MUNARIUM_DATABASE_DIRECT_URL` names PostgreSQL itself for migrations.
 
+- After a restart, Server now uses the datastore artifacts on its local disk
+  again. Previously it fetched all of them from the artifact store, and the old
+  files stayed beside the new ones. Every byte is compared with the manifest
+  before the first use, and a changed file is fetched again. Each Server process
+  needs [its own local directory](docs/guides/datastore.md#storage-and-engine-selection):
+  a second one on the same directory no longer starts in Datastore mode.
+  In the embedded library, `L1Cache::reconcile_startup` keeps complete
+  artifacts and takes the directory for one process.
+
 - Open datastore indexes now use much less memory. Text and full
   vectors stay in the local files, and a short copy of the vectors in memory
   finds the passages to compare. Scores do not change, and artifacts need no
