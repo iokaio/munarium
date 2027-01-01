@@ -239,178 +239,166 @@ impl PgStore {
         claims: Vec<NewClaim>,
         expected_head: Option<Seq>,
     ) -> Result<(Transaction<'static, Postgres>, Vec<Claim>)> {
+        self.append_in_one_call(version_id, claims, expected_head, None)
+            .await
+    }
+
+    /// The whole batch in one call under the lineage lock (migration 0150):
+    /// every claim lands or none does, with consecutive seqs above every
+    /// number given in the lineage. `findings` belong to gates that ran at
+    /// `expected_head`.
+    async fn append_in_one_call(
+        &self,
+        version_id: &str,
+        claims: Vec<NewClaim>,
+        expected_head: Option<Seq>,
+        findings: Option<&[GateFinding]>,
+    ) -> Result<(Transaction<'static, Postgres>, Vec<Claim>)> {
         if claims.is_empty() {
             return Ok((self.pool.begin().await.map_err(storage_err)?, Vec::new()));
         }
-        // ONE transaction under the lineage lock spans the whole batch:
-        // every claim lands or none does, with consecutive seqs above every
-        // number given in the lineage.
-        let Locked {
-            mut tx,
-            chain,
-            root,
-            head,
-            last,
-        } = self.locked_head(version_id).await?;
-        if let Some(expected) = expected_head {
-            if expected != head {
-                return Err(KernelError::HeadConflict {
-                    expected,
-                    actual: head,
-                });
-            }
-        }
-        // Reject the entire batch before writing, including the case where
-        // its first sequence fits but its final sequence would overflow.
-        let mut seq = pg_bigint(last, "seq")?;
-        seq.checked_add(pg_bigint(claims.len(), "seq")?)
-            .ok_or_else(|| bigint_range_error("seq"))?;
-        // Validate every supersedes_id up front — a mid-batch failure must
-        // reject the batch before any row is written.
-        for claim in &claims {
-            if let Some(sup) = &claim.supersedes_id {
-                let exists = sqlx::query(
-                    "SELECT 1 AS one FROM claims
-                      WHERE tenant_id = $1 AND id = $2 AND version_id = ANY($3)",
-                )
-                .bind(&self.tenant_id)
-                .bind(sup)
-                .bind(&chain)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(storage_err)?;
-                if exists.is_none() {
-                    return Err(KernelError::NotFound {
-                        kind: "claim",
-                        id: sup.clone(),
-                    });
-                }
-            }
-        }
-
-        let policy_meta: Option<sqlx::types::Json<munarium_core::json::LiteralValue>> =
-            sqlx::query_scalar(
-                "SELECT metadata FROM memory_versions WHERE tenant_id = $1 AND id = $2",
+        // Nothing may acquire a second pool connection while the transaction
+        // holds one, or the pool deadlocks at max_connections concurrent
+        // writers. So read the chain and the policy before it begins.
+        let chain_pairs = self.lineage_chain(version_id).await?;
+        let root = &chain_pairs[0].1;
+        let chain: Vec<&str> = chain_pairs.iter().map(|(id, _)| id.as_str()).collect();
+        let ids: Vec<String> = claims
+            .iter()
+            .map(|_| format!("claim-{}", uuid::Uuid::new_v4().simple()))
+            .collect();
+        let origins = claims
+            .iter()
+            .map(|c| c.origin.as_ref().map(serde_json::to_value).transpose())
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| KernelError::Storage(format!("claim origin did not serialize: {e}")))?;
+        for _ in 0..POLICY_READS {
+            let stored = self.stored_policy(version_id).await?;
+            let bodies = event_bodies(stored.as_deref(), &ids, &claims, &origins)?;
+            let mut tx = self.pool.begin().await.map_err(storage_err)?;
+            let text = |field: fn(&NewClaim) -> &str| claims.iter().map(field).collect::<Vec<_>>();
+            let optional =
+                |field: fn(&NewClaim) -> Option<&str>| claims.iter().map(field).collect::<Vec<_>>();
+            let found = findings.unwrap_or_default();
+            let result: Appended = sqlx::query_as(
+                "SELECT outcome, head, first_seq, missing_id FROM append_claims(
+                     $1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                     $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)",
             )
             .bind(&self.tenant_id)
             .bind(version_id)
+            .bind(root)
+            .bind(&chain)
+            // No head is negative, so a value above BIGINT is a conflict.
+            .bind(expected_head.map(|head| i64::try_from(head).unwrap_or(-1)))
+            .bind(&stored)
+            .bind(&ids)
+            .bind(&bodies)
+            .bind(text(|c| claim_type_str(c.claim_type)))
+            .bind(text(|c| &c.subject))
+            .bind(text(|c| &c.key))
+            .bind(text(|c| &c.value))
+            .bind(optional(|c| c.scope_path.as_deref()))
+            .bind(text(|c| status_str(c.status)))
+            .bind(text(|c| provenance_str(c.provenance)))
+            .bind(optional(|c| c.supersedes_id.as_deref()))
+            .bind(optional(|c| c.entity_id.as_deref()))
+            .bind(
+                claims
+                    .iter()
+                    .map(|c| c.evidence.as_ref().map(sqlx::types::Json))
+                    .collect::<Vec<_>>(),
+            )
+            .bind(claims.iter().map(|c| c.confidence).collect::<Vec<_>>())
+            .bind(optional(|c| c.shape_ref.as_deref()))
+            .bind(&origins)
+            .bind(found.iter().map(|f| &*f.rule_id).collect::<Vec<_>>())
+            .bind(
+                found
+                    .iter()
+                    .map(|f| severity_text(f.severity))
+                    .collect::<Vec<_>>(),
+            )
+            .bind(found.iter().map(|f| &*f.message).collect::<Vec<_>>())
+            .bind(
+                found
+                    .iter()
+                    .map(|f| f.scope_path.as_deref())
+                    .collect::<Vec<_>>(),
+            )
+            .bind(
+                found
+                    .iter()
+                    .map(|f| f.detail.as_ref().map(sqlx::types::Json))
+                    .collect::<Vec<_>>(),
+            )
             .fetch_one(&mut *tx)
             .await
             .map_err(storage_err)?;
-        let policy = munarium_core::governance::GovernancePolicy::from_stored_metadata(
-            policy_meta.as_ref().map(|m| &m.0 .0),
-        )?;
-        let revision = policy.revision()?;
-        let mut out = Vec::with_capacity(claims.len());
-        for claim in claims {
-            seq = seq
-                .checked_add(1)
-                .ok_or_else(|| bigint_range_error("seq"))?;
-            let id = format!("claim-{}", uuid::Uuid::new_v4().simple());
-            let normalized =
-                munarium_core::ledger::normalize_claim(&claim.subject, &claim.key, &claim.value);
-
-            // event + projection in ONE transaction; the projection is regenerable
-            // A serialization failure aborts the append: dropping `tx` rolls
-            // back every claim of this batch rather than storing a null origin.
-            let origin_json: Option<serde_json::Value> = claim
-                .origin
-                .as_ref()
-                .map(serde_json::to_value)
-                .transpose()
-                .map_err(|e| {
-                    KernelError::Storage(format!("claim origin did not serialize: {e}"))
-                })?;
-            sqlx::query(
-                "INSERT INTO ledger_events (tenant_id, version_id, seq, event_type, body)
-                 VALUES ($1, $2, $3, 'claim.appended', $4)",
-            )
-            .bind(&self.tenant_id)
-            .bind(version_id)
-            .bind(seq)
-            .bind(serde_json::json!({
-                "claim_id": id,
-                "claim_type": claim_type_str(claim.claim_type),
-                "normalized": normalized,
-                "event_schema_version": 2,
-                "subject": claim.subject,
-                "key": claim.key,
-                "value": claim.value,
-                "governance_revision": revision,
-                "governance_policy": policy,
-                "observed_head": head,
-                "scope_path": claim.scope_path,
-                "provenance": provenance_str(claim.provenance),
-                "entity_id": claim.entity_id,
-                "evidence": claim.evidence,
-                "confidence": claim.confidence,
-                "shape_ref": claim.shape_ref,
-                "status": status_str(claim.status),
-                "supersedes_id": claim.supersedes_id,
-                "origin": origin_json,
-            }))
-            .execute(&mut *tx)
-            .await
-            .map_err(storage_err)?;
-
-            sqlx::query(
-                "INSERT INTO claims (tenant_id, id, version_id, seq, claim_type, subject, key, value,
-                                     scope_path, status, provenance, supersedes_id, entity_id,
-                                     evidence, confidence, shape_ref, origin)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
-            )
-            .bind(&self.tenant_id)
-            .bind(&id)
-            .bind(version_id)
-            .bind(seq)
-            .bind(claim_type_str(claim.claim_type))
-            .bind(&claim.subject)
-            .bind(&claim.key)
-            .bind(&claim.value)
-            .bind(&claim.scope_path)
-            .bind(status_str(claim.status))
-            .bind(provenance_str(claim.provenance))
-            .bind(&claim.supersedes_id)
-            .bind(&claim.entity_id)
-            .bind(&claim.evidence)
-            .bind(claim.confidence)
-            .bind(&claim.shape_ref)
-            .bind(origin_json.as_ref())
-            .execute(&mut *tx)
-            .await
-            .map_err(storage_err)?;
-
-            out.push(Claim {
-                id,
-                version_id: version_id.to_string(),
-                seq: unsigned_bigint(seq, "seq")?,
-                claim_type: claim.claim_type,
-                subject: claim.subject,
-                key: claim.key,
-                value: claim.value,
-                scope_path: claim.scope_path,
-                status: claim.status,
-                provenance: claim.provenance,
-                supersedes_id: claim.supersedes_id,
-                entity_id: claim.entity_id,
-                evidence: claim.evidence,
-                confidence: claim.confidence,
-                shape_ref: claim.shape_ref,
-                origin: claim.origin,
-            });
+            if result.outcome == "ok" {
+                let first = result
+                    .first_seq
+                    .ok_or_else(|| KernelError::Storage("an append returned no number".into()))?;
+                let first = unsigned_bigint(first, "seq")?;
+                let out = (first..)
+                    .zip(ids)
+                    .zip(claims)
+                    .map(|((seq, id), claim)| stored_claim(version_id, seq, id, claim))
+                    .collect();
+                return Ok((tx, out));
+            }
+            // Leave no transaction that is marked as a governance writer.
+            tx.rollback().await.map_err(storage_err)?;
+            let actual = unsigned_bigint(result.head.unwrap_or(0), "head")?;
+            match result.outcome.as_str() {
+                "conflict" => {
+                    return Err(KernelError::HeadConflict {
+                        expected: expected_head.unwrap_or(actual),
+                        actual,
+                    })
+                }
+                "no_claim" => {
+                    return Err(KernelError::NotFound {
+                        kind: "claim",
+                        id: result.missing_id.unwrap_or_default(),
+                    })
+                }
+                "range" => return Err(bigint_range_error("seq")),
+                "no_root" => return Err(storage_err(sqlx::Error::RowNotFound)),
+                // Findings made under one policy must not be stored under
+                // another: the command has to run its gates again.
+                "policy" if findings.is_some() => {
+                    return Err(KernelError::HeadConflict {
+                        expected: actual,
+                        actual,
+                    })
+                }
+                "policy" => {}
+                other => {
+                    return Err(KernelError::Storage(format!(
+                        "unknown append outcome '{other}'"
+                    )))
+                }
+            }
         }
+        Err(KernelError::Storage(
+            "the governance policy changed during the append".into(),
+        ))
+    }
 
-        sqlx::query(
-            "UPDATE lineage_heads SET current_seq = GREATEST(current_seq, $3)
-              WHERE tenant_id = $1 AND lineage_root_id = $2",
+    /// The fields of the version metadata that its policy is read from, as JSON.
+    async fn stored_policy(&self, version_id: &str) -> Result<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT CASE WHEN metadata->'governance_policy' IS NOT NULL THEN jsonb_build_object(
+                 'governance_policy', metadata->'governance_policy',
+                 'governance_revision', metadata->'governance_revision')::text END
+               FROM memory_versions WHERE tenant_id = $1 AND id = $2",
         )
         .bind(&self.tenant_id)
-        .bind(&root)
-        .bind(seq)
-        .execute(&mut *tx)
+        .bind(version_id)
+        .fetch_one(&self.pool)
         .await
-        .map_err(storage_err)?;
-        Ok((tx, out))
+        .map_err(storage_err)
     }
 
     async fn findings_tx(
@@ -541,6 +529,87 @@ impl PgStore {
             head,
             last,
         })
+    }
+}
+
+/// How often an append without findings reads a policy that changes meanwhile.
+const POLICY_READS: usize = 3;
+
+/// The result of the database function `append_claims`.
+#[derive(sqlx::FromRow)]
+struct Appended {
+    outcome: String,
+    head: Option<i64>,
+    first_seq: Option<i64>,
+    missing_id: Option<String>,
+}
+
+/// One ledger event for each claim. The database adds `observed_head`.
+fn event_bodies(
+    policy: Option<&str>,
+    ids: &[String],
+    claims: &[NewClaim],
+    origins: &[Option<serde_json::Value>],
+) -> Result<Vec<serde_json::Value>> {
+    let metadata: Option<munarium_core::json::LiteralValue> = policy
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| KernelError::Storage(format!("the stored policy did not parse: {e}")))?;
+    let policy = munarium_core::governance::GovernancePolicy::from_stored_metadata(
+        metadata.as_ref().map(|m| &m.0),
+    )?;
+    let revision = policy.revision()?;
+    Ok(ids
+        .iter()
+        .zip(claims)
+        .zip(origins)
+        .map(|((id, claim), origin)| {
+            serde_json::json!({
+                "claim_id": id,
+                "claim_type": claim_type_str(claim.claim_type),
+                "normalized": munarium_core::ledger::normalize_claim(
+                    &claim.subject,
+                    &claim.key,
+                    &claim.value,
+                ),
+                "event_schema_version": 2,
+                "subject": claim.subject,
+                "key": claim.key,
+                "value": claim.value,
+                "governance_revision": revision,
+                "governance_policy": policy,
+                "scope_path": claim.scope_path,
+                "provenance": provenance_str(claim.provenance),
+                "entity_id": claim.entity_id,
+                "evidence": claim.evidence,
+                "confidence": claim.confidence,
+                "shape_ref": claim.shape_ref,
+                "status": status_str(claim.status),
+                "supersedes_id": claim.supersedes_id,
+                "origin": origin,
+            })
+        })
+        .collect())
+}
+
+fn stored_claim(version_id: &str, seq: Seq, id: String, claim: NewClaim) -> Claim {
+    Claim {
+        id,
+        version_id: version_id.to_string(),
+        seq,
+        claim_type: claim.claim_type,
+        subject: claim.subject,
+        key: claim.key,
+        value: claim.value,
+        scope_path: claim.scope_path,
+        status: claim.status,
+        provenance: claim.provenance,
+        supersedes_id: claim.supersedes_id,
+        entity_id: claim.entity_id,
+        evidence: claim.evidence,
+        confidence: claim.confidence,
+        shape_ref: claim.shape_ref,
+        origin: claim.origin,
     }
 }
 
@@ -832,13 +901,9 @@ impl StorageBackend for PgStore {
         expected_head: Seq,
         findings: &[GateFinding],
     ) -> Result<Vec<Claim>> {
-        let (mut tx, out) = self
-            .append_claims_uncommitted(version_id, claims, Some(expected_head))
+        let (tx, out) = self
+            .append_in_one_call(version_id, claims, Some(expected_head), Some(findings))
             .await?;
-        if let Some(last) = out.last() {
-            self.findings_tx(&mut tx, version_id, last.seq, findings)
-                .await?;
-        }
         tx.commit().await.map_err(storage_err)?;
         Ok(out)
     }
