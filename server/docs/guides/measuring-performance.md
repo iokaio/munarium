@@ -701,7 +701,10 @@ appropriate deployment/fleet configuration across them.
 The current cluster supports multiple instances with one PostgreSQL database;
 it does not supply automatic tenant/database sharding, read-replica routing,
 pgcat/PgBouncer configuration or a universal autoscaler. A connection pooler must
-be evaluated against the session-level advisory locks before deployment. External
+be evaluated against the session-level advisory locks before deployment. Use only
+session pooling: with transaction pooling, the lock of a runbook run, the migration
+lock and the limits that Server sets when it connects do not stay with the
+connection that needs them. External
 autoscaling should consider backlog, request latency, CPU/pool pressure, provider
 quotas and cold hydration, while maintaining the intended replica-count policy.
 Consult [Clustering](../ops/clustering.md) for shared-state and recovery contracts.

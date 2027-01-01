@@ -1002,6 +1002,12 @@ impl PgRetrieval {
                     munarium_store_pg::document_defaults::guard_build(&mut tx, running).await?;
                 }
                 timer.phase(IndexBuildPhase::Write);
+                // Reading and extracting a document can take long. Only a
+                // build of this same version waits for the transaction. A
+                // change of the worker defaults is refused meanwhile.
+                munarium_store_pg::session::allow_idle(&mut tx, None)
+                    .await
+                    .map_err(storage_err)?;
                 let inserted = sqlx::query(
                     "INSERT INTO index_versions
                         (tenant_id, id, shape_ref, collection_id, manifest, watermark_seq, active)

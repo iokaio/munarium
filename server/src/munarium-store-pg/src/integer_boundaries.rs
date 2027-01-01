@@ -6,7 +6,7 @@ use std::time::Duration;
 
 fn offline_store() -> PgStore {
     PgStore {
-        pool: PgPoolOptions::new()
+        pool: session::pool_options()
             .acquire_timeout(Duration::from_millis(1))
             .connect_lazy("postgres://test:test@127.0.0.1:1/test")
             .unwrap(),

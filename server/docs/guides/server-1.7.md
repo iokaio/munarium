@@ -29,6 +29,32 @@ Check that your nodes have that much free disk, and raise the value if clients
 get `overloaded` for `download.disk_bytes`.
 [Details](../../deploy/helm/munarium/README.md#temporary-disk)
 
+## Check database limits and connection poolers
+
+A Server that vanishes without closing its connections now loses its locks
+after a short time. Every connection of Server sets
+`idle_in_transaction_session_timeout` to 60 seconds. PostgreSQL then ends
+a transaction in which the client sends nothing for that time. A shorter
+limit that you set for the database, the role or in the connection string
+stays in force. A longer one or none is replaced.
+
+- Before the upgrade, look for a shorter limit of your own. It must leave
+  time for the slowest pause between two statements. One part of a bulk
+  upload may pause for up to five minutes, and the two index builds have
+  only your own limit. They read documents inside their transaction.
+- A transaction that PostgreSQL ends saves nothing. The caller gets the
+  `storage-error` of any database fault, and the log gives the reason.
+- The lock of a runbook run ends after 30 seconds without a statement,
+  the lock for migrations after 60 seconds. A live run sends a statement
+  about every five seconds, and waiting for a long migration does not
+  count. A shorter `idle_session_timeout` of your own applies instead,
+  and a run then sends its statements more often. Inside a migration
+  only the limit for transactions applies.
+- On Linux database servers, Server also asks PostgreSQL to check silent
+  TCP connections after 60 seconds.
+- Use a connection pooler only with session pooling. See
+  [scaling](measuring-performance.md#9-scale-the-service-using-measured-bottlenecks).
+
 ## Check open sessions after a token change
 
 In 1.6, an ordinary turn could still search a collection after the caller

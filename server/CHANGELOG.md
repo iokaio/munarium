@@ -41,6 +41,15 @@ for registry availability, digests and public signing instructions. The detailed
 - PostgreSQL now releases the original download queue when a waiting
   replica goes silent for five seconds, even if its connection stays open.
 
+- **New limits for silent database connections.** PostgreSQL now ends a
+  transaction of Server after 60 seconds without a statement, and the lock
+  of a runbook run after 30 seconds. A Server that vanished behind a proxy
+  could keep both, so that its run stayed `run-locked`. A live run keeps its
+  lock while its connection works. After a short network fault it goes on only
+  if it gets the lock back and no other instance has worked on it. Before you
+  upgrade, check
+  [your own limits and connection poolers](docs/guides/server-1.7.md#check-database-limits-and-connection-poolers).
+
 - [Raw REST evidence uploads](docs/ops/admission.md#raw-evidence-uploads)
   now share temporary disk space with original downloads. In a local Windows
   test with the memory store, the process working set fell from 85 to 22 MiB

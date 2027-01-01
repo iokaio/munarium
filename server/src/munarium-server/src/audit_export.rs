@@ -260,7 +260,7 @@ impl Export {
             .pg_pool()
             .ok_or("audit export requires PostgreSQL")?
             .connect_options();
-        let pool = sqlx::postgres::PgPoolOptions::new()
+        let pool = munarium_store_pg::session::pool_options()
             .max_connections(self.destinations.len() as u32 + 1)
             .acquire_timeout(Duration::from_secs(3))
             .connect_lazy_with((*options).clone());

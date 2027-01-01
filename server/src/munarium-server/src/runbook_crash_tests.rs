@@ -10,7 +10,7 @@ async fn acquire_after_crash(state: &AppState, tenant: &str, run: &str) -> RunLo
     let mut refusals = 0;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            match acquire_run_lock(state, tenant, run).await {
+            match RunLock::acquire(state, tenant, run).await {
                 Ok(lock) => return lock,
                 Err(KernelError::InvalidInput(message))
                     if message.starts_with(crate::error::RUN_LOCKED_PREFIX) =>
@@ -28,11 +28,26 @@ async fn acquire_after_crash(state: &AppState, tenant: &str, run: &str) -> RunLo
     })
 }
 
-async fn drop_run_lock_and_wait(state: &AppState, mut lock: RunLock) {
-    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut lock.conn)
-        .await
-        .unwrap();
+/// One checkpoint by an executor of its own.
+#[allow(clippy::too_many_arguments)]
+async fn set_step(
+    state: &AppState,
+    tenant: &str,
+    run: &str,
+    ordinal: usize,
+    name: &str,
+    step: StepState,
+    detail: Option<serde_json::Value>,
+    version: Option<&str>,
+) -> Result<()> {
+    let lock = RunLock::acquire(state, tenant, run).await?;
+    let result = super::set_step(state, &lock, ordinal, name, step, detail, version).await;
+    lock.release().await;
+    result
+}
+
+async fn drop_run_lock_and_wait(state: &AppState, lock: RunLock) {
+    let pid = lock.backend().await;
     drop(lock);
     // Closing the client socket does not synchronously release the server's
     // session lock. Observe its release before starting the next test executor;
@@ -56,7 +71,7 @@ async fn drop_run_lock_and_wait(state: &AppState, mut lock: RunLock) {
     .expect("dropped run connection must release its advisory lock");
 }
 
-const BOOK: &str = "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {name: recovery, version: 1}\nspec:\n  shape: recovery@1\n  steps:\n    - resolveSources: {}\n    - buildIndex: {}\n    - verify: {}\n    - cutover: {approval: required}\n    - retireOld: {keep_versions: 2}\n";
+pub(super) const BOOK: &str = "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {name: recovery, version: 1}\nspec:\n  shape: recovery@1\n  steps:\n    - resolveSources: {}\n    - buildIndex: {}\n    - verify: {}\n    - cutover: {approval: required}\n    - retireOld: {keep_versions: 2}\n";
 
 #[test]
 fn runbook_process_recovery() {
@@ -267,7 +282,7 @@ async fn work() {
     if mode == "observe" {
         assert!(
             matches!(
-                acquire_run_lock(&state, &tenant, &run).await,
+                RunLock::acquire(&state, &tenant, &run).await,
                 Err(KernelError::InvalidInput(s)) if s.starts_with(crate::error::RUN_LOCKED_PREFIX)
             ),
             "live executor owns the advisory lock"
@@ -292,9 +307,9 @@ async fn work() {
         let lock = if interrupted {
             acquire_after_crash(&state, &tenant, &run).await
         } else {
-            acquire_run_lock(&state, &tenant, &run).await.unwrap()
+            RunLock::acquire(&state, &tenant, &run).await.unwrap()
         };
-        let next = execute(&state, &tenant, &run, &doc, Some(&version), None)
+        let next = execute(&state, &lock, &doc, Some(&version), None)
             .await
             .unwrap();
         drop_run_lock_and_wait(&state, lock).await;
@@ -443,8 +458,8 @@ async fn checkpoint_process_recovery_rollback_and_legacy() {
         let reopened = crate::crash_recovery::state(&tenant).await;
         let book = parse_runbook("apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {name: legacy, version: 1}\nspec:\n  shape: recovery@1\n  steps:\n    - resolveSources: {}\n    - buildIndex: {}\n").unwrap();
         for _ in 0..2 {
-            let lock = acquire_run_lock(&reopened, &tenant, run).await.unwrap();
-            assert_eq!(execute(&reopened, &tenant, run, &book, Some(&version), None).await.unwrap(), "done");
+            let lock = RunLock::acquire(&reopened, &tenant, run).await.unwrap();
+            assert_eq!(execute(&reopened, &lock, &book, Some(&version), None).await.unwrap(), "done");
             let read = op_get_run(&reopened, &tenant, run).await.unwrap();
             assert!(read.steps.iter().all(|s| s.state == "done" && s.detail.as_ref() == Some(&detail)));
             assert_eq!(store.head(&version).await.unwrap(), 2);
@@ -547,7 +562,7 @@ async fn approval_process_recovery_two_instances() {
         op_apply_runbook(&first, &tenant, BOOK).await.unwrap();
         let (run, status) = op_run_runbook(&first, &tenant, "recovery@1", Some(&version)).await.unwrap();
         assert_eq!(status, "awaiting_approval");
-        let lock = acquire_run_lock(&first, &tenant, &run).await.unwrap();
+        let lock = RunLock::acquire(&first, &tenant, &run).await.unwrap();
         assert!(matches!(op_approve_step(&second, &tenant, &run, 3).await,
             Err(KernelError::InvalidInput(s)) if s.starts_with(crate::error::RUN_LOCKED_PREFIX)));
         assert_eq!(op_get_run(&first, &tenant, &run).await.unwrap().steps[3].state, "awaiting_approval");

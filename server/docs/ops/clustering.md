@@ -32,7 +32,7 @@ and `MUNARIUM_MAX_CONCURRENCY` on a bigger box.
 | Sessions, runbook runs/steps | plain tables |
 | Collection vocabularies (1.2) | tenant defaults, revisions and generation leases in PostgreSQL; workers use a five-minute lease and revision/source checks before publishing |
 | Publication governance (1.2.1) | append-only `collection_governance` snapshots; an advisory transaction lock serializes revision-checked writes; queries re-read governance and vocabulary revisions before returning |
-| Runbook execution | at most ONE instance executes a given run: `pg_try_advisory_lock(hashtext(tenant), hashtext(run_id))` held on a detached connection for the duration; the loser answers 409 `run-locked` |
+| Runbook execution | at most ONE instance executes a given run: `pg_try_advisory_lock(hashtext(tenant), hashtext(run_id))` held on a detached connection for the duration; the loser answers 409 `run-locked`. The holder sends a statement about every five seconds. After 30 seconds without one, PostgreSQL ends the session and another instance can take the run. A shorter `idle_session_timeout` of the database shortens both times |
 | Document bytes | whatever `MUNARIUM_SOURCE_STORE` names — `pg`, `az`, `s3`, `gcs` are shared; `file` only on a shared mount (the server warns); `mem` is refused in cluster mode |
 | Interaction audit | every instance writes its own rows, stamped with its `instance_id`; the reports API and `/admin` dashboards aggregate across all of them |
 | `ledger_events` partitions | every instance runs the daily ensure-partitions sweep under `pg_advisory_xact_lock('munarium:partition-ddl')` — concurrent sweeps serialize |
@@ -218,8 +218,19 @@ Normally the executor explicitly releases the advisory lock after its last
 checkpoint and before replying, including when it fails or pauses for approval.
 If unlock fails, the executor closes the detached connection and preserves
 the run result. In that case, or after a crash, PostgreSQL releases the lock
-when it detects the disconnect. Until then a second caller can still receive
-`run-locked`.
+when it detects the disconnect, or after 30 seconds without a statement (less
+if `idle_session_timeout` is shorter). This also covers an instance that
+vanished behind a proxy which keeps the connection open. Until then a second
+caller can still receive `run-locked`. A transaction that the lost instance
+left open can hold its rows for up to 60 seconds.
+
+An instance can also lose the lock while it is alive, for example through a
+short network fault. The run then starts no step and writes no checkpoint until
+it has the lock again and finds its records as it left them. The result of a
+step that was running at that moment waits as well. If another instance has
+worked on the run meanwhile, the first one stops with `run-locked`, also if the
+other one has finished. It waits about 45 seconds for the lock. Then it stops
+with `run-locked` if another instance has it, or with a storage error.
 
 Nothing automatically resumes the run. A pending `awaiting_approval` step
 can be approved through the existing

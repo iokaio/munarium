@@ -118,7 +118,7 @@ pub(crate) async fn run(args: &[String]) -> i32 {
         eprintln!("document-defaults requires MUNARIUM_DATABASE_URL");
         return 2;
     }
-    let Ok(pool) = sqlx::postgres::PgPoolOptions::new()
+    let Ok(pool) = munarium_store_pg::session::pool_options()
         .max_connections(1)
         .connect(&url)
         .await

@@ -149,6 +149,7 @@ mod report_page;
 mod reports_api;
 mod rest;
 mod rest_socket;
+mod runbook_lock;
 mod runbooks_api;
 mod scale_diagnostics;
 mod search_v12;

@@ -44,7 +44,6 @@ use munarium_core::promises::status_as_of;
 use munarium_core::storage::{NewClaim, StorageBackend};
 use munarium_core::types::*;
 use munarium_core::{KernelError, Result};
-use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::BTreeMap;
 
@@ -74,6 +73,8 @@ pub mod platform_authority;
 pub mod quota;
 pub mod report_windows;
 pub mod rollout;
+pub mod run_lock;
+pub mod session;
 pub mod session_turns;
 pub mod source_retention;
 pub mod sources;
@@ -142,6 +143,25 @@ fn pg_pin(pin: Option<Seq>) -> Option<i64> {
     pin.map(|value| i64::try_from(value).unwrap_or(i64::MAX))
 }
 
+/// The migration lock belongs to the session, and every start waits for it.
+/// A client that vanishes between two migrations must not keep it. Neither
+/// a long migration nor waiting for the lock counts as silence.
+async fn migrate(pool: &PgPool) -> Result<()> {
+    let mut conn = pool.acquire().await.map_err(storage_err)?;
+    session::limit_idle_session(&mut conn, session::IDLE_TRANSACTION)
+        .await
+        .map_err(storage_err)?;
+    sqlx::migrate!("./migrations")
+        .run_direct(&mut *conn)
+        .await
+        .map_err(|e| KernelError::Storage(e.to_string()))?;
+    sqlx::query("RESET idle_session_timeout")
+        .execute(&mut *conn)
+        .await
+        .map_err(storage_err)?;
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct PgStore {
     pool: PgPool,
@@ -166,15 +186,12 @@ impl PgStore {
         tenant_id: &str,
         max_conns: u32,
     ) -> Result<Self> {
-        let pool = PgPoolOptions::new()
+        let pool = session::pool_options()
             .max_connections(max_conns)
             .connect(database_url)
             .await
             .map_err(connect_err)?;
-        sqlx::migrate!("./migrations")
-            .run(&pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
+        migrate(&pool).await?;
         sqlx::query("INSERT INTO tenants (id, slug) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING")
             .bind(tenant_id)
             .execute(&pool)

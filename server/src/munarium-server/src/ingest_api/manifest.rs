@@ -294,6 +294,10 @@ pub(super) async fn start_chunk<'a>(
 )> {
     let permit = header_permit(state).await?;
     let mut tx = pool.begin().await.map_err(store_err)?;
+    // The chunk keeps this transaction while it stores each file.
+    munarium_store_pg::session::allow_idle(&mut tx, Some(std::time::Duration::from_secs(300)))
+        .await
+        .map_err(store_err)?;
     let h = locked(&mut tx, tenant, id).await?;
     if h.status != "open" {
         return Err(invalid(format!(

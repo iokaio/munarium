@@ -47,7 +47,7 @@ recovery_epoch.rs 3
 replica_fleet.rs 9
 report_page.rs 2
 reports_api.rs 21
-runbooks_api.rs 28
+runbooks_api.rs 26
 scale_diagnostics.rs 1
 sessions_api.rs 9
 source_retention_api.rs 2

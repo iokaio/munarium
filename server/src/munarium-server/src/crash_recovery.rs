@@ -18,12 +18,16 @@ pub(crate) fn receipt_barrier(hash: &str, response: &str) {
 }
 
 pub(crate) async fn state(tenant: &str) -> Arc<AppState> {
+    state_at(tenant, harness::setting("MUNARIUM_TEST_DATABASE_URL")).await
+}
+
+pub(crate) async fn state_at(tenant: &str, database_url: String) -> Arc<AppState> {
     AppState::new(Config {
         http_addr: "127.0.0.1:0".into(),
         grpc_addr: None,
         ops_addr: "127.0.0.1:0".into(),
         store: StoreKind::Postgres,
-        database_url: Some(harness::setting("MUNARIUM_TEST_DATABASE_URL")),
+        database_url: Some(database_url),
         platform: None,
         auth: AuthMode::Static(vec![(
             "p08-test-token".into(),
