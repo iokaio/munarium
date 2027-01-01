@@ -139,8 +139,9 @@ fn unsigned_bigint(value: i64, field: &str) -> Result<u64> {
         .map_err(|_| KernelError::Storage(format!("negative {field} in PostgreSQL BIGINT")))
 }
 
-fn next_seq(head: Seq) -> Result<i64> {
-    pg_bigint(head, "seq")?
+/// The number after `last`, the highest one given in the lineage.
+fn next_seq(last: Seq) -> Result<i64> {
+    pg_bigint(last, "seq")?
         .checked_add(1)
         .ok_or_else(|| bigint_range_error("seq"))
 }
@@ -242,8 +243,15 @@ impl PgStore {
             return Ok((self.pool.begin().await.map_err(storage_err)?, Vec::new()));
         }
         // ONE transaction under the lineage lock spans the whole batch:
-        // every claim lands or none does, seqs consecutive from head + 1.
-        let (mut tx, chain, root, head) = self.locked_head(version_id).await?;
+        // every claim lands or none does, with consecutive seqs above every
+        // number given in the lineage.
+        let Locked {
+            mut tx,
+            chain,
+            root,
+            head,
+            last,
+        } = self.locked_head(version_id).await?;
         if let Some(expected) = expected_head {
             if expected != head {
                 return Err(KernelError::HeadConflict {
@@ -254,7 +262,7 @@ impl PgStore {
         }
         // Reject the entire batch before writing, including the case where
         // its first sequence fits but its final sequence would overflow.
-        let mut seq = pg_bigint(head, "seq")?;
+        let mut seq = pg_bigint(last, "seq")?;
         seq.checked_add(pg_bigint(claims.len(), "seq")?)
             .ok_or_else(|| bigint_range_error("seq"))?;
         // Validate every supersedes_id up front — a mid-batch failure must
@@ -501,22 +509,18 @@ impl PgStore {
         unsigned_bigint(row.get("head"), "head")
     }
 
-    /// Opens a transaction holding the lineage_heads FOR UPDATE lock and
-    /// returns (tx, chain ids, lineage root, head). The chain and root are
-    /// resolved BEFORE the transaction begins — nothing may acquire a second
-    /// pool connection while the transaction holds one, or the pool deadlocks
-    /// at max_connections concurrent writers.
-    async fn locked_head(
-        &self,
-        version_id: &str,
-    ) -> Result<(Transaction<'static, Postgres>, Vec<String>, String, Seq)> {
+    /// Opens a transaction holding the lineage_heads FOR UPDATE lock. The
+    /// chain and root are resolved BEFORE the transaction begins — nothing may
+    /// acquire a second pool connection while the transaction holds one, or the
+    /// pool deadlocks at max_connections concurrent writers.
+    async fn locked_head(&self, version_id: &str) -> Result<Locked> {
         let chain_pairs = self.lineage_chain(version_id).await?;
         let root = chain_pairs[0].1.clone();
         let chain: Vec<String> = chain_pairs.into_iter().map(|(id, _)| id).collect();
 
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
-        sqlx::query(
-            "SELECT current_seq FROM lineage_heads
+        let given: i64 = sqlx::query_scalar(
+            "SELECT GREATEST(current_seq, other_seq) FROM lineage_heads
               WHERE tenant_id = $1 AND lineage_root_id = $2 FOR UPDATE",
         )
         .bind(&self.tenant_id)
@@ -529,8 +533,29 @@ impl PgStore {
             .execute(&mut *tx)
             .await
             .map_err(storage_err)?;
-        Ok((tx, chain, root, head))
+        let last = head.max(unsigned_bigint(given, "current_seq")?);
+        Ok(Locked {
+            tx,
+            chain,
+            root,
+            head,
+            last,
+        })
     }
+}
+
+/// A lineage under its lock.
+struct Locked {
+    tx: Transaction<'static, Postgres>,
+    /// Version ids, root to leaf.
+    chain: Vec<String>,
+    root: String,
+    /// The highest number that a read of this version sees. `expected_head`
+    /// is compared with it.
+    head: Seq,
+    /// The highest number given in the lineage, also by a version that this
+    /// one does not see. New numbers are above it (migration 0145).
+    last: Seq,
 }
 
 fn row_to_claim(row: &sqlx::postgres::PgRow) -> Result<Claim> {
@@ -629,7 +654,13 @@ impl StorageBackend for PgStore {
             .as_ref()
             .is_some_and(|m| m.get("governance_transition").is_some());
         let (mut tx, root, parent_metadata, parent_snapshot) = if let Some(p) = parent_id {
-            let (mut tx, chain, root, head) = self.locked_head(p).await?;
+            let Locked {
+                mut tx,
+                chain,
+                root,
+                head,
+                ..
+            } = self.locked_head(p).await?;
             let row = sqlx::query(
                 "SELECT metadata FROM memory_versions WHERE tenant_id = $1 AND id = $2",
             )
@@ -854,8 +885,8 @@ impl StorageBackend for PgStore {
         scope_path: Option<&str>,
         evidence: Option<serde_json::Value>,
     ) -> Result<Anchor> {
-        let (mut tx, _chain, _root, head) = self.locked_head(version_id).await?;
-        let seq = next_seq(head)?;
+        let Locked { mut tx, last, .. } = self.locked_head(version_id).await?;
+        let seq = next_seq(last)?;
         let id = format!("anchor-{}", uuid::Uuid::new_v4().simple());
         let detail_key = format!("{subject}.{key}");
         sqlx::query(
@@ -953,10 +984,10 @@ impl StorageBackend for PgStore {
         origin_scope: Option<&str>,
         due_scope: Option<&str>,
     ) -> Result<Promise> {
-        let (mut tx, _chain, _root, head) = self.locked_head(version_id).await?;
-        // Registration advances the ledger clock like every other store
-        // (head + 1) so consecutive registrations stay orderable under a pin.
-        let seq = next_seq(head)?;
+        let Locked { mut tx, last, .. } = self.locked_head(version_id).await?;
+        // Registration advances the ledger clock like every other store, so
+        // consecutive registrations stay orderable under a pin.
+        let seq = next_seq(last)?;
         let id = format!("prom-{}", uuid::Uuid::new_v4().simple());
         sqlx::query(
             "INSERT INTO promises (tenant_id, id, version_id, key, kind, description,
@@ -1040,7 +1071,12 @@ impl StorageBackend for PgStore {
     }
 
     async fn fulfill_promise(&self, version_id: &str, key: &str) -> Result<bool> {
-        let (mut tx, chain, _root, head) = self.locked_head(version_id).await?;
+        let Locked {
+            mut tx,
+            chain,
+            last,
+            ..
+        } = self.locked_head(version_id).await?;
         let updated = sqlx::query(
             "UPDATE promises SET status = 'fulfilled', fulfilled_seq = $4
               WHERE tenant_id = $1 AND key = $2 AND status = 'open' AND version_id = ANY($3)
@@ -1052,9 +1088,9 @@ impl StorageBackend for PgStore {
         .bind(&self.tenant_id)
         .bind(key)
         .bind(&chain)
-        // Fulfillment is a ledger event at head + 1: a pin taken at the
-        // current head must still read the promise as open.
-        .bind(next_seq(head)?)
+        // Fulfillment is a ledger event with its own number: a pin taken at
+        // the current head must still read the promise as open.
+        .bind(next_seq(last)?)
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
@@ -1072,7 +1108,7 @@ impl StorageBackend for PgStore {
     ) -> Result<()> {
         let count = pg_bigint(count, "count")?;
         let budget = budget.map(|value| pg_bigint(value, "budget")).transpose()?;
-        let (mut tx, _chain, _root, head) = self.locked_head(version_id).await?;
+        let Locked { mut tx, last, .. } = self.locked_head(version_id).await?;
         // The upsert re-stamps seq: an updated count is a new observation at
         // the current head. Keeping the original stamp leaked future values
         // into pinned reads (a pin predating the update saw the new count).
@@ -1090,7 +1126,7 @@ impl StorageBackend for PgStore {
         .bind(scope_path)
         .bind(count)
         .bind(budget)
-        .bind(next_seq(head)?)
+        .bind(next_seq(last)?)
         .execute(&mut *tx)
         .await
         .map_err(storage_err)?;

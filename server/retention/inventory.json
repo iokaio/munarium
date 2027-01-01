@@ -1154,14 +1154,16 @@
       "columns": {
         "tenant_id": "text",
         "lineage_root_id": "text",
-        "current_seq": "bigint"
+        "current_seq": "bigint",
+        "other_seq": "bigint"
       },
-      "content": "Lineage identity and sequence watermark; no raw document, but necessary to rebuild history.",
+      "content": "Lineage identity and sequence watermarks; no raw document, but necessary to rebuild history.",
       "json_content": {},
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "ledger",
       "origins": [
-        "src/munarium-store-pg/migrations/0002_ledger.sql"
+        "src/munarium-store-pg/migrations/0002_ledger.sql",
+        "src/munarium-store-pg/migrations/0145_lineage_numbers.sql"
       ]
     },
     "ledger_events": {

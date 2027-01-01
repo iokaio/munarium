@@ -323,7 +323,9 @@ counters all draw from the same counting domain. This may sound like minor
 bookkeeping. It is the key decision that makes point-in-time reconstruction
 *exact*. Because there is one clock, "the state
 as of seq 41" is a complete, unambiguous description of everything, not a
-best-effort join across five tables with five notions of time.
+best-effort join across five tables with five notions of time. A write to a
+parent version also takes a number above those of its children, so it never
+changes a pinned read of a child.
 
 **3. Pins bound everything.** Any read of facts, open promises, counters,
 anchors, or the composed context brief can be pinned `as_of` a sequence
@@ -2366,7 +2368,9 @@ A transaction takes `SELECT … FOR UPDATE` on the lineage root's
 `lineage_heads` row. This is the Postgres version of SQLite's
 `BEGIN IMMEDIATE`, and it serializes writers per lineage. The transaction
 computes the head inside the lock, enforces `expected_head`, then inserts
-the ledger event and claims-projection row together. Handles are
+the ledger event and claims-projection row together. The head is the highest
+number that the version and its ancestors have. The new number is above every
+number of the whole lineage, which the locked row records. Handles are
 tenant-scoped at construction through `TenantScopedStore`. Every query
 therefore carries the tenant predicate by construction.
 
@@ -4975,8 +4979,9 @@ the following queries show something.
 
 **First query: where are the lineages, and how long are they?**
 `lineage_heads` is the smallest interesting table. It has one row per lineage
-root, holding the lock and the current head seq (columns per `0002`:
-`lineage_root_id`, `current_seq`):
+root, and the row is the lock. The query shows `current_seq`, the highest
+number of a claim. Not shown is `other_seq`, the highest number of an anchor,
+a promise or a counter:
 
 ```sql
 SELECT tenant_id, lineage_root_id, current_seq

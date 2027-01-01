@@ -84,12 +84,15 @@ pub trait StorageBackend: Send + Sync {
     /// Version ids root -> leaf inclusive.
     async fn lineage(&self, version_id: &str) -> Result<Vec<String>>;
 
-    /// MAX(seq) across the whole lineage — the single monotonic domain.
+    /// The highest seq that a read of this version sees: its own and those of
+    /// its ancestors. Another version of the lineage can have a higher one.
     async fn head(&self, version_id: &str) -> Result<Seq>;
 
     // --- ledger ------------------------------------------------------------
-    /// Appends one claim, allocating `seq = head + 1` atomically (the
-    /// BEGIN IMMEDIATE / SELECT FOR UPDATE equivalent). `expected_head`
+    /// Appends one claim. Like every write, it atomically takes the next seq of
+    /// the lineage (the BEGIN IMMEDIATE / SELECT FOR UPDATE equivalent), above
+    /// every seq already given to any of its versions. That is `head + 1` only
+    /// if no other version has a higher one. `expected_head`
     /// Some(n) => optimistic check; mismatch is `KernelError::HeadConflict`.
     async fn append_claim(
         &self,
@@ -99,7 +102,7 @@ pub trait StorageBackend: Send + Sync {
     ) -> Result<Claim>;
 
     /// Appends a batch as ONE unit: every claim lands or none does, seqs are
-    /// consecutive from head + 1, and `expected_head` is checked under the
+    /// consecutive, and `expected_head` is checked under the
     /// same lock that allocates them. Real storage backends MUST override
     /// this with a transactional implementation; the default per-claim loop
     /// (chained through each claim's resulting seq) exists only for thin
@@ -144,8 +147,7 @@ pub trait StorageBackend: Send + Sync {
     async fn superseded_by(&self, claim_id: &str) -> Result<Option<String>>;
 
     // --- anchors -------------------------------------------------------------
-    /// Locks `subject.key` at `value`; stamps seq = head + 1 (the seq its
-    /// companion claim will get).
+    /// Locks `subject.key` at `value` and stamps the next seq of the lineage.
     async fn lock_anchor(
         &self,
         version_id: &str,

@@ -7,6 +7,15 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- A write to a memory version now takes a number above every number of its
+  lineage. Previously it did not look at child versions. A later claim on a
+  parent could get a number that lay below the head of a child. Then a read of
+  the child pinned at an earlier number changed, and a command on the child did
+  not notice the new claim. Numbers that were already given stay as they are,
+  so a read pinned between such numbers keeps its present result. Migration
+  0145 briefly holds ledger writes. During a rolling update, older instances
+  still number in the old way until they stop.
+
 - A runbook run now continues on [another Server](docs/ops/clustering.md#diagnosing-a-crash-orphaned-run)
   if its own stops, loses the database or the caller disconnects. Previously
   the run stayed `running` for good. An interrupted step that needed approval

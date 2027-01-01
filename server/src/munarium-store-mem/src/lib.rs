@@ -43,6 +43,8 @@ struct State {
     /// version_id -> parent_id
     versions: HashMap<String, Option<String>>,
     version_meta: HashMap<String, serde_json::Value>,
+    /// lineage root -> highest seq given to any version of the lineage
+    given: HashMap<String, Seq>,
     /// claims per version (append order)
     claims: HashMap<String, Vec<Claim>>,
     anchors: HashMap<String, Vec<Anchor>>,
@@ -130,12 +132,13 @@ impl MemStore {
                 }
             }
         }
+        let first = s.allocate(version_id, claims.len() as Seq)?;
         let mut out = Vec::new();
         for (i, claim) in claims.into_iter().enumerate() {
             let stored = Claim {
                 id: format!("claim-{}", (self.ids)()),
                 version_id: version_id.to_string(),
-                seq: head + 1 + i as Seq,
+                seq: first + i as Seq,
                 claim_type: claim.claim_type,
                 subject: claim.subject,
                 key: claim.key,
@@ -218,8 +221,23 @@ impl State {
         Ok(all)
     }
 
-    /// MAX(seq) across the lineage over EVERY seq-stamped store — the single
-    /// monotonic counting domain.
+    /// The seq that the next write to the lineage of this version takes.
+    fn next(&self, version_id: &str) -> Result<Seq> {
+        let chain = self.lineage_of(version_id)?;
+        Ok(self.given.get(&chain[0]).copied().unwrap_or(0) + 1)
+    }
+
+    /// Take `count` consecutive seqs and return the first. They are above
+    /// every seq given to any version of the lineage.
+    fn allocate(&mut self, version_id: &str, count: Seq) -> Result<Seq> {
+        let first = self.next(version_id)?;
+        let root = self.lineage_of(version_id)?.swap_remove(0);
+        self.given.insert(root, first + count - 1);
+        Ok(first)
+    }
+
+    /// MAX(seq) over EVERY seq-stamped store of this version and its
+    /// ancestors: the highest seq that a read of it sees.
     fn head_of(&self, version_id: &str) -> Result<Seq> {
         let mut head = 0;
         for v in self.lineage_of(version_id)? {
@@ -334,10 +352,11 @@ impl StorageBackend for MemStore {
                 });
             }
         }
+        let seq = s.allocate(version_id, 1)?;
         let stored = Claim {
             id: format!("claim-{}", (self.ids)()),
             version_id: version_id.to_string(),
-            seq: head + 1,
+            seq,
             claim_type: claim.claim_type,
             subject: claim.subject,
             key: claim.key,
@@ -419,7 +438,7 @@ impl StorageBackend for MemStore {
         evidence: Option<serde_json::Value>,
     ) -> Result<Anchor> {
         let mut s = self.state.write().await;
-        let seq = s.head_of(version_id)? + 1;
+        let seq = s.allocate(version_id, 1)?;
         let anchor = Anchor {
             id: format!("anchor-{}", (self.ids)()),
             version_id: version_id.to_string(),
@@ -471,9 +490,9 @@ impl StorageBackend for MemStore {
         due_scope: Option<&str>,
     ) -> Result<Promise> {
         let mut s = self.state.write().await;
-        // Registration advances the ledger clock (head + 1), matching every
+        // Registration advances the ledger clock, matching every
         // other seq-stamped store, so registrations stay orderable under a pin.
-        let seq = s.head_of(version_id)? + 1;
+        let seq = s.allocate(version_id, 1)?;
         let p = Promise {
             id: format!("prom-{}", (self.ids)()),
             version_id: version_id.to_string(),
@@ -517,9 +536,9 @@ impl StorageBackend for MemStore {
 
     async fn fulfill_promise(&self, version_id: &str, key: &str) -> Result<bool> {
         let mut s = self.state.write().await;
-        // Fulfillment lands at head + 1: a pin taken at the current head must
+        // Fulfillment takes the next seq: a pin taken at the current head must
         // still read the promise as open.
-        let fulfilled_seq = s.head_of(version_id)? + 1;
+        let fulfilled_seq = s.next(version_id)?;
         for v in s.lineage_of(version_id)? {
             if let Some(list) = s.promises.get_mut(&v) {
                 if let Some(p) = list
@@ -528,6 +547,7 @@ impl StorageBackend for MemStore {
                 {
                     p.status = PromiseStatus::Fulfilled;
                     p.fulfilled_seq = Some(fulfilled_seq);
+                    s.allocate(version_id, 1)?;
                     return Ok(true);
                 }
             }
@@ -544,7 +564,7 @@ impl StorageBackend for MemStore {
         budget: Option<u64>,
     ) -> Result<()> {
         let mut s = self.state.write().await;
-        let seq = s.head_of(version_id)? + 1;
+        let seq = s.allocate(version_id, 1)?;
         let rows = s.counters.entry(version_id.to_string()).or_default();
         if let Some(row) = rows
             .iter_mut()
