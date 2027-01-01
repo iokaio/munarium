@@ -7,6 +7,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- PostgreSQL now releases the original download queue when a waiting
+  replica goes silent for five seconds, even if its connection stays open.
+
 - [Raw REST evidence uploads](docs/ops/admission.md#raw-evidence-uploads)
   now share temporary disk space with original downloads. In a local Windows
   test with the memory store, the process working set fell from 85 to 22 MiB

@@ -19,6 +19,9 @@ use tokio::{
 
 const WAIT: Duration = Duration::from_secs(15);
 const READ_LIMIT: Duration = Duration::from_secs(15);
+// A live queue head polls every 25 ms. Allow 200 missed polls before
+// PostgreSQL disconnects a silent session and releases its session lock.
+const ADMISSION_IDLE: Duration = Duration::from_secs(5);
 
 pub(super) struct Admission {
     turn: Mutex<()>,
@@ -75,7 +78,7 @@ impl Admission {
         let mut tx = timeout_at(deadline, conn.begin())
             .await
             .map_err(|_| SourceReadError::Busy)?
-            .map_err(read_error)?;
+            .map_err(admission_error)?;
         timeout_at(deadline, register(&mut tx, len))
             .await
             .map_err(|_| SourceReadError::Busy)??;
@@ -108,9 +111,18 @@ impl Drop for Reading {
     }
 }
 
+fn admission_error(error: sqlx::Error) -> SourceReadError {
+    // A server idle timeout can arrive as 25P03 or just a closed socket.
+    // No bytes have been staged at this point.
+    if matches!(error, sqlx::Error::Io(_)) {
+        return SourceReadError::Busy;
+    }
+    read_error(error)
+}
+
 fn read_error(error: sqlx::Error) -> SourceReadError {
     if let sqlx::Error::Database(db) = &error {
-        if matches!(db.code().as_deref(), Some("55P03" | "57014")) {
+        if matches!(db.code().as_deref(), Some("55P03" | "57014" | "25P03")) {
             return SourceReadError::Busy;
         }
     }
@@ -120,24 +132,45 @@ fn read_error(error: sqlx::Error) -> SourceReadError {
     storage_err(error).into()
 }
 
+async fn admission_limits(conn: &mut PgConnection) -> Result<i64, SourceReadError> {
+    // Statement timeouts bound active lock waits but cannot interrupt a
+    // blocked socket write. On Linux also bound unacknowledged TCP data.
+    // All changes are local to this transaction and preserve tighter limits.
+    let stage_ms = READ_LIMIT.as_millis() as i64;
+    sqlx::query(
+        "SELECT set_config(name, least(nullif(setting::bigint, 0), $1)::text, true)
+           FROM pg_settings WHERE name = 'statement_timeout'
+              OR (name = 'tcp_user_timeout' AND inet_client_addr() IS NOT NULL
+                  AND version() LIKE '%linux%')",
+    )
+    .bind(stage_ms)
+    .execute(&mut *conn)
+    .await
+    .map_err(admission_error)?;
+    let stage_idle_ms: i64 = sqlx::query_scalar(
+        "SELECT least(nullif(setting::bigint, 0), $1),
+                set_config(name, least(nullif(setting::bigint, 0), $2)::text, true)
+           FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout'",
+    )
+    .bind(stage_ms)
+    .bind(ADMISSION_IDLE.as_millis() as i64)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(admission_error)?;
+    Ok(stage_idle_ms)
+}
+
 // Across replicas the head holds the registration lock until its bytes
 // fit. A separate shared transaction lock records the exact length. One
 // row in pg_locks per backend counts simultaneous equal-length reads.
 // Commit, rollback or disconnect removes the grant. The session mutex must
 // be released before staging, so discard the connection on every error.
 async fn register(conn: &mut PgConnection, len: u64) -> SourceReadResult {
-    sqlx::query(
-        "SELECT set_config('statement_timeout', least(nullif(setting::bigint, 0), $1)::text, true)
-           FROM pg_settings WHERE name = 'statement_timeout'",
-    )
-    .bind(READ_LIMIT.as_millis() as i64)
-    .execute(&mut *conn)
-    .await
-    .map_err(read_error)?;
+    let stage_idle_ms = admission_limits(conn).await?;
     sqlx::query("SELECT pg_advisory_lock(hashtextextended('munarium:original-read', 0))")
         .execute(&mut *conn)
         .await
-        .map_err(read_error)?;
+        .map_err(admission_error)?;
     loop {
         let used: i64 = sqlx::query_scalar(
             "SELECT coalesce(sum(objid::bigint), 0)::bigint FROM pg_locks
@@ -147,7 +180,7 @@ async fn register(conn: &mut PgConnection, len: u64) -> SourceReadResult {
         )
         .fetch_one(&mut *conn)
         .await
-        .map_err(read_error)?;
+        .map_err(admission_error)?;
         if used <= (POSTGRES_SOURCE_LIMIT - len) as i64 {
             break;
         }
@@ -157,13 +190,17 @@ async fn register(conn: &mut PgConnection, len: u64) -> SourceReadResult {
         .bind(len as i32)
         .execute(&mut *conn)
         .await
-        .map_err(read_error)?;
+        .map_err(admission_error)?;
+    // A slow receiver can hold the last window while PostgreSQL is
+    // already idle. Give it the staging budget once admission ends.
     let released: bool = sqlx::query_scalar(
-        "SELECT pg_advisory_unlock(hashtextextended('munarium:original-read', 0))",
+        "SELECT pg_advisory_unlock(hashtextextended('munarium:original-read', 0)),
+                set_config('idle_in_transaction_session_timeout', $1::bigint::text, true)",
     )
+    .bind(stage_idle_ms)
     .fetch_one(&mut *conn)
     .await
-    .map_err(read_error)?;
+    .map_err(admission_error)?;
     if !released {
         return Err(KernelError::Storage("original read admission interrupted".into()).into());
     }
@@ -216,4 +253,34 @@ async fn read(
         return Err(SourceReadError::Integrity);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn original_read_limits_respect_the_operator_and_expire_with_the_transaction() {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("UNAVAILABLE: original read limits require PostgreSQL");
+            return;
+        };
+        let mut conn = PgConnection::connect(&url).await.unwrap();
+        for (setting, admission, staging) in
+            [(0, 5000, 15000), (500, 500, 500), (30000, 5000, 15000)]
+        {
+            sqlx::query("SELECT set_config('idle_in_transaction_session_timeout', $1, false)")
+                .bind(setting.to_string())
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            let mut tx = conn.begin().await.unwrap();
+            assert_eq!(admission_limits(&mut tx).await.unwrap(), staging);
+            let actual: i32 = sqlx::query_scalar(
+                "SELECT setting::int FROM pg_settings WHERE name='idle_in_transaction_session_timeout'",
+            ).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(actual, admission);
+            tx.rollback().await.unwrap();
+        }
+    }
 }

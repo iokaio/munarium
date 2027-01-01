@@ -281,6 +281,10 @@ enforce a shorter timeout. If capacity runs out, retry the read after
 the delay in the 503 `overloaded` response. Choosing a smaller range saves
 temporary disk space but still requires checking the full document.
 
+PostgreSQL disconnects a queue holder after five idle seconds and allows
+up to 15 idle seconds during staging, with a 15-second limit on
+unacknowledged TCP data on Linux and any shorter database limits preserved.
+
 Waiting and staging together can take 30 seconds before any success status
 or document bytes can be sent. That can exhaust a 30-second client timeout.
 Set the client request timeout and the reverse proxy's upstream read timeout

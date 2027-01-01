@@ -290,6 +290,9 @@ impl munarium_core::sources::SourceReceiver for Recording {
             signal.send(()).unwrap();
             std::future::pending::<()>().await;
         }
+        if !self.delay.is_zero() {
+            tokio::time::sleep(self.delay).await;
+        }
         self.data.extend(bytes);
         Ok(())
     }
@@ -297,6 +300,7 @@ impl munarium_core::sources::SourceReceiver for Recording {
 
 #[derive(Default)]
 struct Recording {
+    delay: std::time::Duration,
     data: Vec<u8>,
     revoke: Option<(sqlx::PgPool, SourceKey)>,
     pause: Option<tokio::sync::oneshot::Sender<()>>,
@@ -307,6 +311,7 @@ async fn originals_stage_before_release_and_recheck_access_after_reading() {
     use munarium_core::sources::{SourceReadError, SOURCE_WINDOW};
     use std::time::Duration;
     use tokio::time::timeout;
+    let _serial = ORIGINAL_READS.lock().await;
     let Some((store, _, key)) = fixture().await else {
         return;
     };
@@ -364,9 +369,11 @@ async fn originals_stage_before_release_and_recheck_access_after_reading() {
         assert!(queued.data.is_empty());
     }
     assert!(wrong.data.is_empty());
+    // Two cancelled sessions can each spend 5 s idle at the head.
+    // Allow scheduling and I/O as well. Admission still has its own 15 s limit.
     let mut quick = Recording::default();
     timeout(
-        Duration::from_secs(3),
+        Duration::from_secs(30),
         raw.read_to(&small, small_data.len() as u64, &mut quick),
     )
     .await
@@ -424,7 +431,7 @@ async fn originals_stage_before_release_and_recheck_access_after_reading() {
     // Cancelled receivers release both the local allowance and the database grant.
     let mut retry = Recording::default();
     timeout(
-        Duration::from_secs(3),
+        Duration::from_secs(30),
         parallel.read_to(&key, len, &mut retry),
     )
     .await
@@ -445,4 +452,212 @@ async fn originals_stage_before_release_and_recheck_access_after_reading() {
     ));
     assert!(held.revoke.is_none());
     drop(pool.acquire().await.unwrap());
+}
+
+// Serialize tests that reserve the shared original-byte budget.
+static ORIGINAL_READS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test]
+async fn cancelled_original_read_releases_the_queue_even_if_the_database_socket_stays_open() {
+    use munarium_core::sources::POSTGRES_SOURCE_LIMIT;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let _serial = ORIGINAL_READS.lock().await;
+    let Some((store, _, key)) = fixture().await else {
+        return;
+    };
+    let (pool, relay) = relayed_pool().await;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let raw = PgSourceStore::new(pool);
+    let mut hold = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtext('munarium:original-bytes'), $1)")
+        .bind(POSTGRES_SOURCE_LIMIT as i32)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let mut sink = Recording::default();
+    {
+        let read = raw.read_to(&key, 18, &mut sink);
+        tokio::pin!(read);
+        tokio::select! {
+            result = &mut read => panic!("unexpected early result {result:?}"),
+            result = timeout(Duration::from_secs(30), wait_for_queue(store.pool(), pid)) => result.unwrap(),
+        }
+    }
+    assert!(sink.data.is_empty());
+    let _upstream = timeout(Duration::from_secs(30), relay)
+        .await
+        .unwrap()
+        .unwrap();
+    hold.rollback().await.unwrap();
+    let successor = PgSourceStore::new(store.pool().clone());
+    // Allow the 5 s idle timeout plus scheduling and I/O. The 15 s admission deadline still applies.
+    timeout(
+        Duration::from_secs(30),
+        successor.read_to(&key, 18, &mut sink),
+    )
+    .await
+    .expect("cancelled reader kept the queue lock")
+    .unwrap();
+    assert_eq!(sink.data, b"fictional original");
+}
+
+async fn relayed_pool() -> (sqlx::PgPool, tokio::task::JoinHandle<tokio::net::TcpStream>) {
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use tokio::io::copy;
+    use tokio::net::{TcpListener, TcpStream};
+
+    // Keep the upstream socket open after the test reader disconnects.
+    let opts: PgConnectOptions = std::env::var("MUNARIUM_TEST_DATABASE_URL")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local = listener.local_addr().unwrap();
+    let client = opts.clone().host("127.0.0.1").port(local.port());
+    let relay = tokio::spawn(async move {
+        let (mut downstream, _) = listener.accept().await.unwrap();
+        let mut upstream = TcpStream::connect((opts.get_host(), opts.get_port()))
+            .await
+            .unwrap();
+        {
+            let (mut input, mut output) = downstream.split();
+            let (mut replies, mut requests) = upstream.split();
+            tokio::select! {
+                _ = copy(&mut input, &mut requests) => {},
+                _ = copy(&mut replies, &mut output) => {},
+            }
+        }
+        upstream
+    });
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(client)
+        .await
+        .unwrap();
+    (pool, relay)
+}
+
+async fn wait_for_queue(pool: &sqlx::PgPool, pid: i32) {
+    use std::time::Duration;
+    use tokio::time::sleep;
+    loop {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM pg_locks WHERE pid=$1 AND locktype='advisory'
+               AND granted AND mode='ExclusiveLock' AND objsubid=1
+               AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('munarium:original-read', 0))",
+        )
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if granted {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn admission_honors_shorter_idle_limits_and_staging_has_its_own_budget() {
+    use munarium_core::sources::{SourceReadError, POSTGRES_SOURCE_LIMIT};
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout};
+
+    let _serial = ORIGINAL_READS.lock().await;
+    let Some((store, _, key)) = fixture().await else {
+        return;
+    };
+    for close_socket in [false, true] {
+        let (pool, relay) = relayed_pool().await;
+        if !close_socket {
+            sqlx::query("SET idle_in_transaction_session_timeout = '500ms'")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let raw = PgSourceStore::new(pool.clone());
+        let mut hold = store.pool().begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtext('munarium:original-bytes'), $1)")
+            .bind(POSTGRES_SOURCE_LIMIT as i32)
+            .execute(&mut *hold)
+            .await
+            .unwrap();
+        let mut sink = Recording::default();
+        {
+            let read = raw.read_to(&key, 18, &mut sink);
+            tokio::pin!(read);
+            let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            tokio::select! {
+                result = &mut read => panic!("unexpected early result {result:?}"),
+                result = timeout(Duration::from_secs(30), wait_for_queue(store.pool(), pid)) => result.unwrap(),
+            }
+            if close_socket {
+                // No SQLSTATE reaches the waiting reader.
+                relay.abort();
+                let _ = relay.await;
+            } else {
+                // Stop polling this request. The operator's 500 ms must still apply.
+                sleep(Duration::from_secs(1)).await;
+            }
+            hold.rollback().await.unwrap();
+            assert!(matches!(read.await, Err(SourceReadError::Busy)));
+        }
+        assert!(sink.data.is_empty());
+    }
+
+    // Check the same backend after the transaction commits. A stronger
+    // operator limit must survive, as must a disabled or longer one.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let normal = PgSourceStore::new(pool.clone());
+    for setting in [0, 500, 30000] {
+        let pid: i32 = sqlx::query_scalar(
+            "SELECT pg_backend_pid(), set_config('idle_in_transaction_session_timeout', $1, false)",
+        )
+        .bind(setting.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // With the default setting the last window may take over 5 s to stage.
+        let mut sink = Recording {
+            delay: if setting == 0 {
+                Duration::from_millis(5500)
+            } else {
+                Duration::ZERO
+            },
+            ..Recording::default()
+        };
+        normal.read_to(&key, 18, &mut sink).await.unwrap();
+        assert_eq!(sink.data, b"fictional original");
+        let after: (i32, i32) = sqlx::query_as(
+            "SELECT pg_backend_pid(), setting::int FROM pg_settings
+             WHERE name='idle_in_transaction_session_timeout'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(after, (pid, setting));
+        if setting == 500 {
+            // PostgreSQL ends this session after the last row, before commit.
+            let mut stalled = Recording {
+                delay: Duration::from_secs(1),
+                ..Recording::default()
+            };
+            assert!(matches!(
+                normal.read_to(&key, 18, &mut stalled).await,
+                Err(SourceReadError::StageTimeout)
+            ));
+        }
+    }
 }
