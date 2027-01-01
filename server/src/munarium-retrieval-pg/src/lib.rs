@@ -74,7 +74,7 @@ pub mod required;
 pub mod semantic;
 pub use collections::{
     expand_query, lexical_text, merge_hits, merge_hits_weighted, number_query_digits,
-    pairs_tsquery, select_collection_indices, tsquery_lexemes, word_tokens,
+    pairs_tsquery, select_collection_indices, tsquery_lexemes, word_tokens, ListedCollection,
 };
 // Re-exported so this crate's public surface is unchanged by the move into
 // munarium-core. Call sites are migrated to the core path deliberately, not by

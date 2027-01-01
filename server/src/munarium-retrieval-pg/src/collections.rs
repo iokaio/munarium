@@ -567,6 +567,24 @@ const ITERATIVE_SCAN: &str = "hnsw.iterative_scan";
 
 const INFO_COLUMNS: &str = "id, name, shape_ref, access_level, compartments, status, description, created_at::text AS created_at_text";
 
+/// What a list shows of a collection beside its own row.
+const LISTED_COLUMNS: &str = "(SELECT COUNT(*) FROM collection_sources s WHERE s.tenant_id = $1 AND s.collection_id = collections.id) AS source_count, (SELECT v.id FROM index_versions v WHERE v.tenant_id = $1 AND v.collection_id = collections.id AND v.active) AS active_index";
+
+/// A collection as a list shows it.
+pub struct ListedCollection {
+    pub info: CollectionInfo,
+    pub source_count: i64,
+    pub active_index: Option<String>,
+}
+
+fn row_to_listed(row: &sqlx::postgres::PgRow) -> ListedCollection {
+    ListedCollection {
+        info: row_to_info(row),
+        source_count: row.get("source_count"),
+        active_index: row.get("active_index"),
+    }
+}
+
 /// Partition ident derived from the server-generated collection id
 /// (`col-<hex>`). Defense in depth: reject anything outside [a-z0-9-].
 pub(crate) fn partition_name(collection_id: &str) -> Result<String> {
@@ -757,6 +775,38 @@ impl PgRetrieval {
         .collect())
     }
 
+    /// Every collection as a list shows it, by name, in one statement.
+    pub async fn listed_collections(&self) -> Result<Vec<ListedCollection>> {
+        Ok(sqlx::query(&format!(
+            "SELECT {INFO_COLUMNS}, {LISTED_COLUMNS} FROM collections WHERE tenant_id = $1 ORDER BY name"
+        ))
+        .bind(&self.tenant_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage_err)?
+        .iter()
+        .map(row_to_listed)
+        .collect())
+    }
+
+    /// The collections with one of these ids or names, in one statement.
+    pub async fn referenced_collections(
+        &self,
+        references: &[&str],
+    ) -> Result<Vec<ListedCollection>> {
+        Ok(sqlx::query(&format!(
+            "SELECT {INFO_COLUMNS}, {LISTED_COLUMNS} FROM collections WHERE tenant_id = $1 AND (id = ANY($2) OR name = ANY($2)) ORDER BY name"
+        ))
+        .bind(&self.tenant_id)
+        .bind(references)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage_err)?
+        .iter()
+        .map(row_to_listed)
+        .collect())
+    }
+
     /// Bind an already-uploaded source to a collection, by its source_id (the
     /// logical path's identity). Two paths holding identical bytes are two
     /// sources and bind independently.
@@ -874,6 +924,24 @@ impl PgRetrieval {
         .fetch_optional(&self.pool)
         .await
         .map_err(storage_err)
+    }
+
+    /// The active index of each of these collections that has one.
+    pub async fn active_collection_indexes(
+        &self,
+        collection_ids: &[&str],
+    ) -> Result<std::collections::HashMap<String, String>> {
+        Ok(sqlx::query_as(
+            "SELECT collection_id, id FROM index_versions
+              WHERE tenant_id = $1 AND collection_id = ANY($2) AND active",
+        )
+        .bind(&self.tenant_id)
+        .bind(collection_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage_err)?
+        .into_iter()
+        .collect())
     }
 
     /// Side-by-side build over the collection's bound sources. Identity

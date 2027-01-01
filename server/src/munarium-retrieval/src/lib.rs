@@ -52,6 +52,7 @@ pub mod backfill;
 pub mod build_metrics;
 /// The decisions of a request, read in one statement.
 pub use munarium_retrieval_pg::decisions;
+pub use munarium_retrieval_pg::ListedCollection;
 pub use munarium_retrieval_pg::REUSE_RECIPE_VERSION;
 pub mod capabilities;
 pub mod config;
@@ -760,6 +761,27 @@ impl Retrieval {
         Ok(rows)
     }
 
+    /// Every collection with what a list shows of it, in one statement.
+    pub async fn listed_collections(&self) -> Result<Vec<ListedCollection>> {
+        Ok(self.allowed(self.pg.listed_collections().await?))
+    }
+
+    /// The collections with one of these ids or names, in one statement. A
+    /// reference can be the id of one collection and the name of another.
+    pub async fn referenced_collections(
+        &self,
+        references: &[&str],
+    ) -> Result<Vec<ListedCollection>> {
+        Ok(self.allowed(self.pg.referenced_collections(references).await?))
+    }
+
+    fn allowed(&self, mut listed: Vec<ListedCollection>) -> Vec<ListedCollection> {
+        if let Some(allows) = &self.collection_filter {
+            listed.retain(|c| allows(&c.info));
+        }
+        listed
+    }
+
     pub async fn bind_source(
         &self,
         collection_id: &str,
@@ -817,6 +839,14 @@ impl Retrieval {
 
     pub async fn active_collection_index(&self, collection_id: &str) -> Result<Option<String>> {
         self.pg.active_collection_index(collection_id).await
+    }
+
+    /// The active index of each of these collections that has one.
+    pub async fn active_collection_indexes(
+        &self,
+        collection_ids: &[&str],
+    ) -> Result<std::collections::HashMap<String, String>> {
+        self.pg.active_collection_indexes(collection_ids).await
     }
 
     pub async fn build_collection_index(

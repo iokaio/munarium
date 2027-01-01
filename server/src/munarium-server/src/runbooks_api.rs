@@ -13,6 +13,7 @@ use munarium_api_types as dto;
 use munarium_core::{KernelError, Result};
 use munarium_runbooks::{parse_runbook, RunbookDoc, StepSpec, StepState};
 use munarium_store_pg::run_leases::{self, Approval, RunLease};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub(crate) mod runs;
@@ -1033,43 +1034,56 @@ pub async fn op_approve_step(
 // list / info / validate
 // ---------------------------------------------------------------------------
 
-/// Collection rows for a runbook: DB values are authoritative once applied;
-/// unapplied (or v1-implicit) collections fall back to the spec.
-async fn runbook_collection_dtos(
+/// The collections that these runbooks name, by name, read in one statement.
+async fn named_collections(
     state: &AppState,
     tenant: &str,
+    docs: impl Iterator<Item = &RunbookDoc>,
+) -> Result<BTreeMap<String, munarium_retrieval::ListedCollection>> {
+    let names: std::collections::BTreeSet<String> = docs
+        .flat_map(|doc| doc.spec.effective_collections())
+        .map(|spec| spec.name)
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    Ok(state
+        .retrieval_for(tenant)?
+        .referenced_collections(&names)
+        .await?
+        .into_iter()
+        .map(|c| (c.info.name.clone(), c))
+        .collect())
+}
+
+/// Collection rows for a runbook: DB values are authoritative once applied;
+/// unapplied (or v1-implicit) collections fall back to the spec.
+fn runbook_collection_dtos(
     doc: &RunbookDoc,
-) -> Result<Vec<dto::RunbookCollectionDto>> {
-    let retrieval = state.retrieval_for(tenant)?;
-    let mut out = Vec::new();
-    for spec in doc.spec.effective_collections() {
-        match retrieval.collection_by_name(&spec.name).await {
-            Ok(info) => {
-                let source_count = retrieval.collection_source_count(&info.id).await?;
-                let active_index = retrieval.active_collection_index(&info.id).await?;
-                out.push(dto::RunbookCollectionDto {
-                    name: info.name,
-                    collection_id: Some(info.id),
-                    shape_ref: info.shape_ref,
-                    access_level: info.access_level,
-                    compartments: info.compartments,
-                    active_index,
-                    source_count,
-                });
-            }
-            Err(KernelError::NotFound { .. }) => out.push(dto::RunbookCollectionDto {
-                name: spec.name.clone(),
+    named: &BTreeMap<String, munarium_retrieval::ListedCollection>,
+) -> Vec<dto::RunbookCollectionDto> {
+    doc.spec
+        .effective_collections()
+        .into_iter()
+        .map(|spec| match named.get(&spec.name) {
+            Some(c) => dto::RunbookCollectionDto {
+                name: c.info.name.clone(),
+                collection_id: Some(c.info.id.clone()),
+                shape_ref: c.info.shape_ref.clone(),
+                access_level: c.info.access_level,
+                compartments: c.info.compartments.clone(),
+                active_index: c.active_index.clone(),
+                source_count: c.source_count,
+            },
+            None => dto::RunbookCollectionDto {
+                name: spec.name,
                 collection_id: None,
-                shape_ref: spec.shape.clone(),
+                shape_ref: spec.shape,
                 access_level: spec.access_level,
-                compartments: spec.compartments.clone(),
+                compartments: spec.compartments,
                 active_index: None,
                 source_count: 0,
-            }),
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(out)
+            },
+        })
+        .collect()
 }
 
 pub async fn op_list_runbooks(
@@ -1087,9 +1101,21 @@ pub async fn op_list_runbooks(
     .fetch_all(pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let rows: Vec<_> = rows
+        .into_iter()
+        .map(|(runbook_ref, yaml, status, created_at)| {
+            (runbook_ref, parse_runbook(&yaml).ok(), status, created_at)
+        })
+        .collect();
+    let named = named_collections(
+        state,
+        tenant,
+        rows.iter().filter_map(|(_, doc, _, _)| doc.as_ref()),
+    )
+    .await?;
     let mut out = Vec::new();
-    for (runbook_ref, yaml, status, created_at) in rows {
-        let Ok(doc) = parse_runbook(&yaml) else {
+    for (runbook_ref, doc, status, created_at) in rows {
+        let Some(doc) = doc else {
             // A stored runbook that no longer parses is surfaced, not hidden.
             out.push(dto::RunbookSummaryDto {
                 runbook_ref: runbook_ref.clone(),
@@ -1102,7 +1128,7 @@ pub async fn op_list_runbooks(
             });
             continue;
         };
-        let collections = runbook_collection_dtos(state, tenant, &doc).await?;
+        let collections = runbook_collection_dtos(&doc, &named);
         let min_access_level = collections
             .iter()
             .map(|c| c.access_level)
@@ -1127,7 +1153,8 @@ pub async fn op_runbook_info(
     name_or_ref: &str,
 ) -> Result<dto::RunbookInfoResponse> {
     let (doc, status) = load_runbook_with_status(state, tenant, name_or_ref, true).await?;
-    let collections = runbook_collection_dtos(state, tenant, &doc).await?;
+    let named = named_collections(state, tenant, std::iter::once(&doc)).await?;
+    let collections = runbook_collection_dtos(&doc, &named);
     let versions: Vec<(String,)> = sqlx::query_as(
         "SELECT runbook_ref FROM runbooks
           WHERE tenant_id = $1 AND runbook_ref LIKE $2 || '@%'

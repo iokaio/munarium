@@ -2533,9 +2533,11 @@ async fn list_collections(
         .map(|c| ((c.name.clone(), c.id.clone()), c))
         .collect();
     let (items, next, total) = page(visible, after, limit);
+    let ids: Vec<&str> = items.iter().map(|c| c.id.as_str()).collect();
+    let active = retrieval.active_collection_indexes(&ids).await?;
     let mut out = Vec::new();
     for c in items {
-        let active_index = retrieval.active_collection_index(&c.id).await?;
+        let active_index = active.get(&c.id);
         out.push(json!({
             "id": c.id,
             "name": c.name,
@@ -2596,15 +2598,22 @@ async fn list_runbooks(
             latest.insert(name, (version, runbook_ref, doc));
         }
     }
-    let retrieval = state.retrieval_for(&access.tenant_id)?;
+    let collections: std::collections::HashMap<String, munarium_core::retrieval::CollectionInfo> =
+        state
+            .retrieval_for(&access.tenant_id)?
+            .list_collections()
+            .await?
+            .into_iter()
+            .map(|c| (c.name.clone(), c))
+            .collect();
     let mut visible = Vec::new();
     for (name, (version, runbook_ref, doc)) in latest {
         let mut names = Vec::new();
         for spec in doc.spec.effective_collections() {
-            if let Ok(info) = retrieval.collection_by_name(&spec.name).await {
+            if let Some(info) = collections.get(&spec.name) {
                 if info.status == "active" && access.permits(info.access_level, &info.compartments)
                 {
-                    names.push(info.name);
+                    names.push(info.name.clone());
                 }
             }
         }

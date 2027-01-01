@@ -14,13 +14,13 @@ use std::sync::Arc;
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
 
-pub async fn collection_dto(
-    retrieval: &munarium_retrieval::Retrieval,
-    info: munarium_core::retrieval::CollectionInfo,
-) -> Result<dto::CollectionDto> {
-    let source_count = retrieval.collection_source_count(&info.id).await?;
-    let active_index = retrieval.active_collection_index(&info.id).await?;
-    Ok(dto::CollectionDto {
+fn collection_dto(listed: munarium_retrieval::ListedCollection) -> dto::CollectionDto {
+    let munarium_retrieval::ListedCollection {
+        info,
+        source_count,
+        active_index,
+    } = listed;
+    dto::CollectionDto {
         id: info.id,
         name: info.name,
         shape_ref: info.shape_ref,
@@ -31,7 +31,7 @@ pub async fn collection_dto(
         created_at: info.created_at,
         source_count,
         active_index,
-    })
+    }
 }
 
 pub async fn op_create_collection(
@@ -57,19 +57,19 @@ pub async fn op_create_collection(
             req.description.as_deref(),
         )
         .await?;
-    collection_dto(&retrieval, info).await
+    Ok(collection_dto(munarium_retrieval::ListedCollection {
+        source_count: retrieval.collection_source_count(&info.id).await?,
+        active_index: retrieval.active_collection_index(&info.id).await?,
+        info,
+    }))
 }
 
 pub async fn op_list_collections(
     state: &AppState,
     tenant_id: &str,
 ) -> Result<Vec<dto::CollectionDto>> {
-    let retrieval = state.retrieval_for(tenant_id)?;
-    let mut out = Vec::new();
-    for info in retrieval.list_collections().await? {
-        out.push(collection_dto(&retrieval, info).await?);
-    }
-    Ok(out)
+    let listed = state.retrieval_for(tenant_id)?.listed_collections().await?;
+    Ok(listed.into_iter().map(collection_dto).collect())
 }
 
 pub async fn op_get_collection(
@@ -77,13 +77,19 @@ pub async fn op_get_collection(
     tenant_id: &str,
     id_or_name: &str,
 ) -> Result<dto::CollectionDto> {
-    let retrieval = state.retrieval_for(tenant_id)?;
-    let info = match retrieval.collection_by_id(id_or_name).await {
-        Ok(info) => info,
-        Err(KernelError::NotFound { .. }) => retrieval.collection_by_name(id_or_name).await?,
-        Err(e) => return Err(e),
-    };
-    collection_dto(&retrieval, info).await
+    let named = state
+        .retrieval_for(tenant_id)?
+        .referenced_collections(&[id_or_name])
+        .await?;
+    // The collection with this id comes before the one with this name.
+    named
+        .into_iter()
+        .max_by_key(|c| c.info.id == id_or_name)
+        .map(collection_dto)
+        .ok_or_else(|| KernelError::NotFound {
+            kind: "collection",
+            id: id_or_name.to_string(),
+        })
 }
 
 /// Index versions on the collection page of the console.

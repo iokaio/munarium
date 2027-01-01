@@ -52,6 +52,15 @@ async fn send(state: &Arc<AppState>, path: &str, bearer: &str, body: Value) -> (
     answer(router.oneshot(request).await.unwrap()).await
 }
 
+async fn fetch(state: &Arc<AppState>, path: &str, bearer: &str) -> (u16, Value) {
+    let request = axum::http::Request::get(path)
+        .header("authorization", format!("Bearer {bearer}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let router = crate::rest::router(state.clone());
+    answer(router.oneshot(request).await.unwrap()).await
+}
+
 /// The caller's identity for a handler that runs alone. The router looks the
 /// token up before it accepts a body as well, and that look-up would hide the
 /// decision of the handler.
@@ -594,5 +603,97 @@ async fn a_search_and_a_turn_send_few_commands() {
             over.push((path, fewest, most));
         }
     }
+    for (path, most) in [
+        ("/v1/collections".to_owned(), 3),
+        ("/v1/collections/open".to_owned(), 3),
+        ("/v1/runbooks".to_owned(), 4),
+    ] {
+        let mut fewest = usize::MAX;
+        for _ in 0..4 {
+            let before = settled().await;
+            let read = fetch(&state, &path, "admin").await;
+            assert_eq!(read.0, 200, "{path} {}", read.1);
+            fewest = fewest.min(settled().await - before);
+        }
+        println!("{path}: {fewest} commands");
+        if fewest > most {
+            over.push((path, fewest, most));
+        }
+    }
     assert!(over.is_empty(), "path, commands, limit: {over:?}");
+}
+
+/// A list shows of each collection what its own read shows, and a reference
+/// that is an id and a name at once means the id.
+#[tokio::test]
+async fn a_list_shows_each_collection_as_its_own_read_does() {
+    let Some(url) = database() else { return };
+    let (state, tenant, _) = fixture(url).await;
+    let (open, index) = collection(&state, &tenant, "open", 1).await;
+    let retrieval = state.retrieval_for(&tenant).unwrap();
+    for name in ["empty", &open] {
+        retrieval
+            .ensure_collection(name, "none@1", 0, &[], None)
+            .await
+            .unwrap();
+    }
+    let (status, listed) = fetch(&state, "/v1/collections", "admin").await;
+    assert_eq!(status, 200, "{listed}");
+    let listed = listed["collections"].as_array().unwrap();
+    assert_eq!(listed.len(), 3);
+    for shown in listed {
+        let path = format!("/v1/collections/{}", shown["id"].as_str().unwrap());
+        assert_eq!(&fetch(&state, &path, "admin").await, &(200, shown.clone()));
+        let expected = if shown["name"] == "open" {
+            (json!(1), json!(index))
+        } else {
+            (json!(0), Value::Null)
+        };
+        assert_eq!(
+            (&shown["source_count"], &shown["active_index"]),
+            (&expected.0, &expected.1)
+        );
+    }
+    let (_, named) = fetch(&state, &format!("/v1/collections/{open}"), "admin").await;
+    assert_eq!(named["name"], "open");
+    let missing = fetch(&state, "/v1/collections/none", "admin").await;
+    assert_eq!(
+        refusal(&missing),
+        (404, "not-found", "not found: collection none")
+    );
+
+    let book = json!({"apiVersion":"munarium.ioka.io/v1","kind":"Runbook",
+        "metadata":{"name":"both","version":1},
+        "spec":{"collections":[{"name":"open","shape":"none@1"},
+            {"name":"planned","shape":"later@1","accessLevel":2}],"steps":[{"buildIndex":{}}]}});
+    for (reference, yaml) in [("both@1", book.to_string()), ("broken@1", "{".to_owned())] {
+        sqlx::query("INSERT INTO runbooks(tenant_id,runbook_ref,yaml) VALUES($1,$2,$3)")
+            .bind(&tenant)
+            .bind(reference)
+            .bind(yaml)
+            .execute(state.pg_pool().unwrap())
+            .await
+            .unwrap();
+    }
+    let (status, books) = fetch(&state, "/v1/runbooks", "admin").await;
+    assert_eq!(status, 200, "{books}");
+    let books = books["runbooks"].as_array().unwrap();
+    assert_eq!(books[1]["status"], "active (unparsable)");
+    let shown: Vec<_> = books[0]["collections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                &c["name"],
+                &c["collection_id"],
+                &c["active_index"],
+                &c["access_level"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        json!(shown),
+        json!([["open", open, index, 1], ["planned", null, null, 2]])
+    );
 }

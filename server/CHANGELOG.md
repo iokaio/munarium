@@ -37,6 +37,8 @@ for registry availability, digests and public signing instructions. The detailed
   token, the session, its runbook and the retention of earlier turns, and one
   more reads all collections of the runbook. After a wait for a model or an
   embedding endpoint the collections are read again.
+- The lists of collections and runbooks read their collections in one statement,
+  however many there are. Before, each collection cost two or three statements.
 
 - A new version of a collection now builds only the documents that changed in
   the datastore. It keeps the artifacts of the active version for all others,
