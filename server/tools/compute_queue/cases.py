@@ -77,11 +77,6 @@ async def expire(db, job):
 
 
 async def scenarios(args, db, options, members, workers):
-    trace = Trace()
-    done = []
-    ticket = 0
-    owner, worker = members[0], workers[0]
-    other = members[-1] if len(members) > 1 else uuid.uuid4()
     cases = ["success"]
     if args.mode == "failures":
         cases += [
@@ -115,6 +110,15 @@ async def scenarios(args, db, options, members, workers):
         ]
     if args.mode != "smoke":
         check(len(workers) >= 2, "need two workers")
+    return await run_cases(args, db, options, members, workers, cases)
+
+
+async def run_cases(args, db, options, members, workers, cases):
+    trace = Trace()
+    done = []
+    ticket = 0
+    owner, worker = members[0], workers[0]
+    other = members[-1] if len(members) > 1 else uuid.uuid4()
     for i, case in enumerate(cases):
         job = "trial-" + str(i)
         token = "t" + str(i)
@@ -228,7 +232,8 @@ async def scenarios(args, db, options, members, workers):
             elif case in ("cancel", "revoked-before-seal"):
                 if case.startswith("revoked"):
                     trace.record(job, "revoked")
-                await db.fetchval(FINISH, *key, "refused")
+                detail = "cancelled" if case == "cancel" else "refused"
+                await db.fetchval(FINISH, *key, detail)
                 check(not await db.fetchval(SEAL, *key, 900), case)
             else:
                 await transfer(
@@ -246,21 +251,26 @@ async def scenarios(args, db, options, members, workers):
             == 1,
             "missing completion",
         )
-        outcome = await db.fetchval(
-            "SELECT outcome FROM mcp_compute_completions WHERE invocation_id=$1", job
+        detail, summary = await db.fetchrow(
+            """SELECT c.outcome, i.outcome FROM mcp_compute_completions c
+               JOIN mcp_invocations i USING(invocation_id,tenant_id)
+               WHERE invocation_id=$1""",
+            job,
         )
         expected = "completed"
-        if case in ("waiting-expiry", "cancel", "revoked-before-seal", "owner-death"):
+        if case in ("waiting-expiry", "revoked-before-seal", "owner-death"):
             expected = "refused"
-        elif case in (
-            "seal-ack-lost",
-            "after-open",
-            "mid-upload",
-            "child-loss",
-            "revoked-before-release",
-        ):
+        elif case == "cancel":
+            expected = "cancelled"
+        elif case in ("after-open", "mid-upload", "child-loss"):
+            expected = "failed"
+        elif case in ("seal-ack-lost", "revoked-before-release"):
             expected = "withheld"
-        check(outcome == expected, "terminal outcome")
+        check(detail == expected, "terminal outcome")
+        expected_summary = (
+            expected if expected in ("completed", "refused") else "withheld"
+        )
+        check(summary == expected_summary, "invocation summary")
         check(
             trace.events[job, "release"]
             == int(expected == "completed" and case != "completion-ack-lost"),
@@ -310,12 +320,11 @@ async def transfer(args, db, options, trace, case, key, other, peer, token):
             trace.record(job, "start")
         if case == "revoked-before-release" or args.control == "stale-release":
             trace.record(job, "revoked")
-        outcome = (
-            "withheld"
-            if case
-            in ("after-open", "mid-upload", "child-loss", "revoked-before-release")
-            else "completed"
-        )
+        outcome = "completed"
+        if case in ("after-open", "mid-upload", "child-loss"):
+            outcome = "failed"
+        elif case == "revoked-before-release":
+            outcome = "withheld"
         if case == "completion-rollback":
             writer = await asyncpg.connect(**options)
             try:

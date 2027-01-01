@@ -22,7 +22,10 @@ DECLARE
 BEGIN
     SELECT * INTO STRICT r FROM cq_run WHERE invocation_id=job AND owner=actor
         AND gen=generation FOR UPDATE;
-    UPDATE mcp_invocations SET outcome=outcome_name,
+    -- Match the coarse invocation summary written by the store. The
+    -- completion below retains the specific reason for a withheld result.
+    UPDATE mcp_invocations SET outcome=CASE
+        WHEN outcome_name IN ('completed','refused') THEN outcome_name ELSE 'withheld' END,
         outcome_status=CASE WHEN success THEN 200 ELSE 503 END, outcome_at=clock_timestamp()
         WHERE invocation_id=job AND tenant_id=r.tenant_id AND outcome IS NULL;
     IF NOT FOUND THEN RAISE EXCEPTION 'completion already exists'; END IF;
@@ -48,7 +51,10 @@ CREATE FUNCTION trial_consistent() RETURNS boolean LANGUAGE sql AS $$
         SELECT FROM mcp_invocations i LEFT JOIN mcp_compute_completions c
           USING(invocation_id,tenant_id) LEFT JOIN cq_run r USING(invocation_id,tenant_id)
         WHERE i.form='compute_run' AND (
-            i.outcome IS DISTINCT FROM c.outcome OR
+            i.outcome IS DISTINCT FROM CASE
+                WHEN c.invocation_id IS NULL THEN NULL
+                WHEN c.outcome IN ('completed','refused') THEN c.outcome
+                ELSE 'withheld' END OR
             (c.invocation_id IS NULL) IS DISTINCT FROM
                 (r.invocation_id IS NOT NULL AND r.state<>'cleanup'))
     ) AND NOT EXISTS (SELECT FROM mcp_compute_programs)
