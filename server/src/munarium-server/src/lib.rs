@@ -56,6 +56,7 @@ mod certified;
 mod certified_tests;
 mod charts;
 mod chronology_api;
+mod cleanup;
 mod collections_api;
 mod command_recovery;
 mod config;

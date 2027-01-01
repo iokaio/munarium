@@ -1113,6 +1113,43 @@
         "restore": "Reconcile the restored chain with the receiver before enabling export. A database backup can contain pending bytes.",
         "coverage": "Audit export PostgreSQL tests cover deletion and replay. They cannot prove removal at a receiver."
       }
+    },
+    "identity": {
+      "retrieval_exclusion": {
+        "read": "Identity records survive source exclusion.",
+        "cleanup": "No physical deletion implied.",
+        "holds": "No general source hold API; pins and other collection owners can require content.",
+        "restore": "Reconcile exclusions before serving an older restore; no general denial journal exists.",
+        "coverage": "Gap: no universal exclusion fixture across all surfaces."
+      },
+      "access_revocation": {
+        "read": "Current endpoint authority applies; already delivered copies cannot be recalled.",
+        "cleanup": "Expiry/revocation does not erase bytes.",
+        "holds": "Retention/hold grants no authority.",
+        "restore": "Reconcile restored deny-list, grants and policies before serving.",
+        "coverage": "Named transport fixtures cover their endpoints; direct store access remains trusted."
+      },
+      "logical_removal": {
+        "read": "No general source tombstone API; surface-specific soft state governs availability.",
+        "cleanup": "Lifecycle state changes do not imply deletion.",
+        "holds": "No new hold mechanism.",
+        "restore": "Older backups can resurrect state; replay approved removals before serving.",
+        "coverage": "Gap: no general logical-removal/restore conformance suite."
+      },
+      "physical_erasure": {
+        "read": "No general source erasure API or deadline.",
+        "cleanup": "One Server at a time removes expired tokens, application receipts and application audit rows after MUNARIUM_IDENTITY_RETENTION_DAYS. Unset keeps them indefinitely. This is not source-linked erasure.",
+        "holds": "Requires shared-owner/reference and applicable hold review.",
+        "restore": "No durable erasure journal/replay contract; restored state cannot claim general erasure compliance.",
+        "coverage": "Gap: no all-copy erasure, partial-failure or backup-restore closure fixture."
+      },
+      "protected_retention": {
+        "read": "Issuance, revocation and use of credentials by identifier. No credentials and no corpus content.",
+        "cleanup": "The deployer sets the number of days. A token keeps its record at least that long after it expired.",
+        "holds": "Evidence holds are separate; other surfaces have no general legal-hold API.",
+        "restore": "Preserve identities/provenance; reconcile external bytes separately.",
+        "coverage": "PostgreSQL fixtures cover the age limit, one Server at a time and records that must stay."
+      }
     }
   },
   "tables": {
@@ -1689,7 +1726,7 @@
       "content": "Uid/jti, level/compartments/scopes/runbooks/mcp_sets, issuer, expiry/revocation; no JWT bytes. Issuance audit/deny-list persists. Application, revision, key and signing identifiers and lifetime link each exchange to its registration. Grants retain the principal type, issuer and subject, service owner, purpose, rule, policy revision and one-use proof digest. Restore consumption and revocation history before serving.",
       "json_content": {},
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
-      "policy": "interactions",
+      "policy": "identity",
       "origins": [
         "src/munarium-store-pg/migrations/0010_identity_interactions.sql",
         "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql",
@@ -4471,16 +4508,18 @@
         "actor": "text",
         "operation_id": "text",
         "fingerprint": "text",
-        "receipt": "jsonb"
+        "receipt": "jsonb",
+        "recorded_at": "timestamptz"
       },
       "content": "Actor-scoped operation fingerprint and durable reconciliation receipt.",
       "json_content": {
         "receipt": "Operation result containing only identifiers, state, revision and timestamps. No credentials. Grant receipts can identify a user or service, purpose and policy revision."
       },
       "owner": "Tenant credential administrator and database operator.",
-      "policy": "interactions",
+      "policy": "identity",
       "origins": [
-        "src/munarium-store-pg/migrations/0109_application_credentials.sql"
+        "src/munarium-store-pg/migrations/0109_application_credentials.sql",
+        "src/munarium-store-pg/migrations/0162_cleanup_turns.sql"
       ]
     },
     "application_audit": {
@@ -4503,7 +4542,7 @@
       "content": "Restricted application history. Failed, expired, suspended and revoked keys and refused grants are counted by application and reason in five-minute windows. Refused token uses are counted by token and reason. Issue and revocation records include request and subject attribution where available. A key ID is a sample on a counted row.",
       "json_content": {},
       "owner": "Tenant credential administrator and database operator.",
-      "policy": "interactions",
+      "policy": "identity",
       "origins": [
         "src/munarium-store-pg/migrations/0109_application_credentials.sql",
         "src/munarium-store-pg/migrations/0121_application_grants.sql"
@@ -4698,6 +4737,20 @@
         "src/munarium-store-pg/migrations/0124_console_approvals.sql",
         "src/munarium-store-pg/src/console_approvals.rs",
         "src/munarium-server/src/dashboard/approvals.rs"
+      ]
+    },
+    "cleanup_turns": {
+      "columns": {
+        "records": "text",
+        "due_at": "timestamptz",
+        "holder": "text"
+      },
+      "content": "The next removal of each kind of old record, and the random ID of the turn that has it now.",
+      "json_content": {},
+      "owner": "Database operator.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0162_cleanup_turns.sql"
       ]
     }
   },

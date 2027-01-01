@@ -124,6 +124,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_REPORT_AUDIT_BYTES` | bytes | 8388608 | no | yes | Target JSON byte limit per audit page with bodies. A single larger row is sent whole. Follow next_cursor even on short pages. |
 | `MUNARIUM_INTERACTION_BODY_MAX` | bytes | 32768 | no | yes | Maximum interaction body stored verbatim before Server stores a summary. |
 | `MUNARIUM_IDEMPOTENCY_TTL_SECS` | seconds | 86400 | no | yes | Retention period for idempotency records. Zero keeps them indefinitely. |
+| `MUNARIUM_IDENTITY_RETENTION_DAYS` | unsigned integer | unset | no | yes | Days that Server keeps expired access tokens, receipts of application operations and the application audit history. Unset keeps them indefinitely. |
 | `MUNARIUM_REGISTRY_TTL_SECS` | seconds | 15 | no | yes | Refresh interval for shared registries. Zero loads them once. |
 | `MUNARIUM_SESSION_IDLE_TTL_SECS` | seconds | 0 | no | yes | Idle expiration for question sessions. Zero disables idle expiration. |
 | `MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS` | seconds | 0 | no | yes | Interval between expired-evidence cleanup runs. Zero disables periodic cleanup. |

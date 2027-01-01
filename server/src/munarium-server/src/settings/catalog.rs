@@ -117,6 +117,7 @@ settings! {
         REPORT_AUDIT_BYTES: Bytes, munarium_limits::Limit::AuditBytes.default_text(), Value, "Target JSON byte limit per audit page with bodies. A single larger row is sent whole. Follow next_cursor even on short pages.";
         INTERACTION_BODY_MAX: Bytes, "32768", Value, "Maximum interaction body stored verbatim before Server stores a summary.";
         IDEMPOTENCY_TTL_SECS: Seconds, "86400", Value, "Retention period for idempotency records. Zero keeps them indefinitely.";
+        IDENTITY_RETENTION_DAYS: UnsignedInteger, UNSET, Value, "Days that Server keeps expired access tokens, receipts of application operations and the application audit history. Unset keeps them indefinitely.";
         REGISTRY_TTL_SECS: Seconds, "15", Value, "Refresh interval for shared registries. Zero loads them once.";
         SESSION_IDLE_TTL_SECS: Seconds, "0", Value, "Idle expiration for question sessions. Zero disables idle expiration.";
         EVIDENCE_PURGE_INTERVAL_SECS: Seconds, "0", Value, "Interval between expired-evidence cleanup runs. Zero disables periodic cleanup.";

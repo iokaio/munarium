@@ -647,8 +647,8 @@ struct Ledger {
     /// One more connection, for the heartbeat and the run leases.
     upkeep: Option<sqlx::PgPool>,
     /// Idempotency records for the MEMORY store only — pg mode is
-    /// table-backed (idempotency_keys, shared across instances and pruned
-    /// by the janitor task AppState::new spawns; MUNARIUM_IDEMPOTENCY_TTL_SECS).
+    /// table-backed (idempotency_keys, shared across instances and removed
+    /// by `cleanup` after MUNARIUM_IDEMPOTENCY_TTL_SECS).
     idem: Mutex<HashMap<(String, String), IdemRecord>>,
     /// Chronology rules assets in MEMORY-store mode only (dev/tests); pg
     /// mode persists to the chronology_rules table. (tenant, name) -> yaml.
@@ -767,51 +767,19 @@ impl Ledger {
         Ok(platform)
     }
 
-    fn start(&self, config: &Config, workers: &crate::lifecycle::Workers) {
-        // Idempotency janitor (pg mode; the comment above `idem` was a
-        // promise from 2026-08-10 that only became true 2026-08-17): prune
-        // records older than MUNARIUM_IDEMPOTENCY_TTL_SECS. Every instance runs
-        // one — the DELETEs are disjoint-or-idempotent, so N concurrent
-        // janitors are harmless. The first tick is jittered so a fleet
-        // restarted together does not sweep in lockstep.
-        if let StoreRegistry::Pg(base) = &self.stores {
-            let ttl = config.idempotency_ttl_secs;
-            if ttl > 0 {
-                let pool = base.pool().clone();
-                let interval = std::time::Duration::from_secs((ttl / 24).max(300));
-                let jitter =
-                    std::time::Duration::from_secs((uuid::Uuid::now_v7().as_u128() % 60) as u64);
-                workers.start(async move {
-                    tokio::time::sleep(jitter).await;
-                    loop {
-                        let result = sqlx::query(
-                            "DELETE FROM idempotency_keys
-                              WHERE created_at < now() - make_interval(secs => $1)",
-                        )
-                        .bind(ttl as f64)
-                        .execute(&pool)
-                        .await;
-                        match result {
-                            Ok(r) if r.rows_affected() > 0 => tracing::info!(
-                                pruned = r.rows_affected(),
-                                "idempotency janitor pruned expired records"
-                            ),
-                            Ok(_) => {}
-                            Err(e) => {
-                                tracing::warn!(error = %e, "idempotency janitor sweep failed")
-                            }
-                        }
-                        if let Err(e) = crate::command_recovery::prune_completed(&pool, ttl).await {
-                            tracing::warn!(error = %e, "guarded command receipt sweep failed");
-                        }
-                        tokio::time::sleep(interval).await;
-                    }
-                });
-            }
+    fn start(
+        &self,
+        config: &Config,
+        workers: &crate::lifecycle::Workers,
+        cleanup: Vec<crate::cleanup::Plan>,
+    ) {
+        // Records older than their retention setting. One Server of the
+        // installation removes them at a time.
+        if let (StoreRegistry::Pg(base), false) = (&self.stores, cleanup.is_empty()) {
+            workers.start(crate::cleanup::worker(base.pool().clone(), cleanup));
         }
         // Idle-session expiry sweep (pg mode; 2026-08-18 — the deferred
-        // half of the session-lifecycle close). Same janitor shape as the
-        // idempotency pruner: jittered, N-replica-safe (the UPDATE is
+        // half of the session-lifecycle close): jittered, N-replica-safe (the UPDATE is
         // idempotent), disabled at ttl=0. An expired session's next turn
         // answers 409 `session-not-open` — the refusal path already
         // enforces whatever the column says.
@@ -1232,6 +1200,7 @@ impl AppState {
         };
         let grant_policies = crate::applications::Policies::load(&config.outbound)
             .map_err(KernelError::InvalidInput)?;
+        let cleanup = crate::cleanup::plans_from_env(&config)?;
         let ledger = Ledger::initialize(&config).await?;
         let stores = &ledger.stores;
         if let Some(policies) = &grant_policies {
@@ -1242,7 +1211,7 @@ impl AppState {
         }
         let platform = ledger.open_platform(&config).await?;
         let workers = crate::lifecycle::Workers::default();
-        ledger.start(&config, &workers);
+        ledger.start(&config, &workers, cleanup);
         let documents = Documents::initialize(&config, stores, &workers)?;
         let run_leases = crate::runbooks_api::runs::RunLeases::new(ledger.pg_pool());
         let defaults = match ledger.pg_pool() {

@@ -1225,7 +1225,9 @@ do not prove that every hit supported a particular sentence. When recorded,
 the invocation identifies the set, protocol and self-reported client name.
 A client may supply the name under `io.modelcontextprotocol/clientInfo` in
 `params._meta`. This label does not establish application identity. Older
-turns can lose the link when their operation receipt expires.
+turns can lose the link when their operation receipt expires. A turn no longer
+names its application and grant after the
+[retention time of identity records](../guides/application-credentials.md#keep-tokens-and-their-history-for-a-limited-time).
 
 A hierarchy layer records the evidence ID. Its logical result hash is
 `not_recorded`. The trace never opens the current artifact to fill that gap.

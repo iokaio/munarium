@@ -28,6 +28,14 @@ for registry availability, digests and public signing instructions. The detailed
   fixed order, by claim ID. Before, their order was not stable: a read with the
   same `as_of_seq` could give another order after a later append.
 
+- You can now limit how long Server keeps expired access tokens, receipts of
+  application operations and the application audit history. Set
+  [`MUNARIUM_IDENTITY_RETENTION_DAYS`](docs/guides/application-credentials.md#keep-tokens-and-their-history-for-a-limited-time).
+  Unset, Server keeps them as before. One Server at a time now removes old
+  records, in small batches. Previously every Server removed all old
+  idempotency records in one statement. Migration 0162 adds four indexes and
+  briefly holds writes to these tables.
+
 - A REST, gRPC, MCP or console request whose body stops arriving is now refused
   after 60 seconds with 400 `invalid-input` (gRPC `INVALID_ARGUMENT`), which
   names `request.idle_seconds`. Previously it kept its memory, and outside the

@@ -64,7 +64,7 @@ resubmission or manual "mark complete" endpoint is provided.
 
 Completed claims follow `MUNARIUM_IDEMPOTENCY_TTL_SECS`; zero disables expiry.
 As with legacy receipts, replay protection ends after successful receipts expire.
-Unresolved claims and activation records never expire through this janitor.
+Unresolved claims and activation records never expire this way.
 They may contain identifiers and hashes and must remain in backup/restore scope.
 
 `guarded_command_process_recovery` kills and reopens the application on both

@@ -119,8 +119,9 @@ ID. Keep the `jti` for revocation. The receipt also identifies the application,
 registration revision, key, signing key and expiry.
 
 Retry a mutation with the same operation ID, body, tenant and operator UID
-or application key. The transaction stores a permanent receipt. An exact
-retry returns public fields only. Changed inputs return `idempotency-mismatch`.
+or application key. The transaction stores a receipt. Server keeps it unless
+you set [a retention time](#keep-tokens-and-their-history-for-a-limited-time).
+An exact retry returns public fields only. Changed inputs return `idempotency-mismatch`.
 If the first response was lost, revoke the identifier from the receipt and
 issue again with a fresh operation ID. Keep IDs unique within the caller's
 tenant and use the same key for reconciliation while it remains valid.
@@ -145,6 +146,26 @@ uses are counted per tenant, token ID and reason in the same windows.
 number of attempts. Individual records have no window and count as one.
 An unknown application leaves no row. `access_tokens` retains issuance
 and revocation metadata.
+
+### Keep tokens and their history for a limited time
+
+Each exchange adds a row to `access_tokens`, `application_operations` and
+`application_audit`. Server keeps these rows indefinitely. With many users and
+short-lived tokens, set `MUNARIUM_IDENTITY_RETENTION_DAYS` to a positive number
+of days. Server then removes:
+
+- the record of a token that many days after it expired
+- a receipt or an audit row that many days after it was written. Receipts from
+  before migration 0162 count from that migration.
+
+Choose a time that covers your audit rules. Once a record is gone:
+
+- the token list, the application's grant list and the answer trace no longer
+  show the token, its application or its grant
+- the same operation ID starts a new operation
+
+The [interaction history](../api/rest.md) names the application and the subject
+of each request in its own rows and keeps them.
 
 ## Read grants for a user or a scheduled service
 

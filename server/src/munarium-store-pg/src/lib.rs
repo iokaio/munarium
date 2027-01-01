@@ -70,6 +70,7 @@ pub mod budget;
 pub mod bulk;
 pub mod capacity;
 pub mod claim_values;
+pub mod cleanup;
 pub mod compute;
 pub mod console_approvals;
 pub mod console_sign_in;

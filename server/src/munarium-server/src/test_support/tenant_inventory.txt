@@ -5,7 +5,6 @@ munarium-server/src/audit_export/store.rs flush audit_export_events 1: a record 
 munarium-server/src/audit_export/store.rs prepare audit_export_events 1: the export sends the audit records of all tenants to the operator
 munarium-server/src/audit_export/store.rs register audit_export_events 1: the record of a configuration change belongs to no tenant
 munarium-server/src/audit_export/store.rs sweep audit_export_events 2: removes sent records of all tenants by age
-munarium-server/src/command_recovery.rs prune_completed command_receipts 1: removes old receipts of all tenants by age
 munarium-server/src/console_sessions.rs create_bound console_sessions 1: removes expired sessions of all tenants by age
 munarium-server/src/console_sessions.rs end_in console_sessions 2: the target names the tenant, or the secret session handle at sign-out
 munarium-server/src/console_sessions.rs resolve_bound console_sessions 2: the secret session handle finds the tenant, a proxy session must match its tenant too
@@ -33,7 +32,6 @@ munarium-server/src/original_move/catalog.rs page sources 1: offline originals c
 munarium-server/src/reports_api.rs usage_page sessions 1: joined on the tenant of the turns, in the other part of the statement
 munarium-server/src/scale_diagnostics.rs read_build_queue index_build_jobs 1: the operator metric counts all tenants, a tenant report passes its tenant
 munarium-server/src/state.rs open_platform platform_authority 1: a start asks whether any tenant is enrolled
-munarium-server/src/state.rs start idempotency_keys 1: removes old keys of all tenants by age
 munarium-server/src/state.rs start sessions 1: closes idle sessions of all tenants by age
 munarium-store-pg/src/application_workloads.rs use_proof application_workload_proofs 2: removes the use counts of expired tokens of all tenants by age
 munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_candidates 1: a replica checks the files of every tenant it serves
@@ -44,6 +42,7 @@ munarium-store-pg/src/attempts.rs retire_orphaned_direct_stage index_build_attem
 munarium-store-pg/src/attempts.rs tenants_with_sealed_attempts index_build_attempts 1: lists the tenants with unfinished work on this node
 munarium-store-pg/src/budget.rs sweep_stale token_budget_reservations 1: settles abandoned reservations of all tenants by age
 munarium-store-pg/src/bulk.rs cleanup {table} 1: deletes only the rows that the subquery selects with the tenant
+munarium-store-pg/src/cleanup.rs remove {table} 2: removes old records of all tenants by age
 munarium-store-pg/src/compute/queue.rs lock cq_run 1: the queue and owning process lock the globally unique invocation before checking tenant authority and recording its completion
 munarium-store-pg/src/compute/queue_metrics.rs load cq_run 1: worker scaling counts all tenants of one queue by profile and worker without returning tenant data
 munarium-store-pg/src/console_approvals.rs observe console_sessions 1: the secret session handle finds the session, the tenant is not known here

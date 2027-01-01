@@ -12,7 +12,7 @@ certified/api.rs 8
 certified/evidence.rs 6
 certified/reuse.rs 3
 collections_api.rs 1
-command_recovery.rs 11
+command_recovery.rs 10
 console_audit.rs 3
 console_bootstrap.rs 3
 console_oidc/direct.rs 4
@@ -51,7 +51,7 @@ runbooks_api.rs 24
 scale_diagnostics.rs 1
 sessions_api.rs 7
 source_retention_api.rs 2
-state.rs 11
+state.rs 10
 statement_support.rs 1
 storage_api.rs 6
 vocabulary_api.rs 15

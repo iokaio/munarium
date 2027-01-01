@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+use crate::quota_tests::isolated_database;
+
+const TWO_DAYS: &str = "2";
+
+/// Removes what is older than `keep`, also if another turn is under way.
+pub(crate) async fn remove_now(pool: &PgPool, records: Records, keep: Duration) -> u64 {
+    let turn = loop {
+        sqlx::query("UPDATE cleanup_turns SET due_at = now() WHERE records = $1")
+            .bind(records.table())
+            .execute(pool)
+            .await
+            .unwrap();
+        if let Some(turn) = cleanup::take(pool, records).await.unwrap() {
+            break turn;
+        }
+    };
+    turn.remove(pool, keep).await.unwrap()
+}
+
+async fn count(pool: &PgPool, table: &str) -> i64 {
+    sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn store() -> Option<(impl Drop, PgPool)> {
+    let (db, url) = isolated_database().await?;
+    let store = munarium_store_pg::PgStore::connect(&url, "cleanup")
+        .await
+        .unwrap();
+    Some((db, store.pool().clone()))
+}
+
+#[test]
+fn identity_records_stay_unless_the_deployer_names_a_time() {
+    let kinds = |ttl, days: &str| -> Vec<_> {
+        let plans = plans(ttl, days).unwrap();
+        plans.iter().map(|plan| plan.records.table()).collect()
+    };
+    let unset = crate::settings::UNSET;
+    assert_eq!(
+        kinds(86_400, unset),
+        ["idempotency_keys", "command_receipts"]
+    );
+    assert!(kinds(0, unset).is_empty());
+    assert_eq!(
+        kinds(0, TWO_DAYS),
+        [
+            "access_tokens",
+            "application_operations",
+            "application_audit"
+        ]
+    );
+    for wrong in ["0", "-1", "1.5", "", "forever"] {
+        let refused = plans(0, wrong).unwrap_err().to_string();
+        assert!(refused.contains("MUNARIUM_IDENTITY_RETENTION_DAYS"));
+    }
+}
+
+/// Two Servers look at the same time. One removes everything in batches, and
+/// neither begins again before the next pass is due.
+#[tokio::test]
+async fn one_server_at_a_time_removes_old_records() {
+    let Some((_db, pool)) = store().await else {
+        return;
+    };
+    let old = 2 * BATCH as i64 + 1;
+    sqlx::query(
+        "INSERT INTO idempotency_keys (tenant_id, key, request_hash, created_at)
+         SELECT 't', n::text, 'h', now() - CASE WHEN n > $1 THEN interval '1 minute'
+                                                ELSE interval '2 days' END
+           FROM generate_series(1, $1 + 3) n",
+    )
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let plan = &plans(86_400, crate::settings::UNSET).unwrap()[0];
+    let (one, two) = tokio::join!(pass(&pool, plan), pass(&pool, plan));
+    let mut removed = [one.unwrap(), two.unwrap()];
+    removed.sort();
+    assert_eq!(removed, [0, old as u64]);
+    assert_eq!(count(&pool, "idempotency_keys").await, 3);
+    assert!(cleanup::take(&pool, plan.records).await.unwrap().is_none());
+
+    // A Server whose turn has passed to another one removes nothing more.
+    let due = "UPDATE cleanup_turns SET due_at = now()";
+    sqlx::query(due).execute(&pool).await.unwrap();
+    let lost = cleanup::take(&pool, plan.records).await.unwrap().unwrap();
+    sqlx::query(due).execute(&pool).await.unwrap();
+    let next = cleanup::take(&pool, plan.records).await.unwrap().unwrap();
+    assert_eq!(lost.remove(&pool, Duration::ZERO).await.unwrap(), 0);
+    lost.finish(&pool, Duration::ZERO).await.unwrap();
+    assert_eq!(next.remove(&pool, Duration::ZERO).await.unwrap(), 3);
+}
+
+/// A token keeps its record until it has expired and the time has passed,
+/// and a claim without an outcome keeps its receipt.
+#[tokio::test]
+async fn old_identity_records_go_and_the_others_stay() {
+    let Some((_db, pool)) = store().await else {
+        return;
+    };
+    sqlx::raw_sql(
+        "INSERT INTO access_tokens (tenant_id, jti, uid, access_level, scopes, issued_by, issued_at, expires_at)
+         VALUES ('t', 'old', 'u', 0, '{}', 'a', now() - interval '9 days', now() - interval '3 days'),
+                ('t', 'recent', 'u', 0, '{}', 'a', now() - interval '9 days', now() - interval '1 day'),
+                ('t', 'valid', 'u', 0, '{}', 'a', now() - interval '9 days', now() + interval '1 day');
+         INSERT INTO application_operations (tenant_id, actor, operation_id, fingerprint, receipt, recorded_at)
+         VALUES ('t', 'a', 'old', 'f', '{}', now() - interval '3 days'),
+                ('t', 'a', 'recent', 'f', '{}', DEFAULT);
+         INSERT INTO application_audit (tenant_id, application_id, revision, actor, event, recorded_at)
+         VALUES ('t', 'a', 1, 'a', 'old', now() - interval '3 days'),
+                ('t', 'a', 1, 'a', 'recent', DEFAULT);
+         INSERT INTO command_receipts (tenant_id, key, operation, request_hash, state, response_body, created_at, completed_at)
+         VALUES ('t', 'old', 'o', 'h', 'completed', '{}', now() - interval '9 days', now() - interval '9 days'),
+                ('t', 'open', 'o', 'h', 'unresolved', NULL, now() - interval '9 days', NULL);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for plan in &plans(86_400, TWO_DAYS).unwrap() {
+        let old = u64::from(plan.records != Records::IdempotencyKeys);
+        assert_eq!(pass(&pool, plan).await.unwrap(), old, "{plan:?}");
+    }
+    for (table, name, left) in [
+        ("access_tokens", "jti", "recent valid"),
+        ("application_operations", "operation_id", "recent"),
+        ("application_audit", "event", "recent"),
+        ("command_receipts", "key", "open"),
+    ] {
+        let sql = format!("SELECT string_agg({name}, ' ' ORDER BY {name}) FROM {table}");
+        let names: String = sqlx::query_scalar(&sql).fetch_one(&pool).await.unwrap();
+        assert_eq!(names, left, "{table}");
+    }
+}

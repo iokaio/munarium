@@ -23,14 +23,6 @@ pub(crate) enum Admission {
     Replay(String),
 }
 
-pub(crate) async fn prune_completed(pool: &sqlx::PgPool, ttl: u64) -> Result<u64> {
-    if ttl == 0 {
-        return Ok(0);
-    }
-    Ok(sqlx::query("DELETE FROM command_receipts WHERE state='completed' AND completed_at < now() - make_interval(secs => $1)")
-        .bind(ttl as f64).execute(pool).await.map_err(storage)?.rows_affected())
-}
-
 fn storage(e: sqlx::Error) -> KernelError {
     KernelError::Storage(e.to_string())
 }
