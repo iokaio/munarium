@@ -613,7 +613,7 @@ pub(crate) async fn compose_verified(
     // happens to coincide with a model-local ID.
     passages.truncate(receipt.passages_sent as usize);
     let reply = crate::providers_api::op_complete_structured(
-        state,
+        &state.provider_calls,
         tenant,
         store.as_ref(),
         &config.provider,

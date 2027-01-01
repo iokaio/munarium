@@ -304,7 +304,7 @@ pub(crate) async fn tenant_attention(
 ) -> Vec<(&'static str, Option<i64>)> {
     let (counts, providers) = tokio::join!(
         reports_api::op_control_plane_counts(state, tenant),
-        crate::providers_api::op_list_providers(state, tenant)
+        crate::providers_api::op_list_providers(&state.providers, tenant)
     );
     attention_checks(state, tenant, &counts, &providers)
         .await
@@ -334,7 +334,7 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
     let local = async {
         let (shapes, providers, counts, traffic, sessions) = tokio::join!(
             crate::runbooks_api::op_list_shapes(&state, tenant),
-            crate::providers_api::op_list_providers(&state, tenant),
+            crate::providers_api::op_list_providers(&state.providers, tenant),
             reports_api::op_control_plane_counts(&state, tenant),
             reports_api::op_timeseries(&state, tenant, "24h", None),
             reports_api::op_sessions_report(&state, tenant, "24h"),

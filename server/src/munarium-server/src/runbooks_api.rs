@@ -1292,7 +1292,7 @@ async fn ai_suggestions(
     );
     let budgets = state.max_tokens.effective(tenant).await?;
     let resp = crate::providers_api::op_complete(
-        state,
+        &state.provider_calls,
         tenant,
         store.as_ref(),
         &resolved.provider_name,

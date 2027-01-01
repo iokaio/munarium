@@ -326,7 +326,7 @@ impl Observer {
 }
 
 pub(crate) async fn capture<T>(
-    state: &AppState,
+    calls: &crate::providers_api::ProviderCalls,
     tenant: &str,
     entry: &crate::providers_api::ProviderEntry,
     model: &str,
@@ -342,19 +342,19 @@ pub(crate) async fn capture<T>(
             (
                 ctx,
                 bound,
-                crate::replica_fleet::McpPolicyIdentity::from_state(state),
+                crate::replica_fleet::McpPolicyIdentity::new(&calls.fleet, &calls.mcp_policy),
             )
         })
     });
-    if state.pg_pool().is_none() && limit.is_none() && mcp.is_none() {
+    if calls.pool.is_none() && limit.is_none() && mcp.is_none() {
         return (work.await, true);
     }
     // For opt-in admission, tell the logical tier ledger when no attempt was
     // permitted at all. Legacy configurations retain their settlement rules.
     let admitted = Arc::new(std::sync::atomic::AtomicBool::new(limit.is_none()));
     let observer = Arc::new(Observer {
-        store: state.pg_pool().map(|pool| MoneyStore(pool.clone())),
-        budgets: state.budgets().clone(),
+        store: calls.pool.clone().map(MoneyStore),
+        budgets: calls.daily_spend.store().clone(),
         config: entry.doc.metadata.name.clone(),
         limit,
         reservations: Default::default(),
@@ -366,8 +366,8 @@ pub(crate) async fn capture<T>(
         estimate,
         mcp,
         mcp_attempts: Default::default(),
-        pool: state.pg_pool().cloned(),
-        metrics: state.metrics.clone(),
+        pool: calls.pool.clone(),
+        metrics: calls.metrics.clone(),
     });
     let result = CONTEXT
         .scope(

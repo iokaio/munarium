@@ -213,9 +213,14 @@ pub struct ProviderEntry {
 impl ProviderEntry {
     /// Counts a call against the rpm and tpm limits. On PostgreSQL all
     /// replicas count together, however many there are.
-    async fn admit(&self, state: &AppState, tenant: &str, estimated_tokens: u64) -> Result<()> {
+    async fn admit(
+        &self,
+        pool: Option<&sqlx::PgPool>,
+        tenant: &str,
+        estimated_tokens: u64,
+    ) -> Result<()> {
         let limits = &self.doc.spec.budgets;
-        let Some(pool) = state.pg_pool() else {
+        let Some(pool) = pool else {
             return self.budget.check(estimated_tokens);
         };
         if limits.rpm.is_none() && limits.tpm.is_none() {
@@ -235,6 +240,20 @@ impl ProviderEntry {
         )
         .await
     }
+}
+
+/// What a model call needs: the configurations, the limits it is checked
+/// against, the record of its cost and the metrics.
+pub struct ProviderCalls {
+    /// Absent with the memory store, which counts calls in this process.
+    pub(crate) pool: Option<sqlx::PgPool>,
+    pub(crate) providers: Arc<ProviderRegistry>,
+    pub(crate) max_tokens: Arc<crate::max_tokens_api::MaxTokensRegistry>,
+    pub(crate) daily_spend: crate::daily_spend::DailySpend,
+    pub(crate) metrics: Arc<crate::metrics::Metrics>,
+    pub(crate) fleet: Arc<crate::replica_fleet::FleetIdentity>,
+    /// Limits the calls that an MCP tool makes.
+    pub(crate) mcp_policy: crate::mcp_generation::GenerationPolicy,
 }
 
 /// What the registry needs from the configuration of the process.
@@ -588,39 +607,39 @@ async fn record_invocation(
 /// implementation behind REST `/v1/providers/{name}/complete` and gRPC
 /// `ProviderService/Complete` — provenance can never exist on one plane only.
 pub async fn op_complete(
-    state: &AppState,
+    calls: &ProviderCalls,
     tenant: &str,
     store: &dyn munarium_core::storage::StorageBackend,
     name: &str,
     req: dto::CompleteRequest,
 ) -> Result<dto::CompleteResponse> {
-    complete_with_schema(state, tenant, store, name, req, None).await
+    complete_with_schema(calls, tenant, store, name, req, None).await
 }
 
 pub(crate) async fn op_complete_structured(
-    state: &AppState,
+    calls: &ProviderCalls,
     tenant: &str,
     store: &dyn munarium_core::storage::StorageBackend,
     name: &str,
     req: dto::CompleteRequest,
     schema: serde_json::Value,
 ) -> Result<dto::CompleteResponse> {
-    complete_with_schema(state, tenant, store, name, req, Some(schema)).await
+    complete_with_schema(calls, tenant, store, name, req, Some(schema)).await
 }
 
 async fn complete_with_schema(
-    state: &AppState,
+    calls: &ProviderCalls,
     tenant: &str,
     store: &dyn munarium_core::storage::StorageBackend,
     name: &str,
     req: dto::CompleteRequest,
     schema: Option<serde_json::Value>,
 ) -> Result<dto::CompleteResponse> {
-    complete_guarded(state, tenant, store, name, req, schema, false).await
+    complete_guarded(calls, tenant, store, name, req, schema, false).await
 }
 
 async fn complete_guarded(
-    state: &AppState,
+    calls: &ProviderCalls,
     tenant: &str,
     store: &dyn munarium_core::storage::StorageBackend,
     name: &str,
@@ -634,7 +653,7 @@ async fn complete_guarded(
         .map(ModelTier::parse)
         .transpose()
         .map_err(KernelError::InvalidInput)?;
-    let entry = state
+    let entry = calls
         .providers
         .resolve(tenant, name, req.provider.as_deref())
         .await?;
@@ -656,7 +675,7 @@ async fn complete_guarded(
     // (`/v1/max-tokens`; built-in 1,024 since 2026-09-02, 512 before).
     let max_tokens = match req.max_tokens {
         Some(t) => t,
-        None => state.max_tokens.effective(tenant).await?.complete_default,
+        None => calls.max_tokens.effective(tenant).await?.complete_default,
     };
     let model = resolve_complete_model(&entry.doc.spec, req.model, tier)?;
     if schema.is_some() {
@@ -692,14 +711,16 @@ async fn complete_guarded(
     let estimate =
         munarium_core::provider::CompletionEstimate::for_request(&input, schema.as_ref())?;
     let estimated_units = estimate.total()?;
-    entry.admit(state, tenant, estimated_units).await?;
+    entry
+        .admit(calls.pool.as_ref(), tenant, estimated_units)
+        .await?;
     // ClearView A8/A9: under an MCP tool dispatch, every physical attempt of
     // this completion is reserved against the MCP allowances by the attempt
     // observer, sized by this bound. Native traffic computes nothing here.
     // An error here comes before the reservation, which would stay held.
     let mcp_bound = match crate::mcp_generation::current() {
         Some(_) => Some(crate::mcp_generation::bound_for(
-            &state.mcp.settings.generation,
+            &calls.mcp_policy,
             &input,
             schema.as_ref(),
         )?),
@@ -710,13 +731,13 @@ async fn complete_guarded(
     // to the provider's actual counts after (`crate::daily_spend`). The
     // reserve runs after the rpm/tpm check so a rate-limit refusal never
     // burns cap.
-    let reserved = state
-        .daily_spend()
+    let reserved = calls
+        .daily_spend
         .reserve(tenant, &entry.doc, tier, estimate)
         .await?;
     let started = std::time::Instant::now();
     let (result, admitted) = crate::money_api::capture(
-        state,
+        calls,
         tenant,
         &entry,
         &model,
@@ -741,7 +762,7 @@ async fn complete_guarded(
         reserved.release().await;
     }
     let family = entry.doc.spec.provider.as_str();
-    state.metrics.inc(
+    calls.metrics.inc(
         "munarium_provider_calls_total",
         crate::metrics::labels(&[
             ("provider", family),
@@ -750,13 +771,13 @@ async fn complete_guarded(
             ("outcome", if result.is_ok() { "ok" } else { "error" }),
         ]),
     );
-    state.metrics.observe(
+    calls.metrics.observe(
         "munarium_provider_call_duration_seconds",
         crate::metrics::labels(&[("provider", family), ("kind", "complete")]),
         started.elapsed().as_secs_f64(),
     );
     let out = result?.response;
-    state.metrics.inc_by(
+    calls.metrics.inc_by(
         "munarium_provider_tokens_total",
         crate::metrics::labels(&[
             ("provider", family),
@@ -765,7 +786,7 @@ async fn complete_guarded(
         ]),
         out.input_tokens,
     );
-    state.metrics.inc_by(
+    calls.metrics.inc_by(
         "munarium_provider_tokens_total",
         crate::metrics::labels(&[
             ("provider", family),
@@ -803,13 +824,13 @@ async fn complete_guarded(
 /// Embed (request-hash cached) + optional invocation provenance. Shared by
 /// both planes.
 pub async fn op_embed(
-    state: &AppState,
+    calls: &ProviderCalls,
     tenant: &str,
     store: &dyn munarium_core::storage::StorageBackend,
     name: &str,
     req: dto::EmbedRequest,
 ) -> Result<dto::EmbedResponse> {
-    let entry = state
+    let entry = calls
         .providers
         .resolve(tenant, name, req.provider.as_deref())
         .await?;
@@ -842,18 +863,18 @@ pub async fn op_embed(
     let rate_est = inputs
         .iter()
         .fold(0u64, |n, i| n.saturating_add((i.len() / 4) as u64));
-    entry.admit(state, tenant, rate_est).await?;
+    entry.admit(calls.pool.as_ref(), tenant, rate_est).await?;
 
     let pre_hash = munarium_providers::request_hash(&serde_json::json!({
         "embed": entry.doc.spec.endpoint, "provider": entry.doc.spec.provider,
         "model": model, "inputs": inputs,
     }));
     let started = std::time::Instant::now();
-    let (out, cache_hit) = match state.providers.cached_embedding(tenant, &pre_hash) {
+    let (out, cache_hit) = match calls.providers.cached_embedding(tenant, &pre_hash) {
         Some(hit) => (hit, true),
         None => {
             let result = crate::money_api::capture(
-                state,
+                calls,
                 tenant,
                 &entry,
                 &model,
@@ -869,7 +890,7 @@ pub async fn op_embed(
             // Cache hits are free and never counted; only real provider
             // calls reach the metrics.
             let family = entry.doc.spec.provider.as_str();
-            state.metrics.inc(
+            calls.metrics.inc(
                 "munarium_provider_calls_total",
                 crate::metrics::labels(&[
                     ("provider", family),
@@ -878,13 +899,13 @@ pub async fn op_embed(
                     ("outcome", if result.is_ok() { "ok" } else { "error" }),
                 ]),
             );
-            state.metrics.observe(
+            calls.metrics.observe(
                 "munarium_provider_call_duration_seconds",
                 crate::metrics::labels(&[("provider", family), ("kind", "embed")]),
                 started.elapsed().as_secs_f64(),
             );
             let fresh = result?;
-            state.providers.cache_embedding(tenant, &pre_hash, &fresh);
+            calls.providers.cache_embedding(tenant, &pre_hash, &fresh);
             (fresh, false)
         }
     };
@@ -1017,11 +1038,11 @@ pub async fn op_healthai(probe_max_tokens: u32) -> dto::HealthAiResponse {
 
 /// Provider health, shared by both planes.
 pub async fn op_provider_health(
-    state: &AppState,
+    providers: &ProviderRegistry,
     tenant: &str,
     name: &str,
 ) -> Result<dto::ProviderHealthResponse> {
-    let entry = state.providers.get(tenant, name).await?;
+    let entry = providers.get(tenant, name).await?;
     crate::inference::refuse_ungoverned(&entry.doc)?;
     let health = entry.provider.health().await?;
     Ok(dto::ProviderHealthResponse {
@@ -1035,13 +1056,13 @@ pub async fn op_provider_health(
 /// Paid diagnostics under the opted-in operator policy use the same gateway
 /// and caps as tenant work. No synthesized environment default can bypass it.
 async fn managed_healthai(
-    state: &AppState,
+    calls: &ProviderCalls,
     tenant: &str,
+    store: &dyn munarium_core::storage::StorageBackend,
     probe: u32,
 ) -> Result<dto::HealthAiResponse> {
-    let store = state.store_for(tenant).await?;
     let mut checks = Vec::new();
-    for entry in state.providers.list(tenant).await? {
+    for entry in calls.providers.list(tenant).await? {
         for tier in ModelTier::ALL {
             let Ok(model) = resolve_complete_model(&entry.doc.spec, None, Some(tier)) else {
                 continue;
@@ -1068,9 +1089,9 @@ async fn managed_healthai(
                 let result = tokio::time::timeout(
                     std::time::Duration::from_secs(30),
                     complete_guarded(
-                        state,
+                        calls,
                         tenant,
-                        store.as_ref(),
+                        store,
                         name,
                         dto::CompleteRequest {
                             model: None,
@@ -1151,7 +1172,7 @@ pub async fn list_providers(
 ) -> ApiResult<Json<dto::ProviderListResponse>> {
     let (ctx, _store) = rest_auth(&state, &headers).await?;
     Ok(Json(dto::ProviderListResponse {
-        providers: op_list_providers(&state, &ctx.tenant_id).await?,
+        providers: op_list_providers(&state.providers, &ctx.tenant_id).await?,
     }))
 }
 
@@ -1186,11 +1207,11 @@ pub async fn provider_diagnostics(
 /// /admin providers page (2026-08-27): applied configs first, then the
 /// env-backed family defaults; no provider call, no key material.
 pub async fn op_list_providers(
-    state: &AppState,
+    registry: &ProviderRegistry,
     tenant: &str,
 ) -> Result<Vec<dto::ProviderModelsDto>> {
     let mut providers = Vec::new();
-    for entry in state.providers.list(tenant).await? {
+    for entry in registry.list(tenant).await? {
         let (fast, capable, frontier) = tier_models(&entry.doc.spec);
         providers.push(dto::ProviderModelsDto {
             name: entry.doc.metadata.name.clone(),
@@ -1247,7 +1268,7 @@ pub async fn provider_health(
         ctx.require_mgmt()?;
     }
     Ok(Json(
-        op_provider_health(&state, &ctx.tenant_id, &name).await?,
+        op_provider_health(&state.providers, &ctx.tenant_id, &name).await?,
     ))
 }
 
@@ -1264,7 +1285,14 @@ pub async fn provider_complete(
     let (ctx, store) = rest_auth(&state, &headers).await?;
     ctx.require_rw()?;
     Ok(Json(
-        op_complete(&state, &ctx.tenant_id, store.as_ref(), &name, req).await?,
+        op_complete(
+            &state.provider_calls,
+            &ctx.tenant_id,
+            store.as_ref(),
+            &name,
+            req,
+        )
+        .await?,
     ))
 }
 
@@ -1281,7 +1309,14 @@ pub async fn provider_embed(
     let (ctx, store) = rest_auth(&state, &headers).await?;
     ctx.require_rw()?;
     Ok(Json(
-        op_embed(&state, &ctx.tenant_id, store.as_ref(), &name, req).await?,
+        op_embed(
+            &state.provider_calls,
+            &ctx.tenant_id,
+            store.as_ref(),
+            &name,
+            req,
+        )
+        .await?,
     ))
 }
 
@@ -1294,7 +1329,7 @@ pub async fn healthai(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::HealthAiResponse>> {
-    let (ctx, _store) = rest_auth(&state, &headers).await?;
+    let (ctx, store) = rest_auth(&state, &headers).await?;
     if state.config.managed_provider_diagnostics {
         ctx.require_mgmt()?;
     }
@@ -1304,7 +1339,7 @@ pub async fn healthai(
         .await?
         .healthai_probe;
     Ok(Json(if state.config.managed_provider_diagnostics {
-        managed_healthai(&state, &ctx.tenant_id, probe).await?
+        managed_healthai(&state.provider_calls, &ctx.tenant_id, store.as_ref(), probe).await?
     } else {
         op_healthai(probe).await
     }))
@@ -1347,7 +1382,7 @@ impl pb::provider_service_server::ProviderService for ProviderSvc {
             crate::grpc_platform::mgmt_principal(&self.state, req.metadata())?;
         }
         let inner = req.into_inner();
-        let health = op_provider_health(&self.state, &ctx.tenant_id, &inner.config_name)
+        let health = op_provider_health(&self.state.providers, &ctx.tenant_id, &inner.config_name)
             .await
             .map_err(|e| to_status(&e))?;
         Ok(Response::new(pb::ProviderHealthResponse {
@@ -1380,7 +1415,7 @@ impl pb::provider_service_server::ProviderService for ProviderSvc {
             }
         }
         let out = op_complete(
-            &self.state,
+            &self.state.provider_calls,
             &ctx.tenant_id,
             ctx.store.as_ref(),
             &inner.config_name,
@@ -1424,7 +1459,7 @@ impl pb::provider_service_server::ProviderService for ProviderSvc {
         ctx.require_rw_pub()?;
         let inner = req.into_inner();
         let out = op_embed(
-            &self.state,
+            &self.state.provider_calls,
             &ctx.tenant_id,
             ctx.store.as_ref(),
             &inner.config_name,

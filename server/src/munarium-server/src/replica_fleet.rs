@@ -352,11 +352,11 @@ pub(crate) struct McpPolicyIdentity {
 }
 
 impl McpPolicyIdentity {
-    pub fn from_state(state: &AppState) -> Self {
+    pub fn new(fleet: &FleetIdentity, policy: &crate::mcp_generation::GenerationPolicy) -> Self {
         Self {
-            environment: state.fleet.environment(),
-            replica_id: state.fleet.replica_id.clone(),
-            digest: state.mcp.settings.generation.digest().map(String::from),
+            environment: fleet.environment(),
+            replica_id: fleet.replica_id.clone(),
+            digest: policy.digest().map(String::from),
         }
     }
 

@@ -296,7 +296,8 @@ pub(super) async fn server(state: &AppState, tenant: &str) -> String {
 
 async fn providers(state: &AppState, tenant: &str) -> String {
     let mut html = String::from("<h3>Provider configurations</h3><p>API <code>POST /v1/providers</code> · <code>mmctl apply -f &lt;provider.yaml&gt;</code></p>");
-    let Ok(configs) = crate::providers_api::op_list_providers(state, tenant).await else {
+    let Ok(configs) = crate::providers_api::op_list_providers(&state.providers, tenant).await
+    else {
         html.push_str(&read_error("Could not read provider configurations."));
         return html;
     };

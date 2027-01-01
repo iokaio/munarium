@@ -187,10 +187,12 @@ pub struct AppState {
     pub shapes: munarium_shapes::ShapeRegistry,
     shapes_loaded: Mutex<HashMap<String, std::time::Instant>>,
     /// BYOK provider configs (credentialRef only; keys resolve at call time).
-    pub providers: crate::providers_api::ProviderRegistry,
+    pub providers: Arc<crate::providers_api::ProviderRegistry>,
+    /// What a completion or an embedding needs, whoever asks for it.
+    pub(crate) provider_calls: crate::providers_api::ProviderCalls,
     /// Per-call output-token budgets (2026-09-02): tenant replacements over
     /// the process defaults, cached like the provider registry.
-    pub max_tokens: crate::max_tokens_api::MaxTokensRegistry,
+    pub max_tokens: Arc<crate::max_tokens_api::MaxTokensRegistry>,
     pub(crate) tokens: crate::capability_tokens::CapabilityTokens,
     /// Interaction capture: the bounded channel to the writer task.
     pub interactions_tx: crate::interactions::InteractionSender,
@@ -1274,20 +1276,21 @@ impl AppState {
         let datastore_capabilities =
             Self::resolve_datastore_capabilities(configured_mode, stores, &config);
         let installation = crate::recovery_epoch::Installation::startup(config.store);
-        let providers =
-            crate::providers_api::ProviderRegistry::new(crate::providers_api::RegistrySettings {
+        let providers = Arc::new(crate::providers_api::ProviderRegistry::new(
+            crate::providers_api::RegistrySettings {
                 pool: ledger.pg_pool().cloned(),
                 refresh_secs: config.registry_ttl_secs,
                 outbound: config.outbound.clone(),
                 cache_bytes: cache_sizes.embeddings.bytes(),
-            });
+            },
+        ));
         let tokens =
             crate::capability_tokens::CapabilityTokens::new(&config, ledger.pg_pool().cloned());
-        let max_tokens = crate::max_tokens_api::MaxTokensRegistry::new(
+        let max_tokens = Arc::new(crate::max_tokens_api::MaxTokensRegistry::new(
             ledger.pg_pool().cloned(),
             config.max_tokens,
             config.registry_ttl_secs,
-        );
+        ));
         let answer_limits = crate::answers_api::AnswerLimits::from_env()?;
         let statement_support = crate::statement_support::Settings::parse(
             &crate::settings::STATEMENT_SUPPORT_LIMITS.text_or(""),
@@ -1306,6 +1309,15 @@ impl AppState {
             documents.sources.clone(),
             fleet.clone(),
         ));
+        let provider_calls = crate::providers_api::ProviderCalls {
+            pool: ledger.pg_pool().cloned(),
+            providers: providers.clone(),
+            max_tokens: max_tokens.clone(),
+            daily_spend: documents.spend.clone(),
+            metrics: metrics.clone(),
+            fleet: fleet.clone(),
+            mcp_policy: mcp.settings.generation.clone(),
+        };
         let curation = crate::curation::Records::from_env(
             ledger.pg_pool().cloned(),
             idempotency.clone(),
@@ -1357,6 +1369,7 @@ impl AppState {
             shapes: crate::validation_cache::shape_registry(cache_sizes.validations.bytes()),
             shapes_loaded: Mutex::new(HashMap::new()),
             providers,
+            provider_calls,
             max_tokens,
             tokens,
             interactions_tx,
@@ -1469,11 +1482,6 @@ impl AppState {
     /// The daily token budget ledger (spending caps).
     pub fn budgets(&self) -> &Arc<dyn munarium_core::budget::BudgetStore> {
         self.documents.spend.store()
-    }
-
-    /// The daily token budget around a completion.
-    pub(crate) fn daily_spend(&self) -> &crate::daily_spend::DailySpend {
-        &self.documents.spend
     }
 
     #[cfg(test)]

@@ -48,7 +48,7 @@ pub(super) async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap)
     let local_checks = async {
         let (counts, providers) = tokio::join!(
             reports_api::op_control_plane_counts(&state, tenant),
-            crate::providers_api::op_list_providers(&state, tenant),
+            crate::providers_api::op_list_providers(&state.providers, tenant),
         );
         attention_checks(&state, tenant, &counts, &providers).await
     };

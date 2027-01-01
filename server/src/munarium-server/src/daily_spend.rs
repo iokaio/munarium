@@ -14,6 +14,7 @@ use munarium_core::{KernelError, Result};
 use munarium_providers::{ModelTier, ProviderConfigDoc};
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub(crate) struct DailySpend {
     store: Arc<dyn BudgetStore>,
 }

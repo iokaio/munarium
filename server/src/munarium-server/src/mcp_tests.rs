@@ -6390,7 +6390,7 @@ async fn a8_failed_model_calls_settle_uncertain_at_the_full_bound() {
         let result = crate::mcp_generation::scope(
             c,
             crate::providers_api::op_complete(
-                &state,
+                &state.provider_calls,
                 t,
                 store.as_ref(),
                 config,
@@ -6447,7 +6447,7 @@ async fn a8_failed_model_calls_settle_uncertain_at_the_full_bound() {
     crate::mcp_generation::scope(
         c,
         crate::providers_api::op_complete(
-            &state,
+            &state.provider_calls,
             t,
             store.as_ref(),
             "overage",

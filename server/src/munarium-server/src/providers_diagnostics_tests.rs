@@ -206,7 +206,7 @@ async fn managed_probes_and_aliases_enforce_authority_and_shared_caps() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let store = state.store_for("tenant").await.unwrap();
     assert!(complete_guarded(
-        &state,
+        &state.provider_calls,
         "tenant",
         store.as_ref(),
         "fixture",

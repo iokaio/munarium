@@ -1045,7 +1045,7 @@ async fn run_assist(
     let provider_name = req.provider.clone().unwrap_or_else(|| "default".into());
     let budgets = state.max_tokens.effective(tenant).await?;
     let resp = crate::providers_api::op_complete(
-        state,
+        &state.provider_calls,
         tenant,
         store.as_ref(),
         &provider_name,

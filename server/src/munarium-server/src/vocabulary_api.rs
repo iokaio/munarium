@@ -675,7 +675,7 @@ async fn generate(
         retrieval.assert_scope_readable("collection", collection).await?;
         retrieval.assert_sources_readable(&chosen).await?;
         let store=state.store_for(tenant).await?;
-        let reply=crate::providers_api::op_complete_structured(state,tenant,store.as_ref(),provider,
+        let reply=crate::providers_api::op_complete_structured(&state.provider_calls,tenant,store.as_ref(),provider,
             munarium_api_types::CompleteRequest {provider:None,model:None,tier:Some(tier.to_string()),system:Some(GENERATE.into()),
                 prompt:Some(serde_json::json!({"max_groups":config.max_groups,"documents":documents}).to_string()),
                 max_tokens:Some(state.max_tokens.effective(tenant).await?.complete_default),temperature:Some(0.0),version_id:None},

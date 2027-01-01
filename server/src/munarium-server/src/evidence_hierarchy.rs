@@ -158,7 +158,7 @@ pub async fn resolve_intent(
     );
     let budgets = state.max_tokens.effective(tenant).await?;
     let response = crate::providers_api::op_complete(
-        state,
+        &state.provider_calls,
         tenant,
         store.as_ref(),
         &resolved.provider_name,
@@ -373,7 +373,7 @@ async fn resolve_selections(
             continue;
         };
         let Ok(response) = crate::providers_api::op_complete(
-            state,
+            &state.provider_calls,
             tenant,
             store.as_ref(),
             &resolved.provider_name,

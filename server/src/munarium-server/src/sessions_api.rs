@@ -343,7 +343,7 @@ async fn expand_query_with_model(
     let window = crate::model_context::Window::for_model(&entry.doc.spec, &model, budget);
     let question = expansion_text(&req.query, spec.max_terms, window)?;
     let response = crate::providers_api::op_complete(
-        state,
+        &state.provider_calls,
         tenant,
         store.as_ref(),
         &resolved.provider_name,
@@ -2021,7 +2021,7 @@ pub async fn op_turn_covered(
                     return Err(KernelError::Provider("completion exhausted its output budget and the retry would exceed the model window".into()));
                 }
                 crate::providers_api::op_complete(
-                    state,
+                    &state.provider_calls,
                     tenant,
                     store.as_ref(),
                     &provider_name,

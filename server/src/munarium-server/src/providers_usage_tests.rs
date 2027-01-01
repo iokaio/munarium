@@ -106,9 +106,15 @@ async fn total_cap_case(state: Arc<AppState>) {
         .unwrap();
     // A 503 may have executed. Its retry must reserve again, and is denied
     // before HTTP when the first attempt consumed the remaining allowance.
-    let err = op_complete(&state, &tenant, store.as_ref(), "retry", request("retry"))
-        .await
-        .unwrap_err();
+    let err = op_complete(
+        &state.provider_calls,
+        &tenant,
+        store.as_ref(),
+        "retry",
+        request("retry"),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, KernelError::RateLimited(_)));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let rows = state.budgets().ledger(&tenant).await.unwrap();
@@ -132,7 +138,7 @@ async fn total_cap_case(state: Arc<AppState>) {
     );
     // Explicit models require no invented tier; embeddings share the same cap.
     op_complete(
-        &state,
+        &state.provider_calls,
         &tenant,
         store.as_ref(),
         "shared",
@@ -142,16 +148,28 @@ async fn total_cap_case(state: Arc<AppState>) {
     .unwrap();
     let embed = || serde_json::from_value::<dto::EmbedRequest>(json!({"inputs":["x"]})).unwrap();
     assert!(
-        !op_embed(&state, &tenant, store.as_ref(), "shared", embed())
-            .await
-            .unwrap()
-            .cache_hit
+        !op_embed(
+            &state.provider_calls,
+            &tenant,
+            store.as_ref(),
+            "shared",
+            embed()
+        )
+        .await
+        .unwrap()
+        .cache_hit
     );
     assert!(
-        op_embed(&state, &tenant, store.as_ref(), "shared", embed())
-            .await
-            .unwrap()
-            .cache_hit
+        op_embed(
+            &state.provider_calls,
+            &tenant,
+            store.as_ref(),
+            "shared",
+            embed()
+        )
+        .await
+        .unwrap()
+        .cache_hit
     );
     let rows = state.budgets().ledger(&tenant).await.unwrap();
     let shared = rows.iter().find(|r| r.config == "shared").unwrap();
@@ -166,7 +184,7 @@ async fn total_cap_case(state: Arc<AppState>) {
         .await
         .unwrap();
     assert!(op_complete(
-        &state,
+        &state.provider_calls,
         &tenant,
         store.as_ref(),
         "shared",
@@ -175,10 +193,16 @@ async fn total_cap_case(state: Arc<AppState>) {
     .await
     .is_err());
     assert!(
-        op_embed(&state, &tenant, store.as_ref(), "shared", embed())
-            .await
-            .unwrap()
-            .cache_hit
+        op_embed(
+            &state.provider_calls,
+            &tenant,
+            store.as_ref(),
+            "shared",
+            embed()
+        )
+        .await
+        .unwrap()
+        .cache_hit
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let report = crate::reports_api::op_budgets(&state, &tenant)
@@ -195,7 +219,14 @@ async fn total_cap_case(state: Arc<AppState>) {
     let mut tiered = request("fixture");
     tiered.tier = Some("fast".into());
     assert!(matches!(
-        op_complete(&state, &tenant, store.as_ref(), "combined", tiered).await,
+        op_complete(
+            &state.provider_calls,
+            &tenant,
+            store.as_ref(),
+            "combined",
+            tiered
+        )
+        .await,
         Err(KernelError::RateLimited(_))
     ));
     let rows = state.budgets().ledger(&tenant).await.unwrap();
@@ -267,7 +298,7 @@ async fn total_cap_two_postgres_instances_admit_one_http_attempt() {
             let store = state.store_for(&tenant).await.unwrap();
             barrier.wait().await;
             op_complete(
-                &state,
+                &state.provider_calls,
                 &tenant,
                 store.as_ref(),
                 "fixture",
@@ -350,7 +381,7 @@ impl RateFixture {
         let store = state.store_for(&self.tenant).await.unwrap();
         let request = json!({"model":model,"prompt":"test","max_tokens":9});
         op_complete(
-            state,
+            &state.provider_calls,
             &self.tenant,
             store.as_ref(),
             "fixture",
@@ -481,7 +512,7 @@ async fn total_cap_cancelled_submission_retains_estimate() {
     let task = tokio::spawn(async move {
         let store = task_state.store_for("cancel").await.unwrap();
         op_complete(
-            &task_state,
+            &task_state.provider_calls,
             "cancel",
             store.as_ref(),
             "fixture",
@@ -549,7 +580,7 @@ async fn structured_capability_refusal_precedes_admission_and_preserves_plain_re
         };
         let before = bodies.lock().unwrap().len();
         let result = op_complete_structured(
-            &state,
+            &state.provider_calls,
             &tenant,
             store.as_ref(),
             "fixture",
@@ -566,9 +597,15 @@ async fn structured_capability_refusal_precedes_admission_and_preserves_plain_re
             assert_eq!(bodies.lock().unwrap().len(), before);
             assert!(state.budgets().ledger(&tenant).await.unwrap().is_empty());
         }
-        op_complete(&state, &tenant, store.as_ref(), "fixture", req())
-            .await
-            .unwrap();
+        op_complete(
+            &state.provider_calls,
+            &tenant,
+            store.as_ref(),
+            "fixture",
+            req(),
+        )
+        .await
+        .unwrap();
         assert!(bodies
             .lock()
             .unwrap()
@@ -663,7 +700,7 @@ async fn settlement_case(
         .unwrap()
     };
     let answer = complete_with_schema(
-        state,
+        &state.provider_calls,
         &tenant,
         store.as_ref(),
         "fixture",
@@ -695,8 +732,15 @@ async fn settlement_case(
         "{family} {model}"
     );
     assert_eq!(ledger[0].held_units, 0);
-    let again =
-        complete_with_schema(state, &tenant, store.as_ref(), "fixture", request(), schema).await;
+    let again = complete_with_schema(
+        &state.provider_calls,
+        &tenant,
+        store.as_ref(),
+        "fixture",
+        request(),
+        schema,
+    )
+    .await;
     if accounted == 0 {
         assert!(again.is_ok(), "observed zero must free capacity");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -860,8 +904,14 @@ async fn dispatch_retries_cancellation_and_uncapped_policy() {
                     .await
                     .unwrap();
             }
-            let future =
-                complete_with_schema(&state, &tenant, store.as_ref(), "fixture", request, None);
+            let future = complete_with_schema(
+                &state.provider_calls,
+                &tenant,
+                store.as_ref(),
+                "fixture",
+                request,
+                None,
+            );
             if scenario == "unpolled" {
                 drop(future);
             } else if scenario == "cancel" {
@@ -977,9 +1027,15 @@ async fn monetary_embeddings_capture_only_cache_misses() {
     for _ in 0..2 {
         let req = serde_json::from_value(json!({"inputs":["fictional input"],"model":"fixture"}))
             .unwrap();
-        op_embed(&state, &tenant, ledger.as_ref(), "fixture", req)
-            .await
-            .unwrap();
+        op_embed(
+            &state.provider_calls,
+            &tenant,
+            ledger.as_ref(),
+            "fixture",
+            req,
+        )
+        .await
+        .unwrap();
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let report = munarium_store_pg::money::MoneyStore(state.pg_pool().unwrap().clone())

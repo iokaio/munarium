@@ -94,7 +94,7 @@ pub(super) async fn providers(State(state): State<Arc<AppState>>, headers: Heade
     let tenant = admin.tenant.tenant_id.as_str();
     // Applied configs + env-backed defaults: free introspection, zero
     // provider calls, credentialRef never echoed — only whether it resolves.
-    let configs = match crate::providers_api::op_list_providers(&state, tenant).await {
+    let configs = match crate::providers_api::op_list_providers(&state.providers, tenant).await {
         Ok(list) => html_table(
             &[
                 "config",

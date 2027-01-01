@@ -128,7 +128,7 @@ async fn anthropic_turn_retry_preserves_usage_and_rejects_non_exhaustion() {
             let tenant = &tenant;
             let store = &store;
             async move {
-                crate::providers_api::op_complete(state, tenant, store.as_ref(), "fixture",
+                crate::providers_api::op_complete(&state.provider_calls, tenant, store.as_ref(), "fixture",
                     serde_json::from_value(json!({"prompt":prompt,"max_tokens":budget,"tier":"capable","temperature":0.0,"version_id":version})).unwrap()
                 ).await
             }

@@ -155,7 +155,10 @@ impl Db {
             mcp: Some((
                 context,
                 BOUND,
-                crate::replica_fleet::McpPolicyIdentity::from_state(&self.state),
+                crate::replica_fleet::McpPolicyIdentity::new(
+                    &self.state.fleet,
+                    &self.state.mcp.settings.generation,
+                ),
             )),
             mcp_attempts: Default::default(),
             pool: Some(self.pool.clone()),
@@ -1070,7 +1073,7 @@ async fn gateway_call_after_a_large_reply() {
         crate::mcp_generation::scope(
             context,
             crate::providers_api::op_complete(
-                state,
+                &state.provider_calls,
                 &db.tenant,
                 store.as_ref(),
                 "fixture",
