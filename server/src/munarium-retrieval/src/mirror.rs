@@ -40,6 +40,7 @@ use munarium_core::{KernelError, Result};
 
 use crate::build_metrics::{BuildMetrics, BuildTimer, IndexBuildPhase, IndexBuildTimer, Observer};
 use crate::damage::{PublicationCheck, PublicationGate};
+use munarium_datastore::documents::DocumentFacts;
 use munarium_datastore::model::*;
 use munarium_datastore::shard::{BoundedShardWriter, SealedArtifact, ShardWriter, MANIFEST};
 use munarium_datastore::store::{ArtifactStore, LocalFileStore};
@@ -580,6 +581,7 @@ async fn stage_spooled(
     mut reader: SpooledChunks<'_>,
     count: u64,
     byte_limit: u64,
+    documents: Option<Vec<DocumentFacts>>,
 ) -> Result<(BoundedShardWriter, Arc<std::fs::File>)> {
     let seal_dir = seal_dir.to_owned();
     let (send, mut receive) = tokio::sync::mpsc::channel(1);
@@ -601,6 +603,11 @@ async fn stage_spooled(
             .map_err(|e| KernelError::Storage(format!("bounded stage: {e}")))?;
         let mut writer = ShardWriter::bounded(dimensions, staging, byte_limit)
             .map_err(|e| KernelError::Storage(format!("bounded shard writer: {e}")))?;
+        if let Some(documents) = documents {
+            writer = writer
+                .with_documents(documents)
+                .map_err(|e| KernelError::Storage(format!("bounded shard writer: {e}")))?;
+        }
         while let Some(chunk) = receive.blocking_recv() {
             writer
                 .add(chunk)
@@ -943,10 +950,31 @@ async fn mirror_body(
     // stops it on every path out.
     let _beat = spawn_heartbeat(ctx, attempt_id, Arc::clone(&lease_lost));
 
+    // What a filter compares goes into the artifact, from the same rows that
+    // PostgreSQL filters by. A version without them keeps the older form.
+    let documents = pg
+        .recorded_filter_sources(index_version_id)
+        .await?
+        .map(|sources| -> Vec<_> {
+            let facts = |s: munarium_retrieval_pg::FilterSource| DocumentFacts {
+                source_id: s.source_id,
+                source_path: s.source_path,
+                media_type: s.media_type,
+                content_sha256: s.source_hash,
+                document_date: s.document_date,
+            };
+            sources.into_iter().map(facts).collect()
+        });
+    let memory_writer = |documents: Option<Vec<DocumentFacts>>| match documents {
+        Some(documents) => ShardWriter::new(dims)
+            .with_documents(documents)
+            .map_err(|e| KernelError::Storage(format!("shard writer: {e}"))),
+        None => Ok(ShardWriter::new(dims)),
+    };
     let seal_dir = ctx.staging_dir(attempt_id);
     let (writer, chunks, stage_owner) = match feed {
         ChunkFeed::Export(export_target) => {
-            let mut writer = ShardWriter::new(dims);
+            let mut writer = memory_writer(documents)?;
             let add = |c: munarium_retrieval_pg::export::ExportedChunk| -> Result<()> {
                 writer
                     .add(PreparedChunk {
@@ -980,7 +1008,7 @@ async fn mirror_body(
             (SealWriter::Memory(writer), stats.chunks, None)
         }
         ChunkFeed::Prepared(chunks) => {
-            let mut writer = ShardWriter::new(dims);
+            let mut writer = memory_writer(documents)?;
             let count = chunks.len() as u64;
             for c in chunks {
                 writer
@@ -995,7 +1023,7 @@ async fn mirror_body(
             byte_limit,
         } => {
             let (writer, owner) =
-                stage_spooled(ctx, dims, &seal_dir, reader, count, byte_limit).await?;
+                stage_spooled(ctx, dims, &seal_dir, reader, count, byte_limit, documents).await?;
             (SealWriter::Bounded(Box::new(writer)), count, Some(owner))
         }
     };

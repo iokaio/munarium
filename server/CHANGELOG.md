@@ -26,6 +26,12 @@ for registry availability, digests and public signing instructions. The detailed
 - Document filters now work with an approximate vector index in the datastore.
   Previously such a search was refused. Existing artifacts need no rebuild.
 
+- New datastore artifacts carry the path, media type, content digest and date
+  of each document. Document filters are applied inside the artifact, and
+  PostgreSQL no longer sends a list of all matching documents for each search.
+  Older artifacts still work with that list. Build them again to gain the
+  speed. Servers of 1.6.0 can read the new artifacts.
+
 - The OpenAPI document now describes the body of `PUT /v1/quotas`
   correctly, as `QuotaChange`. It showed the fields of a review decision
   instead, which Server refuses with 422. The body of `POST /v1/reviews/{id}`

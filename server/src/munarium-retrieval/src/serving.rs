@@ -25,17 +25,19 @@
 //! Pre-1.2 artifacts resolve missing hashes from their pinned PostgreSQL chunk
 //! rows. The latest source catalog is never substituted for historical identity.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use munarium_core::retrieval::{PreparedSearchQuery, ProvenanceEnvelope, SearchResult};
 use munarium_core::{KernelError, Result};
+use munarium_datastore::documents::DocumentRestriction;
 use munarium_datastore::hydrate::Residency;
 use munarium_retrieval_pg::PgRetrieval;
 use munarium_store_pg::artifact_damage::ReleaseDecision;
 use munarium_store_pg::artifacts::BindingSlot;
 use munarium_store_pg::rollout::RolloutSelector;
 
-use crate::executor::{ArtifactExecutor, ExecutionOutcome, TextPayload};
+use crate::executor::{ArtifactExecutor, ExecutionOutcome, Selection, TextPayload};
 
 /// The serving-side machinery for one tenant: the selector that routes and
 /// the executor that answers.
@@ -107,7 +109,7 @@ impl ServingPlane {
         index_version_id: &str,
         watermark: u64,
         prepared: &Arc<PreparedSearchQuery>,
-        sources: Option<&[String]>,
+        filter: Option<&munarium_retrieval_pg::SourceFilter>,
     ) -> Result<(SearchResult, crate::shadow::PhaseLatency)> {
         let unavailable = |reason: &str| {
             KernelError::DatastoreUnavailable(format!(
@@ -116,21 +118,41 @@ impl ServingPlane {
             ))
         };
 
-        let mut execution = match self
-            .executor
-            .execute_in(
+        let restriction = filter.map(|f| DocumentRestriction {
+            path_prefixes: f.list("prefixes"),
+            media_types: f.list("media"),
+            source: f
+                .value("source")
+                .map(|id| (id, f.value("digest").unwrap_or_default())),
+            date_from: f.value("date_from"),
+            date_to: f.value("date_to"),
+        });
+        let execute = |sources: Option<HashSet<String>>| {
+            self.executor.execute_in(
                 index_version_id,
                 BindingSlot::Serving,
                 Residency::ServingRequired,
                 TextPayload::Served,
                 prepared,
-                sources,
+                restriction
+                    .clone()
+                    .map(|facts| Selection { facts, sources }),
             )
-            .await
-        {
-            ExecutionOutcome::Executed(e) => e,
-            ExecutionOutcome::Refused(reason) => return Err(unavailable(&reason)),
-            ExecutionOutcome::Failed(reason) => return Err(unavailable(&reason)),
+        };
+        let mut outcome = execute(None).await;
+        if let (None, Some(filter)) = (&outcome, filter) {
+            // An older artifact has no table of documents.
+            let sources = pg
+                .matching_sources(scope.1, index_version_id, filter)
+                .await?;
+            outcome = execute(Some(sources.into_iter().collect())).await;
+        }
+        let mut execution = match outcome {
+            Some(ExecutionOutcome::Executed(e)) => e,
+            Some(ExecutionOutcome::Refused(reason) | ExecutionOutcome::Failed(reason)) => {
+                return Err(unavailable(&reason))
+            }
+            None => return Err(unavailable("the artifact cannot apply this filter")),
         };
 
         let admission = execution.admission.take();

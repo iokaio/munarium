@@ -612,10 +612,6 @@ impl crate::Retrieval {
                     .pg
                     .resolve_index_version(collection, Some(version))
                     .await?;
-                let sources = self
-                    .pg
-                    .matching_sources(collection, version, sources)
-                    .await?;
                 let prepared = Arc::new(prepared.clone());
                 return plane
                     .search_in(
@@ -624,7 +620,7 @@ impl crate::Retrieval {
                         version,
                         watermark as u64,
                         &prepared,
-                        Some(&sources),
+                        Some(sources),
                     )
                     .await
                     .map(|(result, work)| (result, crate::SearchExecution::datastore(&work)));

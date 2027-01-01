@@ -30,7 +30,64 @@ pub(crate) fn filter_source<'a>(
 /// A restriction resolved against an authorized, pinned collection version.
 pub struct SourceFilter(pub(crate) serde_json::Value);
 
+impl SourceFilter {
+    /// The values of one list of the restriction: `prefixes` or `media`.
+    pub fn list(&self, member: &str) -> Vec<String> {
+        let values = self.0[member].as_array().into_iter().flatten();
+        values
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// One value: `source`, `digest`, `date_from` or `date_to`.
+    pub fn value(&self, member: &str) -> Option<String> {
+        self.0[member].as_str().map(str::to_owned)
+    }
+}
+
+/// What a version recorded about one of its sources.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct FilterSource {
+    pub source_id: String,
+    pub source_path: String,
+    pub media_type: String,
+    pub source_hash: String,
+    /// `YYYY-MM-DD`
+    pub document_date: Option<String>,
+}
+
 impl PgRetrieval {
+    /// The sources that filters of this version select from, or `None` for a
+    /// version that recorded none.
+    pub async fn recorded_filter_sources(
+        &self,
+        version: &str,
+    ) -> Result<Option<Vec<FilterSource>>> {
+        let recorded: Option<bool> = sqlx::query_scalar(
+            "SELECT filter_sources_sha256 IS NOT NULL FROM index_versions
+             WHERE tenant_id=$1 AND id=$2",
+        )
+        .bind(&self.tenant_id)
+        .bind(version)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        if recorded != Some(true) {
+            return Ok(None);
+        }
+        sqlx::query_as(
+            "SELECT source_id, source_path, media_type, source_hash,
+                    to_char(document_date, 'YYYY-MM-DD') AS document_date
+               FROM index_filter_sources WHERE tenant_id=$1 AND index_version_id=$2",
+        )
+        .bind(&self.tenant_id)
+        .bind(version)
+        .fetch_all(&self.pool)
+        .await
+        .map(Some)
+        .map_err(storage_err)
+    }
+
     /// Claim the entire snapshot in one statement. If another build won the
     /// row lock PostgreSQL rechecks the NULL guard. Read the winner with a
     /// fresh statement snapshot before deciding whether this build converged.

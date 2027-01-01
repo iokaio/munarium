@@ -135,6 +135,91 @@ fn bounded_seal_preserves_record_and_vector_bytes_and_rejects_substitution() {
     ));
 }
 
+/// Both writers put the documents into the artifact, and a filter selects the
+/// same passages in both engines. A document list that lacks a passage's
+/// document is refused, and an artifact without one says so.
+#[cfg(feature = "lexical-tantivy")]
+#[test]
+fn a_document_filter_needs_nothing_from_outside_the_artifact() {
+    use munarium_datastore::documents::{DocumentFacts, DocumentRestriction};
+    use munarium_datastore::lexical::{LexicalPlan, PlanTerm};
+
+    let facts = |id: &str, date: &str| DocumentFacts {
+        source_id: id.into(),
+        source_path: format!("corpus/{id}.md"),
+        media_type: "text/markdown".into(),
+        content_sha256: "a".repeat(64),
+        document_date: Some(date.into()),
+    };
+    let documents = vec![facts("s2", "2024-02-02"), facts("s1", "2024-01-01")];
+    let later = DocumentRestriction {
+        date_from: Some("2024-02-01".into()),
+        ..Default::default()
+    };
+    let (memory_dir, bounded_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let memory = LocalFileStore::new(memory_dir.path()).unwrap();
+    let bounded = LocalFileStore::new(bounded_dir.path()).unwrap();
+
+    let mut writer = ShardWriter::new(Some(3))
+        .with_documents(documents.clone())
+        .unwrap();
+    for c in fixture() {
+        writer.add(c).unwrap();
+    }
+    let first = writer.seal(&spec(), &plan(), &memory).unwrap();
+    first.publish_manifest(&memory).unwrap();
+    let mut writer = ShardWriter::bounded(Some(3), bounded.clone(), 1024 * 1024)
+        .unwrap()
+        .with_documents(documents.clone())
+        .unwrap();
+    for c in fixture() {
+        writer.add(c).unwrap();
+    }
+    let second = writer.seal(&spec(), &plan()).unwrap();
+    second.publish_manifest(&bounded).unwrap();
+
+    for (store, sealed) in [(&memory, first), (&bounded, second)] {
+        let shard = OpenShard::open(
+            store,
+            &sealed.artifact_id,
+            &ReaderCapabilities::v1(),
+            &Limits::default(),
+        )
+        .unwrap();
+        let rows = std::sync::Arc::new(shard.select(&later).unwrap());
+        assert_eq!(rows.iter().collect::<Vec<_>>(), [2]);
+        // Without the filter the nearest passage is one of the other document.
+        let near = shard
+            .vector_candidates_in(&[1.0, 0.0, 0.0], 1, Some(&rows))
+            .unwrap();
+        assert_eq!(near.candidates[0].chunk_id, "s2#0");
+        let terms = ["congress", "newspapers"].map(|t| shard.analyze(t).unwrap());
+        let query = LexicalPlan {
+            terms: terms.into_iter().flatten().map(PlanTerm::user).collect(),
+            ..Default::default()
+        };
+        let found = shard.lexical_candidates_in(&query, 3, Some(&rows)).unwrap();
+        let ids: Vec<_> = found
+            .candidates
+            .iter()
+            .map(|c| c.chunk_id.as_str())
+            .collect();
+        assert_eq!(ids, ["s2#0"]);
+    }
+
+    let mut writer = ShardWriter::new(Some(3))
+        .with_documents(documents[..1].to_vec())
+        .unwrap();
+    let refused = writer.add(fixture().remove(0)).unwrap_err();
+    assert!(refused.to_string().contains("the list of documents lacks"));
+
+    let older = tempfile::tempdir().unwrap();
+    let (store, id) = build_into(older.path());
+    let shard =
+        OpenShard::open(&store, &id, &ReaderCapabilities::v1(), &Limits::default()).unwrap();
+    assert!(shard.select(&later).is_none());
+}
+
 #[cfg(feature = "lexical-tantivy")]
 #[test]
 fn bounded_seal_removes_its_scratch_after_duplicate_or_quota_failure() {

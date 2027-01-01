@@ -56,6 +56,7 @@ use diskann::utils::VectorRepr;
 use diskann_vector::distance::Metric;
 use diskann_vector::PreprocessedDistanceFunction;
 
+use crate::documents::RowSet;
 use crate::vector::{Candidate, VectorIndex};
 use crate::Error;
 
@@ -959,7 +960,7 @@ impl VectorIndex for DiskAnnVectorIndex {
         &self,
         embedding: &[f32],
         limit: usize,
-        allowed: &std::collections::HashSet<&str>,
+        allowed: &RowSet,
     ) -> Result<crate::diagnostics::CandidateBatch, Error> {
         use crate::diagnostics::{CandidateBatch, CandidateDiagnostics};
         if embedding.len() != self.dims {
@@ -970,7 +971,6 @@ impl VectorIndex for DiskAnnVectorIndex {
             )));
         }
         let count = self.chunk_ids.len();
-        let permitted = |id: u32| allowed.contains(self.chunk_ids[id as usize].as_str());
         let k = limit.min(allowed.len());
         let mut computed = 0;
         if k > 0 && embedding.iter().any(|v| *v != 0.0) {
@@ -983,7 +983,7 @@ impl VectorIndex for DiskAnnVectorIndex {
                 let (mut found, work) = self.nearest(embedding, l, l)?;
                 computed = work;
                 let fetched = found.len();
-                found.retain(|(id, _)| permitted(*id));
+                found.retain(|(id, _)| allowed.contains(*id as usize));
                 if found.len() >= k {
                     let candidates = self.ranked(found, k);
                     let mut diagnostics =
@@ -1002,7 +1002,8 @@ impl VectorIndex for DiskAnnVectorIndex {
         if k > 0 {
             let accessor =
                 SearchAccessor::new(self.index.provider(), embedding).map_err(|e| ann(e.into()))?;
-            for id in (0..count as u32).filter(|id| permitted(*id)) {
+            for id in allowed.iter() {
+                let id = id as u32;
                 let distance = accessor.distance_to(id).map_err(|e| ann(e.into()))?;
                 compared.push((id, distance));
             }
@@ -1017,6 +1018,10 @@ impl VectorIndex for DiskAnnVectorIndex {
             candidates,
             diagnostics,
         })
+    }
+
+    fn chunk_id(&self, position: usize) -> Option<&str> {
+        self.chunk_ids.get(position).map(String::as_str)
     }
 
     fn dimensions(&self) -> usize {
@@ -1130,9 +1135,10 @@ mod tests {
         for (id, v) in &entries {
             exact.push(id.clone(), v).unwrap();
         }
-        let ids = |keep: &dyn Fn(usize) -> bool| -> std::collections::HashSet<&str> {
-            let kept = entries.iter().enumerate().filter(|(i, _)| keep(*i));
-            kept.map(|(_, (id, _))| id.as_str()).collect()
+        let ids = |keep: &dyn Fn(usize) -> bool| {
+            let mut rows = RowSet::new(n);
+            (0..n).filter(|i| keep(*i)).for_each(|i| rows.insert(i));
+            rows
         };
         let query = synth(1_000_000, dims);
 
@@ -1162,10 +1168,7 @@ mod tests {
             assert!(got.diagnostics.search_list.is_some());
             assert!(got.diagnostics.distance_computations.unwrap() < broad.len());
             assert_eq!(got.candidates.len(), k);
-            assert!(got
-                .candidates
-                .iter()
-                .all(|c| broad.contains(c.chunk_id.as_str())));
+            assert!(got.candidates.iter().all(|c| !c.chunk_id.ends_with('0')));
             let want = exact.vector_candidates_in(&query, k, &broad).unwrap();
             let worst = want.candidates[k - 1].score + 1e-6;
             hits += got.candidates.iter().filter(|c| c.score <= worst).count();
@@ -1175,10 +1178,11 @@ mod tests {
         // The permitted chunks are the farthest ones: the graph finds too few
         // of them, and the exact comparison still returns the full number.
         let all = exact.vector_candidates(&query, n).unwrap();
-        let far = all[n - 4_000..]
+        let near: std::collections::HashSet<_> = all[..n - 4_000]
             .iter()
             .map(|c| c.chunk_id.as_str())
             .collect();
+        let far = ids(&|i| !near.contains(entries[i].0.as_str()));
         let got = approx.vector_candidates_in(&query, k, &far).unwrap();
         let want = exact.vector_candidates_in(&query, k, &far).unwrap();
         assert_eq!(got.candidates.len(), k);

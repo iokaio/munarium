@@ -11,6 +11,9 @@
 use sha2::{Digest, Sha256};
 
 use crate::canonical::canonical_bytes;
+use crate::documents::{
+    DocumentFacts, DocumentRestriction, DocumentTable, DocumentTableBuilder, RowSet,
+};
 use crate::fusion::{fuse, FusedHit, FusionWeights};
 use crate::model::*;
 use crate::records::{read_records, write_records, ChunkRecord, RecordsBlob};
@@ -26,6 +29,7 @@ pub const RECORDS_INDEX: &str = "records/chunks.idx";
 pub const VECTOR_DATA: &str = "vector/flat.bin";
 pub const VECTOR_DISKANN_DATA: &str = "vector/diskann.bin";
 pub const LEXICAL_INDEX: &str = "lexical/index.bin";
+pub const DOCUMENTS: &str = "filters/documents.bin";
 pub const BUILD_SPEC: &str = "build-spec.canonical.json";
 pub const ARTIFACT_PLAN: &str = "artifact-plan.canonical.json";
 pub const MANIFEST: &str = "manifest.json";
@@ -36,6 +40,7 @@ pub struct ShardWriter {
     records: Vec<ChunkRecord>,
     vectors: Option<FlatVectorIndex>,
     seen: std::collections::HashSet<String>,
+    documents: Option<DocumentTableBuilder>,
 }
 
 impl ShardWriter {
@@ -45,7 +50,21 @@ impl ShardWriter {
             records: Vec::new(),
             vectors: dimensions.map(FlatVectorIndex::new),
             seen: std::collections::HashSet::new(),
+            documents: None,
         }
+    }
+
+    /// Write a table of these documents, so that a reader can apply document
+    /// filters inside the artifact. It must name the document of every chunk.
+    /// Call it before the first `add`.
+    pub fn with_documents(mut self, documents: Vec<DocumentFacts>) -> Result<Self, Error> {
+        if !self.records.is_empty() {
+            return Err(Error::Invalid(
+                "the documents come before the chunks".into(),
+            ));
+        }
+        self.documents = Some(DocumentTableBuilder::new(documents)?);
+        Ok(self)
     }
 
     /// Add one prepared chunk.
@@ -88,6 +107,9 @@ impl ShardWriter {
                 )))
             }
             (None, None) => {}
+        }
+        if let Some(documents) = &mut self.documents {
+            documents.add(&chunk.source_id)?;
         }
         self.records.push(ChunkRecord {
             chunk_id: chunk.chunk_id,
@@ -178,6 +200,10 @@ impl ShardWriter {
         // `lexical_component`.
         let lexical = lexical_component(&self.records, plan)?;
         put(LEXICAL_INDEX, ComponentPurpose::Lexical, &lexical, true)?;
+        if let Some(documents) = self.documents {
+            let bytes = documents.finish().to_bytes();
+            put(DOCUMENTS, ComponentPurpose::Filters, &bytes, false)?;
+        }
 
         let mut engines = vec![EngineRef {
             role: EngineRole::Records,
@@ -439,6 +465,7 @@ mod bounded {
         lexical: BoundedLexicalWriter,
         chunks: HashSet<Box<str>>,
         sources: HashSet<Box<str>>,
+        documents: Option<DocumentTableBuilder>,
         id_bytes: usize,
         body_bytes: u64,
         staged_bytes: u64,
@@ -475,7 +502,7 @@ mod bounded {
             }
             let scratch = tempfile::tempdir_in(staging.root())?;
             let path = scratch.path();
-            for dir in ["records", "lexical", "vector", "tantivy"] {
+            for dir in ["records", "lexical", "vector", "filters", "tantivy"] {
                 fs::create_dir(path.join(dir))?;
             }
             let create = |name| -> Result<BufWriter<File>, Error> {
@@ -506,6 +533,7 @@ mod bounded {
                 lexical_bytes: directory_bytes(&path.join("tantivy"))?,
                 chunks: HashSet::new(),
                 sources: HashSet::new(),
+                documents: None,
                 id_bytes: 0,
                 body_bytes: 0,
                 byte_limit,
@@ -517,6 +545,17 @@ mod bounded {
             };
             initial.room(0)?;
             Ok(initial)
+        }
+
+        /// As [`ShardWriter::with_documents`].
+        pub fn with_documents(mut self, documents: Vec<DocumentFacts>) -> Result<Self, Error> {
+            if !self.chunks.is_empty() {
+                return Err(Error::Invalid(
+                    "the documents come before the chunks".into(),
+                ));
+            }
+            self.documents = Some(DocumentTableBuilder::new(documents)?);
+            Ok(self)
         }
 
         /// Consume one record and its embedding. At most one serialized record
@@ -597,6 +636,9 @@ mod bounded {
                     flat.values.write_all(&v.to_le_bytes())?;
                 }
             }
+            if let Some(documents) = &mut self.documents {
+                documents.add(&record.source_id)?;
+            }
             self.body_bytes += frame.len() as u64;
             self.staged_bytes += bytes;
             self.id_bytes += id_bytes;
@@ -674,6 +716,12 @@ mod bounded {
             let sidecar_bytes = (spec_bytes.len() + plan_bytes.len()) as u64;
             self.room(sidecar_bytes)?;
             self.staged_bytes += sidecar_bytes;
+            let documents_bytes = self.documents.take().map(|d| d.finish().to_bytes());
+            if let Some(bytes) = &documents_bytes {
+                self.room(bytes.len() as u64)?;
+                self.staged_bytes += bytes.len() as u64;
+                fs::write(self.scratch.path().join(DOCUMENTS), bytes)?;
+            }
             let scratch = self.scratch.path();
             let lexical = scratch.join("tantivy");
             let segments = self.lexical.finish()?;
@@ -720,6 +768,9 @@ mod bounded {
                 (RECORDS_INDEX, ComponentPurpose::Records, true),
                 (LEXICAL_INDEX, ComponentPurpose::Lexical, true),
             ];
+            if documents_bytes.is_some() {
+                files.push((DOCUMENTS, ComponentPurpose::Filters, false));
+            }
             let mut engines = vec![
                 EngineRef {
                     role: EngineRole::Records,
@@ -1121,6 +1172,8 @@ pub struct OpenShard {
     /// string compares per query per shard.
     record_index: std::collections::HashMap<String, usize>,
     vectors: Option<Box<dyn VectorIndex + Send + Sync>>,
+    /// Absent from older artifacts.
+    documents: Option<DocumentTable>,
     #[cfg(feature = "lexical-tantivy")]
     lexical: Option<crate::lexical::TantivyLexicalIndex>,
 }
@@ -1160,6 +1213,7 @@ impl OpenShard {
         let mut vectors = None;
         let mut body = None;
         let mut index = None;
+        let mut documents = None;
         #[cfg(feature = "lexical-tantivy")]
         let mut lexical = None;
 
@@ -1181,6 +1235,14 @@ impl OpenShard {
             match c.path.as_str() {
                 RECORDS_BODY => body = Some(got),
                 RECORDS_INDEX => index = Some(got),
+                DOCUMENTS => {
+                    documents = match DocumentTable::from_bytes(&got) {
+                        Ok(table) => Some(table),
+                        // Optional: a later format leaves the caller's list.
+                        Err(Error::Unsupported(_)) => None,
+                        Err(e) => return Err(e),
+                    }
+                }
                 VECTOR_DATA => {
                     vectors = Some(Box::new(FlatVectorIndex::from_bytes(&got)?)
                         as Box<dyn VectorIndex + Send + Sync>)
@@ -1236,12 +1298,25 @@ impl OpenShard {
                 records.len()
             )));
         }
+        // A filter selects rows. A table or a vector index in another order
+        // than the records would filter by the wrong documents.
+        if documents.as_ref().is_some_and(|t| !t.agrees_with(&records)) {
+            return Err(Error::Integrity(
+                "the document table disagrees with the records".into(),
+            ));
+        }
         // The vector leg is cross-checked against `counts` the way the
         // records are: a component that verified byte-for-byte can still be
         // the wrong component if the manifest's counts say something else,
         // and a leg holding fewer vectors than declared would answer vector
         // queries over a silently partial index.
         if let Some(ix) = vectors.as_ref() {
+            let same = |(i, r): (usize, &ChunkRecord)| ix.chunk_id(i) == Some(r.chunk_id.as_str());
+            if !records.iter().enumerate().all(same) {
+                return Err(Error::Integrity(
+                    "the vector index names other passages than the records".into(),
+                ));
+            }
             if let Some(declared) = manifest.counts.vectors {
                 if ix.len() as u64 != declared {
                     return Err(Error::Integrity(format!(
@@ -1271,6 +1346,7 @@ impl OpenShard {
             records,
             record_index,
             vectors,
+            documents,
             #[cfg(feature = "lexical-tantivy")]
             lexical,
         };
@@ -1365,13 +1441,30 @@ impl OpenShard {
         self.lexical_candidates_in(plan, limit, None)
     }
 
-    /// Restrict the engine query to eligible chunk IDs before its candidate cut.
+    /// The rows that `restriction` permits, or `None` if this artifact has no
+    /// table of documents. Then use [`Self::rows_of`] with a list.
+    pub fn select(&self, restriction: &DocumentRestriction) -> Option<RowSet> {
+        self.documents.as_ref().map(|t| t.select(restriction))
+    }
+
+    /// The rows of the documents with these ids.
+    pub fn rows_of(&self, source_ids: &std::collections::HashSet<String>) -> RowSet {
+        let mut rows = RowSet::new(self.records.len());
+        for (row, record) in self.records.iter().enumerate() {
+            if source_ids.contains(&record.source_id) {
+                rows.insert(row);
+            }
+        }
+        rows
+    }
+
+    /// Restrict the engine query to these rows before its candidate cut.
     #[cfg(feature = "lexical-tantivy")]
     pub fn lexical_candidates_in(
         &self,
         plan: &crate::lexical::LexicalPlan,
         limit: usize,
-        allowed: Option<&std::collections::HashSet<&str>>,
+        allowed: Option<&std::sync::Arc<RowSet>>,
     ) -> Result<crate::diagnostics::CandidateBatch, Error> {
         let Some(ix) = self.lexical.as_ref() else {
             return Err(Error::Unsupported(
@@ -1391,15 +1484,16 @@ impl OpenShard {
         } else {
             limit.saturating_mul(4).max(10)
         };
-        let fetch = if let Some(ids) = allowed {
+        let fetch = if let Some(rows) = allowed {
             if plan.demotions.is_empty() {
                 limit
             } else {
-                ids.len()
+                rows.len()
             }
         } else {
             fetch
         };
+        let allowed = allowed.map(|rows| (rows, self.records.as_slice()));
         let mut candidates = ix.lexical_candidates_in(plan, fetch, allowed)?;
         if !plan.demotions.is_empty() {
             crate::lexical::apply_demotions(&mut candidates, plan, &|id| {
@@ -1476,13 +1570,13 @@ impl OpenShard {
         self.vector_candidates_in(embedding, limit, None)
     }
 
-    /// Search restricted to `allowed` before the limit, or an explicit refusal
+    /// Search restricted to the rows in `allowed` before the limit, or an explicit refusal
     /// from the physical engine.
     pub fn vector_candidates_in(
         &self,
         embedding: &[f32],
         limit: usize,
-        allowed: Option<&std::collections::HashSet<&str>>,
+        allowed: Option<&RowSet>,
     ) -> Result<crate::diagnostics::CandidateBatch, Error> {
         match &self.vectors {
             None => Ok(crate::diagnostics::CandidateBatch {
@@ -1502,7 +1596,7 @@ impl OpenShard {
                     ));
                 }
                 match allowed {
-                    Some(ids) => ix.vector_candidates_in(embedding, limit, ids),
+                    Some(rows) => ix.vector_candidates_in(embedding, limit, rows),
                     None => ix.vector_candidates_diagnosed(embedding, limit),
                 }
             }

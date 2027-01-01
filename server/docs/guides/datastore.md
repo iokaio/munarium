@@ -2,7 +2,9 @@
 
 For [document filters](../api/rest.md#document-filters), PostgreSQL and
 the datastore resolve sources from the same pinned index metadata: path,
-media type and document date. The datastore restricts lexical and vector
+media type and document date. A new artifact carries this metadata, so the
+datastore needs no list of documents from PostgreSQL. For an artifact without
+it, PostgreSQL supplies the list. The datastore restricts lexical and vector
 candidates before each limit. An approximate vector index compares every
 permitted passage when the filter keeps few of them, and otherwise follows its
 graph until it has found enough permitted passages. It returns as many

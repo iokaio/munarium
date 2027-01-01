@@ -65,7 +65,7 @@ mod extraction_cache;
 pub use extraction_cache::cache_reservation;
 mod filter_sources;
 mod shape_activation;
-pub use filter_sources::{DocumentDates, SourceFilter};
+pub use filter_sources::{DocumentDates, FilterSource, SourceFilter};
 pub mod index_build_metrics;
 pub mod provenance;
 pub mod required;

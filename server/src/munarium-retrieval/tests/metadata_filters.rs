@@ -23,6 +23,16 @@ use std::sync::Arc;
 
 #[tokio::test]
 async fn metadata_filters_preserve_the_same_source_before_both_candidate_limits() {
+    filters_agree(false).await;
+}
+
+// An artifact of an earlier release has no table of documents.
+#[tokio::test]
+async fn metadata_filters_work_on_an_artifact_without_a_document_table() {
+    filters_agree(true).await;
+}
+
+async fn filters_agree(older_artifact: bool) {
     let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
         eprintln!("PostgreSQL URL unset, skipped");
         return;
@@ -87,6 +97,20 @@ async fn metadata_filters_preserve_the_same_source_before_both_candidate_limits(
         job_signal: None,
         publication_damage: None,
     };
+    let recorded = |digest: Option<String>| {
+        sqlx::query_scalar::<_, Option<String>>(
+            "WITH old AS (SELECT filter_sources_sha256 AS digest FROM index_versions WHERE id=$1)
+             UPDATE index_versions SET filter_sources_sha256=$2 FROM old WHERE id=$1
+             RETURNING old.digest",
+        )
+        .bind(&pin)
+        .bind(digest)
+        .fetch_one(pool)
+    };
+    let digest = match older_artifact {
+        true => recorded(None).await.unwrap(),
+        false => None,
+    };
     backfill_one(
         &ctx,
         &pg,
@@ -97,6 +121,9 @@ async fn metadata_filters_preserve_the_same_source_before_both_candidate_limits(
     )
     .await
     .unwrap();
+    if older_artifact {
+        recorded(digest).await.unwrap();
+    }
     let staged = ctx
         .catalog
         .binding(&pin, BindingSlot::Staged)
@@ -164,6 +191,14 @@ async fn metadata_filters_preserve_the_same_source_before_both_candidate_limits(
             Retrieval::new(pg.clone(), RetrievalMode::Datastore).with_serving(plane),
         ),
     ] {
+        if engine == "datastore" && !older_artifact {
+            // The artifact applies the filter without the list in PostgreSQL.
+            sqlx::query("DELETE FROM index_filter_sources WHERE index_version_id=$1")
+                .bind(&pin)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
         let mut prepared = service.prepare_query("orchid nebula travel", &Default::default());
         prepared.lexical_candidates = 1;
         prepared.vector_candidates = 1;

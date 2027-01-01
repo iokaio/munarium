@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use munarium_core::retrieval::{PreparedSearchQuery, SearchHit};
+use munarium_datastore::documents::DocumentRestriction;
 use munarium_datastore::fusion::FusionWeights;
 use munarium_datastore::hydrate::{L1Cache, Residency};
 use munarium_datastore::lexical::{Demotion, LexicalPlan, PlanTerm};
@@ -166,6 +167,15 @@ pub enum TextPayload {
     Served,
 }
 
+/// The documents that one search may return.
+#[derive(Debug, Clone)]
+pub(crate) struct Selection {
+    pub facts: DocumentRestriction,
+    /// The ids of the matching documents, for an artifact without a table of
+    /// documents.
+    pub sources: Option<std::collections::HashSet<String>>,
+}
+
 /// What an execution produced.
 #[derive(Debug)]
 pub enum ExecutionOutcome {
@@ -218,8 +228,11 @@ impl ArtifactExecutor {
     ) -> ExecutionOutcome {
         self.execute_in(index_version_id, slot, residency, payload, prepared, None)
             .await
+            .unwrap_or_else(|| ExecutionOutcome::Failed("no document list was given".into()))
     }
 
+    /// `None`: this artifact has no table of documents, and `selection` names
+    /// no sources. Call again with them.
     pub(crate) async fn execute_in(
         &self,
         index_version_id: &str,
@@ -227,19 +240,19 @@ impl ArtifactExecutor {
         residency: Residency,
         payload: TextPayload,
         prepared: &Arc<PreparedSearchQuery>,
-        sources: Option<&[String]>,
-    ) -> ExecutionOutcome {
+        selection: Option<Selection>,
+    ) -> Option<ExecutionOutcome> {
         let total = Instant::now();
 
         let binding = match self.catalog.binding(index_version_id, slot).await {
             Ok(Some(b)) => b,
             Ok(None) => {
-                return ExecutionOutcome::Refused(format!(
+                return Some(ExecutionOutcome::Refused(format!(
                     "no {} binding for {index_version_id}",
                     slot.as_str()
-                ))
+                )))
             }
-            Err(e) => return ExecutionOutcome::Failed(format!("binding read: {e}")),
+            Err(e) => return Some(ExecutionOutcome::Failed(format!("binding read: {e}"))),
         };
 
         let row = match self
@@ -249,28 +262,28 @@ impl ArtifactExecutor {
         {
             Ok(Some(r)) => r,
             Ok(None) => {
-                return ExecutionOutcome::Refused(format!(
+                return Some(ExecutionOutcome::Refused(format!(
                     "{} binding names artifact {} which the catalog does not hold",
                     slot.as_str(),
                     binding.artifact_id
-                ))
+                )))
             }
-            Err(e) => return ExecutionOutcome::Failed(format!("artifact read: {e}")),
+            Err(e) => return Some(ExecutionOutcome::Failed(format!("artifact read: {e}"))),
         };
         if row.state != ArtifactState::Verified {
             // A binding normally asserts verification, but retirement and
             // failure can arrive after the bind; re-checking here is what
             // keeps a stale binding from serving a withdrawn artifact.
-            return ExecutionOutcome::Refused(format!(
+            return Some(ExecutionOutcome::Refused(format!(
                 "artifact {} is {}, not verified",
                 row.artifact_id,
                 row.state.as_str()
-            ));
+            )));
         }
 
         let store = match self.stores.store_for_prefix(&row.artifact_uri) {
             Ok(s) => s,
-            Err(e) => return ExecutionOutcome::Failed(format!("store: {e}")),
+            Err(e) => return Some(ExecutionOutcome::Failed(format!("store: {e}"))),
         };
         let key = ArtifactCacheKey::new(
             self.isolation_domain.clone(),
@@ -295,17 +308,17 @@ impl ArtifactExecutor {
             {
                 Ok(a) => {
                     if let Some(incident) = &a.blocked_by {
-                        return ExecutionOutcome::Refused(format!(
+                        return Some(ExecutionOutcome::Refused(format!(
                             "artifact {} is blocked by integrity incident {incident}",
                             row.artifact_id
-                        ));
+                        )));
                     }
                     Some(a)
                 }
                 Err(e) => {
-                    return ExecutionOutcome::Failed(format!(
+                    return Some(ExecutionOutcome::Failed(format!(
                         "integrity admission check unavailable: {e}"
-                    ))
+                    )))
                 }
             },
         };
@@ -320,14 +333,9 @@ impl ArtifactExecutor {
         let engine = row.engine_id.clone();
         let artifact_id = row.artifact_id.clone();
         let prepared = Arc::clone(prepared);
-        let sources = sources.map(|ids| {
-            ids.iter()
-                .cloned()
-                .collect::<std::collections::HashSet<_>>()
-        });
-
         let joined = tokio::task::spawn_blocking(move || {
             let mut site = None;
+            let mut needs_sources = false;
             let outcome = run_blocking(
                 &cache,
                 &l0,
@@ -336,22 +344,26 @@ impl ArtifactExecutor {
                 &reader,
                 &limits,
                 &prepared,
-                sources.as_ref(),
+                selection.as_ref(),
                 engine,
                 artifact_id,
                 residency,
                 payload,
                 total,
                 &mut site,
+                &mut needs_sources,
             );
-            (outcome, site)
+            (outcome, site, needs_sources)
         })
         .await;
 
-        let (mut outcome, site) = match joined {
-            Ok(pair) => pair,
-            Err(e) => return ExecutionOutcome::Failed(format!("execution task: {e}")),
+        let (mut outcome, site, needs_sources) = match joined {
+            Ok(done) => done,
+            Err(e) => return Some(ExecutionOutcome::Failed(format!("execution task: {e}"))),
         };
+        if needs_sources {
+            return None;
+        }
         if let (Some(damage), Some(site)) = (&self.damage, site) {
             // A refusal of a key quarantined before this call is not a new
             // observation: the replica already isolated it and verified once.
@@ -379,7 +391,7 @@ impl ArtifactExecutor {
         if let ExecutionOutcome::Executed(execution) = &mut outcome {
             execution.admission = admission;
         }
-        outcome
+        Some(outcome)
     }
 }
 
@@ -392,13 +404,14 @@ fn run_blocking(
     reader: &ReaderCapabilities,
     limits: &Limits,
     prepared: &PreparedSearchQuery,
-    sources: Option<&std::collections::HashSet<String>>,
+    selection: Option<&Selection>,
     engine: String,
     artifact_id: String,
     residency: Residency,
     payload: TextPayload,
     total: Instant,
     integrity_site: &mut Option<crate::damage::FailureSite>,
+    needs_sources: &mut bool,
 ) -> ExecutionOutcome {
     use munarium_datastore::Error as DsError;
 
@@ -450,15 +463,17 @@ fn run_blocking(
         }
     };
 
-    let allowed = sources.map(|ids| {
-        let ids: std::collections::HashSet<_> = ids.iter().map(String::as_str).collect();
-        shard
-            .records()
-            .iter()
-            .filter(|r| ids.contains(r.source_id.as_str()))
-            .map(|r| r.chunk_id.as_str())
-            .collect::<std::collections::HashSet<_>>()
-    });
+    let allowed = match selection {
+        None => None,
+        Some(s) => match (shard.select(&s.facts), &s.sources) {
+            (Some(rows), _) => Some(Arc::new(rows)),
+            (None, Some(ids)) => Some(Arc::new(shard.rows_of(ids))),
+            (None, None) => {
+                *needs_sources = true;
+                return ExecutionOutcome::Refused("no document list was given".into());
+            }
+        },
+    };
     // The lexical leg: plan terms come from analyzing the prepared EXPANDED
     // query through this artifact's own analyzer (module header). Selection
     // always uses the expanded formulation, mirroring the reference.
@@ -527,7 +542,7 @@ fn run_blocking(
             match shard.vector_candidates_in(
                 embedding,
                 prepared.vector_candidates.max(0) as usize,
-                allowed.as_ref(),
+                allowed.as_deref(),
             ) {
                 Ok(batch) => {
                     vector_work = Some(batch.diagnostics);

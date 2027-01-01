@@ -31,6 +31,7 @@
 
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 
 use tantivy::collector::TopDocs;
 use tantivy::query::{BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
@@ -40,6 +41,7 @@ use tantivy::schema::{
 use tantivy::tokenizer::{LowerCaser, RemoveLongFilter, StopWordFilter, TextAnalyzer};
 use tantivy::{Index, IndexReader, ReloadPolicy, TantivyDocument, Term};
 
+use crate::documents::RowSet;
 use crate::records::ChunkRecord;
 use crate::vector::Candidate;
 use crate::Error;
@@ -195,7 +197,11 @@ pub trait LexicalIndex: Send + Sync {
     fn num_docs(&self) -> u64;
 }
 
-fn schema() -> (Schema, Field, Field) {
+/// A passage's row, for filters. Absent from artifacts of 1.6.0 and earlier,
+/// whose reader ignores it.
+const ROW: &str = "row";
+
+fn schema() -> (Schema, Field, Field, Field) {
     let mut b = Schema::builder();
     // Positions are indexed unconditionally -- see the module header.
     let text_options = TextOptions::default().set_indexing_options(
@@ -205,8 +211,9 @@ fn schema() -> (Schema, Field, Field) {
     );
     let chunk_id = b.add_text_field("chunk_id", STRING | STORED);
     let text = b.add_text_field("text", text_options);
+    let row = b.add_u64_field(ROW, tantivy::schema::FAST);
     let schema = b.build();
-    (schema, chunk_id, text)
+    (schema, chunk_id, text, row)
 }
 
 /// A simple archive: repeated (name length, name, byte length, bytes).
@@ -267,7 +274,8 @@ pub(crate) fn write_archive(dir: &Path, mut out: impl Write) -> Result<(), Error
 /// require corpus-sized working state even if document admission is bounded.
 pub(crate) struct BoundedLexicalWriter {
     writer: tantivy::IndexWriter,
-    fields: (Field, Field),
+    fields: (Field, Field, Field),
+    row: u64,
     queued_bytes: usize,
     queued_docs: usize,
     batches: usize,
@@ -284,7 +292,7 @@ impl BoundedLexicalWriter {
     }
 
     pub(crate) fn new(dir: &Path) -> Result<Self, Error> {
-        let (schema, chunk, text) = schema();
+        let (schema, chunk, text, row) = schema();
         let index = Index::create_in_dir(dir, schema)
             .map_err(|e| Error::Invalid(format!("tantivy index create: {e}")))?;
         register_tokenizer(&index);
@@ -294,7 +302,8 @@ impl BoundedLexicalWriter {
         writer.set_merge_policy(Box::new(tantivy::merge_policy::NoMergePolicy));
         Ok(Self {
             writer,
-            fields: (chunk, text),
+            fields: (chunk, text, row),
+            row: 0,
             queued_bytes: 0,
             queued_docs: 0,
             batches: 0,
@@ -311,6 +320,8 @@ impl BoundedLexicalWriter {
         let mut doc = TantivyDocument::default();
         doc.add_text(self.fields.0, &record.chunk_id);
         doc.add_text(self.fields.1, &record.text);
+        doc.add_u64(self.fields.2, self.row);
+        self.row += 1;
         self.writer
             .add_document(doc)
             .map_err(|e| Error::Invalid(format!("tantivy add: {e}")))?;
@@ -390,7 +401,7 @@ fn unarchive(bytes: &[u8], dir: &Path) -> Result<(), Error> {
 /// Build a Tantivy index over the records and return its archived bytes.
 pub fn build(records: &[ChunkRecord]) -> Result<Vec<u8>, Error> {
     let scratch = tempfile::tempdir()?;
-    let (schema, f_chunk, f_text) = schema();
+    let (schema, f_chunk, f_text, f_row) = schema();
     let index = Index::create_in_dir(scratch.path(), schema)
         .map_err(|e| Error::Invalid(format!("tantivy index create: {e}")))?;
     register_tokenizer(&index);
@@ -407,10 +418,11 @@ pub fn build(records: &[ChunkRecord]) -> Result<Vec<u8>, Error> {
     // and every local build had too few segments to trigger a background
     // merge at all).
     writer.set_merge_policy(Box::new(tantivy::merge_policy::NoMergePolicy));
-    for r in records {
+    for (row, r) in records.iter().enumerate() {
         let mut doc = TantivyDocument::default();
         doc.add_text(f_chunk, &r.chunk_id);
         doc.add_text(f_text, &r.text);
+        doc.add_u64(f_row, row as u64);
         writer
             .add_document(doc)
             .map_err(|e| Error::Invalid(format!("tantivy add: {e}")))?;
@@ -456,6 +468,7 @@ pub struct TantivyLexicalIndex {
     reader: IndexReader,
     f_chunk: Field,
     f_text: Field,
+    has_rows: bool,
 }
 
 impl std::fmt::Debug for TantivyLexicalIndex {
@@ -491,6 +504,7 @@ impl TantivyLexicalIndex {
             reader,
             f_chunk,
             f_text,
+            has_rows: schema.get_field(ROW).is_ok(),
         })
     }
 
@@ -538,7 +552,7 @@ impl TantivyLexicalIndex {
         &self,
         plan: &LexicalPlan,
         limit: usize,
-        allowed: Option<&std::collections::HashSet<&str>>,
+        allowed: Option<(&Arc<RowSet>, &[ChunkRecord])>,
     ) -> Result<Vec<Candidate>, Error> {
         if plan.terms.is_empty() && plan.phrases.is_empty() {
             // A stop-only or empty query matches nothing. Returning an empty
@@ -599,12 +613,16 @@ impl TantivyLexicalIndex {
             clauses.push((Occur::Should, Box::new(PhraseQuery::new(terms))));
         }
         let mut query = BooleanQuery::new(clauses);
-        if let Some(ids) = allowed {
-            if ids.is_empty() {
-                return Ok(Vec::new());
-            }
-            // The id constraint is mandatory but contributes no BM25 score.
-            let terms = ids.iter().map(|id| Term::from_field_text(self.f_chunk, id));
+        if allowed.is_some_and(|(rows, _)| rows.is_empty()) {
+            return Ok(Vec::new());
+        }
+        let by_row = allowed.filter(|_| self.has_rows);
+        if let (Some((rows, records)), None) = (allowed, by_row) {
+            // An older index knows its passages by id only. The constraint is
+            // mandatory but contributes no BM25 score.
+            let terms = rows
+                .iter()
+                .map(|row| Term::from_field_text(self.f_chunk, &records[row].chunk_id));
             let selected = tantivy::query::TermSetQuery::new(terms);
             let filter = tantivy::query::ConstScoreQuery::new(Box::new(selected), 0.0);
             query = BooleanQuery::new(vec![
@@ -621,9 +639,20 @@ impl TantivyLexicalIndex {
         // after applying them. Over-fetching here and truncating before
         // returning, as this once did, made demotion a no-op on exactly the
         // boundary it exists to move.
-        let found = searcher
-            .search(&query, &TopDocs::with_limit(limit.max(1)))
-            .map_err(|e| Error::Invalid(format!("tantivy search: {e}")))?;
+        let top = TopDocs::with_limit(limit.max(1));
+        let found = match by_row {
+            // The collector sees permitted passages only, so the limit counts
+            // them alone, and the scores stay those of the whole index.
+            Some((rows, _)) => {
+                let rows = Arc::clone(rows);
+                let permitted = move |row: u64| rows.contains(row as usize);
+                let collector =
+                    tantivy::collector::FilterCollector::new(ROW.to_string(), permitted, top);
+                searcher.search(&query, &collector)
+            }
+            None => searcher.search(&query, &top),
+        };
+        let found = found.map_err(|e| Error::Invalid(format!("tantivy search: {e}")))?;
 
         let mut out = Vec::with_capacity(found.len());
         for (score, addr) in found {
@@ -747,6 +776,54 @@ mod tests {
 
     fn open() -> TantivyLexicalIndex {
         TantivyLexicalIndex::open(&build(&corpus()).unwrap()).unwrap()
+    }
+
+    /// An index of 1.6.0 or earlier has no rows. Both forms give the permitted
+    /// passages with the scores they have without a filter.
+    #[test]
+    fn a_filter_keeps_scores_and_works_on_an_index_without_rows() {
+        let records = corpus();
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = Schema::builder();
+        for field in [schema().1, schema().2] {
+            b.add_field(schema().0.get_field_entry(field).clone());
+        }
+        let index = Index::create_in_dir(dir.path(), b.build()).unwrap();
+        register_tokenizer(&index);
+        let mut writer: tantivy::IndexWriter =
+            index.writer_with_num_threads(1, 50_000_000).unwrap();
+        for r in &records {
+            let mut doc = TantivyDocument::default();
+            doc.add_text(schema().1, &r.chunk_id);
+            doc.add_text(schema().2, &r.text);
+            writer.add_document(doc).unwrap();
+        }
+        writer.commit().unwrap();
+        writer.wait_merging_threads().unwrap();
+        let old = TantivyLexicalIndex::open(&archive(dir.path()).unwrap()).unwrap();
+        assert!(!old.has_rows && open().has_rows);
+        let plan = LexicalPlan {
+            terms: old
+                .analyze("congress")
+                .unwrap()
+                .into_iter()
+                .map(PlanTerm::user)
+                .collect(),
+            ..Default::default()
+        };
+        let mut rows = RowSet::new(records.len());
+        rows.insert(1);
+        rows.insert(2);
+        let rows = Arc::new(rows);
+        for index in [old, open()] {
+            let all = index.lexical_candidates(&plan, 10).unwrap();
+            assert_eq!(all.len(), 2);
+            let want: Vec<_> = all.into_iter().filter(|c| c.chunk_id == "b").collect();
+            let got = index
+                .lexical_candidates_in(&plan, 1, Some((&rows, &records)))
+                .unwrap();
+            assert_eq!(got, want);
+        }
     }
 
     /// A sealed artifact holds ONE segment, however many the multi-threaded

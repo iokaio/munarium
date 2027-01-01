@@ -8,6 +8,7 @@
 //! approximate index whose recall nobody can compute is an approximate index
 //! nobody can promote.
 
+use crate::documents::RowSet;
 use crate::Error;
 
 /// A candidate from one leg, before fusion.
@@ -27,15 +28,21 @@ pub trait VectorIndex: Send + Sync {
     fn vector_candidates(&self, embedding: &[f32], limit: usize) -> Result<Vec<Candidate>, Error>;
     /// Engines that cannot apply the restriction before the limit must refuse
     /// before selecting candidates.
+    /// `allowed` names vectors by their position in the index.
     fn vector_candidates_in(
         &self,
         _embedding: &[f32],
         _limit: usize,
-        _allowed: &std::collections::HashSet<&str>,
+        _allowed: &RowSet,
     ) -> Result<crate::diagnostics::CandidateBatch, Error> {
         Err(Error::Unsupported(
             "this vector engine cannot apply exact metadata filters".into(),
         ))
+    }
+    /// The chunk id at one position. An artifact is opened only if its vectors
+    /// have the order of its records.
+    fn chunk_id(&self, _position: usize) -> Option<&str> {
+        None
     }
     /// Compatible default for engines that do not expose search work.
     fn vector_candidates_diagnosed(
@@ -209,7 +216,7 @@ impl FlatVectorIndex {
         &self,
         embedding: &[f32],
         limit: usize,
-        allowed: Option<&std::collections::HashSet<&str>>,
+        allowed: Option<&RowSet>,
     ) -> Result<Vec<Candidate>, Error> {
         if embedding.len() != self.dims {
             return Err(Error::Invalid(format!(
@@ -222,7 +229,7 @@ impl FlatVectorIndex {
             .chunk_ids
             .iter()
             .enumerate()
-            .filter(|(_, id)| allowed.is_none_or(|ids| ids.contains(id.as_str())))
+            .filter(|(i, _)| allowed.is_none_or(|rows| rows.contains(*i)))
             .map(|(i, id)| Candidate {
                 chunk_id: id.clone(),
                 score: cosine_distance(embedding, &self.data[i * self.dims..(i + 1) * self.dims]),
@@ -271,7 +278,7 @@ impl VectorIndex for FlatVectorIndex {
         &self,
         embedding: &[f32],
         limit: usize,
-        allowed: &std::collections::HashSet<&str>,
+        allowed: &RowSet,
     ) -> Result<crate::diagnostics::CandidateBatch, Error> {
         let candidates = self.rank_in(embedding, limit, Some(allowed))?;
         let mut diagnostics = crate::diagnostics::CandidateDiagnostics::returned(
@@ -286,6 +293,10 @@ impl VectorIndex for FlatVectorIndex {
             candidates,
             diagnostics,
         })
+    }
+
+    fn chunk_id(&self, position: usize) -> Option<&str> {
+        self.chunk_ids.get(position).map(String::as_str)
     }
 
     fn dimensions(&self) -> usize {
