@@ -197,7 +197,7 @@ mod tests {
                           WHERE attrelid = $1::regclass AND attidentity <> '')",
             )
             .bind(name)
-            .persistent(false)
+            .persistent(crate::session::named())
             .fetch_one(&mut *tx)
             .await
             .unwrap();

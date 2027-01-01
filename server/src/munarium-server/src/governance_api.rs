@@ -393,7 +393,7 @@ pub async fn replace_collection_governance(
             );
         }
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM collection_chunks c JOIN index_versions i ON i.tenant_id=c.tenant_id AND i.id=c.index_version_id WHERE c.tenant_id=$1 AND c.index_version_id=$2 AND c.collection_id=$3 AND c.source_id=$4 AND c.source_hash=$5 AND i.activated_at IS NOT NULL)")
-            .persistent(false).bind(&ctx.tenant_id).bind(&p.index_version).bind(&member.id).bind(&p.source_id).bind(&p.source_content_hash).fetch_one(pool).await.map_err(storage)?;
+            .persistent(munarium_store_pg::session::named()).bind(&ctx.tenant_id).bind(&p.index_version).bind(&member.id).bind(&p.source_id).bind(&p.source_content_hash).fetch_one(pool).await.map_err(storage)?;
         if !exists && p.state != "withdrawn" {
             return Err(invalid("publication does not match its indexed source").into());
         }

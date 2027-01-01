@@ -119,8 +119,8 @@ reservations and current authorization stay on the primary. A historical
 read may use a replica only after it has reached the required commit and
 contains the pinned version. Current access and source-denial checks still
 run. Wait within a bound or use the primary when freshness cannot be proven;
-never return an older result as current. Account for all pools and test any
-external pooler with the session-scoped runbook locks. Depends on SC1,
+never return an older result as current. Account for all pools, also behind
+a [connection pooler](../../server/docs/ops/connection-pooler.md). Depends on SC1,
 SC12 and the store-trait refactor. Accept when lag and failover tests preserve
 read-after-write, pin resolution and access checks.
 

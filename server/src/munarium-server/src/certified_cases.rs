@@ -204,14 +204,14 @@ async fn source_and_statement_lifetimes() {
         let f=Fixture::new(url.clone()).await;
         let id=f.certified_query().await;
         if action.contains("collection_chunks") {
-            let changed = sqlx::query(action).persistent(false).bind(&f.tenant).bind(&f.collection).execute(f.pool()).await.unwrap();
+            let changed = sqlx::query(action).persistent(munarium_store_pg::session::named()).bind(&f.tenant).bind(&f.collection).execute(f.pool()).await.unwrap();
             assert!(changed.rows_affected() > 0);
         } else {
             f.change(action).await;
         }
         f.assert_removed(&id).await;
         if action.contains("collection_chunks") {
-            sqlx::query("UPDATE collection_chunks SET text=$2 WHERE tenant_id=$1 AND collection_id=$3").persistent(false).bind(&f.tenant).bind(TEXT).bind(&f.collection).execute(f.pool()).await.unwrap();
+            sqlx::query("UPDATE collection_chunks SET text=$2 WHERE tenant_id=$1 AND collection_id=$3").persistent(munarium_store_pg::session::named()).bind(&f.tenant).bind(TEXT).bind(&f.collection).execute(f.pool()).await.unwrap();
             f.assert_removed(&id).await;
         }
         if !action.contains("denied"){
@@ -529,7 +529,7 @@ async fn publication_member_access_and_collection_set() {
     let (index, hash): (String, String) = sqlx::query_as(
         "SELECT index_version_id,source_hash FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2",
     )
-    .persistent(false)
+    .persistent(munarium_store_pg::session::named())
     .bind(&f.tenant)
     .bind(&f.collection)
     .fetch_one(f.pool())

@@ -320,7 +320,7 @@ async fn grant(
 pub async fn renew(pool: &PgPool, tokens: &[Uuid]) -> Result<Vec<Uuid>> {
     sqlx::query_scalar(
         "UPDATE runbook_runs SET lease_until = now() + make_interval(secs => $2)
-          WHERE lease_token = ANY($1)
+          WHERE lease_token = ANY($1) AND lease_until IS NOT NULL
       RETURNING lease_token",
     )
     .bind(tokens)

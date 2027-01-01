@@ -487,12 +487,11 @@ async fn run_command(config: &Config) -> bool {
             startup_failure("platform-enroll requires platform-v1 configuration")
         });
         let pg = if config.store == config::StoreKind::Postgres {
-            let url = config
-                .database_url
-                .as_deref()
+            let url = settings::direct_database_url()
+                .or(config.database_url.clone())
                 .unwrap_or_else(|| startup_failure("platform enrollment requires a database"));
             Some(
-                munarium_store_pg::PgStore::connect(url, munarium_store_pg::DEFAULT_TENANT)
+                munarium_store_pg::PgStore::connect(&url, munarium_store_pg::DEFAULT_TENANT)
                     .await
                     .unwrap_or_else(|_| {
                         startup_failure("platform enrollment database unavailable")

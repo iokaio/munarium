@@ -17,7 +17,8 @@ two manual procedures. The black-box proof is the cluster conformance tier
 all green on 2026-08-17).
 
 Scalability posture, stated honestly: this makes scale-OUT *correct*, not
-yet *fast*. There is no pgcat pooler, no replica-read routing, and no
+yet *fast*. Many Servers can share fewer database sessions
+[through PgBouncer](connection-pooler.md). There is no replica-read routing and no
 dedicated retrieval tier — those remain design targets in
 architecture.md §4/§11. Scale-UP works today: raise `MUNARIUM_DB_MAX_CONNS`
 and `MUNARIUM_MAX_CONCURRENCY` on a bigger box.
@@ -177,6 +178,8 @@ N_instances × (MUNARIUM_DB_MAX_CONNS + 2)
 ```
 
 Each instance keeps one connection outside the pool for its heartbeat.
+With more Servers than this allows, connect them [through PgBouncer](connection-pooler.md).
+
 Runbook executions take their connections from the pool. One more connection
 renews the [leases](#diagnosing-a-crash-orphaned-run) of all runs of a Server
 and is open only while it executes one. Servers before 1.7.0 held one more for

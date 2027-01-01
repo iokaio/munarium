@@ -48,8 +48,7 @@ pub(crate) struct RunLeases {
 impl RunLeases {
     pub(crate) fn new(pool: Option<&PgPool>) -> Self {
         let renewals = pool.map(|pool| {
-            munarium_store_pg::session::pool_options()
-                .max_connections(1)
+            munarium_store_pg::session::beside(pool, 1)
                 .acquire_timeout(STATEMENT)
                 .idle_timeout(4 * RENEW_EVERY)
                 .connect_lazy_with((*pool.connect_options()).clone())

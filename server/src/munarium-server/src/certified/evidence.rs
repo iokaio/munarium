@@ -66,7 +66,7 @@ impl Pins {
                     FROM collection_chunks k JOIN sources s USING(tenant_id,source_id)
                     WHERE k.tenant_id=$1 AND k.collection_id=$2 AND k.index_version_id=$3 AND k.chunk_id=ANY($4)
                     ORDER BY k.chunk_id")
-                    .persistent(false).bind(tenant).bind(collection).bind(&e.index_version).bind(&missing)
+                    .persistent(munarium_store_pg::session::named()).bind(tenant).bind(collection).bind(&e.index_version).bind(&missing)
                     .fetch_all(&mut **tx).await.map_err(database)?;
                 for p in extra {
                     chunks.insert(p.chunk_id.clone());
@@ -348,7 +348,7 @@ async fn lock_passages(tx: &mut Tx<'_>, tenant: &str, passages: &[Passage]) -> R
     // Pass the same keys separately and plan with the values on every call.
     let keys: BTreeSet<_> = passages.iter().map(|p| p.collection_id.as_str()).collect();
     sqlx::query_scalar(include_str!("passages.sql"))
-        .persistent(false)
+        .persistent(munarium_store_pg::session::named())
         .bind(tenant)
         .bind(json!(passages))
         .bind(keys.into_iter().collect::<Vec<_>>())
@@ -392,7 +392,7 @@ async fn certified_passage_locks_cover_only_the_two_pinned_collections() {
                     'manual.txt' AS source_path,source_hash,chunk_id,text AS body
              FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2",
         )
-        .persistent(false)
+        .persistent(munarium_store_pg::session::named())
         .bind(tenant)
         .bind(&id)
         .fetch_one(pool)
@@ -401,7 +401,7 @@ async fn certified_passage_locks_cover_only_the_two_pinned_collections() {
         pins.push(pin);
         let leaf: i64 = sqlx::query_scalar(
             "SELECT tableoid::bigint FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2"
-        ).persistent(false).bind(tenant).bind(&id).fetch_one(pool).await.unwrap();
+        ).persistent(munarium_store_pg::session::named()).bind(tenant).bind(&id).fetch_one(pool).await.unwrap();
         expected.push(leaf);
     }
     expected.sort_unstable();

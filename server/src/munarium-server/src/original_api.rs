@@ -199,7 +199,7 @@ impl Pin {
                  AND index_version_id=$3 AND source_id=$4 AND source_hash=$5)
               OR EXISTS(SELECT 1 FROM index_source_outcomes WHERE tenant_id=$1
                  AND index_version_id=$3 AND source_id=$4 AND source_hash=$5)))")
-        .persistent(false).bind(tenant)
+        .persistent(munarium_store_pg::session::named()).bind(tenant)
         .bind(&authority.member)
         .bind(&self.query.index_version)
         .bind(&self.source)

@@ -121,6 +121,7 @@ and API references when applying them to a new deployment.
 | [ops/code-mode.md](ops/code-mode.md) | Install the optional worker, enable a tenant, check credentials, understand limits and troubleshoot `compute_evidence` |
 | [ops/mcp-client-qualification.md](ops/mcp-client-qualification.md) | Procedure for the pending real-client MCP transcripts (A3-T2, A3-T3) |
 | [ops/clustering.md](ops/clustering.md) | Running N instances on one PostgreSQL (2026-08-17): shared-vs-per-instance inventory, pool math, rolling restarts, orphaned-run diagnosis, partition-overflow recovery |
+| [ops/connection-pooler.md](ops/connection-pooler.md) | Connect many Servers to one database through PgBouncer in transaction mode |
 | [ops/deployment-runbook.md](ops/deployment-runbook.md) | Deploying with what ships: gate → build and push the image → install or upgrade the Helm chart (or the example AKS module) → verify the rollout, not the hostname → roll back → backups |
 | [ops/artifact-damage.md](ops/artifact-damage.md) | Opt-in durable artifact damage: enabling it, reading a fleet block, preauthorizing a repair workflow and rolling back safely |
 | [ops/quotas.md](ops/quotas.md) | Set tenant and application quotas and read shared use |

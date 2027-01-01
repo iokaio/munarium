@@ -671,7 +671,7 @@ async fn stored_semantic_vectors(
           WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
           ORDER BY s.filename, c.ordinal",
     )
-    .persistent(false).bind(&h.tenant)
+    .persistent(munarium_store_pg::session::named()).bind(&h.tenant)
     .bind(&h.collection)
     .bind(index)
     .fetch_all(h.state.pg_pool().unwrap())

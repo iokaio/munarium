@@ -77,6 +77,7 @@ digest value; use a Helm post-renderer to replace the image with
 | `image.tag` | `"1.6.0"` | image tag — the update lever |
 | `replicas` | `2` | server pods |
 | `providerReplicaCount` | _(omitted)_ | `MUNARIUM_REPLICA_COUNT`: the most Server processes that may share the database. Omitted or `auto`: `replicas`, or `autoscaling.maxReplicas` with the autoscaler, plus `builder.replicas` when the builder group is enabled. A positive integer: that number. Anything else fails the render. See [replica count](#replica-count-and-provider-limits) |
+| `database.poolerSecretName` / `database.poolerSecretKey` | _(empty)_ / `uri` | Secret and key with the connection URI of PgBouncer. Empty: Server connects to PostgreSQL itself. See [PgBouncer](#connect-through-pgbouncer) |
 | `resources` | `{}` | container resources of the serving pods, rendered verbatim. Without a memory limit Server uses 1 GiB for large requests, with one half of the limit, but at least 1 GiB. The program and its caches come on top, so set a limit of `2Gi` or more |
 | `autoscaling.*` | disabled | autoscaler of the serving pods. See [more serving pods](#more-serving-pods) |
 | `podDisruptionBudget.*` | disabled | how many serving pods a planned disruption may stop at once: `maxUnavailable` (`1`) or `minAvailable` |
@@ -134,6 +135,21 @@ Deployment with a Helm post-renderer.
 
 The database URL is not a value: it comes from the CNPG-generated app secret
 (`munarium-cell-a-app`, key `uri`), wired by the deployment template.
+
+### Connect through PgBouncer
+
+Many Servers can share fewer database sessions through PgBouncer in
+transaction mode. The chart does not install it.
+
+1. Set up PgBouncer and the role as in
+   [Connect through PgBouncer](../../../docs/ops/connection-pooler.md). The role
+   is `app`.
+2. Create a Secret with the connection URI of PgBouncer in the key `uri`.
+3. Set `database.poolerSecretName` to its name, and `database.poolerSecretKey`
+   if the key has another name.
+
+Requests then go through PgBouncer. Migrations still use the URI of the
+CNPG secret.
 
 Since 1.6.0 the direct gRPC LoadBalancer reaches Server's TLS listener; clients
 trust the CA that signed `tls.secretName`. With `tls.enabled=false` it exposes a

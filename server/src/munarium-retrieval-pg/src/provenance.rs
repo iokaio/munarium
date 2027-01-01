@@ -443,7 +443,9 @@ impl PgRetrieval {
                     .bind(source)
                     .bind(after);
                 if let Some(collection) = &collection {
-                    page = page.persistent(false).bind(collection);
+                    page = page
+                        .persistent(munarium_store_pg::session::named())
+                        .bind(collection);
                 }
                 let rows = page.fetch_all(self.pool()).await.map_err(storage_err)?;
                 for chunk in &rows {
@@ -487,7 +489,9 @@ impl PgRetrieval {
             .bind(&self.tenant_id)
             .bind(index);
         if let Some(collection) = &collection {
-            total = total.persistent(false).bind(collection);
+            total = total
+                .persistent(munarium_store_pg::session::named())
+                .bind(collection);
         }
         let total: i64 = total.fetch_one(self.pool()).await.map_err(storage_err)?;
         let missing_outcomes = intended.saturating_sub(outcomes.len() as u64);
@@ -570,7 +574,7 @@ impl PgRetrieval {
     ) -> Result<HashMap<String, String>> {
         let rows: Vec<(String, String)> = if let Some(collection) = collection {
             sqlx::query_as("SELECT DISTINCT source_id, source_hash FROM collection_chunks WHERE tenant_id=$1 AND collection_id=$2 AND index_version_id=$3 AND source_id=ANY($4)")
-                .persistent(false).bind(&self.tenant_id).bind(collection).bind(index).bind(ids).fetch_all(self.pool()).await
+                .persistent(munarium_store_pg::session::named()).bind(&self.tenant_id).bind(collection).bind(index).bind(ids).fetch_all(self.pool()).await
         } else {
             sqlx::query_as("SELECT DISTINCT source_id, source_hash FROM index_chunks WHERE tenant_id=$1 AND index_version_id=$2 AND source_id=ANY($3)")
                 .bind(&self.tenant_id).bind(index).bind(ids).fetch_all(self.pool()).await

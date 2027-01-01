@@ -30,6 +30,7 @@ certificate, key and outbound CA as needed. [Transport settings](../../server/do
 |---|---|---|
 | `MUNARIUM_STORE` | `memory` | `postgres` or `memory`. The in-memory store is per-process and temporary |
 | `MUNARIUM_DATABASE_URL` | none | PostgreSQL connection URI. Required with `postgres` |
+| `MUNARIUM_DATABASE_DIRECT_URL` | none | Address of PostgreSQL itself. Needed if the URI above names [PgBouncer in transaction mode](../../server/docs/ops/connection-pooler.md) |
 | `MUNARIUM_DB_MAX_CONNS` | `10` | Connection pool size per instance |
 | `MUNARIUM_SOURCE_STORE` | `az` with the PostgreSQL store, `mem` with the memory store | Where document bytes live: `az`, `pg`, `mem`, `s3`, `gcs` or `file`. Set `pg` for a self-contained deployment |
 | `MUNARIUM_FILE_ROOT` | none | Required with `file`. The directory for document bytes |

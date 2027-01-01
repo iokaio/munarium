@@ -119,7 +119,7 @@ impl PgRetrieval {
               GROUP BY source_id
               ORDER BY min(chunk_id)",
         )
-        .persistent(false)
+        .persistent(munarium_store_pg::session::named())
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(index_version_id)
@@ -196,7 +196,7 @@ impl PgRetrieval {
             // mirrors. The path falls back to the source id, which is at least
             // a true statement about where the text came from.
             let rows = sqlx::query(&page)
-                .persistent(false)
+                .persistent(munarium_store_pg::session::named())
                 .bind(&self.tenant_id)
                 .bind(collection_id)
                 .bind(index_version_id)
@@ -330,7 +330,7 @@ impl PgRetrieval {
             facts("$4"),
         );
         let changed: Vec<String> = sqlx::query_scalar(&statement)
-            .persistent(false)
+            .persistent(munarium_store_pg::session::named())
             .bind(&self.tenant_id)
             .bind(collection_id)
             .bind(from)
@@ -480,7 +480,7 @@ impl PgRetrieval {
               WHERE c.tenant_id = $1 AND c.collection_id = $2 AND c.index_version_id = $3
               ORDER BY c.source_id",
         )
-        .persistent(false)
+        .persistent(munarium_store_pg::session::named())
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(index_version_id)
@@ -618,7 +618,7 @@ impl PgRetrieval {
                 "SELECT count(*), count(embedding) > 0 FROM collection_chunks
                   WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3",
             )
-            .persistent(false)
+            .persistent(munarium_store_pg::session::named())
             .bind(&self.tenant_id)
             .bind(cid)
             .bind(index_version_id)

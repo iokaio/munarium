@@ -13,6 +13,11 @@ use std::{env, fmt, str::FromStr};
 
 pub(crate) const UNSET: &str = "unset";
 
+/// The address of PostgreSQL itself, if requests go through a pooler.
+pub(crate) fn direct_database_url() -> Option<String> {
+    Some(DATABASE_DIRECT_URL.text()).filter(|url| url != UNSET && !url.trim().is_empty())
+}
+
 pub(crate) fn console_groups() -> impl Iterator<Item = (&'static str, &'static [Spec])> {
     GROUPS
         .iter()

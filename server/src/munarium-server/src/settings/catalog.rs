@@ -32,6 +32,7 @@ settings! {
     "Store" => {
         STORE: Choice, "memory", Value, "Selects the PostgreSQL or in-memory ledger store.";
         DATABASE_URL: ConnectionString, UNSET, Secret, "Connection URI for the PostgreSQL store.";
+        DATABASE_DIRECT_URL: ConnectionString, UNSET, Secret, "Connection URI that reaches PostgreSQL itself. Set it if `MUNARIUM_DATABASE_URL` is a transaction pooler such as PgBouncer. Migrations and maintenance commands use it.";
         RECOVERY_WITNESS: Text, UNSET, Secret, "Independent installation UUID and last recovery epoch, separated by a colon. Missing or mismatched values leave continuity unknown.";
         DB_MAX_CONNS: UnsignedInteger, munarium_limits::Limit::DatabaseConnections.default_text(), Value, "Connection pool limit per Server process.";
         PG_INDEX_BUILD_METRICS: Boolean, "false", Value, "Enables PostgreSQL index-build phase metrics.";

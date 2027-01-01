@@ -1,0 +1,80 @@
+# Connect through PgBouncer
+
+Each Server keeps its own connections to PostgreSQL. With many Servers their
+sum can exceed `max_connections`, although most connections are idle. PgBouncer
+in transaction mode lets all Servers share fewer sessions. Session pooling
+also works and needs none of the settings on this page, but saves no sessions
+while Servers are connected.
+
+## Set it up
+
+1. Install PgBouncer 1.26.2 or later. Transaction mode needs its support for
+   prepared statements, which began with 1.21. Releases up to 1.26.1 have a
+   memory fault in it (CVE-2026-145681).
+2. Configure the pool. `default_pool_size` is the number of sessions in
+   PostgreSQL, and `max_client_conn` must hold the connections of all Servers:
+
+   ```ini
+   [pgbouncer]
+   pool_mode = transaction
+   default_pool_size = 80
+   max_client_conn = 2500
+   max_prepared_statements = 200
+   ```
+
+3. Set two values on the database role of Server, here `munarium`, then
+   reconnect PgBouncer. Server refuses to start behind a pooler without them:
+
+   ```sql
+   ALTER ROLE munarium SET idle_in_transaction_session_timeout = '60s';
+   ALTER ROLE munarium SET plan_cache_mode = 'force_custom_plan';
+   ```
+
+   The first one frees the locks of a Server that disappeared. Without a
+   pooler, Server sets it for each connection. The second one lets PostgreSQL
+   plan a search for its own collection. With many collections, a plan for all
+   of them can use up the [lock table](index-deletion-runbook.md#postgresql-lock-capacity).
+
+4. Give Server both addresses:
+
+   | Setting | Address |
+   |---|---|
+   | `MUNARIUM_DATABASE_URL` | PgBouncer |
+   | `MUNARIUM_DATABASE_DIRECT_URL` | PostgreSQL |
+
+Server needs the second address because migrations hold a lock of their
+session. It opens that connection at start, runs pending migrations and closes
+it. The commands `recovery-epoch`, `document-defaults`, `artifact-damage`,
+`console-fleet`, `replicas` and `platform-enroll` use it as well. If the address is
+missing, Server usually stops at start and names the setting. It does not
+notice if PgBouncer has `extra_float_digits` in `ignore_startup_parameters`,
+so remove that entry.
+
+With the Helm chart, set
+[`database.poolerSecretName`](../../deploy/helm/munarium/README.md#connect-through-pgbouncer)
+instead. It sets both addresses.
+
+## Choose the sizes
+
+Every Server opens up to `MUNARIUM_DB_MAX_CONNS` connections to PgBouncer, one
+for its heartbeat, one more while it executes runbooks, and one for each
+[audit export](audit-export.md) destination plus one. For 50 Servers with 40
+connections each, that is about 2,200.
+
+The sessions behind PgBouncer have to fit into PostgreSQL:
+
+```text
+default_pool_size × PgBouncer instances
+  + one direct connection for each Server that starts at the same time
+  + monitoring, backup and administration
+  < max_connections
+```
+
+A transaction that waits for a lock or for a file keeps its session. Watch
+`cl_waiting` and `maxwait` in `SHOW POOLS`. If clients wait while PostgreSQL has
+free processors, raise `default_pool_size`. If its processors are busy, more
+sessions do not help. Heartbeats and lease renewals wait with the requests. A
+Server whose heartbeat waits too long looks stopped to the others.
+
+`idle_session_timeout` ends sessions that PgBouncer keeps open. Do not set it
+for this role.

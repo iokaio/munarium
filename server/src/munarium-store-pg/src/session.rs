@@ -6,7 +6,11 @@
 //! session, its transaction and every lock. These limits end such a session.
 //! A shorter limit set by the operator always wins.
 
-use sqlx::{postgres::PgPoolOptions, PgConnection};
+use sqlx::{
+    postgres::{PgConnectOptions, PgPoolOptions},
+    PgConnection, PgPool,
+};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
 /// For a transaction whose client sends nothing. Ordinary transactions only
@@ -14,9 +18,69 @@ use std::time::Duration;
 /// else call [`allow_idle`].
 pub const IDLE_TRANSACTION: Duration = Duration::from_secs(60);
 
-/// Pool options for every pool of the Server.
+/// Pool options for a Server that connects to PostgreSQL itself.
 pub fn pool_options() -> PgPoolOptions {
     PgPoolOptions::new().after_connect(|conn, _| Box::pin(limit_connection(conn)))
+}
+
+/// Options for another pool beside `pool`, to the same database and under the
+/// same rules. Open it with the connect options of `pool`.
+pub fn beside(pool: &PgPool, connections: u32) -> PgPoolOptions {
+    pool.options().clone().max_connections(connections)
+}
+
+/// A pool whose address is a transaction pooler such as PgBouncer. Each
+/// transaction can get another session of PostgreSQL, so nothing is set when a
+/// connection opens. Poolers also refuse the parameter that sqlx sends for
+/// floating-point text, which has had no effect since PostgreSQL 12.
+pub(crate) async fn connect_pooler(
+    url: &str,
+    connections: u32,
+) -> Result<Result<PgPool, String>, sqlx::Error> {
+    let options = url.parse::<PgConnectOptions>()?.extra_float_digits(None);
+    let pool = PgPoolOptions::new()
+        .max_connections(connections)
+        .connect_with(options)
+        .await?;
+    POOLED.store(true, Relaxed);
+    Ok(match role_lacks(&pool).await? {
+        None => Ok(pool),
+        Some(reason) => Err(reason),
+    })
+}
+
+/// Whether this process reaches its database through a pooler.
+static POOLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a statement with a bound partition key gets a name.
+///
+/// Such a statement has to be planned with its key each time. Without a
+/// pooler it has no name for that reason. sqlx prepares it and executes it in
+/// two steps, which a pooler can give to two sessions, and PgBouncer keeps
+/// track of named statements only. There the role plans each execution anew.
+pub fn named() -> bool {
+    POOLED.load(Relaxed)
+}
+
+/// What Server sets for each connection if there is no pooler, or does
+/// without names for. The sentence names what the role lacks.
+async fn role_lacks(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
+    let missing: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pg_settings
+          WHERE (name = 'idle_in_transaction_session_timeout' AND setting = '0')
+             OR (name = 'plan_cache_mode' AND setting <> 'force_custom_plan')
+          ORDER BY name",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok((!missing.is_empty()).then(|| {
+        format!(
+            "the database role of Server needs other values for {} behind a connection pooler. \
+             Run ALTER ROLE ... SET idle_in_transaction_session_timeout = '60s' and ALTER ROLE ... \
+             SET plan_cache_mode = 'force_custom_plan', then reconnect the pooler",
+            missing.join(" and ")
+        )
+    }))
 }
 
 /// Read the values in force first: the role, the database or the connection

@@ -807,7 +807,7 @@ async fn collection_action_plan(
             "SELECT count(DISTINCT source_id) FROM collection_chunks
              WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3",
         )
-        .persistent(false)
+        .persistent(munarium_store_pg::session::named())
         .bind(tenant)
         .bind(id)
         .bind(version)

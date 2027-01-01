@@ -66,7 +66,8 @@ pub(crate) async fn run(args: &[String]) -> i32 {
         eprintln!("usage: recovery-epoch show | advance UUID:LAST_EPOCH | clone UUID");
         return 2;
     };
-    let url = crate::settings::DATABASE_URL.text();
+    let url = crate::settings::direct_database_url()
+        .unwrap_or_else(|| crate::settings::DATABASE_URL.text());
     if crate::settings::STORE.text() != "postgres"
         || url == crate::settings::UNSET
         || url.trim().is_empty()

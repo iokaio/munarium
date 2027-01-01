@@ -828,12 +828,12 @@ pub async fn run(config: &crate::config::Config, args: &[String]) -> i32 {
         );
         return 2;
     }
-    let Some(url) = config.database_url.as_deref() else {
+    let Some(url) = crate::settings::direct_database_url().or(config.database_url.clone()) else {
         eprintln!("console-fleet requires a database URL");
         return 2;
     };
     let store =
-        match munarium_store_pg::PgStore::connect(url, munarium_store_pg::DEFAULT_TENANT).await {
+        match munarium_store_pg::PgStore::connect(&url, munarium_store_pg::DEFAULT_TENANT).await {
             Ok(s) => s,
             Err(_) => {
                 eprintln!("console-fleet: database unavailable");

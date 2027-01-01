@@ -21,6 +21,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 |---|---|---|---|---|---|
 | `MUNARIUM_STORE` | choice | memory | no | yes | Selects the PostgreSQL or in-memory ledger store. |
 | `MUNARIUM_DATABASE_URL` | connection string | unset | yes | yes | Connection URI for the PostgreSQL store. |
+| `MUNARIUM_DATABASE_DIRECT_URL` | connection string | unset | yes | yes | Connection URI that reaches PostgreSQL itself. Set it if `MUNARIUM_DATABASE_URL` is a transaction pooler such as PgBouncer. Migrations and maintenance commands use it. |
 | `MUNARIUM_RECOVERY_WITNESS` | text | unset | yes | yes | Independent installation UUID and last recovery epoch, separated by a colon. Missing or mismatched values leave continuity unknown. |
 | `MUNARIUM_DB_MAX_CONNS` | unsigned integer | 10 | no | yes | Connection pool limit per Server process. |
 | `MUNARIUM_PG_INDEX_BUILD_METRICS` | boolean | false | no | yes | Enables PostgreSQL index-build phase metrics. |

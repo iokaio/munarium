@@ -9,9 +9,11 @@
 //! exactly one partition. The partition is also the unit the DBA detaches in
 //! the manual deletion runbook — no API deletes index data.
 //!
-//! Use `.persistent(false)` on reads and deletes with a bound partition key.
-//! PostgreSQL can otherwise plan without its value on the sixth execution,
-//! locking every leaf and its indexes even if it discards that plan.
+//! Use `.persistent(session::named())` on reads and deletes with a bound
+//! partition key. PostgreSQL can otherwise plan without its value on the
+//! sixth execution, locking every leaf and its indexes even if it discards
+//! that plan. Behind a pooler the statement needs a name, and the role plans
+//! each execution anew (`plan_cache_mode`).
 //! Inserts route each row directly. The inner ts_stat query uses a literal.
 
 use crate::EMBED_DIMS;
@@ -1324,7 +1326,7 @@ impl PgRetrieval {
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM collection_chunks WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $3",
         )
-        .persistent(false).bind(&self.tenant_id)
+        .persistent(munarium_store_pg::session::named()).bind(&self.tenant_id)
         .bind(index_id)
         .bind(&collection)
         .fetch_one(&self.pool)
@@ -1349,7 +1351,7 @@ impl PgRetrieval {
               WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $3
               ORDER BY chunk_id LIMIT 1",
         )
-        .persistent(false)
+        .persistent(munarium_store_pg::session::named())
         .bind(&self.tenant_id)
         .bind(index_id)
         .bind(&collection)
@@ -1366,7 +1368,7 @@ impl PgRetrieval {
               WHERE tenant_id = $1 AND index_version_id = $2 AND collection_id = $4
                 AND ts @@ plainto_tsquery('english', $3)",
         )
-        .persistent(false)
+        .persistent(munarium_store_pg::session::named())
         .bind(&self.tenant_id)
         .bind(index_id)
         .bind(&probe)
@@ -1513,7 +1515,7 @@ impl PgRetrieval {
              )
             "#,
         )
-        .persistent(false)
+        .persistent(munarium_store_pg::session::named())
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(keep as i64)
@@ -1840,7 +1842,7 @@ impl PgRetrieval {
                     AND c.ts @@ q.candidates
                   ORDER BY rank DESC, c.chunk_id LIMIT $7",
         )
-        .persistent(false).bind(&self.tenant_id)
+        .persistent(munarium_store_pg::session::named()).bind(&self.tenant_id)
         .bind(collection_id)
         .bind(&index_id)
         .bind(lexical_text(query).as_ref())
@@ -1941,7 +1943,7 @@ impl PgRetrieval {
                       ORDER BY distance, candidates.chunk_id",
             );
                 let vector = sqlx::query(&sql)
-                    .persistent(false)
+                    .persistent(munarium_store_pg::session::named())
                     .bind(&self.tenant_id)
                     .bind(collection_id)
                     .bind(&index_id)
@@ -2200,7 +2202,7 @@ impl PgRetrieval {
                  SELECT $1, $2, $3, '', 0, total.n FROM total
                  ON CONFLICT DO NOTHING",
         )
-        .persistent(false)
+        .persistent(munarium_store_pg::session::named())
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(index_id)

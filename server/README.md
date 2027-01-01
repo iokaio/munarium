@@ -232,6 +232,7 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUMCTL_CA_BUNDLE_FILE` | unset | PEM file of extra trust anchors for `mmctl` when Server uses a private CA. |
 | `MUNARIUM_STORE` | `postgres` | `postgres` \| `memory` |
 | `MUNARIUM_DATABASE_URL` | — | Postgres connection string |
+| `MUNARIUM_DATABASE_DIRECT_URL` | — | Address of Postgres itself if the line above names [PgBouncer](docs/ops/connection-pooler.md) |
 | `MUNARIUM_DB_MAX_CONNS` | `10` | sqlx pool size per instance (floor 2). Keep N × (MUNARIUM_DB_MAX_CONNS + 2) below PostgreSQL's `max_connections`. Each instance uses one extra connection for its heartbeat and one to renew all leases only while a run executes. |
 | `MUNARIUM_AUTH_MODE` | `static` | `static` \| `disabled` for the API planes. Browser proxy sign-on is configured separately. See the [security posture](docs/security-posture.md). |
 | `MUNARIUM_STATIC_TOKENS` | — | `token:tenant:role,...` (or `MUNARIUM_STATIC_TOKEN_FILE`); role ∈ `rw` \| `ro` \| `mgmt` |

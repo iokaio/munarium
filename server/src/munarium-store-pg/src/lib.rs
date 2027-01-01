@@ -119,6 +119,10 @@ fn connect_err(error: sqlx::Error) -> KernelError {
         sqlx::Error::Configuration(_) => "invalid PostgreSQL connection configuration",
         sqlx::Error::PoolTimedOut => "PostgreSQL connection pool timed out",
         sqlx::Error::Tls(_) => "PostgreSQL TLS connection failed",
+        sqlx::Error::Database(e) if e.message().contains("startup parameter") => {
+            "a connection pooler refused the connection; a transaction pooler needs \
+             MUNARIUM_DATABASE_DIRECT_URL"
+        }
         sqlx::Error::Database(_) => "PostgreSQL rejected the connection",
         sqlx::Error::Io(_) => "PostgreSQL connection I/O failed",
         _ => "PostgreSQL connection failed",
@@ -203,6 +207,32 @@ impl PgStore {
             .await
             .map_err(connect_err)?;
         migrate(&pool).await?;
+        Self::open(pool, tenant_id).await
+    }
+
+    /// The same through a transaction pooler. Migrations hold a lock of their
+    /// session, so they run at `direct_url`, which reaches PostgreSQL itself.
+    pub async fn connect_through_pooler(
+        pooler_url: &str,
+        direct_url: &str,
+        tenant_id: &str,
+        max_conns: u32,
+    ) -> Result<Self> {
+        let direct = session::pool_options()
+            .max_connections(1)
+            .connect(direct_url)
+            .await
+            .map_err(connect_err)?;
+        migrate(&direct).await?;
+        direct.close().await;
+        let pool = session::connect_pooler(pooler_url, max_conns)
+            .await
+            .map_err(connect_err)?
+            .map_err(KernelError::InvalidInput)?;
+        Self::open(pool, tenant_id).await
+    }
+
+    async fn open(pool: PgPool, tenant_id: &str) -> Result<Self> {
         sqlx::query("INSERT INTO tenants (id, slug) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING")
             .bind(tenant_id)
             .execute(&pool)

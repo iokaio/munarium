@@ -281,7 +281,16 @@ compute settings, the builder group its role settings.
 {{- with (include "munarium.queue" . | fromJson) }}
 - { name: MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID, value: {{ .environment | quote }} }
 {{- end }}
+{{- $pooler := .Values.database | default dict }}
+{{- with $pooler.poolerSecretName }}
 - name: MUNARIUM_DATABASE_URL
+  valueFrom:
+    secretKeyRef: { name: {{ . | quote }}, key: {{ $pooler.poolerSecretKey | default "uri" | quote }} }
+# PostgreSQL itself, for migrations.
+- name: MUNARIUM_DATABASE_DIRECT_URL
+{{- else }}
+- name: MUNARIUM_DATABASE_URL
+{{- end }}
   valueFrom:
     secretKeyRef: { name: munarium-cell-a-app, key: uri } # CNPG-generated app secret
 - { name: MUNARIUM_AUTH_MODE, value: static }

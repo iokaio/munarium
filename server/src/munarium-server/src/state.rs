@@ -654,14 +654,14 @@ impl Ledger {
                         "MUNARIUM_STORE=postgres requires MUNARIUM_DATABASE_URL".into(),
                     )
                 })?;
-                StoreRegistry::Pg(
-                    PgStore::connect_with_pool_size(
-                        &url,
-                        munarium_store_pg::DEFAULT_TENANT,
-                        config.db_max_conns,
-                    )
-                    .await?,
-                )
+                let (tenant, connections) =
+                    (munarium_store_pg::DEFAULT_TENANT, config.db_max_conns);
+                StoreRegistry::Pg(match crate::settings::direct_database_url() {
+                    None => PgStore::connect_with_pool_size(&url, tenant, connections).await?,
+                    Some(direct) => {
+                        PgStore::connect_through_pooler(&url, &direct, tenant, connections).await?
+                    }
+                })
             }
         };
         let upkeep = match &stores {

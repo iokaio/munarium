@@ -256,14 +256,10 @@ impl Export {
     }
 
     pub fn start(self, state: &crate::state::AppState) -> Result<(), &'static str> {
-        let options = state
-            .pg_pool()
-            .ok_or("audit export requires PostgreSQL")?
-            .connect_options();
-        let pool = munarium_store_pg::session::pool_options()
-            .max_connections(self.destinations.len() as u32 + 1)
+        let serving = state.pg_pool().ok_or("audit export requires PostgreSQL")?;
+        let pool = munarium_store_pg::session::beside(serving, self.destinations.len() as u32 + 1)
             .acquire_timeout(Duration::from_secs(3))
-            .connect_lazy_with((*options).clone());
+            .connect_lazy_with((*serving.connect_options()).clone());
         state
             .metrics
             .export

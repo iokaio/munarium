@@ -113,7 +113,8 @@ pub(crate) async fn run(args: &[String]) -> i32 {
         }
     };
     // PgStore::connect also migrates and creates a tenant. A preview must do neither.
-    let url = crate::settings::DATABASE_URL.text();
+    let url = crate::settings::direct_database_url()
+        .unwrap_or_else(|| crate::settings::DATABASE_URL.text());
     if url == crate::settings::UNSET || url.trim().is_empty() {
         eprintln!("document-defaults requires MUNARIUM_DATABASE_URL");
         return 2;

@@ -210,7 +210,7 @@ impl PgRetrieval {
               ORDER BY c.chunk_id LIMIT $4"
         );
         let rows = sqlx::query(&sql)
-            .persistent(false)
+            .persistent(munarium_store_pg::session::named())
             .bind(&self.tenant_id)
             .bind(collection_id)
             .bind(index_id)
@@ -295,7 +295,7 @@ impl PgRetrieval {
                   WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3) AS vectors"
         };
         let row = sqlx::query(sql)
-            .persistent(false)
+            .persistent(munarium_store_pg::session::named())
             .bind(&self.tenant_id)
             .bind(collection_id)
             .bind(index_id)
@@ -399,7 +399,7 @@ impl PgRetrieval {
               ORDER BY distance, candidates.chunk_id"
         );
         sqlx::query(&sql)
-            .persistent(false)
+            .persistent(munarium_store_pg::session::named())
             .bind(&self.tenant_id)
             .bind(collection_id)
             .bind(index_id)

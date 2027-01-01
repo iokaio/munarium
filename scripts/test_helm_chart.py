@@ -207,6 +207,27 @@ BUILDER = ["--set", "builder.enabled=true"]
 
 
 @unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
+class DatabaseAddressTests(unittest.TestCase):
+    def test_a_pooler_takes_the_requests_and_the_cluster_keeps_the_migrations(self):
+        cluster = "secretKeyRef: { name: munarium-cell-a-app, key: uri }"
+
+        def addresses(*args: str) -> list[dict[str, str]]:
+            """For each Server group, its database settings and their Secrets."""
+            docs = [d for d in documents("--set", "builder.enabled=true", *args)
+                    if "name: MUNARIUM_DATABASE_URL" in d]
+            pair = re.compile(r"- name: (MUNARIUM_DATABASE_\w+)\n\s+valueFrom:\n\s+(.*\})")
+            return [dict(pair.findall(d)) for d in docs]
+
+        for plain in ([], ["--set", "database=null"]):
+            self.assertEqual(addresses(*plain), [{"MUNARIUM_DATABASE_URL": cluster}] * 2)
+        pooled = addresses("--set", "database.poolerSecretName=bouncer,database.poolerSecretKey=url")
+        self.assertEqual(pooled, [{
+            "MUNARIUM_DATABASE_URL": 'secretKeyRef: { name: "bouncer", key: "url" }',
+            "MUNARIUM_DATABASE_DIRECT_URL": cluster,
+        }] * 2)
+
+
+@unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
 class BuilderGroupTests(unittest.TestCase):
     def test_default_and_legacy_values_render_no_builder(self):
         default = render()

@@ -65,15 +65,14 @@ pub(super) async fn execute(
 }
 
 pub(crate) async fn run(config: &crate::config::Config, args: &[String]) -> i32 {
-    let (crate::config::StoreKind::Postgres, Some(url)) =
-        (config.store, config.database_url.as_deref())
-    else {
+    let url = crate::settings::direct_database_url().or(config.database_url.clone());
+    let (crate::config::StoreKind::Postgres, Some(url)) = (config.store, url) else {
         eprintln!("replicas requires MUNARIUM_STORE=postgres and a database URL");
         return 2;
     };
     let Ok(pool) = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
-        .connect(url)
+        .connect(&url)
         .await
     else {
         eprintln!("replicas: database unavailable");

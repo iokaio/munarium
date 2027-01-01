@@ -14,6 +14,14 @@ replicas: 2
 # it.
 # providerReplicaCount: auto
 
+# PgBouncer in transaction mode in front of PostgreSQL (1.7.0). Name a Secret
+# that holds the connection URI of PgBouncer. Server then uses the URI of the
+# database cluster only for migrations. See "Connect through PgBouncer" in the
+# README for what PgBouncer and the database role need.
+database:
+  poolerSecretName: ""
+  poolerSecretKey: uri
+
 # An empty strategy uses one surge pod and zero unavailable in queue mode.
 # Otherwise it keeps the Kubernetes default (25% surge). Surge pods
 # need database connections of their own; `rollingUpdate: {maxSurge: 0}` bounds

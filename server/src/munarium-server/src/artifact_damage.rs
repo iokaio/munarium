@@ -266,12 +266,12 @@ pub async fn run(config: &Config, args: &[String]) -> i32 {
         eprintln!("artifact-damage requires MUNARIUM_STORE=postgres");
         return 2;
     }
-    let Some(url) = config.database_url.as_deref() else {
+    let Some(url) = crate::settings::direct_database_url().or(config.database_url.clone()) else {
         eprintln!("artifact-damage requires a database URL");
         return 2;
     };
     let store =
-        match munarium_store_pg::PgStore::connect(url, munarium_store_pg::DEFAULT_TENANT).await {
+        match munarium_store_pg::PgStore::connect(&url, munarium_store_pg::DEFAULT_TENANT).await {
             Ok(s) => s,
             Err(_) => {
                 eprintln!("artifact-damage: database unavailable");

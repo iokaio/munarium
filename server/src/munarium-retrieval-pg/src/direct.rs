@@ -1681,7 +1681,7 @@ impl PgRetrieval {
                  SELECT $1, $2, $3, '', 0, total.n FROM total
                  ON CONFLICT DO NOTHING",
         )
-        .persistent(false)
+        .persistent(munarium_store_pg::session::named())
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(index_id)

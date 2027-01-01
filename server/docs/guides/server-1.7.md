@@ -58,8 +58,8 @@ stays in force. A longer one or none is replaced.
   only the limit for transactions applies.
 - On Linux database servers, Server also asks PostgreSQL to check silent
   TCP connections after 60 seconds.
-- Use a connection pooler only with session pooling. See
-  [scaling](measuring-performance.md#9-scale-the-service-using-measured-bottlenecks).
+- PgBouncer in transaction mode is now supported. It needs a
+  [second address and two values on the role](../ops/connection-pooler.md).
 
 ## Check open sessions after a token change
 

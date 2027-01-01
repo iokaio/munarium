@@ -24,6 +24,10 @@ for registry availability, digests and public signing instructions. The detailed
   0145 briefly holds ledger writes. During a rolling update, older instances
   still number in the old way until they stop.
 
+- Many Servers can now share fewer database sessions through
+  [PgBouncer in transaction mode](docs/ops/connection-pooler.md). The new
+  setting `MUNARIUM_DATABASE_DIRECT_URL` names PostgreSQL itself for migrations.
+
 - Open datastore indexes now use much less memory. Text and full
   vectors stay in the local files, and a short copy of the vectors in memory
   finds the passages to compare. Scores do not change, and artifacts need no

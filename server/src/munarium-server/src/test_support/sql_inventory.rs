@@ -55,6 +55,32 @@ impl<'ast> Visit<'ast> for Queries {
     }
 }
 
+/// A statement that never gets a name fails behind a transaction pooler,
+/// see `munarium_store_pg::session::named`.
+#[test]
+fn no_statement_is_always_without_a_name() {
+    struct Nameless(usize);
+    impl<'ast> Visit<'ast> for Nameless {
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            let never = |arg: &syn::Expr| matches!(arg, syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(b), .. }) if !b.value);
+            self.0 += usize::from(call.method == "persistent" && call.args.iter().all(never));
+            syn::visit::visit_expr_method_call(self, call);
+        }
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for name in [
+        "munarium-server",
+        "munarium-store-pg",
+        "munarium-retrieval-pg",
+    ] {
+        for file in production_files(&source.join(name).join("src/lib.rs")) {
+            let mut found = Nameless(0);
+            found.visit_file(&syn::parse_file(&fs::read_to_string(&file).unwrap()).unwrap());
+            assert_eq!(found.0, 0, "{}", file.display());
+        }
+    }
+}
+
 fn count_queries(source: &str) -> usize {
     let mut queries = Queries(0);
     queries.visit_file(&syn::parse_file(source).unwrap());
