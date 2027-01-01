@@ -75,6 +75,7 @@ SessionTurn(ordinal: int, query: str, collections_searched: list[str], hits: Any
 Session(session_id: str, uid: str, runbook_ref: str, access_level: int, compartments: list[str], state: str, created_at: str, turns: list[SessionTurn])
 TokenGrant(token: str, jti: str, expires_at: str)
 TokenInfo(jti: str, uid: str, access_level: int, compartments: list[str], scopes: list[str], runbook_refs: list[str] | None = None, issued_by: str, issued_at: str, expires_at: str, revoked_at: str | None = None)
+TokenList(tokens: list[TokenInfo], truncated: bool = False)
 RevokeResult(jti: str, revoked: bool, revocation_check_enabled: bool)
 UsageRow(certified_answers: int | None = None, key: str, interactions: int, turns: int, completion_input_tokens: int, completion_output_tokens: int, avg_latency_ms: float | None = None, completion_input_tokens_exact: str | None = None, completion_output_tokens_exact: str | None = None)
 UsageReport(group_by: str, rows: list[UsageRow])

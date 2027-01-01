@@ -771,6 +771,16 @@ class TokenInfo(_Model):
     revoked_at: str | None = None
 
 
+class TokenList(_Model):
+    """Issued tokens, and whether the list is complete."""
+
+    tokens: list[TokenInfo]
+    #: True if more tokens match than Server returns in one list. Ask for a
+    #: single ``uid`` or for active tokens only. Server before 1.7.0 cuts long
+    #: lists without saying so, and this is False.
+    truncated: bool = False
+
+
 class RevokeResult(_Model):
     jti: str
     revoked: bool

@@ -582,6 +582,11 @@ class RestTokens:
     def list(self, *, uid: str | None = None, active: bool | None = None) -> list[m.TokenInfo]:
         """The issuance audit — metadata only, never token material.
         ``active=True`` = unexpired + unrevoked only."""
+        return self.list_result(uid=uid, active=active).tokens
+
+    def list_result(self, *, uid: str | None = None, active: bool | None = None) -> m.TokenList:
+        """Like :meth:`list`, and says in ``truncated`` whether Server left
+        tokens out."""
         return self._t.run(s.list_tokens(uid, active))
 
     def revoke(self, jti: str) -> m.RevokeResult:
@@ -1250,6 +1255,11 @@ class AsyncRestTokens:
     async def list(
         self, *, uid: str | None = None, active: bool | None = None
     ) -> list[m.TokenInfo]:
+        return (await self.list_result(uid=uid, active=active)).tokens
+
+    async def list_result(
+        self, *, uid: str | None = None, active: bool | None = None
+    ) -> m.TokenList:
         return await self._t.run(s.list_tokens(uid, active))
 
     async def revoke(self, jti: str) -> m.RevokeResult:

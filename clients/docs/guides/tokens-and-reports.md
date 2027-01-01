@@ -132,6 +132,11 @@ deny-list is only consulted when the server runs with
 `MUNARIUM_TOKEN_REVOCATION_CHECK=true`, and the clients surface that fact
 rather than letting you assume a revocation bites when it doesn't.
 
+Server 1.7.0 and later say with `truncated` if more tokens match than they return in one
+list. Rust has it in the answer of `list`. In Python call `list_result`, in .NET
+`ListResultAsync` and in Java `listResult`. If it is true, ask for one `uid` or
+for active tokens only.
+
 **Rust**
 ```rust
 let issued = mgmt.tokens.list(TokenListQuery {

@@ -899,11 +899,11 @@ def mint_token(
     )
 
 
-def list_tokens(uid: str | None, active: bool | None) -> Spec[list[m.TokenInfo]]:
+def list_tokens(uid: str | None, active: bool | None) -> Spec[m.TokenList]:
     return Spec(
         "GET",
         "/v1/access-tokens",
-        parse=lambda v: [m.TokenInfo.model_validate(t) for t in v["tokens"]],
+        parse=m.TokenList.model_validate,
         params=_params(uid=uid, active=active),
     )
 

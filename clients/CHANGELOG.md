@@ -31,6 +31,12 @@
   [Java](java/README.md#openapi-models-in-this-checkout) keep the original
   labels alongside the existing client types.
 
+- The .NET, Java and Python clients can now say whether a list of issued tokens
+  is complete. `ListResultAsync`, `listResult` and `list_result` return the
+  tokens together with `truncated`. The existing list methods are unchanged, and the
+  [Rust client](docs/guides/tokens-and-reports.md#the-issuance-audit--revoke)
+  already returned it.
+
 - Use [`ServerApiService`](README.md#choosing-a-grpc-service) for new gRPC calls.
   Existing typed calls remain supported.
 

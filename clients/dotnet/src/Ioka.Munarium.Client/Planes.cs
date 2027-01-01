@@ -396,6 +396,12 @@ public interface IAccessTokensPlane
     Task<IReadOnlyList<TokenInfo>> ListAsync(
         string? uid = null, bool? active = null, CancellationToken ct = default);
 
+    /// <summary>Like <see cref="ListAsync"/>, and says with
+    /// <see cref="TokenList.Truncated"/> whether Server left tokens out.</summary>
+    Task<TokenList> ListResultAsync(
+        string? uid = null, bool? active = null, CancellationToken ct = default) =>
+        throw new NotSupportedException("this transport does not say whether a list was cut");
+
     /// <summary>Deny-list a token by jti. Note
     /// <see cref="TokenRevocation.RevocationCheckEnabled"/> in the response:
     /// the list is only consulted when the server enables it.</summary>

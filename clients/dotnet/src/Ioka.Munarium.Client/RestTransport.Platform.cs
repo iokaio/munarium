@@ -453,6 +453,10 @@ internal sealed partial class RestTransport
             MunariumJsonContext.Default.IssuedToken, RetryClass.Write, null, ct);
 
     public async Task<IReadOnlyList<TokenInfo>> ListAsync(
+        string? uid = null, bool? active = null, CancellationToken ct = default) =>
+        (await ListResultAsync(uid, active, ct).ConfigureAwait(false)).Tokens;
+
+    public async Task<TokenList> ListResultAsync(
         string? uid = null, bool? active = null, CancellationToken ct = default)
     {
         var resp = await GetAsync(
@@ -460,7 +464,7 @@ internal sealed partial class RestTransport
                 ("uid", uid),
                 ("active", active is null ? null : active.Value ? "true" : "false")),
             MunariumJsonContext.Default.TokensResponse, ct).ConfigureAwait(false);
-        return resp.Tokens;
+        return new TokenList { Tokens = resp.Tokens, Truncated = resp.Truncated };
     }
 
     public Task<TokenRevocation> RevokeAsync(string jti, CancellationToken ct = default) =>

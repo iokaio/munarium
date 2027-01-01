@@ -1117,13 +1117,18 @@ class SyncGrpcTokens:
         return m.TokenGrant(token=resp.token, jti=resp.jti, expires_at=resp.expires_at)
 
     def list(self, *, uid: str | None = None, active: bool | None = None) -> list[m.TokenInfo]:
+        return self.list_result(uid=uid, active=active).tokens
+
+    def list_result(self, *, uid: str | None = None, active: bool | None = None) -> m.TokenList:
         # proto3 bool: active=False and active=None land on the SAME wire
         # value (false) BY DESIGN — the server treats active=false as "all",
         # identical to the REST default — so unlike the zero/empty-list
         # sentinels this is NOT a reject case: nothing is lost.
         msg = admin_pb2.ListAccessTokensRequest(uid=uid or "", active=active or False)
         resp = self._c.call(self._c.admin.ListAccessTokens, msg, retry_class="read")
-        return [gc.parse_token_info(t) for t in resp.tokens]
+        return m.TokenList(
+            tokens=[gc.parse_token_info(t) for t in resp.tokens], truncated=resp.truncated
+        )
 
     def revoke(self, jti: str) -> m.RevokeResult:
         resp = self._c.call(

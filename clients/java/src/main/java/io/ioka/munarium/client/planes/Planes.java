@@ -247,6 +247,11 @@ public final class Planes {
 
         List<Tokens.TokenInfo> list(Params.TokenListQuery query);
 
+        /** Like {@link #list}, and says whether Server left tokens out. */
+        default Tokens.TokenList listResult(Params.TokenListQuery query) {
+            throw new UnsupportedOperationException("this transport does not say whether a list was cut");
+        }
+
         Tokens.RevokeResult revoke(String jti);
     }
 

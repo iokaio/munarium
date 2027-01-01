@@ -1261,12 +1261,17 @@ public final class RestTransport implements Transport {
 
     @Override
     public List<Tokens.TokenInfo> list(Params.TokenListQuery q) {
+        return listResult(q).tokens();
+    }
+
+    @Override
+    public Tokens.TokenList listResult(Params.TokenListQuery q) {
         var p = params();
         param(p, "uid", q.uid());
         param(p, "active", q.active());
-        return field(
-                run(RetryClass.READ, request("/v1/access-tokens", p, false), "GET", null, null, null),
-                "tokens", new TypeReference<>() {});
+        var body = run(RetryClass.READ, request("/v1/access-tokens", p, false), "GET", null, null, null);
+        List<Tokens.TokenInfo> tokens = field(body, "tokens", new TypeReference<>() {});
+        return new Tokens.TokenList(tokens, body.path("truncated").asBoolean(false));
     }
 
     @Override

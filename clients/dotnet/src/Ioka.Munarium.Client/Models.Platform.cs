@@ -940,6 +940,16 @@ public sealed record TokenInfo
     [JsonPropertyName("revoked_at")] public string? RevokedAt { get; init; }
 }
 
+/// <summary>Issued tokens, and whether the list is complete.</summary>
+public sealed record TokenList
+{
+    [JsonPropertyName("tokens")] public required IReadOnlyList<TokenInfo> Tokens { get; init; }
+    /// <summary>True if more tokens match than Server returns in one list.
+    /// Ask for a single <c>uid</c> or for active tokens only. Server before
+    /// 1.7.0 cuts long lists without saying so, and this is false.</summary>
+    [JsonPropertyName("truncated")] public bool Truncated { get; init; }
+}
+
 public sealed record TokenRevocation
 {
     [JsonPropertyName("jti")] public required string Jti { get; init; }
@@ -1419,6 +1429,7 @@ internal sealed record IssueTokenBody
 internal sealed record TokensResponse
 {
     [JsonPropertyName("tokens")] public required IReadOnlyList<TokenInfo> Tokens { get; init; }
+    [JsonPropertyName("truncated")] public bool Truncated { get; init; }
 }
 
 internal sealed record PatternsResponse

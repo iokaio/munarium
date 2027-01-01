@@ -1625,19 +1625,26 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
 
     @Override
     public List<Tokens.TokenInfo> list(Params.TokenListQuery q) {
+        return listResult(q).tokens();
+    }
+
+    @Override
+    public Tokens.TokenList listResult(Params.TokenListQuery q) {
         var req = Admin.ListAccessTokensRequest.newBuilder()
                 .setUid(orEmpty(q.uid()))
                 // proto3 bool: false = "all" — identical to the REST default,
                 // so null and FALSE land on the same wire value by design.
                 .setActive(Boolean.TRUE.equals(q.active()))
                 .build();
-        return read(() -> adminSvc().listAccessTokens(req)).getTokensList().stream()
+        var resp = read(() -> adminSvc().listAccessTokens(req));
+        var tokens = resp.getTokensList().stream()
                 .map(t -> new Tokens.TokenInfo(t.getJti(), t.getUid(), t.getAccessLevel(),
                         t.getCompartmentsList(), t.getScopesList(),
                         t.getRunbookRefsList().isEmpty() ? null : t.getRunbookRefsList(),
                         t.getIssuedBy(), t.getIssuedAt(), t.getExpiresAt(),
                         optStr(t.getRevokedAt())))
                 .toList();
+        return new Tokens.TokenList(tokens, resp.getTruncated());
     }
 
     @Override
