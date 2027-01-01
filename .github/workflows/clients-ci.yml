@@ -217,7 +217,7 @@ jobs:
           POSTGRES_DB: munarium
         ports: ["5433:5432"]
         options: >-
-          --health-cmd "pg_isready -U munarium"
+          --health-cmd "pg_isready -h 127.0.0.1 -U munarium -d munarium"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
