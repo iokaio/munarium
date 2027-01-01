@@ -20,6 +20,7 @@ from time import monotonic as clock
 from urllib.parse import urlsplit
 
 import capacity as cap
+import capacity_limits as limits
 from capacity import Broken, require
 
 
@@ -30,6 +31,7 @@ def database(name):
         parsed.scheme in ("postgres", "postgresql")
         and parsed.hostname == "127.0.0.1"
         and parsed.port
+        and parsed.port != 11434
         and re.fullmatch("/[a-zA-Z0-9_]+", parsed.path)
         and not parsed.query
         and not parsed.fragment,
@@ -748,17 +750,21 @@ def extra_phases(case, args, data, root, server, client, tenants, seal_token, fi
 
 
 def run(case, args, data):
-    data["procedure"] = "local suite"
+    limit_run = getattr(args, "name", None) == "limits"
+    if not limit_run:
+        data["procedure"] = "local suite"
     data["stage"] = "local startup"
     server_db = database("CAPACITY_SERVER_DATABASE_URL")
-    args.matrix_db = database("CAPACITY_MATRIX_DATABASE_URL")
-    sv, mx = urlsplit(server_db), urlsplit(args.matrix_db)
-    require(sv.port == mx.port and sv.path != mx.path, "database pair")
+    if not limit_run:
+        args.matrix_db = database("CAPACITY_MATRIX_DATABASE_URL")
+        sv, mx = urlsplit(server_db), urlsplit(args.matrix_db)
+        require(sv.port == mx.port and sv.path != mx.path, "database pair")
     pairs = [credentials() for _ in range(max(2, case["tenants"]))]
     prefix = "local" + secrets.token_hex(6)
     args.tenant_prefix = prefix
     seal = secrets.token_hex(24)
     http, ops = address(), address()
+    require(all(not a.endswith(":11434") for a in (http, ops)), "reserved port")
     args.target, args.ops = "http://" + http, "http://" + ops
     args.allow_host = None
     args.cache = "see temperature phases"
@@ -789,21 +795,48 @@ def run(case, args, data):
             extra_phases(case, args, data, root, server, client, tenants, seal, fixture)
 
         with contextlib.closing(server):
+            if limit_run:
+                server.env.update(limits.settings(args, root))
+                return limits.run(args, data, server, pairs)
             server.start(cap.target(args.target, None))
             cap.execute(case, args, data, credentials=pairs, extra=extra)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("name", choices=cap.NAMES)
+    parser.add_argument("name", choices=(*cap.NAMES, "limits"))
+    parser.add_argument(
+        "--size", choices=("default", "upgrade", "highest"), default="default"
+    )
+    parser.add_argument("--highest", choices=limits.HIGHEST, action="append")
+    parser.add_argument("--full", action="store_true")
+    parser.add_argument(
+        "--other-load", choices=("unknown", "shared", "quiet"), default="unknown"
+    )
     for name in ("server", "matrix", "lens", "output"):
-        parser.add_argument("--" + name, type=Path, required=True)
+        parser.add_argument(
+            "--" + name, type=Path, required=name in ("server", "output")
+        )
     for name in ("cpus", "memory-mib", "postgres"):
         parser.add_argument("--" + name, type=int, required=True)
     args = parser.parse_args()
     if min(args.cpus, args.memory_mib, args.postgres) < 1:
         parser.error("invalid hardware or PostgreSQL version")
     try:
+        if args.name == "limits":
+            if len(args.highest or []) != int(args.size == "highest"):
+                parser.error("highest requires exactly one --highest setting")
+            args.highest = args.highest[0] if args.highest else None
+            return limits.record(args, lambda a, d: run(cap.load("smoke"), a, d))
+        if (
+            not args.matrix
+            or not args.lens
+            or args.highest
+            or args.size != "default"
+            or args.full
+            or args.other_load != "unknown"
+        ):
+            parser.error("normal suite requires Matrix and Lens and no limits options")
         return cap.record(args.output, cap.load(args.name), args, runner=run)
     except (ValueError, OSError):
         parser.error("invalid workload or output unavailable")

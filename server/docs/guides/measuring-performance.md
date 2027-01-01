@@ -888,6 +888,91 @@ a DynamoDB pass says nothing about Cosmos DB or document pass sizes.
   checked separately for each process. This exercises one replacement,
   without a rolling fleet or a database restart.
 
+### Run the Server limits trial
+
+Use `limits` to exercise one local Server beside a second tenant. Every
+receipt marks the run as a **trial**, including a long run on a quiet host.
+A trial cannot qualify a higher setting. Use a disposable PostgreSQL database
+with pgvector and migration permissions. Set `CAPACITY_SERVER_DATABASE_URL`
+privately as above. This mode needs only the Server binary. It starts a local
+answer fixture on a random loopback port and refuses port 11434.
+
+From the repository root, supply the computer's CPU count and memory in MiB,
+the PostgreSQL major version and an unused path.
+
+```sh
+python server/tools/capacity_suite.py limits --server "$SERVER_BIN" \
+  --cpus "$CPUS" --memory-mib "$MEMORY_MIB" --postgres 16 \
+  --size default --other-load shared --output limits-trial.json
+```
+
+- `default` expects the new defaults on a fresh database. For `upgrade`,
+  supply a disposable database upgraded with existing data and retained
+  cache and worker defaults. The driver checks those effective settings.
+  It never switches the database's adoption state.
+- `highest` requires one `--highest` argument. Use `-h` for the supported
+  load settings. For example, `--size highest --highest evidence.rows`
+  varies only the evidence page size. The active ceiling can be lower than
+  the compiled maximum when one setting depends on another. For a deployment
+  setting, the suite restarts the child, waits up to 65 seconds for the
+  old heartbeat to expire and verifies the effective value before the
+  windows. This checks that the setting takes effect. It does not show that
+  the workload exhausted it. The case table gives a reason under
+  `highest_exclusion` for other increases outside these five windows.
+- Identify concurrent work with `--other-load shared`, `quiet` or `unknown`
+  (the default). This is the operator's description of machine use.
+  Run one trial at a time. Keep a short trial under ten minutes.
+  Reserve `--full` for an isolated test machine with time and storage
+  for five 120-second windows plus preparation and builds.
+
+The short run uses two-second windows. The fixture generates a three-page
+raster report, 1,000 workbook cells, 50,000 bytes of Word text and a ten-page
+text PDF. The full mix has 300 raster pages, one million cells, 50 million
+bytes of Word text and 1,000 PDF text pages. Both use the workload seed.
+The scan contains rasterized bars. The trial does no OCR. A successful
+upload establishes no extraction coverage. Workbook extraction needs the
+isolated worker on 64-bit Linux.
+
+Each window runs verified searches by the busy tenant, the same small
+search by a neighbor and ops health checks beside one kind of large work.
+The five kinds are simultaneous document uploads, queued direct builds,
+long questions with retrieved context, sealed CSV pages and audit pages.
+Uploads use new paths on each iteration. Each build adds a small edition
+marker to the input collection and must commit a new version.
+The suite checks a source is absent before and after an interrupted PUT,
+then repeats the upload and checks its identity, hash and length. It also
+checks a search and a multi-collection reply at the byte limit and requires
+the named problem one byte above.
+
+Read `limits` for the live report and `cases` for the boundary plan. The
+[case inventory](../../tools/capacity_limits.py) joins the live report to
+the [compiled ranges](../../src/munarium-server/src/limits_snapshot.txt).
+A null maximum means no additional configured ceiling. A reason explains
+clamping, internal processing or a case outside this trial. Entries under
+`open` remain untested. Only `boundaries`, `recovered` and the recorded
+`phases` describe work performed. A plan row alone proves no refusal.
+Check `phases` for counts, raw times, overlap, wrong answers and refusals.
+
+The neighbor's p95 must be at most 1.5 times its solo p95. Both need at
+least 20 successful samples. Small searches must match the reference, every
+health check must finish within one second and unexpected errors must stay
+at or below one per thousand. Only HTTP 503 with the `overloaded` problem
+counts as expected shedding during load. Every large worker must succeed
+at least once. The proposed RSS bound adds the shared request pool and one
+working allowance per concurrent client to warmed idle memory. Ordinary
+working buffers sit outside that pool. The OS high-water mark covers the
+Server process since startup and excludes PostgreSQL and child workers.
+For an excess, the receipt gives the first window over the bound and a
+possible cause. Subtracting idle RSS and the pool's largest reservation
+from peak RSS gives a lower bound on growth outside that reservation.
+The peaks can occur at different times. This check needs Windows or Linux
+with procfs.
+
+Exit 0 means the procedure finished within the targets. Exit 2 with a
+`missed` receipt means at least one target was missed. Exit 1 records a
+failed step and exit 3 an interruption. Keep the receipt when a target
+is missed. Do not infer a capacity number from either result.
+
 ### Run against an existing test Server
 
 Use a disposable, single-replica PostgreSQL Server you own with its PostgreSQL

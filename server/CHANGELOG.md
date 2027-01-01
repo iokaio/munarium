@@ -7,6 +7,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- The local capacity suite adds a [Server limits trial](docs/guides/measuring-performance.md#run-the-server-limits-trial)
+  with generated documents, mixed traffic, a second tenant and interrupted
+  upload recovery. Receipts distinguish planned boundaries from observed results.
+
 - [Bulk uploads](docs/guides/loading-corpora.md) can now declare up to
   1,000,000 documents and send the manifest in resumable parts. Upgrade all
   replicas before using parts. The existing single request still accepts up

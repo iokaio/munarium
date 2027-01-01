@@ -140,7 +140,9 @@ def target(url, allow):
 
 
 class Problem(Exception):
-    def __init__(self, status, slug):
+    def __init__(self, status, slug, detail=""):
+        super().__init__(status, slug)
+        self.detail = detail
         self.status = status
         self.slug = slug
 
@@ -417,7 +419,7 @@ class Tenant:
             "history",
         )
 
-    def configure(self, endpoint):
+    def configure(self, endpoint, *, completion=None, retrieval=None, chunk_chars=256):
         name = self.cols[0]
 
         def apply(route, kind, spec):
@@ -446,7 +448,7 @@ class Tenant:
             "shapes",
             "Shape",
             {
-                "chunking": {"strategy": "para@1", "max_chars": 256},
+                "chunking": {"strategy": "para@1", "max_chars": chunk_chars},
                 "indexing": {"rrf_k": 60, "candidate_n": 50},
             },
         )
@@ -466,12 +468,13 @@ class Tenant:
                     }
                     for c in self.cols
                 ],
-                "retrieval": {"topK": 4, "candidateN": 50, "rrfK": 60},
+                "retrieval": retrieval or {"topK": 4, "candidateN": 50, "rrfK": 60},
                 "models": {
                     "tasks": {"completion": {"provider": name, "tier": "fast"}},
                     "allowOverrides": [name],
                 },
-                "completion": {
+                "completion": completion
+                or {
                     "maxTokens": 256,
                     "contextCharBudget": 12000,
                     "promptTemplate": "Evidence: {context}\nQuestion: {query}",
@@ -594,6 +597,9 @@ def stand_in():
                 self.send_error(400)
                 return
             request = json.loads(self.rfile.read(size))
+            self.server.prompt_sizes.append(
+                sum(len(m["content"]) for m in request.get("messages", []))
+            )
             raw = canonical(
                 {
                     "model": request["model"],
@@ -614,6 +620,7 @@ def stand_in():
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.answer = "Cedar " + secrets.token_hex(8)
         server.times = []
+        server.prompt_sizes = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -817,7 +824,7 @@ class Client:
         if status >= 300:
             if path == SEARCH and (status, slug) == (429, "quota-exceeded"):
                 require(data.get("quota") == "requests_per_minute", "quota kind")
-            raise Problem(status, slug)
+            raise Problem(status, slug, data.get("detail", ""))
         return data
 
     def drain(self, manager):
