@@ -82,7 +82,7 @@ inputs are available. A loop that needs the whole state holds a weak reference
 between iterations. The REST and ops readiness handlers use just the pool,
 drain flag and datastore readiness.
 
-[Listener startup](../../src/munarium-server/src/main.rs) binds REST, optional
+[Listener startup](../../src/munarium-server/src/lib.rs) binds REST, optional
 direct gRPC and then ops. A failed required bind stops earlier workers and
 listeners. An unavailable ops port still allows serving. On a stop request
 or unexpected plane exit, the listeners and optional job builder drain
@@ -94,8 +94,11 @@ background tasks stop at the end of the drain.
 
 ## 3. Rust Workspace
 
-A single Cargo workspace, library-first. The server is a thin shell; the library is the product and the canonical SDK.
-The Rust API promise is narrower than that phrase: `munarium-datastore` is the one supported embedded library,
+The [Server binary](../../src/munarium-server/src/main.rs) handles the isolated PDF child first.
+For all other invocations it calls `munarium_server::run` in the same package.
+This unpublished library owns the process runtime, logging, listeners and command dispatch.
+
+`munarium-datastore` is the one supported embedded library,
 with a declared surface under semantic versioning and a measured minimum compiler. Every other crate is internal,
 and applications integrate through the wire contract and the client libraries ([embedded-support.md](../embedded-support.md)).
 
@@ -123,7 +126,7 @@ server/
 │   ├── munarium-runbooks/        # runbook parser + the checkpointed step machine's types
 │   ├── munarium-authoring/       # guided shape+runbook authoring: pattern catalog, interview, materialization
 │   ├── munarium-providers/       # ModelProvider trait + anthropic / openai / openrouter impls
-│   ├── munarium-server/          # axum binary: REST :8080, direct gRPC :50051, ops :9090
+│   ├── munarium-server/          # binary and internal library for REST, direct gRPC and ops
 │   └── munarium-cli/             # mmctl: apply/run/approve, authoring, bulk upload, datastore ops
 ├── proto/                     # MMP: protobuf (normative, versioned)
 ├── conformance/               # black-box suite: in-process, pg, REST/gRPC, platform and cluster tiers

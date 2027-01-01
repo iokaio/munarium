@@ -507,9 +507,9 @@ For an overhead check, set `MUNARIUM_TEST_DATABASE_URL` to a disposable
 PostgreSQL database and run the corresponding test from `server/`.
 
 ```console
-cargo test -p munarium-server --bin munarium-server pg_index_build_metrics_overhead -- --ignored --nocapture
-cargo test -p munarium-server --bin munarium-server pg_direct_index_build_metrics_overhead -- --ignored --nocapture
-cargo test -p munarium-server --bin munarium-server pg_semantic_index_build_metrics_overhead -- --ignored --nocapture
+cargo test -p munarium-server --lib pg_index_build_metrics_overhead -- --ignored --nocapture
+cargo test -p munarium-server --lib pg_direct_index_build_metrics_overhead -- --ignored --nocapture
+cargo test -p munarium-server --lib pg_semantic_index_build_metrics_overhead -- --ignored --nocapture
 ```
 
 Each kind uses one warm-up pair and 20 measured pairs of fresh builds on 12

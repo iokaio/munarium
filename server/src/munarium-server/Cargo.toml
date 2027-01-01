@@ -4,7 +4,8 @@ name = "munarium-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The munarium-server binary: REST :8080 + direct gRPC :50051 + ops :9090, one shared service layer, governance in the command path."
+publish = false
+description = "The munarium-server process and internal library: REST :8080 + direct gRPC :50051 + ops :9090, one shared service layer, governance in the command path."
 
 [[bin]]
 name = "munarium-server"

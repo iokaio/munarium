@@ -20,6 +20,8 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.2 (unreleased)
 
+- The Server binary starts through an internal library. Its command line and log targets stay the same.
+
 - **Direct build defaults stay unchanged (D28-22 item 1).** [Spooled direct builds](docs/guides/datastore.md#postgresql-direct-build-preparation)
   still use two sources, 256 MiB of preparation memory and 8 GiB of spool
   space by default. The [roadmap proposal](../docs/roadmap/limits.md#index-builds)

@@ -975,8 +975,8 @@ mod tests {
     }
 
     /// S-22: no Matrix or inference client is built outside the outbound
-    /// builder. Every production file of the server crate is scanned: the
-    /// module tree is walked from `main.rs` through its `mod` declarations
+    /// builder. Every production file of the server crate is scanned: both
+    /// `main.rs` and `lib.rs` are walked through their `mod` declarations
     /// (following `#[path]`), and a module declared `#[cfg(test)]` is not
     /// production code. Inside each file, `#[cfg(test)]` items are skipped and
     /// everything else is read, wherever it sits. The `openai-compatible`
@@ -992,8 +992,11 @@ mod tests {
              CA with built-in roots off, not a Matrix or inference target",
         )];
         let mut files = production_files(&root.join("src/main.rs"));
+        files.extend(production_files(&root.join("src/lib.rs")));
         assert!(files.len() > 50, "the module walk found {files:?}");
         for expected in [
+            "main.rs",
+            "lib.rs",
             "evidence_providers.rs",
             "evidence_hierarchy.rs",
             "runbooks_api.rs",

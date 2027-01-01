@@ -20,7 +20,7 @@ change" lines and the sizes (S, M, L) are judgments.
 | Problem | Server | Matrix | Lens |
 |---|---|---|---|
 | Contracts between products are prose, not tests | Parses Lens replies by hand; holds hand-written Matrix management types | Console headers and journal vocabulary are outside its versioned contract | Wire profile is a proposed document only |
-| One module holds most of the feature | `munarium-server` binary crate | `server/src/rest.rs` | `src/lib.rs` |
+| One module holds most of the feature | `munarium-server` library crate | `server/src/rest.rs` | `src/lib.rs` |
 | Settings are strings read anywhere | 188 setting names, 78 in `config.rs` | 36 setting names, read in about 20 modules | Acceptable |
 | The release version is copied by hand | `1.6.0` in 94 files under `server/` (142 across the repository) | Same pattern | `1.6.0` 91 times in 19 files |
 | Database tests are chosen by name in CI | 37 ignored tests selected by flags | 89 ignored tests in `src/` (plus 56 in `conformance/`), selected by 10 CI commands | Not applicable |
@@ -43,25 +43,23 @@ Server has about 128,500 production lines and 92,400 test lines of Rust in
 21 crates under `server/src/` (plus `conformance`). The `munarium-server` crate holds about 51% of the production
 code.
 
-### 1. The product lives in one binary crate
+<a id="1-the-product-lives-in-one-binary-crate"></a>
 
-**Evidence.** `munarium-server` has no `lib.rs`. `main.rs` declares 82
-modules in a flat namespace. The largest files are `dashboard/mod.rs`
-(8,865 lines), `inference.rs` (2,997), `sessions_api.rs` (2,677) and
-`runbooks_api.rs` (2,242). The longest functions are `munarium-cli`
-`main` (1,037 lines), `validate_runbook` (701), `op_turn_covered` (599)
-and `AppState::build` (495). The [architecture
-document](../../server/docs/concepts/architecture.md) says "the server is a
-thin shell; the library is the product", which the code no longer matches.
+### 1. Server features share one library crate
 
-**Why it slows change.** Every edit recompiles the crate and its tests.
-No other tool, such as `mmctl` or the conformance suite, can reuse its
-code. Feature boundaries exist only as file names.
+**Evidence.** The [binary](../../server/src/munarium-server/src/main.rs)
+handles the isolated PDF child first and calls `munarium_server::run` for
+other invocations. The [internal library](../../server/src/munarium-server/src/lib.rs)
+owns startup and declares the feature modules. Only the process entry point
+is public.
 
-**Proposal.** Add a `lib.rs` so `main.rs` only wires the process together
-(S). Then move features into their own crates in this order: console, MCP,
-inference, evidence, sessions and runbooks (L). Each feature crate depends
-on a narrow context for what it needs, not on the whole `AppState`.
+**Why it slows change.** A feature edit still recompiles the same library
+and its unit tests. Other tools cannot reuse an individual feature through
+the process entry point.
+
+**Proposal.** Move features into their own crates in this order (L). Start
+with the console, then MCP, inference, evidence, sessions and runbooks.
+Give each feature a narrow context instead of the whole `AppState`.
 
 ### 2. SQL lives in the HTTP crate, and memory and PostgreSQL modes fork everywhere
 
@@ -170,9 +168,11 @@ was a new Matrix revision. The baseline changed in 10 commits.
 unchanged. Move the audit notes to an append-only log, and hash each job
 separately (S to M; maintainer-controlled files under CONTRIBUTING.md).
 
-### 8. Tests are compiled into the binary and named after tickets
+<a id="8-tests-are-compiled-into-the-binary-and-named-after-tickets"></a>
 
-**Evidence.** About 51,000 test lines compile inside the binary crate.
+### 8. Feature tests share a library target and use ticket names
+
+**Evidence.** The Server module tests run together in the library target.
 `dashboard/mod.rs` holds about 6,400 lines of tests and 46 raw SQL seeding
 queries. Test files include `clearview_c1_tests.rs`, `clearview_r11_tests.rs`
 and `v12_tests.rs`.

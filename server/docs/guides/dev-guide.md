@@ -2763,11 +2763,11 @@ how the config contract makes the whole system fail closed.
 
 §4 drew the workspace as six layers with one crate deliberately flattened:
 `munarium-server`, the only member allowed to touch everything. This chapter
-opens it up. As you read, test the claim implied by §4's table: the binary
-is a *thin* surface over the kernel. It has twenty-two `mod` declarations
-across twenty-three `.rs` files (the 2026-08-17 observability work added
-`metrics`, `ops`, `charts`, and `dashboard`). Almost all of them provide
-wiring, translation, and operator surfaces instead of behavior.
+opens it up. The [binary](../../src/munarium-server/src/main.rs) handles the
+isolated PDF child and otherwise calls `munarium_server::run`. The
+[internal library](../../src/munarium-server/src/lib.rs) declares the modules
+and owns the runtime, command dispatch and listeners. Run the module tests
+with `cargo test -p munarium-server --lib` from `server/`.
 
 Behavior lives below in `munarium-core` and the storage crates. This is why
 the conformance suite can prove that REST and gRPC are equivalent. Both
@@ -2863,9 +2863,7 @@ Three numbers in that table teach more than the rest combined:
   supersession, and pin semantics cannot diverge between planes. The
   conformance suite asserts it. The command path IS the governance path"
   (service.rs:1-7).
-- **`main.rs` at 247 non-blank lines is one of the smallest files in the
-  crate.** The entire startup story fits in one screenful per concern,
-  which is why this chapter can walk all of it.
+- The historical `main.rs` count includes the startup code now in `lib.rs`.
 
 The rest of the code is the platform surface added milestone by
 milestone. It includes `providers_api.rs` (BYOK gateway + `/healthai`),
@@ -2878,27 +2876,26 @@ covers four cross-cutting spines in detail: `config.rs`,
 
 ### The startup order, and why each step is where it is
 
-`main.rs` runs nine steps in a fixed order. The order is the design:
-**everything that can be validated without side effects fails before
-anything binds a port.** Exit code 2 means *your environment is wrong*.
-Nothing was touched. Exit code 1 means *the environment was plausible but
-the world said no*. A connection failed, or a pool could not be built.
-This distinction is important for operators. §11's triage cookbook uses
-it, and this section demonstrates both exits live.
+The isolated PDF child runs before configuration, logging or a runtime.
+For other invocations, `run` handles `tls-init` before building the Tokio
+runtime. Then `serve` handles `openapi`, `settings-reference` and
+`recovery-epoch` before logging begins. The serving path validates the
+configuration before binding listeners. A configuration error exits with
+status 2. A runtime or required listener failure exits with status 1.
 
-![The startup sequence of main.rs: the openapi argv short-circuit exits 0; tracing init reads MUNARIUM_LOG; Config::from_env and the gRPC address parse both exit 2 on a config error; AppState::new exits 1 on a startup error; then the REST, direct gRPC and ops listeners bind, and an ops bind failure is fatal](images/ch5-startup-order.svg)
+![Startup from the PDF child and certificate command through runtime, early commands, logging, configuration, state and the REST, gRPC and optional ops listeners](images/ch5-startup-order.svg)
 
-**Step 1: the `openapi` argv short-circuit (main.rs:38-44).** Before
+**Step 1: the `openapi` argv short-circuit.** Before
 tracing, before config, `munarium-server openapi` prints the OpenAPI document
-and returns. It sits first *because* it must not require an environment: CI
+and returns. It precedes logging because it must not require an environment: CI
 regenerates `docs/api/openapi.json` from a checkout with no database, no
 tokens, no env vars, and diffs it against the tree (recipe 1's closing
 step). If the spec dump needed even `Config::from_env()` to pass, the drift
 check would need a fake environment and would rot.
 
-**Step 2: tracing from `MUNARIUM_LOG` (main.rs:46-51).** The subscriber
+**Step 2: tracing from `MUNARIUM_LOG`.** The subscriber
 initializes before config parsing because step 3's *success* is announced
-by a tracing line (`starting`, main.rs:60). If initialized any later, the
+by a tracing line (`starting` in `configure`). If initialized any later, the
 one line that proves config passed would be lost. Config *failure* does
 not depend on tracing. It uses one plain `eprintln!`, so error reporting
 owes tracing nothing. The filter uses tracing's env-filter syntax
@@ -2909,8 +2906,8 @@ where script-launched servers put this stream
 (`$env:TEMP\munarium-test-server.log` and friends); a foreground boot writes
 it to your terminal.
 
-**Step 3: `Config::from_env()`, or exit 2 (main.rs:53-59).** The whole
-environment contract is evaluated here, fail-closed, before any I/O.
+**Step 3: `Config::from_env()`, or exit 2.** The `configure` function loads
+the listener settings and validates the Server configuration.
 Here is a demonstration against the built binary. Set a store that needs
 a database, but provide no database:
 
@@ -2932,7 +2929,7 @@ MUNARIUM_STATIC_TOKENS or _FILE (token:tenant:role,...); use
 MUNARIUM_AUTH_MODE=disabled to opt out`. Note that the message names the way out,
 a house rule the config section below returns to).
 
-**Step 4: the gRPC address parses before any bind (main.rs:62-74).** This
+**Step 4: the gRPC address parses before any bind.** This
 step looks redundant. Why not parse the address where the gRPC plane
 starts, five steps later? The comment in the source gives the answer. It is quoted
 in full because it is the crate's best one-paragraph lesson in startup
@@ -2940,7 +2937,7 @@ ordering:
 
 > Validate the gRPC address BEFORE any listener binds: a bad
 > MUNARIUM_GRPC_ADDR used to panic only after the REST plane was already up
-> and logged as listening, leaving a half-started process. (main.rs:62-64)
+> and logged as listening, leaving a half-started process.
 
 A process that logs "REST plane listening" and then dies is worse than one
 that dies at once. An orchestrator's log-based readiness check, a
@@ -2948,7 +2945,7 @@ colleague's quick `curl`, and your own eyes may disagree about whether it
 started. The general rule is to *parse everything, then bind anything.* A
 malformed address is a config error, so it exits 2, just as in step 3.
 
-**Step 5: `AppState::new`, or exit 1 (main.rs:76-82).** Side effects begin
+**Step 5: `AppState::new_with_admission`, or exit 1.** Side effects begin
 only now. They include the store registry, which is an in-memory map or a
 real Postgres pool. `PgStore::connect` happens here. Other side effects
 include the source-bytes store from
@@ -2974,28 +2971,28 @@ EXITCODE: 1
 ```
 
 Read the two lines as a diagnosis. The `starting` line proves config
-passed because step 3 logs it at main.rs:60, *after* `from_env` returns.
+passed because step 3 logs it in `configure`, *after* `from_env` returns.
 Whatever follows is not your env-var spelling. It is connectivity,
 credentials, or migrations. This transcript shows the exit-2/exit-1
 boundary doing its job. §11's triage cookbook builds its first decision
 branch on this distinction.
 
 **Steps 6–8: the three listeners, data planes first and ops last.** REST
-binds first (main.rs:87-101) through `rest::router` over `MUNARIUM_HTTP_ADDR`,
+binds first in `Listeners::rest` through `rest::router` over `MUNARIUM_HTTP_ADDR`,
 serving `/v1`, `/docs`, `/openapi.json`, and health probes, h1 and h2c on
-one port. The bind is awaited inline in `main`, so a REST bind failure
+one port. The bind is awaited in `Listeners::start`, so a REST bind failure
 ends the process with one `startup error: bind <addr>: ...` line and exit
 status 1 (a panic with exit status 101 until P15, see
 [panic-boundaries.md](../panic-boundaries.md)). This is honest because
 nothing else is up yet. A loud, immediate exit leaves no half-started
 ambiguity. The direct gRPC plane
-follows (main.rs:104-156) unless `MUNARIUM_GRPC_ADDR=disabled`. The
+follows in `Listeners::grpc` unless `MUNARIUM_GRPC_ADDR=disabled`. The
 tonic server stacks the health service, reflection (both mmp and health
 descriptor sets), and six mmp services: command, query, ingest, retrieval,
 runbook, provider. One builder call there earns its comment:
 
 > Source chunks are whole-document slices; tonic's 4 MiB default would
-> reject a large chunk mid-upload. (main.rs:120-121)
+> reject a large chunk mid-upload.
 
 Therefore, the ingest service alone gets
 `.max_decoding_message_size(rest::MAX_SOURCE_BYTES)`. The value is 256
@@ -3004,7 +3001,7 @@ Cross-plane parity covers more than semantics. Even the *limits* are
 shared constants. A document that uploads over REST but fails over gRPC
 would be a parity bug that the conformance suite must explain.
 
-The ops listener comes last (main.rs:158-175), and its failure mode is
+The ops listener comes last in `Listeners::ops`, and its failure mode is
 unique in the file:
 
 ```rust
@@ -3047,7 +3044,7 @@ gets stuck.
 
 Here is an honesty note under the Preface's first commitment. These demos
 ran under a non-interactive harness that cannot send a real console
-Ctrl-C. The drain behavior is described from main.rs instead of captured.
+Ctrl-C. The drain description follows `lib.rs` because this run could not capture it.
 The teardown below stopped the process by identity under §2's reaping
 rule.
 
@@ -3529,7 +3526,7 @@ handler's twin down to the service call.
 
    The request hash is `request_hash(&inner.encode_to_vec())`. It uses the
    encoded proto and mirrors REST's serialized-DTO hash.
-5. **Register the service in `main.rs`** if you added a whole new
+5. **Register the service in `Listeners::grpc` in `lib.rs`** if you added a whole new
    service; a new rpc on an existing service needs nothing there.
 6. **Regenerate the gRPC reference and stubs.** From `server/`, run
    `python tools/gate_catalog.py regenerate`. The reference generator
@@ -6996,14 +6993,14 @@ itself. In production, you expect `backend="az"`. The blob-failure entry
 below starts with this line. Each plane that binds then prints one line.
 
 A *missing* line is also useful. If `ops listening` is absent, the ops port
-was taken, so the server warned and continued (main.rs:172-174). In a
+was taken, so the server warned and continued (`Listeners::ops`). In a
 deployed environment, health probes then fail against an otherwise working
 server. See §5's ops-plane section. If `direct gRPC plane listening` is
 absent and the first line says `grpc=None`, the listener is off by config,
 not broken.
 
-**`MUNARIUM_LOG` is tracing's env filter.** The subscriber initializes
-before anything else can fail (main.rs:46-51). It reads `MUNARIUM_LOG` in
+**`MUNARIUM_LOG` is tracing's env filter.** The subscriber initializes in
+`lib.rs` after early commands and before configuration. It reads `MUNARIUM_LOG` in
 the standard `target=level` comma syntax: `munarium_server=debug`,
 `munarium_server=debug,sqlx=warn`, or just `debug` for everything. The
 default is `info`. A malformed filter falls back to `info` rather than
@@ -14061,7 +14058,7 @@ never reads. Each variable was verified at its source.
 | `MUNARIUMCTL_CA_BUNDLE_FILE` | main.rs | unset; the built-in public roots only | PEM trust anchors added for Server and `mmctl matrix`, such as the `ca.crt` from `munarium-server tls-init` |
 | `MUNARIUMCTL_TOKEN` | main.rs | unset; requests go out with no bearer | Bearer token for `mmctl` calls |
 | `MUNARIUMCTL_UID` | main.rs | `mmctl` | The uid header value (the uid contract, §5) |
-| `MUNARIUM_LOG` | server main.rs:46–51; *owned by the README table* and repeated here for the syntax pointer | `info`; malformed falls back to `info`, the one deliberate fail-open | tracing's env filter in standard `target=level` comma syntax (`munarium_server=debug,sqlx=warn`). §11 has the full leverage discussion |
+| `MUNARIUM_LOG` | Server `lib.rs` in `init_logging`, *owned by the README table* and repeated here for the syntax pointer | `info`; malformed falls back to `info`, the one deliberate fail-open | tracing's env filter in standard `target=level` comma syntax (`munarium_server=debug,sqlx=warn`). §11 has the full leverage discussion |
 
 ### Appendix B: Port map
 

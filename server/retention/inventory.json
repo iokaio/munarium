@@ -4113,7 +4113,7 @@
       "policy": "exports",
       "owner": "Tenant/scope data owner and the runtime/storage/export destination operator.",
       "origins": [
-        "src/munarium-server/src/main.rs"
+        "src/munarium-server/src/lib.rs"
       ]
     },
     "memory_backend": {

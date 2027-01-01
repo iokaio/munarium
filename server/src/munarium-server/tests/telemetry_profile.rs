@@ -40,6 +40,7 @@ fn telemetry_profile_startup() {
     let image = include_str!("../../../Dockerfile");
     let source = concat!(
         include_str!("../src/main.rs"),
+        include_str!("../src/lib.rs"),
         include_str!("../src/settings/catalog.rs")
     );
     let lock = include_str!("../../../Cargo.lock");

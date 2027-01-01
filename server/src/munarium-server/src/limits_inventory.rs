@@ -105,12 +105,11 @@ fn detects_new_fixed_caps_and_unused_rows() {
         "docintel-az",
     ] {
         let dir = root.join(format!("munarium-{name}/src"));
-        let entry = if name == "server" {
-            "main.rs"
-        } else {
-            "lib.rs"
-        };
-        for file in production_files(&dir.join(entry)) {
+        let mut files = production_files(&dir.join("lib.rs"));
+        if name == "server" {
+            files.extend(production_files(&dir.join("main.rs")));
+        }
+        for file in files {
             let relative = file
                 .strip_prefix(&dir)
                 .unwrap()

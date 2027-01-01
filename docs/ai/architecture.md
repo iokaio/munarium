@@ -81,7 +81,7 @@ All under `server/src/`. Source: [server/README.md](../../server/README.md#works
 | `munarium-providers` | The model provider gateway |
 | `munarium-access` | Capability tokens and the level and compartment check |
 | `munarium-api-types`, `munarium-proto`, `munarium-api-conv` | REST types, generated gRPC types, and conversions. The first two are published on crates.io |
-| `munarium-server` | The service binary: routes, configuration, console, MCP |
+| `munarium-server` | The binary dispatches isolated PDF work and calls the internal library for startup, routes, configuration, console and MCP |
 | `munarium-cli` | `mmctl` |
 
 Boundary rules that CI checks: `munarium-core` never depends on `sqlx`, `axum`, `tonic` or

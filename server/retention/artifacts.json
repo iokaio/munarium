@@ -110,7 +110,7 @@
     "operational_logs": {
       "description": "Operator diagnostic sinks may contain errors/identifiers; do not presume logs are content-free or erased with SQL.",
       "origins": [
-        "src/munarium-server/src/main.rs"
+        "src/munarium-server/src/lib.rs"
       ]
     },
     "memory_backend": {

@@ -360,13 +360,13 @@ for the pages, action reviews and transport notices covered by the full run.
 
 The console page harness renders every console page in each state it can
 be in and applies one set of rules to every rendering. It is a unit test
-of the Server binary, so `./test.ps1` and the default Cargo test run
+of the Server library, so `./test.ps1` and the default Cargo test run
 include it, and it needs no database, network or Docker. Run it alone
 from `server/`:
 
 ```powershell
-cargo test -p munarium-server --bin munarium-server page_harness
-cargo test -p munarium-server --bin munarium-server test_support
+cargo test -p munarium-server --lib page_harness
+cargo test -p munarium-server --lib test_support
 ```
 
 Each case in the table in
