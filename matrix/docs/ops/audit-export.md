@@ -133,6 +133,20 @@ preceding hash. Check consecutive numbers and keep a trusted copy of
 the last number and hash. These hashes detect changes relative to that
 copy. They provide no signature.
 
+The [Server chain checker](../../../server/tools/check_audit_chain.py) reads
+both products and both document forms. Save each raw HTTPS or OTLP body, or
+each document recovered from syslog, on one line in receive order, one file
+per destination. From the repository root, run:
+
+```sh
+python server/tools/check_audit_chain.py < batches.jsonl
+```
+
+It names the first missing or changed batch and exits 1. Run it after every
+stored batch to learn of a gap as soon as the next batch arrives. A loss at
+the end of the file shows only when a later batch comes, so also watch for
+silence.
+
 A journal record has `version` 1, `source` set to `journal`, an opaque
 decimal `event` string, the UTC time `at` and `tenant`. Event numbers
 can skip or decrease. Matrix includes recognized `kind`, `outcome` and
