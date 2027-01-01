@@ -3,6 +3,7 @@
 //! pool connection between ticks. Other owners renew independently.
 use super::queue_settings::QueueSettings;
 use munarium_store_pg::compute::queue::{mark_dead, recover, Owner};
+use munarium_store_pg::compute::registry as store;
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -32,47 +33,21 @@ impl Registry {
         policy: &QueueSettings,
     ) -> sqlx::Result<Arc<Self>> {
         let mut tx = pool.begin().await?;
-        sqlx::query(
-            "INSERT INTO cq_queue(environment_id,queue_name) VALUES ($1,$2)
-            ON CONFLICT (environment_id,queue_name) DO NOTHING",
+        let (queue, registered) = store::register_policy(
+            &mut tx,
+            &environment,
+            store::Policy {
+                name: &policy.name,
+                waiting: policy.waiting,
+                tenant: policy.tenant,
+                token: policy.token,
+                wait_ms: policy.wait_ms,
+                configured: policy.inputs,
+                per_server: policy.per_server,
+            },
         )
-        .bind(&environment)
-        .bind(&policy.name)
-        .execute(&mut *tx)
-        .await?;
-        let queue: i64 = sqlx::query_scalar(
-            "SELECT queue_id FROM cq_queue WHERE environment_id=$1 AND queue_name=$2",
-        )
-        .bind(&environment)
-        .bind(&policy.name)
-        .fetch_one(&mut *tx)
         .await?;
         let [length, tenant, token] = policy.inputs;
-        sqlx::query(
-            "INSERT INTO cq_gate(queue_id,max_waiting,tenant_max,token_max,wait_ms,
-                     configured_length,configured_tenant,configured_token,per_server,
-                     waiting_target,tenant_target,token_target)
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$2,$3,$4) ON CONFLICT(queue_id) DO NOTHING",
-        )
-        .bind(queue)
-        .bind(policy.waiting)
-        .bind(policy.tenant)
-        .bind(policy.token)
-        .bind(policy.wait_ms)
-        .bind(length)
-        .bind(tenant)
-        .bind(token)
-        .bind(policy.per_server)
-        .execute(&mut *tx)
-        .await?;
-        let registered: (i64, i32, Option<i32>, Option<i32>, Option<i32>, Option<i32>) =
-            sqlx::query_as(
-                "SELECT policy_epoch,wait_ms,configured_length,configured_tenant,
-                            configured_token,per_server FROM cq_gate WHERE queue_id=$1",
-            )
-            .bind(queue)
-            .fetch_one(&mut *tx)
-            .await?;
         let (epoch, wait, length_db, tenant_db, token_db, allowance) = registered;
         let differences: Vec<_> = [
             (wait != policy.wait_ms, "MUNARIUM_COMPUTE_WAIT_MS"),
@@ -98,18 +73,7 @@ impl Registry {
             epoch,
             boot: Uuid::new_v4(),
         };
-        sqlx::query(
-            "INSERT INTO cq_owner(queue_id,owner,alive_until)
-            VALUES ($1,$2,clock_timestamp()+interval '3 seconds')",
-        )
-        .bind(queue)
-        .bind(owner.boot)
-        .execute(&mut *tx)
-        .await?;
-        let current = sqlx::query_as("SELECT waiting,tenant,token FROM cq_resize_v3($1)")
-            .bind(queue)
-            .fetch_one(&mut *tx)
-            .await?;
+        let current = store::register_owner(&mut tx, owner).await?;
         tx.commit().await?;
         policy.current.send_replace(Some(current));
         Ok(Arc::new(Self {
@@ -124,46 +88,19 @@ impl Registry {
     }
 
     pub(super) async fn renew_worker(&self, worker: Uuid, large: bool) -> sqlx::Result<()> {
-        // Keep the ticket high-water mark across links and restarts of Server.
-        sqlx::query(
-            "WITH renewed AS (
-            UPDATE cq_worker SET alive_until=clock_timestamp()+interval '3 seconds',large_capable=$3
-             WHERE queue_id=$1 AND worker=$2 AND (large_capable<>$3
-                OR alive_until<statement_timestamp()+interval '1500 milliseconds'))
-            INSERT INTO cq_worker(queue_id,worker,alive_until,large_capable)
-            SELECT $1,$2,clock_timestamp()+interval '3 seconds',$3
-            WHERE NOT EXISTS (SELECT FROM cq_worker WHERE queue_id=$1 AND worker=$2)
-            ON CONFLICT(queue_id,worker) DO NOTHING",
-        )
-        .bind(self.owner.queue)
-        .bind(worker)
-        .bind(large)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        store::renew_worker(&self.pool, self.owner, worker, large).await
     }
 
     async fn sweep(&self, stable: bool) -> sqlx::Result<()> {
         let q = self.owner.queue;
         if stable {
-            let candidates: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT owner FROM cq_owner WHERE queue_id=$1 AND owner<>$2
-                 AND dead_at IS NULL AND alive_until<=clock_timestamp()
-                 ORDER BY alive_until LIMIT 16",
-            )
-            .bind(q)
-            .bind(self.owner.boot)
-            .fetch_all(&self.pool)
-            .await?;
+            let candidates = store::expired_peers(&self.pool, self.owner).await?;
             for id in candidates {
                 mark_dead(&self.pool, q, id).await?;
             }
         }
         recover(&self.pool, q, 64).await?;
-        let current = sqlx::query_as("SELECT waiting,tenant,token FROM cq_resize_v3($1)")
-            .bind(q)
-            .fetch_one(&self.pool)
-            .await?;
+        let current = store::resize(&self.pool, q).await?;
         self.current.send_replace(Some(current));
         Ok(())
     }
@@ -248,15 +185,7 @@ impl Registry {
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            let sample: sqlx::Result<Primary> = sqlx::query_as(
-                "SELECT coalesce(inet_server_addr()::text,''),pg_postmaster_start_time()
-                 FROM cq_owner WHERE queue_id=$1 AND owner=$2 AND dead_at IS NULL
-                 AND alive_until>clock_timestamp()",
-            )
-            .bind(self.owner.queue)
-            .bind(self.owner.boot)
-            .fetch_one(&self.pool)
-            .await;
+            let sample = store::primary(&self.pool, self.owner).await;
             if let Ok(primary) = sample {
                 let stable = observer.stable(primary, Instant::now());
                 if self.sweep(stable).await.is_ok() {

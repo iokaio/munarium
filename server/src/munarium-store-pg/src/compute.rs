@@ -3,6 +3,7 @@
 use sqlx::{PgConnection, PgPool};
 
 pub mod queue;
+pub mod registry;
 
 /// A COMMIT can still be in flight when admission times out. A row lock
 /// cannot see an uncommitted INSERT. Serialize recovery with that transaction

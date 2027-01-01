@@ -407,9 +407,9 @@ impl Link {
                             let r=reg.clone();
                             if jobs.len() < r.pool.options().get_max_connections() as usize {
                                 jobs.spawn(async move {
-                                    let _=sqlx::query("SELECT cq_cleaned_v2($1,$2,$3,$4)")
-                                        .bind(r.owner.queue).bind(worker).bind(ticket).bind(generation)
-                                        .execute(&r.pool).await;
+                                    let _ = munarium_store_pg::compute::registry::acknowledge_cleanup(
+                                        &r.pool, r.owner.queue, worker, ticket, generation,
+                                    ).await;
                                     Job::Cleaned
                                 });
                             }
