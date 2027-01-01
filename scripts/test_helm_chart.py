@@ -1184,8 +1184,9 @@ class Cluster(ThreadingHTTPServer):
         "gateway.networking.k8s.io/v1": {
             "gatewayclasses": "GatewayClass", "gateways": "Gateway",
             "httproutes": "HTTPRoute", "grpcroutes": "GRPCRoute",
+            "backendtlspolicies": "BackendTLSPolicy",
         },
-        "gateway.networking.k8s.io/v1alpha3": {"backendtlspolicies": "BackendTLSPolicy"},
+        "gateway.envoyproxy.io/v1alpha1": {"backendtrafficpolicies": "BackendTrafficPolicy"},
     }
 
     def __init__(self, running: int | None):
