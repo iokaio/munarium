@@ -232,22 +232,23 @@ spec:
     let outside = ordinary.headers()["traceparent"].to_str().unwrap();
     assert_ne!(&outside[3..35], &PARENT[3..35]);
     assert!(outside.ends_with("-00") && !ordinary.headers().contains_key("tracestate"));
-    let console = crate::console_audit::begin(
-        &state,
-        &tenant,
-        None,
-        crate::dashboard::SignInKind::Token,
-        None,
-        crate::console_audit::ServerAction::SignIn,
-    )
-    .await
-    .unwrap()
-    .finish_response(
-        &state,
-        crate::console_audit::Completion::Ok,
-        StatusCode::OK.into_response(),
-    )
-    .await;
+    let console = state
+        .console_audit
+        .begin(
+            &tenant,
+            None,
+            crate::dashboard::SignInKind::Token,
+            None,
+            crate::console_audit::ServerAction::SignIn,
+        )
+        .await
+        .unwrap()
+        .finish_response(
+            &state.console_audit,
+            crate::console_audit::Completion::Ok,
+            StatusCode::OK.into_response(),
+        )
+        .await;
     let scrape = crate::ops::router(state)
         .oneshot(get("/metrics"))
         .await

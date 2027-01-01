@@ -247,7 +247,7 @@ pub struct AppState {
     /// `MUNARIUM_CONSOLE_SESSIONS=enabled`, revocable sessions in the shared
     /// `console_sessions` table (in process on the memory store).
     pub console: crate::console_sessions::ConsoleSessions,
-    pub(crate) console_audit: crate::console_audit::MemoryStore,
+    pub(crate) console_audit: crate::console_audit::Records,
     /// This process's replica identity and deployment environment: the scope
     /// of its heartbeat and of the console fleet mode (ClearView SCALE-3 and
     /// LOGIN1, `replica_fleet.rs`).
@@ -1296,6 +1296,11 @@ impl AppState {
         .map_err(KernelError::InvalidInput)?;
         let mut sessions = crate::console_sessions::ConsoleSessions::new(console);
         sessions.proxy = proxy;
+        let console_audit = crate::console_audit::Records::new(
+            ledger.pg_pool().cloned(),
+            config.instance_id.clone(),
+            sessions.proxy.is_some(),
+        );
         let fleet = Arc::new(crate::replica_fleet::FleetIdentity::from_env());
         let quotas = Arc::new(crate::quotas::Quotas::new(
             ledger.pg_pool().cloned(),
@@ -1369,7 +1374,7 @@ impl AppState {
             draining: Default::default(),
             run_leases,
             console: sessions,
-            console_audit: Default::default(),
+            console_audit,
             fleet,
             mcp,
             boot_secret,

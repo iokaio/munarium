@@ -698,14 +698,15 @@ async fn s11_matrix_actions_follow_the_catalogue_and_audit_the_submitted_request
             assert_eq!(header("x-munarium-expected-tenant"), TENANT);
             assert!(body.contains(header("x-munarium-request-id")), "{slug}");
             last_request_id = header("x-munarium-request-id").into();
-            let report = crate::console_audit::list_matching(
-                state,
-                TENANT,
-                &Default::default(),
-                Some(last_request_id.parse().unwrap()),
-            )
-            .await
-            .unwrap();
+            let report = state
+                .console_audit
+                .list_matching(
+                    TENANT,
+                    &Default::default(),
+                    Some(last_request_id.parse().unwrap()),
+                )
+                .await
+                .unwrap();
             let row = &report.rows[0];
             assert_eq!(
                 row.outcome,
@@ -809,10 +810,12 @@ async fn s11_s12_tls_failure_before_send_is_unreachable() {
         assert_eq!(status, 502, "{path} {body}");
         assert!(body.contains("certificate not trusted"), "{path} {body}");
         assert!(page.matrix.as_ref().unwrap().seen().is_empty());
-        let report =
-            crate::console_audit::list_matching(&page.state, TENANT, &Default::default(), None)
-                .await
-                .unwrap();
+        let report = page
+            .state
+            .console_audit
+            .list_matching(TENANT, &Default::default(), None)
+            .await
+            .unwrap();
         assert_eq!(report.rows[0].outcome, "unreachable", "{path}");
     }
 }
@@ -1810,14 +1813,12 @@ async fn author_validate_export_download_and_apply_review() {
         .headers
         .iter()
         .any(|(key, value)| key == "x-munarium-expected-asset-version" && value == "1"));
-    let report = crate::console_audit::list_matching(
-        &page.state,
-        TENANT,
-        &Default::default(),
-        Some(id.parse().unwrap()),
-    )
-    .await
-    .unwrap();
+    let report = page
+        .state
+        .console_audit
+        .list_matching(TENANT, &Default::default(), Some(id.parse().unwrap()))
+        .await
+        .unwrap();
     assert_eq!(report.rows.len(), 1);
     assert_eq!(report.rows[0].product, "matrix");
     assert_eq!(report.rows[0].decision_id.as_deref(), Some("DEC/42"));
@@ -1839,10 +1840,12 @@ async fn author_validate_export_download_and_apply_review() {
     assert_eq!(status, 502);
     assert!(String::from_utf8(body).unwrap().contains("outcome unknown"));
     let id = headers["x-request-id"].to_str().unwrap().parse().unwrap();
-    let report =
-        crate::console_audit::list_matching(&page.state, TENANT, &Default::default(), Some(id))
-            .await
-            .unwrap();
+    let report = page
+        .state
+        .console_audit
+        .list_matching(TENANT, &Default::default(), Some(id))
+        .await
+        .unwrap();
     assert_eq!(report.rows[0].outcome, "unknown");
     stub.set("POST", "/v1/assets", Reply::Json(409, json!({
         "type": "https://munarium.ioka.io/problems/matrix/stale_review", "detail": "Registry changed"

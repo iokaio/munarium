@@ -626,7 +626,7 @@ fn proxy_refusal(
 }
 
 async fn finish_signin(state: &AppState, attempt: console_audit::Attempt, outcome: Completion) {
-    if attempt.finish(state, outcome).await.is_err() {
+    if attempt.finish(&state.console_audit, outcome).await.is_err() {
         tracing::error!("could not finish console sign-in audit");
     }
 }
@@ -647,15 +647,16 @@ async fn scoped_signin_refusal(
     reason: &'static str,
     response: Response,
 ) -> Response {
-    match console_audit::begin(
-        state,
-        tenant,
-        None,
-        operator.map_or(SignInKind::Token, |op| op.sign_in),
-        operator,
-        ServerAction::SignInRefused,
-    )
-    .await
+    match state
+        .console_audit
+        .begin(
+            tenant,
+            None,
+            operator.map_or(SignInKind::Token, |op| op.sign_in),
+            operator,
+            ServerAction::SignInRefused,
+        )
+        .await
     {
         Ok(attempt) => finish_signin(state, attempt, Completion::Refused(reason)).await,
         Err(_) => return signin_audit_unavailable(),
@@ -811,7 +812,7 @@ async fn authenticate_console_request(
         if proxy.direct.is_some() {
             return direct::refuse(state, reason);
         }
-        console_audit::record_unscoped_signin_refusal(state, category, reason);
+        console_audit::record_unscoped_signin_refusal(&state.metrics, category, reason);
         proxy_login_page(status, message, page, proxy.token_sign_in)
     };
     let using = if reading && request.uri().query() == Some(REFRESH_QUERY) {
@@ -870,7 +871,7 @@ async fn authenticate_console_request(
             Ok(claims) => claims,
             Err(Refusal::Expired) => {
                 console_audit::record_unscoped_signin_refusal(
-                    state,
+                    &state.metrics,
                     SignInRefusal::InvalidToken,
                     "token_expired",
                 );
@@ -996,15 +997,16 @@ async fn authenticate_console_request(
                     .await;
                 }
                 let session_id = crate::console_sessions::new_session_id();
-                let attempt = match console_audit::begin(
-                    state,
-                    &tenant,
-                    Some(&session_id),
-                    SignInKind::Proxy,
-                    Some(&operator),
-                    ServerAction::SignIn,
-                )
-                .await
+                let attempt = match state
+                    .console_audit
+                    .begin(
+                        &tenant,
+                        Some(&session_id),
+                        SignInKind::Proxy,
+                        Some(&operator),
+                        ServerAction::SignIn,
+                    )
+                    .await
                 {
                     Ok(attempt) => attempt,
                     Err(_) => return signin_audit_unavailable(),
@@ -2373,7 +2375,7 @@ async fn login_submit(
         _ if bootstrap_hash.is_some() => crate::console_bootstrap::tenant(),
         _ => {
             console_audit::record_unscoped_signin_refusal(
-                &state,
+                &state.metrics,
                 SignInRefusal::InvalidToken,
                 "token_invalid",
             );
@@ -2384,19 +2386,20 @@ async fn login_submit(
             };
         }
     };
-    let attempt = match console_audit::begin(
-        &state,
-        &tenant,
-        None,
-        if bootstrap_hash.is_some() {
-            SignInKind::Bootstrap
-        } else {
-            SignInKind::Token
-        },
-        None,
-        ServerAction::SignIn,
-    )
-    .await
+    let attempt = match state
+        .console_audit
+        .begin(
+            &tenant,
+            None,
+            if bootstrap_hash.is_some() {
+                SignInKind::Bootstrap
+            } else {
+                SignInKind::Token
+            },
+            None,
+            ServerAction::SignIn,
+        )
+        .await
     {
         Ok(attempt) => attempt,
         Err(_) => return signin_audit_unavailable(),
@@ -2827,17 +2830,18 @@ mod tests {
         tenant: &str,
         action: &str,
     ) -> Vec<crate::console_audit::ConsoleAction> {
-        crate::console_audit::list(
-            state,
-            tenant,
-            &crate::console_audit::ReportQuery {
-                action: Some(action.into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap()
-        .rows
+        state
+            .console_audit
+            .list(
+                tenant,
+                &crate::console_audit::ReportQuery {
+                    action: Some(action.into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .rows
     }
 
     #[tokio::test]
@@ -2965,47 +2969,57 @@ mod tests {
             role: ConsoleRole::Mgmt,
             sign_in: SignInKind::Proxy,
         };
-        let first = audit::begin(
-            state,
-            &tenant,
-            None,
-            operator.sign_in,
-            Some(&operator),
-            ServerAction::SignIn,
-        )
-        .await
-        .unwrap();
-        let second = audit::begin(
-            state,
-            &tenant,
-            None,
-            operator.sign_in,
-            Some(&operator),
-            ServerAction::SignOut,
-        )
-        .await
-        .unwrap();
-        audit::begin(
-            state,
-            &other,
-            None,
-            operator.sign_in,
-            Some(&operator),
-            ServerAction::SignInRefused,
-        )
-        .await
-        .unwrap()
-        .finish(state, Completion::Refused("forbidden"))
-        .await
-        .unwrap();
-        first.finish(state, Completion::Ok).await.unwrap();
+        let first = state
+            .console_audit
+            .begin(
+                &tenant,
+                None,
+                operator.sign_in,
+                Some(&operator),
+                ServerAction::SignIn,
+            )
+            .await
+            .unwrap();
+        let second = state
+            .console_audit
+            .begin(
+                &tenant,
+                None,
+                operator.sign_in,
+                Some(&operator),
+                ServerAction::SignOut,
+            )
+            .await
+            .unwrap();
+        state
+            .console_audit
+            .begin(
+                &other,
+                None,
+                operator.sign_in,
+                Some(&operator),
+                ServerAction::SignInRefused,
+            )
+            .await
+            .unwrap()
+            .finish(&state.console_audit, Completion::Refused("forbidden"))
+            .await
+            .unwrap();
+        first
+            .finish(&state.console_audit, Completion::Ok)
+            .await
+            .unwrap();
         let q = ReportQuery {
             operator: Some("operator-subject".into()),
             product: Some("server".into()),
             limit: Some(1),
             ..Default::default()
         };
-        let page = audit::list(state, &tenant.tenant_id, &q).await.unwrap();
+        let page = state
+            .console_audit
+            .list(&tenant.tenant_id, &q)
+            .await
+            .unwrap();
         assert_eq!(page.rows[0].outcome, "unknown");
         assert_eq!(page.rows[0].action, "sign-out");
         assert_eq!(page.rows[0].subject.as_deref(), Some("operator-subject"));
@@ -3013,7 +3027,11 @@ mod tests {
             cursor: page.next_cursor,
             ..q
         };
-        let page = audit::list(state, &tenant.tenant_id, &q).await.unwrap();
+        let page = state
+            .console_audit
+            .list(&tenant.tenant_id, &q)
+            .await
+            .unwrap();
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.rows[0].action, "sign-in");
         assert_eq!(page.rows[0].outcome, "ok");
@@ -3021,73 +3039,76 @@ mod tests {
         let refused = audit_rows(state, &other.tenant_id, "sign-in.refused").await;
         assert_eq!(refused.len(), 1);
         assert_eq!(refused[0].outcome, "refused");
-        second.finish(state, Completion::Failed).await.unwrap();
+        second
+            .finish(&state.console_audit, Completion::Failed)
+            .await
+            .unwrap();
         let rows = audit_rows(state, &tenant.tenant_id, "sign-out").await;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].outcome, "failed");
 
-        let apply = audit::begin(
-            state,
-            &tenant,
-            None,
-            operator.sign_in,
-            Some(&operator),
-            ServerAction::MatrixAuthor {
-                action: audit::MatrixAuthorAction::Apply,
-                target: Some("sample@2"),
-                decision: Some(("decision-42", Some("Approved change"))),
-            },
-        )
-        .await
-        .unwrap();
+        let apply = state
+            .console_audit
+            .begin(
+                &tenant,
+                None,
+                operator.sign_in,
+                Some(&operator),
+                ServerAction::MatrixAuthor {
+                    action: audit::MatrixAuthorAction::Apply,
+                    target: Some("sample@2"),
+                    decision: Some(("decision-42", Some("Approved change"))),
+                },
+            )
+            .await
+            .unwrap();
         let apply_id = apply.id();
-        apply.finish(state, Completion::Ok).await.unwrap();
-        let report = audit::list_matching(
-            state,
-            &tenant.tenant_id,
-            &ReportQuery::default(),
-            Some(apply_id),
-        )
-        .await
-        .unwrap();
+        apply
+            .finish(&state.console_audit, Completion::Ok)
+            .await
+            .unwrap();
+        let report = state
+            .console_audit
+            .list_matching(&tenant.tenant_id, &ReportQuery::default(), Some(apply_id))
+            .await
+            .unwrap();
         assert_eq!(report.rows.len(), 1);
         assert_eq!(report.rows[0].id, apply_id);
         assert_eq!(report.rows[0].product, "matrix");
         assert_eq!(report.rows[0].decision_id.as_deref(), Some("decision-42"));
         assert_eq!(report.rows[0].reason.as_deref(), Some("Approved change"));
-        let report = audit::list_matching(
-            state,
-            &other.tenant_id,
-            &ReportQuery::default(),
-            Some(apply_id),
-        )
-        .await
-        .unwrap();
+        let report = state
+            .console_audit
+            .list_matching(&other.tenant_id, &ReportQuery::default(), Some(apply_id))
+            .await
+            .unwrap();
         assert!(report.rows.is_empty());
 
         let mapping_decision = "d".repeat(256);
-        let mapping = audit::begin(
-            state,
-            &tenant,
-            None,
-            operator.sign_in,
-            Some(&operator),
-            ServerAction::Matrix {
-                action: "matrix.mapping.promote",
-                target: "sample",
-                decision: Some((&mapping_decision, None)),
-            },
-        )
-        .await
-        .unwrap();
-        let report = audit::list_matching(
-            state,
-            &tenant.tenant_id,
-            &ReportQuery::default(),
-            Some(mapping.id()),
-        )
-        .await
-        .unwrap();
+        let mapping = state
+            .console_audit
+            .begin(
+                &tenant,
+                None,
+                operator.sign_in,
+                Some(&operator),
+                ServerAction::Matrix {
+                    action: "matrix.mapping.promote",
+                    target: "sample",
+                    decision: Some((&mapping_decision, None)),
+                },
+            )
+            .await
+            .unwrap();
+        let report = state
+            .console_audit
+            .list_matching(
+                &tenant.tenant_id,
+                &ReportQuery::default(),
+                Some(mapping.id()),
+            )
+            .await
+            .unwrap();
         assert_eq!(
             report.rows[0].decision_id.as_deref(),
             Some(mapping_decision.as_str())
@@ -3095,7 +3116,7 @@ mod tests {
         assert!(report.rows[0].reason.is_none());
 
         audit::record_unscoped_signin_refusal(
-            state,
+            &state.metrics,
             audit::SignInRefusal::InvalidToken,
             "token_invalid",
         );
@@ -3955,11 +3976,12 @@ mod tests {
             "NUL confirmation refusals must not save the tool set"
         );
 
-        let rows =
-            crate::console_audit::list(&state, "t", &crate::console_audit::ReportQuery::default())
-                .await
-                .unwrap()
-                .rows;
+        let rows = state
+            .console_audit
+            .list("t", &crate::console_audit::ReportQuery::default())
+            .await
+            .unwrap()
+            .rows;
         assert_eq!(rows.len(), 2, "both refused confirmations must be audited");
         for row in &rows {
             assert_eq!(row.outcome, "refused");
@@ -4066,11 +4088,12 @@ mod tests {
         .await;
         assert_eq!(resp_plan.status(), StatusCode::CONFLICT);
 
-        let refusals =
-            crate::console_audit::list(&state, "t", &crate::console_audit::ReportQuery::default())
-                .await
-                .unwrap()
-                .rows;
+        let refusals = state
+            .console_audit
+            .list("t", &crate::console_audit::ReportQuery::default())
+            .await
+            .unwrap()
+            .rows;
         let expected_codes = ["forbidden", "view-only", "csrf", "stale-plan"];
         for code in expected_codes {
             let row = refusals
@@ -8666,7 +8689,9 @@ operators:
             .status(),
             StatusCode::UNAUTHORIZED
         );
-        let report = console_audit::list(&second, &tenant, &Default::default())
+        let report = second
+            .console_audit
+            .list(&tenant, &Default::default())
             .await
             .unwrap();
         assert_eq!(report.rows.len(), 3);
@@ -8689,7 +8714,9 @@ operators:
         for secret in [&token, &handle, csrf] {
             assert!(!encoded.contains(secret));
         }
-        assert!(console_audit::list(&second, &other, &Default::default())
+        assert!(second
+            .console_audit
+            .list(&other, &Default::default())
             .await
             .unwrap()
             .rows

@@ -5,7 +5,7 @@
 use super::{section, MatrixPage};
 use crate::{
     charts::esc,
-    console_audit::{self, Attempt, Completion, MatrixAuthorAction as Action, ServerAction},
+    console_audit::{Attempt, Completion, MatrixAuthorAction as Action, ServerAction},
     dashboard::{action_plan, csrf_field, inventory::urlencode, plan_ok, states, Secret},
     matrix_mgmt::{
         check_reviewed_asset_apply, AssetApplyReview, AssetKind, Client, Error, ResultOf,
@@ -145,26 +145,27 @@ async fn start(
     if !page.admin.custom_action_allowed(action.key()) {
         return Err(StatusCode::FORBIDDEN.into_response());
     }
-    match console_audit::begin(
-        state,
-        &admin.tenant,
-        admin.session.as_deref(),
-        admin.operator.as_ref().map_or(
-            if admin.bootstrap {
-                crate::dashboard::SignInKind::Bootstrap
-            } else {
-                crate::dashboard::SignInKind::Token
+    match state
+        .console_audit
+        .begin(
+            &admin.tenant,
+            admin.session.as_deref(),
+            admin.operator.as_ref().map_or(
+                if admin.bootstrap {
+                    crate::dashboard::SignInKind::Bootstrap
+                } else {
+                    crate::dashboard::SignInKind::Token
+                },
+                |operator| operator.sign_in,
+            ),
+            admin.operator.as_ref(),
+            ServerAction::MatrixAuthor {
+                action,
+                target,
+                decision,
             },
-            |operator| operator.sign_in,
-        ),
-        admin.operator.as_ref(),
-        ServerAction::MatrixAuthor {
-            action,
-            target,
-            decision,
-        },
-    )
-    .await
+        )
+        .await
     {
         Ok(attempt) => Ok(attempt),
         Err(_) => Err(page
@@ -392,7 +393,9 @@ async fn edit(
             EditStep::Validate => validate(&page, &id, form, identity).await,
         }
     };
-    attempt.finish_response(&state, completion, response).await
+    attempt
+        .finish_response(&state.console_audit, completion, response)
+        .await
 }
 
 async fn seed(page: &MatrixPage<'_>, id: &str, form: Edit) -> (Completion, Response) {
@@ -687,7 +690,9 @@ async fn export(
     };
     let id = attempt.id().to_string();
     let (completion, response) = export_result(&page, &id, form).await;
-    attempt.finish_response(&state, completion, response).await
+    attempt
+        .finish_response(&state.console_audit, completion, response)
+        .await
 }
 
 async fn export_result(page: &MatrixPage<'_>, id: &str, form: Export) -> (Completion, Response) {
@@ -868,7 +873,9 @@ async fn apply(
             )
         }
     };
-    attempt.finish_response(&state, completion, response).await
+    attempt
+        .finish_response(&state.console_audit, completion, response)
+        .await
 }
 
 async fn apply_result(
