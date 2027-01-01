@@ -285,10 +285,12 @@ crashes, power loss, backup restore, or arbitrary external effects.
 `ledger_events` is range-partitioned on `tenant_seq` with a DEFAULT
 partition. The daily sweep creates the next 10M-wide partition when the
 high-water mark comes within 2M of the top bound, so overflow should never
-happen. If an ERROR log names a partition-overlap failure, rows have
-already landed in `ledger_events_default` and the automatic path stops
-(creating the range over occupied default rows is impossible). Manual
-recovery, as a DBA change ticket:
+happen. Ledger writes continue meanwhile. A sweep that fails is repeated after
+five minutes. If a long read of the whole ledger is running, the ERROR log says
+that the partition was postponed; end that read if the message repeats. If the
+ERROR log names a partition-overlap failure, rows have already landed in
+`ledger_events_default`, and no later sweep can create the range over them. The
+error repeats until the manual recovery, as a DBA change ticket:
 
 ```sql
 BEGIN;

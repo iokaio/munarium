@@ -788,23 +788,26 @@ impl Ledger {
             }
         }
         // ledger_events partition maintenance (pg mode): one sweep now and
-        // one per day. Advisory-locked inside the sweep, so N instances are
-        // safe; must run BEFORE overflow into the default partition (the
-        // module header in munarium-store-pg/src/partitions.rs has the story).
+        // one per day, a failed one again after five minutes. Advisory-locked
+        // inside the sweep, so N instances are safe; must run BEFORE overflow
+        // into the default partition (the module header in
+        // munarium-store-pg/src/partitions.rs has the story).
         if let StoreRegistry::Pg(base) = &self.stores {
             let pool = base.pool().clone();
             workers.start(async move {
                 loop {
+                    let mut pause = 86_400;
                     match munarium_store_pg::partitions::ensure_ledger_partitions(&pool).await {
                         Ok(Some(name)) => {
                             tracing::info!(partition = %name, "created next ledger_events partition")
                         }
                         Ok(None) => {}
                         Err(e) => {
-                            tracing::error!(error = %e, "ledger partition maintenance failed")
+                            tracing::error!(error = %e, "ledger partition maintenance failed");
+                            pause = 300;
                         }
                     }
-                    tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
                 }
             });
         }
