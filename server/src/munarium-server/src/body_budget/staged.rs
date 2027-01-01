@@ -55,3 +55,28 @@ impl Staged {
         .await?
     }
 }
+
+// The download pool has no builders. Use its existing half-share accounting
+// so one guard releases both charges when the anonymous file closes.
+#[cfg(feature = "code-mode")]
+impl super::Budget {
+    pub(crate) fn reserve_compute(self: &std::sync::Arc<Self>, bytes: u64) -> Option<Reservation> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut usage = self.usage();
+        let total = usage.bytes + u128::from(bytes);
+        if bytes > self.build_limit() - usage.builds || total > u128::from(self.limit) {
+            self.refusals
+                .store(self.refusals.load(Relaxed).saturating_add(1), Relaxed);
+            return None;
+        }
+        usage.builds += bytes;
+        usage.bytes = total;
+        self.build_bytes.store(usage.builds, Relaxed);
+        self.publish(total);
+        Some(Reservation {
+            pool: self.clone(),
+            held: bytes,
+            build: bytes,
+        })
+    }
+}
