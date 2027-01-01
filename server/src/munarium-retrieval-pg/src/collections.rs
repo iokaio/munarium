@@ -548,7 +548,7 @@ pub fn select_collection_indices(
     indices
 }
 
-fn row_to_info(row: &sqlx::postgres::PgRow) -> CollectionInfo {
+pub(crate) fn row_to_info(row: &sqlx::postgres::PgRow) -> CollectionInfo {
     CollectionInfo {
         id: row.get("id"),
         name: row.get("name"),
@@ -560,6 +560,10 @@ fn row_to_info(row: &sqlx::postgres::PgRow) -> CollectionInfo {
         created_at: row.get("created_at_text"),
     }
 }
+
+/// The setting of pgvector 0.8 that keeps a graph search going until it has
+/// enough rows after the filter.
+const ITERATIVE_SCAN: &str = "hnsw.iterative_scan";
 
 const INFO_COLUMNS: &str = "id, name, shape_ref, access_level, compartments, status, description, created_at::text AS created_at_text";
 
@@ -1592,8 +1596,52 @@ impl PgRetrieval {
         prepared: &PreparedSearchQuery,
         index_version: Option<&str>,
     ) -> Result<SearchResult> {
-        self.search_collection_leg(collection_id, prepared, index_version, None, None)
+        self.search_collection_leg(collection_id, prepared, index_version, None, None, None)
             .await
+    }
+
+    /// [`Self::search_collection_prepared`] with the version and the retention
+    /// decisions that [`Self::search_decisions`] read for this request.
+    pub async fn search_collection_decided(
+        &self,
+        collection_id: &str,
+        prepared: &PreparedSearchQuery,
+        decided: &crate::decisions::IndexDecision,
+        sources: Option<&crate::SourceFilter>,
+    ) -> Result<SearchResult> {
+        self.search_collection_leg(collection_id, prepared, None, None, sources, Some(decided))
+            .await
+    }
+
+    /// The transaction of a graph search of the vectors, with its settings.
+    /// One statement sets both. An older pgvector rejects it for the name in
+    /// `iterative`, and then the transaction starts again without that one.
+    async fn graph_search(
+        &self,
+        candidates: i64,
+        iterative: &str,
+    ) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {
+        let ef_search = candidates.clamp(40, 1000).to_string();
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        if sqlx::query(
+            "SELECT set_config('hnsw.ef_search', $1, true),
+                    set_config($2, 'relaxed_order', true)",
+        )
+        .bind(&ef_search)
+        .bind(iterative)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+        {
+            tx.rollback().await.map_err(storage_err)?;
+            tx = self.pool.begin().await.map_err(storage_err)?;
+            sqlx::query("SELECT set_config('hnsw.ef_search', $1, true)")
+                .bind(&ef_search)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage_err)?;
+        }
+        Ok(tx)
     }
 
     /// The collection search, with the vector leg drawn either from the
@@ -1607,6 +1655,7 @@ impl PgRetrieval {
         index_version: Option<&str>,
         semantic: Option<&crate::semantic::SemanticQuery>,
         sources: Option<&crate::SourceFilter>,
+        decided: Option<&crate::decisions::IndexDecision>,
     ) -> Result<SearchResult> {
         // A prepared query with no lexical plan still has to name the text it
         // came from; an empty plan is the caller asking for the vector leg
@@ -1629,9 +1678,16 @@ impl PgRetrieval {
             }
         };
         let query: &str = plan.original.as_str();
-        let (index_id, watermark, exact_hash) = self
-            .resolve_collection_index(collection_id, index_version)
-            .await?;
+        let (index_id, watermark, exact_hash) = match decided {
+            Some(decided) => {
+                let (id, watermark, exact_hash) = decided.resolve()?;
+                (id.to_owned(), watermark, exact_hash)
+            }
+            None => {
+                self.resolve_collection_index(collection_id, index_version)
+                    .await?
+            }
+        };
 
         let expanded_query: &str = plan.expanded.as_str();
         let expansion_weight = plan.expansion_weight;
@@ -1755,7 +1811,7 @@ impl PgRetrieval {
         // LIMIT is met after the index_version filter — a partition holds the
         // retiring version's chunks beside the active one's, and without it
         // those rows silently consumed the ef_search budget. Older pgvector
-        // rejects the unknown name; that SET is savepointed and skipped.
+        // rejects the unknown name; the transaction then starts again without it.
         // No embedding means no vector leg at all -- not a leg bound to NULL.
         // `embedding <=> NULL` is NULL, so an ORDER BY over it returns rows in
         // arbitrary order, which would look like a working vector leg while
@@ -1774,36 +1830,17 @@ impl PgRetrieval {
             }
             (None, None) => Vec::new(),
             (None, Some(qvec)) => {
-                let mut tx = self.pool.begin().await.map_err(storage_err)?;
-                let order = if exact_hash || sources.is_some() {
+                let (mut tx, order) = if exact_hash || sources.is_some() {
                     // The expression prevents use of the partition-wide HNSW
                     // graph. Break ties before LIMIT so replay selects the same
                     // candidate set even when adjacent versions change.
-                    "(embedding <=> $4) + 0, chunk_id"
+                    let tx = self.pool.begin().await.map_err(storage_err)?;
+                    (tx, "(embedding <=> $4) + 0, chunk_id")
                 } else {
-                    let ef_search = prepared.vector_candidates.clamp(40, 1000);
-                    sqlx::query("SELECT set_config('hnsw.ef_search', $1, true)")
-                        .bind(ef_search.to_string())
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(storage_err)?;
-                    sqlx::query("SAVEPOINT iterative_scan")
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(storage_err)?;
-                    if sqlx::query(
-                        "SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)",
-                    )
-                    .execute(&mut *tx)
-                    .await
-                    .is_err()
-                    {
-                        sqlx::query("ROLLBACK TO SAVEPOINT iterative_scan")
-                            .execute(&mut *tx)
-                            .await
-                            .map_err(storage_err)?;
-                    }
-                    "embedding <=> $4"
+                    let tx = self
+                        .graph_search(prepared.vector_candidates, ITERATIVE_SCAN)
+                        .await?;
+                    (tx, "embedding <=> $4")
                 };
                 // Apply runbook content penalties to the selected pool.
                 let sql = format!(
@@ -2861,5 +2898,44 @@ mod number_form_tests {
     #[test]
     fn a_nonnumeric_query_short_circuits_to_nothing() {
         assert!(number_query_digits("What did Washington write to Congress?").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod graph_search_tests {
+    use super::*;
+
+    /// pgvector refuses a name of its prefix that it does not know, as an
+    /// older one refuses `hnsw.iterative_scan`.
+    #[tokio::test]
+    async fn a_setting_that_pgvector_rejects_leaves_the_other_one() {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("UNAVAILABLE: isolated PostgreSQL required");
+            return;
+        };
+        munarium_store_pg::PgStore::connect(&url, "graph-search")
+            .await
+            .unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        // The library is loaded with the first use of its type.
+        let load = "SELECT '[1]'::vector::text";
+        sqlx::query(load).execute(&pool).await.unwrap();
+        let pg = PgRetrieval::new(pool, "graph-search");
+        for (name, accepted) in [(ITERATIVE_SCAN, true), ("hnsw.not_a_setting", false)] {
+            let mut tx = pg.graph_search(70, name).await.unwrap();
+            let (ef, iterative): (String, Option<String>) = sqlx::query_as(
+                "SELECT current_setting('hnsw.ef_search'), current_setting($1, true)",
+            )
+            .bind(name)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(ef, "70", "{name}");
+            assert_eq!(iterative.as_deref() == Some("relaxed_order"), accepted);
+        }
     }
 }

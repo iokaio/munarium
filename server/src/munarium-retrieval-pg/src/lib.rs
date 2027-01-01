@@ -60,6 +60,7 @@ pub type ActivationTransaction<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
 mod collection_retention;
 mod collections;
+pub mod decisions;
 pub mod direct;
 pub mod export;
 mod extraction_cache;

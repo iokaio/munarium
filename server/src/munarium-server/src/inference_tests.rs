@@ -2826,6 +2826,7 @@ async fn datastore_mode_searches_semantic_collections_on_both_engines() {
         .with_inference(Arc::new(crate::inference::Governor {
             runtime: h.state.inference.clone(),
             tenant: h.tenant.clone(),
+            decided: None,
         }));
     let prepared = service.prepare_query("orchid nebula", &Default::default());
     let col = h.collection.as_str();

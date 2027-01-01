@@ -135,6 +135,24 @@ pub(crate) async fn data_plane_access(
     uid: &str,
     required_scope: &str,
 ) -> ApiResult<munarium_access::AccessCtx> {
+    let access = data_plane_caller(state, headers, uid, required_scope)?;
+    if !access.jti.is_empty() {
+        state
+            .check_revocation(&access)
+            .await
+            .map_err(promote_auth_error)?;
+    }
+    Ok(access)
+}
+
+/// [`data_plane_access`] without the look-up of the token, for a handler
+/// whose decision statement includes it (`request_decisions`).
+pub(crate) fn data_plane_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    uid: &str,
+    required_scope: &str,
+) -> ApiResult<munarium_access::AccessCtx> {
     let principal = state
         .authenticate_principal(bearer(headers))
         .map_err(promote_auth_error)?;
@@ -143,12 +161,6 @@ pub(crate) async fn data_plane_access(
         return Err(ApiError::Custom(crate::error::CustomError::scope_missing(
             required_scope,
         )));
-    }
-    if !access.jti.is_empty() {
-        state
-            .check_revocation(&access)
-            .await
-            .map_err(promote_auth_error)?;
     }
     Ok(access)
 }
@@ -1297,6 +1309,7 @@ pub(crate) fn stage_dto(s: &munarium_retrieval::inference::StageReceipt) -> dto:
 }
 
 /// Both transports authorize collection reads before resolving index metadata.
+/// The token is decided here too, so a caller need not look it up first.
 pub(crate) async fn collection_search(
     state: &AppState,
     access: &munarium_access::AccessCtx,
@@ -1309,26 +1322,15 @@ pub(crate) async fn collection_search(
     munarium_core::retrieval::SearchResult,
     munarium_retrieval::SearchExecution,
 )> {
+    let references = [name];
+    let decided = crate::request_decisions::search(state, access, &references, pin).await?;
     let retrieval = state
         .retrieval_for(&access.tenant_id)?
         .with_caller(&access.uid);
-    let info = match retrieval.collection_by_id(name).await {
-        Ok(info) => info,
-        Err(KernelError::NotFound { .. }) => retrieval.collection_by_name(name).await?,
-        Err(e) => return Err(e.into()),
-    };
-    if info.status != "active" || !access.permits(info.access_level, &info.compartments) {
-        // Same shape as a real miss: never reveal that a collection the
-        // caller cannot clear exists.
-        return Err(ApiError::Mesh(KernelError::NotFound {
-            kind: "collection",
-            id: name.to_owned(),
-        }));
-    }
     let params = munarium_core::retrieval::SearchParams {
         top_k,
         query_expansions: crate::vocabulary_api::Expansion::new(query)
-            .rules(state, &access.tenant_id, &info.id)
+            .decided_rules(state, &access.tenant_id, decided.collection(0)?)
             .await?
             .1,
         ..Default::default()
@@ -1336,10 +1338,7 @@ pub(crate) async fn collection_search(
     // The same prepared query and dispatch `search_collection` uses; the
     // disclosed variant only keeps the observations.
     let prepared = retrieval.prepare_query(query, &params);
-    let (result, execution) = retrieval
-        .search_documents(&info.id, &prepared, pin, None, filter)
-        .await?;
-    Ok((result, execution))
+    decided.run(retrieval, &prepared, filter).await
 }
 
 #[utoipa::path(post, path = "/v1/search",
@@ -1357,8 +1356,7 @@ async fn hybrid_search(
         let uid = uid
             .map(|axum::Extension(u)| u.0)
             .unwrap_or_else(|| "anonymous".to_string());
-        let access =
-            data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY).await?;
+        let access = data_plane_caller(&state, &headers, &uid, munarium_access::SCOPE_QUERY)?;
         let (result, execution) = collection_search(
             &state,
             &access,

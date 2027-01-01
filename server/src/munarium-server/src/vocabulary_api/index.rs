@@ -257,6 +257,31 @@ impl Expansion {
             .retrieval_for(tenant)?
             .assert_scope_readable("collection", collection)
             .await?;
+        self.pinned_rules(state, tenant, collection).await
+    }
+
+    /// The same rules when the decision statement of this request has read the
+    /// retention of the collection and the revisions of its vocabulary. Only
+    /// phrases need the transaction that pins them to their revision.
+    pub(crate) async fn decided_rules(
+        &mut self,
+        state: &AppState,
+        tenant: &str,
+        decided: &munarium_retrieval::decisions::CollectionDecision,
+    ) -> Result<(i64, Vec<QueryExpansionRule>)> {
+        decided.index.assert_scope_readable()?;
+        if decided.vocabulary.has_no_phrases() {
+            return Ok((decided.vocabulary.revision, Vec::new()));
+        }
+        self.pinned_rules(state, tenant, &decided.info.id).await
+    }
+
+    async fn pinned_rules(
+        &mut self,
+        state: &AppState,
+        tenant: &str,
+        collection: &str,
+    ) -> Result<(i64, Vec<QueryExpansionRule>)> {
         let (mut tx, rev, lengths) =
             pin(crate::runbooks_api::pool(state)?, tenant, collection).await?;
         let mut rules = Vec::new();

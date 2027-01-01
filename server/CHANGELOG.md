@@ -21,6 +21,10 @@ for registry availability, digests and public signing instructions. The detailed
   the run stayed `running` for good. An interrupted step that needed approval
   asks for it again. Runs no longer hold a database connection each beside
   the pool. All runs of a Server share one. This adds migration 0138.
+- A search of one collection sends fewer commands to PostgreSQL. The token, the
+  collection with its access level, its retention, the index version, the
+  vocabulary revision and the inference binding are now read in one statement,
+  on every request and on the primary. Refusals and their order are the same.
 
 - Creating a collection no longer stops searches. Previously it waited until
   the running searches of all collections in PostgreSQL had ended, and every

@@ -221,6 +221,7 @@ impl Check<'_> {
         let governor = Governor {
             runtime: self.state.inference.clone(),
             tenant: access.tenant_id.clone(),
+            decided: None,
         };
         let retrieval = self
             .state

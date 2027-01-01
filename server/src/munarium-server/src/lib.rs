@@ -151,6 +151,9 @@ mod recovery_epoch;
 mod replica_fleet;
 mod report_page;
 mod reports_api;
+mod request_decisions;
+#[cfg(test)]
+mod request_decisions_tests;
 mod rest;
 mod rest_socket;
 mod runbooks_api;

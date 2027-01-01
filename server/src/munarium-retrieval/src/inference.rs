@@ -40,6 +40,7 @@ use munarium_core::retrieval::{PreparedSearchQuery, SearchHit, SearchResult};
 use munarium_core::Result;
 
 use crate::build_metrics::{IndexBuildKind, IndexBuildPhase, IndexBuildTimer};
+use crate::decisions::IndexDecision;
 use munarium_retrieval_pg::semantic::{SemanticQuery, SemanticSpace};
 
 /// Whether a read is one collection's own result or one member of a fan-out
@@ -564,11 +565,56 @@ impl crate::Retrieval {
                 .await?;
         }
         let (version, _) = self.pg.resolve_index_version(collection, pin).await?;
+        self.search_filtered(collection, prepared, &version, kind, read, filter, None)
+            .await
+    }
+
+    /// One search of one collection with the decisions that
+    /// [`Self::search_decisions`] read for this request. A read that waits for
+    /// an inference endpoint reads the retention of its version again.
+    pub async fn search_decided(
+        &self,
+        collection: &str,
+        prepared: &PreparedSearchQuery,
+        pin: Option<&str>,
+        decided: &IndexDecision,
+        filter: Option<&DocumentFilter>,
+    ) -> Result<(SearchResult, crate::SearchExecution)> {
+        let kind = ReadKind::Single;
+        let Some(filter) = filter else {
+            return self
+                .search_scoped(collection, prepared, pin, kind, None, None, Some(decided))
+                .await;
+        };
+        let (version, _, _) = decided.resolve()?;
+        self.search_filtered(
+            collection,
+            prepared,
+            version,
+            kind,
+            None,
+            filter,
+            Some(decided),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn search_filtered(
+        &self,
+        collection: &str,
+        prepared: &PreparedSearchQuery,
+        version: &str,
+        kind: ReadKind,
+        read: Option<&FanOutRead>,
+        filter: &DocumentFilter,
+        decided: Option<&IndexDecision>,
+    ) -> Result<(SearchResult, crate::SearchExecution)> {
         let sources = self
             .pg
             .source_filter(
                 collection,
-                &version,
+                version,
                 &filter.prefixes,
                 &filter.media_types,
                 filter
@@ -581,10 +627,11 @@ impl crate::Retrieval {
         self.search_scoped(
             collection,
             prepared,
-            Some(&version),
+            Some(version),
             kind,
             read,
             Some(&sources),
+            decided,
         )
         .await
     }
@@ -595,10 +642,11 @@ impl crate::Retrieval {
         prepared: &PreparedSearchQuery,
         pin: Option<&str>,
         sources: Option<&munarium_retrieval_pg::SourceFilter>,
+        decided: Option<&IndexDecision>,
     ) -> Result<(SearchResult, crate::SearchExecution)> {
         let (Some(version), Some(sources)) = (pin, sources) else {
             return self
-                .search_collection_dispatch(collection, prepared, pin)
+                .search_collection_dispatch(collection, prepared, pin, decided)
                 .await;
         };
         if self.mode == crate::RetrievalMode::Datastore {
@@ -609,8 +657,7 @@ impl crate::Retrieval {
             })?;
             if plane.routes_to_datastore("collection", collection).await? {
                 let (_, watermark) = self
-                    .pg
-                    .resolve_index_version(collection, Some(version))
+                    .decided_version(collection, Some(version), decided)
                     .await?;
                 let prepared = Arc::new(prepared.clone());
                 return plane
@@ -627,10 +674,18 @@ impl crate::Retrieval {
                     .map(|(result, work)| (result, crate::SearchExecution::datastore(&work)));
             }
         }
-        let result = self
-            .pg
-            .search_restricted(collection, prepared, version, None, Some(sources))
-            .await?;
+        let result = match decided {
+            Some(decided) => {
+                self.pg
+                    .search_collection_decided(collection, prepared, decided, Some(sources))
+                    .await?
+            }
+            None => {
+                self.pg
+                    .search_restricted(collection, prepared, version, None, Some(sources))
+                    .await?
+            }
+        };
         Ok((result, crate::SearchExecution::postgres(prepared)))
     }
 
@@ -656,10 +711,38 @@ impl crate::Retrieval {
         kind: ReadKind,
         read: Option<&FanOutRead>,
     ) -> Result<(SearchResult, crate::SearchExecution)> {
-        self.search_scoped(collection_id, prepared, index_version, kind, read, None)
-            .await
+        self.search_scoped(
+            collection_id,
+            prepared,
+            index_version,
+            kind,
+            read,
+            None,
+            None,
+        )
+        .await
     }
 
+    /// The version of a search: as decided for this request, else read now.
+    pub(crate) async fn decided_version(
+        &self,
+        collection_id: &str,
+        index_version: Option<&str>,
+        decided: Option<&IndexDecision>,
+    ) -> Result<(String, i64)> {
+        match decided {
+            Some(decided) => decided
+                .resolve()
+                .map(|(id, watermark, _)| (id.to_owned(), watermark)),
+            None => {
+                self.pg
+                    .resolve_index_version(collection_id, index_version)
+                    .await
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn search_scoped(
         &self,
         collection_id: &str,
@@ -668,6 +751,7 @@ impl crate::Retrieval {
         kind: ReadKind,
         read: Option<&FanOutRead>,
         sources: Option<&munarium_retrieval_pg::SourceFilter>,
+        decided: Option<&IndexDecision>,
     ) -> Result<(SearchResult, crate::SearchExecution)> {
         let caller = self.caller.as_deref().unwrap_or("unattributed");
         // A fan-out member keeps the plan (and the deadline) its read
@@ -689,13 +773,12 @@ impl crate::Retrieval {
         };
         let Some(plan) = plan else {
             return self
-                .dispatch_documents(collection_id, prepared, index_version, sources)
+                .dispatch_documents(collection_id, prepared, index_version, sources, decided)
                 .await;
         };
         let revision = plan.policy_revision;
         let (index_id, watermark) = self
-            .pg
-            .resolve_index_version(collection_id, index_version)
+            .decided_version(collection_id, index_version, decided)
             .await?;
         let semantic = self.pg.semantic_identity(&index_id).await?;
         let mut stages = Vec::new();
@@ -712,7 +795,7 @@ impl crate::Retrieval {
                         "hash_index",
                     ));
                 }
-                self.dispatch_documents(collection_id, prepared, Some(&index_id), sources)
+                self.dispatch_documents(collection_id, prepared, Some(&index_id), sources, None)
                     .await?
             }
             Some((identity, dims)) => {

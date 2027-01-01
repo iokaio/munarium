@@ -339,8 +339,15 @@ impl PgRetrieval {
                 ));
             }
         }
-        self.search_collection_leg(collection_id, prepared, Some(index_id), semantic, sources)
-            .await
+        self.search_collection_leg(
+            collection_id,
+            prepared,
+            Some(index_id),
+            semantic,
+            sources,
+            None,
+        )
+        .await
     }
 
     /// The semantic vector leg's candidates, with the same columns and

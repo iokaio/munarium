@@ -50,6 +50,8 @@
 
 pub mod backfill;
 pub mod build_metrics;
+/// The decisions of a request, read in one statement.
+pub use munarium_retrieval_pg::decisions;
 pub use munarium_retrieval_pg::REUSE_RECIPE_VERSION;
 pub mod capabilities;
 pub mod config;
@@ -544,14 +546,16 @@ impl Retrieval {
         collection_id: &str,
         prepared: &PreparedSearchQuery,
         index_version: Option<&str>,
+        decided: Option<&decisions::IndexDecision>,
     ) -> Result<(SearchResult, SearchExecution)> {
-        match index_version {
-            Some(version) => {
+        match (decided, index_version) {
+            (Some(decided), _) => decided.assert_readable()?,
+            (None, Some(version)) => {
                 self.pg
                     .assert_collection_version_readable(collection_id, version)
                     .await?
             }
-            None => {
+            (None, None) => {
                 self.pg
                     .assert_scope_readable("collection", collection_id)
                     .await?
@@ -578,8 +582,7 @@ impl Retrieval {
                     // read the PostgreSQL path performs; only the physical
                     // artifact is the datastore's choice.
                     let (version_id, watermark) = self
-                        .pg
-                        .resolve_index_version(collection_id, index_version)
+                        .decided_version(collection_id, index_version, decided)
                         .await?;
                     let prepared = std::sync::Arc::new(prepared.clone());
                     return plane
@@ -595,10 +598,19 @@ impl Retrieval {
                 }
             }
         }
-        self.pg
-            .search_collection_prepared(collection_id, prepared, index_version)
-            .await
-            .map(|result| (result, SearchExecution::postgres(prepared)))
+        match decided {
+            Some(decided) => {
+                self.pg
+                    .search_collection_decided(collection_id, prepared, decided, None)
+                    .await
+            }
+            None => {
+                self.pg
+                    .search_collection_prepared(collection_id, prepared, index_version)
+                    .await
+            }
+        }
+        .map(|result| (result, SearchExecution::postgres(prepared)))
     }
 
     /// Search one collection, preparing inline.
@@ -721,6 +733,22 @@ impl Retrieval {
 
     pub async fn collection_by_name(&self, name: &str) -> Result<CollectionInfo> {
         self.visible(self.pg.collection_by_name(name).await?, name)
+    }
+
+    /// The decisions of one search, read in one statement on the primary. A
+    /// collection this handle must not see counts as missing, so a reference
+    /// that is the id of one can still be the name of another.
+    pub async fn search_decisions(
+        &self,
+        ask: decisions::SearchQuestion<'_>,
+    ) -> Result<decisions::SearchDecisions> {
+        let mut read = self.pg.search_decisions(ask).await?;
+        if let Some(allows) = &self.collection_filter {
+            for named in &mut read.collections {
+                named.retain(|c| allows(&c.info));
+            }
+        }
+        Ok(read)
     }
 
     pub async fn list_collections(&self) -> Result<Vec<CollectionInfo>> {

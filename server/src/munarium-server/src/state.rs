@@ -1638,6 +1638,7 @@ impl AppState {
                 .with_inference(Arc::new(crate::inference::Governor {
                     runtime: self.inference.clone(),
                     tenant: tenant_id.to_string(),
+                    decided: None,
                 }));
         if self.retrieval.capabilities.effective_mode
             == munarium_retrieval::RetrievalMode::Datastore
@@ -1945,13 +1946,21 @@ impl AppState {
         }
     }
 
+    /// Whether the record of this token decides. A static token has no record,
+    /// and the record of an application's token has its own reader.
+    pub(crate) fn reads_revocation(&self, jti: &str) -> bool {
+        !jti.is_empty()
+            && !crate::applications::is_application_token(jti)
+            && (self.config.token_revocation_check || jti.starts_with("ed-"))
+    }
+
     /// Consult the shared issuance record. Only HS256 can opt out.
     pub async fn check_revocation(&self, access: &munarium_access::AccessCtx) -> Result<()> {
         let jti = &access.jti;
         if crate::applications::is_application_token(jti) {
             return crate::applications::check_live(self, access).await;
         }
-        if !self.config.token_revocation_check && !jti.starts_with("ed-") {
+        if !self.reads_revocation(jti) {
             return Ok(());
         }
         let Some(pool) = self.pg_pool() else {

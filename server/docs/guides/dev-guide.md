@@ -12030,8 +12030,9 @@ revoked token dies only at its `exp`, and the deny-list serves as an audit
 record.
 
 With the default check on, each verification adds an indexed lookup
-against `access_tokens` (`check_revocation` in `state.rs`). Revocation then
-takes effect at the next use.
+against `access_tokens` (`check_revocation` in `state.rs`, or the decision
+statement of a search in `request_decisions.rs`). Revocation then takes
+effect at the next use.
 
 If your compliance rules require a clear kill switch for events such as a
 terminated employee or incident response, keep the check on. Use the
