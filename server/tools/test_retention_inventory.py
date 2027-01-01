@@ -32,6 +32,43 @@ class RetentionInventoryTests(unittest.TestCase):
     def test_repository_inventory(self):
         self.assertEqual([], self.errors())
 
+    def conversion(self, old="", new=""):
+        sql = """
+            ALTER TABLE interactions RENAME TO interactions_prior;
+            ALTER TABLE interactions_prior DROP CONSTRAINT interactions_pkey;
+            ALTER TABLE interactions_prior ADD PRIMARY KEY(tenant_id, id, created_at);
+            CREATE TABLE interactions (
+                LIKE interactions_prior INCLUDING DEFAULTS INCLUDING STORAGE,
+                PRIMARY KEY (tenant_id, id, created_at)
+            ) PARTITION BY RANGE (created_at);
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "0010.sql").write_text(
+                "CREATE TABLE interactions (tenant_id text, id text, created_at timestamptz, request jsonb);",
+                encoding="utf-8",
+            )
+            (root / "0142_interaction_ranges.sql").write_text(sql.replace(old, new), encoding="utf-8")
+            return checker.schema(root)
+
+    def test_audit_conversion_requires_inventory_for_old_range(self):
+        actual = self.conversion()
+        self.assertEqual(actual["interactions"]["columns"], actual["interactions_prior"]["columns"])
+        self.assertEqual("jsonb", actual["interactions"]["columns"]["request"])
+        self.inventory["tables"].pop("interactions_prior", None)
+        with patch.object(checker, "schema", return_value=actual):
+            self.assertIn("table interactions_prior: missing policy", self.errors())
+
+    def test_audit_conversion_rejects_other_forms(self):
+        for old, new in (
+            ("RENAME TO interactions_prior", "RENAME TO unrelated"),
+            ("DROP CONSTRAINT interactions_pkey", "DROP CONSTRAINT other_key"),
+            ("ADD PRIMARY KEY(tenant_id, id, created_at)", "ADD PRIMARY KEY(id)"),
+            ("LIKE interactions_prior INCLUDING DEFAULTS INCLUDING STORAGE", "tenant_id text, id text, created_at timestamptz"),
+        ):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.conversion(old, new)
+
     def test_new_table_requires_policy(self):
         actual = self.changed_schema("CREATE TABLE forgotten_copy (id TEXT, payload JSONB);")
         with patch.object(checker, "schema", return_value=actual):

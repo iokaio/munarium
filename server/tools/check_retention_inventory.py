@@ -63,11 +63,46 @@ def column(field: str) -> tuple[str, str]:
     return match[1].lower(), re.sub(r"\s+", " ", match[2]).lower()
 
 
+# Only these four schema changes are supported for the in-place audit
+# conversion. Both the original relation and its new parent require entries.
+AUDIT_CONVERSION = (
+    "alter table interactions rename to interactions_prior",
+    "alter table interactions_prior drop constraint interactions_pkey",
+    "alter table interactions_prior add primary key(tenant_id,id,created_at)",
+    "create table interactions(like interactions_prior including defaults including storage,"
+    "primary key(tenant_id,id,created_at))partition by range(created_at)",
+)
+
+
+def audit_conversion(statement: str, result: dict[str, dict], step: int, origin: str) -> int:
+    normalized = re.sub(r"\s*([(),])\s*", r"\1", " ".join(statement.lower().split()))
+    if step == len(AUDIT_CONVERSION) or normalized != AUDIT_CONVERSION[step]:
+        return step  # Other DDL must still pass the ordinary parser.
+    if step == 0:
+        if "interactions" not in result or "interactions_prior" in result:
+            raise ValueError("invalid audit table rename")
+        result["interactions_prior"] = result.pop("interactions")
+    elif step == 2:
+        if not {"tenant_id", "id", "created_at"} <= result["interactions_prior"]["columns"].keys():
+            raise ValueError("unknown audit primary key column")
+    elif step == 3:
+        if "interactions" in result:
+            raise ValueError("duplicate audit parent")
+        result["interactions"] = {"columns": dict(result["interactions_prior"]["columns"]), "origin": origin}
+    return step + 1
+
+
 def schema(migrations: Path) -> dict[str, dict]:
     result: dict[str, dict] = {}
     for migration in sorted(migrations.glob("*.sql")):
+        step = 0
         for statement in sql_code(migration.read_text(encoding="utf-8-sig")).split(";"):
             statement = statement.strip()
+            if migration.name == "0142_interaction_ranges.sql":
+                following = audit_conversion(statement, result, step, migration.name)
+                if following != step:
+                    step = following
+                    continue
             if re.match(r"CREATE\s+TABLE\b", statement, re.I):
                 match = re.match(rf"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?({IDENT})\s+([\s\S]+)", statement, re.I)
                 if not match:
@@ -126,6 +161,8 @@ def schema(migrations: Path) -> dict[str, dict]:
                             child["columns"][key] = dtype
             elif re.match(r"(?:DROP\s+TABLE|CREATE\s+(?:UNLOGGED|TEMP(?:ORARY)?)\s+TABLE)\b", statement, re.I):
                 raise ValueError(f"{migration.name}: unsupported table DDL")
+        if migration.name == "0142_interaction_ranges.sql" and step != len(AUDIT_CONVERSION):
+            raise ValueError("incomplete audit table conversion")
     if not result:
         raise ValueError("no schema tables found")
     return result
