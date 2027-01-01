@@ -22,6 +22,13 @@
   Ubuntu snapshot `20261217T000000Z`, which corrects CVE-2026-136270 in libc6
   and CVE-2026-150246 in `login` and `passwd`.
 
+- The CPU image has one known vulnerability finding, CVE-2026-146838 in the C
+  library (`libc6`). Debian 12 has no corrected package. The defect needs a
+  locale with the character set CP1255, and the image contains no locale.
+  Vulnerability scanners still report the finding. Releases
+  [accept it](docs/guides/release.md#accepted-scan-finding-in-the-cpu-image)
+  through 31 March 2027 only. The CUDA image does not have this finding.
+
 ## 1.6.0 — 2026-12-08
 
 Upgrade with the [1.6 upgrade guide](docs/operations/upgrade-1.6.md).

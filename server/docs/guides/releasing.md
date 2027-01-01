@@ -61,6 +61,23 @@ same run was built without the feature `code-mode`. The record
 Publishing the worker does not turn Code Mode on. Server uses a worker only
 when it is configured, and each tenant starts with Code Mode off.
 
+### Accepted scan finding
+
+The scan stops the release at every secret and every HIGH or CRITICAL finding.
+The maintainer accepted one finding for the worker image on 1 January 2027:
+CVE-2026-146838 in `libc6` 2.36-9+deb12u15. Debian 12 has no corrected package.
+The defect needs a locale with the character set CP1255. The image has the file
+of this character set, but no locale. Scanners that you run on the image report
+the finding too.
+
+The exception applies through 31 March 2027 (UTC). After that day the release
+stops again. It also stops when Debian offers a corrected package, or when the
+finding appears in another package, version or image. The scan report in
+`worker-receipts/` keeps the finding, and `worker-evidence.json` lists the
+exception under `exceptions`. Each publishing step checks the date again. The
+exception is in `EXCEPTIONS` of `server/deploy/publication/worker.py`. Only the
+maintainer may add one or extend it. The Server image has no exception.
+
 ## Rehearse and review
 
 The Server 1.6.0 image builds from the annotated `v1.6.0` source tag.

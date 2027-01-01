@@ -42,6 +42,12 @@ Dispatch `release.yml` from `main` with the checked-in version and `publish=fals
 
 The plan reads Docker Hub tags anonymously. Before promotion the workflow compares existing immutable version and revision tags with the certified digest and refuses a mismatch. It stages both certified images by digest, signs each with the release workflow identity, attaches and verifies the SBOM and release-evidence attestations, then promotes `X.Y.Z`, `X.Y`, `latest` and `sha-REV` and their `-cuda` equivalents. The pulled-image checks verify signatures and attestations and exercise the images on their supported architectures.
 
+## Accepted scan finding in the CPU image
+
+The vulnerability gate stops the release at every secret and every HIGH or CRITICAL finding. The maintainer accepted one finding for the CPU image on 1 January 2027: CVE-2026-146838 in `libc6` 2.36-9+deb12u15. Debian 12 has no corrected package. The defect needs a locale with the character set CP1255, and the image contains no locale. Scanners that you run on the image report the finding too.
+
+The exception applies through 31 March 2027 (UTC). After that day the release stops again. It also stops when Debian offers a corrected package, or when the finding appears in another package, version or image. The workflow artifacts `scan-amd64` and `scan-arm64` keep the finding, and the line `exceptions=` of the release evidence names the exception. The publish job checks the date again. The exception is in `EXCEPTIONS` of `scripts/check_trivy_report.py`. Only the maintainer may add one or extend it. The CUDA image has no exception.
+
 ## Verify an image
 
 Resolve the chosen tag to a digest and verify it with cosign. The `release.yml` identity applies from version 1.5.2 onward:

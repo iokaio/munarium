@@ -91,6 +91,14 @@ for registry availability, digests and public signing instructions. The detailed
   default. `tls-init --client <name>` generates the client certificate with
   which Server identifies itself to the worker.
 
+- The image of the Code Mode worker has one known vulnerability finding,
+  CVE-2026-146838 in the C library (`libc6`). Debian 12 has no corrected
+  package. The defect needs a locale with the character set CP1255. The image
+  has the file of this character set, but no locale. Vulnerability scanners
+  still report the finding.
+  Releases [accept it](docs/guides/releasing.md#accepted-scan-finding) through
+  31 March 2027 only. The Server image does not contain this library.
+
 - The Helm chart now drops all Linux capabilities from the serving and builder
   pods. Until now a namespace that enforces the Pod Security Standard
   `restricted` refused them. All released charts have this gap.

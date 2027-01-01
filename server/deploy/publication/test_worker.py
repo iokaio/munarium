@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 import unittest
 from contextlib import nullcontext
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,6 +20,25 @@ from test_registry import FakeRegistry
 
 VERSION = '1.7.0'
 REVISION = 'a' * 40
+
+
+def on(day):
+    """Run with this UTC day as today."""
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(day + 'T23:59:59').replace(tzinfo=tz or timezone.utc)
+    return patch.object(worker, 'datetime', Clock)
+
+
+def scan_report(image, *findings, **fields):
+    """What Trivy writes for the worker's packages and these findings."""
+    return {'SchemaVersion': 2, 'ArtifactName': image, 'Results': [
+        {'Class': 'os-pkgs', 'Type': 'debian', 'Packages': [{'Name': 'libc6'}, {'Name': 'libgcc-s1'}], 'Vulnerabilities': list(findings), **fields}]}
+
+
+def finding(**fields):
+    return {'VulnerabilityID': 'CVE-2026-146838', 'PkgName': 'libc6', 'InstalledVersion': '2.36-9+deb12u15', 'Status': 'affected', 'Severity': 'HIGH', **fields}
 
 
 def tar_bytes(files):
@@ -66,12 +86,15 @@ class WorkerTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        clock = on('2027-01-02')
+        clock.start()
+        self.addCleanup(clock.stop)
         self.root = Path(temp.name)
         native = image_archive(self.root / 'native.tar', ('amd64',), '/worker', b'worker')
         self.server = image_archive(self.root / 'server.tar', ('amd64', 'arm64'), '/munarium-server', b'server' + worker.CODE_MODE)
         self.archive = self.root / 'worker.tar'
         self.index, manifests = worker.assemble([native], self.archive, VERSION, REVISION, worker.PLATFORMS, worker.ENTRYPOINT)
-        self.receipt = {'revision': REVISION, 'index_digest': self.index, 'manifest_digest': manifests['amd64'], 'architecture': 'amd64', 'stage': 'local', 'checks': dict.fromkeys(worker.CHECKS, True)}
+        self.receipt = {'revision': REVISION, 'index_digest': self.index, 'manifest_digest': manifests['amd64'], 'architecture': 'amd64', 'stage': 'local', 'checks': dict.fromkeys(worker.CHECKS, True), 'exceptions': list(worker.EXCEPTIONS)}
         self.source = {'revision': REVISION, 'version': VERSION, 'checks': [{'name': name, 'id': i, 'conclusion': 'success'} for i, name in enumerate(evidence.REQUIRED_CI, 1)]}
         self.record = self.combine()
 
@@ -108,12 +131,54 @@ class WorkerTest(unittest.TestCase):
             (('server',), None), (('server', 'code_mode'), False), (('server', 'index_digest'), 'sha256:' + 'b' * 64),
             (('platforms', 'arm64'), self.receipt), (receipt, None), ((*receipt, 'stage'), 'pulled'),
             ((*receipt, 'index_digest'), 'sha256:' + 'b' * 64), ((*receipt, 'manifest_digest'), 'sha256:' + 'b' * 64),
-            ((*receipt, 'checks', 'extra'), True),
+            ((*receipt, 'checks', 'extra'), True), ((*receipt, 'exceptions'), None), ((*receipt, 'exceptions'), 'none'),
+            ((*receipt, 'exceptions', 0, 'last_day'), None), ((*receipt, 'exceptions', 0, 'last_day'), '2028-03-31'),
+            ((*receipt, 'exceptions', 0, 'finding'), 'CVE-2026-136270'), ((*receipt, 'exceptions', 0, 'image'), 'docker.io/iokaio/munarium'),
             *(((*receipt, 'checks', name), value) for name in worker.CHECKS for value in (False, None)),
         ]
         for path, value in cases:
             with self.subTest(path=path, value=value), self.assertRaises((ValueError, KeyError)):
                 self.check(change(path, value))
+
+    def test_scan_accepts_only_the_approved_finding(self):
+        image = 'cert:candidate'
+        self.assertEqual(worker.accepted(scan_report(image), image), [])
+        approved = worker.accepted(scan_report(image, finding(), finding()), image)
+        self.assertEqual(approved, list(worker.EXCEPTIONS))
+        self.assertEqual((approved[0]['image'], approved[0]['approved'], approved[0]['last_day']), ('docker.io/iokaio/munarium-compute', '2027-01-01', '2027-03-31'))
+        refused = {
+            'another finding': scan_report(image, finding(), finding(VulnerabilityID='CVE-2026-136270')),
+            'another package': scan_report(image, finding(PkgName='libc-bin')),
+            'another version': scan_report(image, finding(InstalledVersion='2.36-9+deb12u14')),
+            'a corrected package': scan_report(image, finding(FixedVersion='2.36-9+deb12u16')),
+            'a secret': scan_report(image, finding(), Secrets=[{'RuleID': 'fixture'}]),
+            'not a Debian package': scan_report(image, finding(), Class='lang-pkgs'),
+            'another image': scan_report('other:candidate', finding()),
+            'no packages': scan_report(image, Packages=[]),
+            'packages without libc6': scan_report(image, Packages=[{'Name': 'libgcc-s1'}, {'Name': 'base-files'}]),
+            'an Ubuntu report': scan_report(image, Type='ubuntu'),
+            'no results': {'ArtifactName': image, 'Results': None},
+        }
+        for name, report in refused.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                worker.accepted(report, image)
+        with patch.object(worker, 'IMAGE', 'docker.io/iokaio/munarium'), self.assertRaisesRegex(ValueError, 'another image'):
+            worker.accepted(scan_report(image, finding()), image)
+
+    def test_scan_exception_ends(self):
+        report = scan_report('cert:candidate', finding())
+        for day, valid in (('2026-12-31', False), ('2027-01-01', True), ('2027-03-31', True), ('2027-04-01', False)):
+            for attempt in (lambda: worker.accepted(report, 'cert:candidate'), lambda: self.check(self.record)):
+                with self.subTest(day=day), on(day):
+                    if valid:
+                        attempt()
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'not valid today'):
+                            attempt()
+        for field in worker.EXCEPTION_FIELDS - {'finding', 'package', 'version'}:
+            for broken in ({**worker.EXCEPTIONS[0], field: ''}, {k: v for k, v in worker.EXCEPTIONS[0].items() if k != field}):
+                with self.subTest(field=field), patch.object(worker, 'EXCEPTIONS', (broken,)), self.assertRaisesRegex(ValueError, 'incomplete'):
+                    worker.accepted(report, 'cert:candidate')
 
     def test_server_without_code_mode_is_refused(self):
         plain = image_archive(self.root / 'plain.tar', ('amd64', 'arm64'), '/munarium-server', b'server')
@@ -163,7 +228,7 @@ class WorkerTest(unittest.TestCase):
         config = json.loads(self.blob(json.loads(self.blob(self.receipt['manifest_digest']))['config']['digest']))
         self.assertEqual(config['config']['Entrypoint'], ['/worker'])
         image_id = json.loads(self.blob(self.receipt['manifest_digest']))['config']['digest']
-        for failing, pulled in (('none', False), ('none', True), ('skopeo', False), ('pull', True), ('inspect', False), ('vuln', False), ('secret', False), ('image.sh', False), ('rm', False)):
+        for failing, pulled in (('none', False), ('none', True), ('skopeo', False), ('pull', True), ('inspect', False), ('vuln', False), ('finding', False), ('secret', False), ('image.sh', False), ('rm', False)):
             commands = []
 
             def run(*args, **_):
@@ -173,6 +238,11 @@ class WorkerTest(unittest.TestCase):
                     return subprocess.CompletedProcess(args, 0, 'sha256:other' if failing == 'inspect' else image_id)
                 if failing in ('skopeo', 'pull', 'vuln', 'secret', 'image.sh') and failing in text:
                     raise subprocess.CalledProcessError(1, args)
+                if 'vuln' in args:
+                    other = [finding(VulnerabilityID='CVE-2026-136270')] if failing == 'finding' else []
+                    Path(args[args.index('--output') + 1]).write_text(json.dumps(scan_report(args[-1], finding(), *other)), encoding='utf-8')
+                if 'secret' in args:
+                    self.assertEqual(args[args.index('--exit-code') + 1], '1')
                 return subprocess.CompletedProcess(args, 0, '')
 
             def remove(args, **_):
@@ -188,6 +258,7 @@ class WorkerTest(unittest.TestCase):
                     certify()
                     receipt = json.loads(output.read_text(encoding='utf-8'))
                     self.assertEqual(receipt, {**self.receipt, 'stage': 'pulled' if pulled else 'local'})
+                    self.assertIn('CVE-2026-146838', output.with_name(output.stem + '-vulnerabilities.json').read_text(encoding='utf-8'))
                     self.assertEqual(pulled, ('docker', 'pull', '--platform', 'linux/amd64', worker.IMAGE + '@' + self.index) in commands)
                     with self.assertRaisesRegex(ValueError, 'already exists'):
                         certify()

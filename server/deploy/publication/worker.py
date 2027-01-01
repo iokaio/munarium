@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 import tomllib
 import uuid
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import scanner
@@ -31,6 +32,16 @@ ENTRYPOINT = '/worker'
 CHECKS = frozenset({'oci-audit', 'vulnerabilities', 'secrets', 'image-check'})
 # The path of the call that runs a program. Only the feature code-mode links it.
 CODE_MODE = b'/munarium.compute.v1.Compute/Run'
+# Findings of the vulnerability scan that the maintainer accepts for this image,
+# each through its last day (UTC). Anything that differs stops the release, and so
+# does a corrected package. Never extend a date or change a version without the
+# maintainer's decision. The release's record lists each exception it used.
+EXCEPTIONS = ({
+    'finding': 'CVE-2026-146838', 'package': 'libc6', 'version': '2.36-9+deb12u15', 'image': IMAGE,
+    'reason': 'Debian 12 has no corrected package. The defect needs a locale with the character set CP1255. The image has the file of this character set, but no locale.',
+    'approved_by': 'maintainer', 'approved': '2027-01-01', 'last_day': '2027-03-31',
+},)
+EXCEPTION_FIELDS = frozenset(EXCEPTIONS[0])
 
 
 class WorkerRegistry(Registry):
@@ -77,9 +88,42 @@ def server_identity(archive, version, revision):
     return {'index_digest': index, 'code_mode': True}
 
 
+def in_force(exception):
+    """Refuse an exception that is incomplete, made for another image or past its last day."""
+    require(set(exception) == EXCEPTION_FIELDS and all(isinstance(value, str) and value for value in exception.values()), 'incomplete scan exception')
+    require(exception['image'] == IMAGE, 'scan exception for another image')
+    today = datetime.now(timezone.utc).date()
+    require(date.fromisoformat(exception['approved']) <= today <= date.fromisoformat(exception['last_day']), f'scan exception for {exception["finding"]} is not valid today')
+
+
+def accepted(report, image):
+    """Return the exceptions that a vulnerability report needs. Refuse every other finding."""
+    require(report.get('ArtifactName') == image, 'the scan report names another image')
+    results = report.get('Results') or []
+    packages = {item.get('Name') for result in results if result.get('Class') == 'os-pkgs' and result.get('Type') == 'debian' for item in result.get('Packages') or []}
+    require({'libc6', 'libgcc-s1'} <= packages, 'the scan did not list the Debian packages of the worker')
+    used = []
+    for result in results:
+        require(not result.get('Secrets'), 'the scan found a secret')
+        for item in result.get('Vulnerabilities') or []:
+            found = item.get('VulnerabilityID'), item.get('PkgName'), item.get('InstalledVersion')
+            match = [e for e in EXCEPTIONS if (e.get('finding'), e.get('package'), e.get('version')) == found]
+            require(len(match) == 1 and result.get('Class') == 'os-pkgs', 'the scan found ' + ' '.join(map(str, found)))
+            require(not item.get('FixedVersion'), f'{found[0]} is corrected in {found[1]} {item.get("FixedVersion")}')
+            in_force(match[0])
+            if match[0] not in used:
+                used.append(match[0])
+    return used
+
+
 def validate(evidence, archive, server_archive, version, revision):
     require(evidence.get('image') == IMAGE, 'worker repository mismatch')
     validate_candidate(evidence, archive, version, revision, CHECKS, PLATFORMS, ENTRYPOINT)
+    for arch, item in evidence['platforms'].items():
+        require(isinstance(item.get('exceptions'), list), f'{arch}: the record must list its scan exceptions')
+        for exception in item['exceptions']:
+            require(exception in EXCEPTIONS, f'{arch}: unknown scan exception')
+            in_force(exception)
     require(evidence.get('server') == server_identity(server_archive, version, revision), 'the worker was certified with another Server')
 
 
@@ -112,8 +156,12 @@ def certify(archive, arch, version, revision, output, source_root, pulled=False)
             image_id = run('docker', 'image', 'inspect', '--format', '{{.Id}}', image, capture_output=True).stdout.strip()
             require(image_id == manifest['config']['digest'], 'loaded image config differs from audited manifest')
             checks['oci-audit'] = True
-            for check, kind in (('vulnerabilities', ('vuln', '--severity', 'HIGH,CRITICAL')), ('secrets', ('secret',))):
-                run(str(tool), 'image', '--image-src', 'docker', '--scanners', *kind, '--exit-code', '1', '--ignorefile', str(empty_ignore), '--format', 'json', '--output', str(output.with_name(f'{output.stem}-{check}.json')), image)
+            # The vulnerability report keeps every finding. accepted() decides about them.
+            for check, kind, code in (('vulnerabilities', ('vuln', '--severity', 'HIGH,CRITICAL'), '0'), ('secrets', ('secret',), '1')):
+                report = output.with_name(f'{output.stem}-{check}.json')
+                run(str(tool), 'image', '--image-src', 'docker', '--scanners', *kind, '--exit-code', code, '--ignorefile', str(empty_ignore), '--format', 'json', '--output', str(report), image)
+                if check == 'vulnerabilities':
+                    exceptions = accepted(json.loads(report.read_text(encoding='utf-8')), image)
                 checks[check] = True
             run('bash', str(source_root / 'server/compute/worker/tests/image.sh'), image)
             checks['image-check'] = True
@@ -122,7 +170,7 @@ def certify(archive, arch, version, revision, output, source_root, pulled=False)
             removed = subprocess.run(['docker', 'image', 'rm', image], check=False, capture_output=True)
             if loaded:
                 require(removed.returncode == 0, 'failed to remove the certification image')
-    receipt = {'revision': revision, 'index_digest': index, 'manifest_digest': manifests[arch], 'architecture': arch, 'stage': 'pulled' if pulled else 'local', 'checks': checks}
+    receipt = {'revision': revision, 'index_digest': index, 'manifest_digest': manifests[arch], 'architecture': arch, 'stage': 'pulled' if pulled else 'local', 'checks': checks, 'exceptions': exceptions}
     output.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
 
 

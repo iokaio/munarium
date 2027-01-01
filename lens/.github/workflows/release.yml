@@ -299,9 +299,17 @@ jobs:
           curl -fsSL -o "$archive" "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-${TRIVY_ARCH}.tar.gz"
           echo "$TRIVY_SHA  $archive" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP" trivy
-          "$RUNNER_TEMP/trivy" image --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-report.json" lens:certify
-          python3 scripts/check_trivy_report.py "$RUNNER_TEMP/trivy-report.json" debian
-          printf 'architecture=%s\nimage=%s\nsource=%s\nchecks=lens-cpu,smoke,trivy\n' "$ARCH" "$DIGEST" "$GITHUB_SHA" > "evidence-$ARCH.txt"
+          "$RUNNER_TEMP/trivy" image --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 0 --format json --output "scan-$ARCH.json" lens:certify
+          # The scan keeps every finding. This checker refuses all but the dated exceptions that it names.
+          exceptions=$(python3 scripts/check_trivy_report.py report "scan-$ARCH.json" cpu)
+          printf 'architecture=%s\nimage=%s\nsource=%s\nchecks=lens-cpu,smoke,trivy\n%s\n' "$ARCH" "$DIGEST" "$GITHUB_SHA" "$exceptions" > "evidence-$ARCH.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: scan-${{ matrix.arch }}
+          path: scan-${{ matrix.arch }}.json
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: evidence-${{ matrix.arch }}
@@ -361,8 +369,8 @@ jobs:
           echo 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  '"$archive" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP" trivy
           "$RUNNER_TEMP/trivy" image --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-report.json" lens:cuda-certify
-          python3 scripts/check_trivy_report.py "$RUNNER_TEMP/trivy-report.json" ubuntu
-          printf 'architecture=amd64\nimage=%s\nsource=%s\nchecks=cuda-build,smoke-no-gpu,trivy\n' "$CUDA_DIGEST" "$GITHUB_SHA" > evidence-cuda.txt
+          exceptions=$(python3 scripts/check_trivy_report.py report "$RUNNER_TEMP/trivy-report.json" cuda)
+          printf 'architecture=amd64\nimage=%s\nsource=%s\nchecks=cuda-build,smoke-no-gpu,trivy\n%s\n' "$CUDA_DIGEST" "$GITHUB_SHA" "$exceptions" > evidence-cuda.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: evidence-cuda
@@ -403,6 +411,7 @@ jobs:
           grep -Fx "source=$REVISION" evidence/evidence-cuda.txt
           grep -Fx 'checks=cuda-build,smoke-no-gpu,trivy' evidence/evidence-cuda.txt
           cat evidence/evidence-amd64.txt evidence/evidence-arm64.txt evidence/evidence-cuda.txt > release-evidence.txt
+          python3 scripts/check_trivy_report.py evidence release-evidence.txt cpu cpu cuda
           python3 scripts/model_inventory.py
           python3 -c 'import json,pathlib; p=pathlib.Path("release-evidence.txt"); pathlib.Path("release-evidence.json").write_text(json.dumps({"evidence": p.read_text()}) + "\n")'
           echo "digest=$(sha256sum release-evidence.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -453,6 +462,7 @@ jobs:
           remote_tag=$(git ls-remote origin "refs/tags/v$VERSION^{}")
           test "$remote_tag" = "$(printf '%s\trefs/tags/v%s^{}' "$REVISION" "$VERSION")"
           echo "$EVIDENCE_DIGEST  dist/release-evidence.txt" | sha256sum -c -
+          python3 scripts/check_trivy_report.py evidence dist/release-evidence.txt cpu cpu cuda
           python3 -c 'import json,pathlib; assert json.loads(pathlib.Path("dist/release-evidence.json").read_text()) == {"evidence": pathlib.Path("dist/release-evidence.txt").read_text()}'
           test "$(sed -n 's/^sbom-sha256=//p' dist/release-evidence.txt)" = "$(sha256sum dist/sbom.cdx.json | cut -d' ' -f1)"
           tar -xf dist/image.tar
@@ -551,7 +561,5 @@ jobs:
           curl -fsSL -o "$archive" "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-${TRIVY_ARCH}.tar.gz"
           echo "$TRIVY_SHA  $archive" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP" trivy
-          "$RUNNER_TEMP/trivy" image --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/trivy-report.json" "$image"
-          distro=debian
-          if [ "$VARIANT" = cuda ]; then distro=ubuntu; fi
-          python3 scripts/check_trivy_report.py "$RUNNER_TEMP/trivy-report.json" "$distro"
+          "$RUNNER_TEMP/trivy" image --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 0 --format json --output "$RUNNER_TEMP/trivy-report.json" "$image"
+          python3 scripts/check_trivy_report.py report "$RUNNER_TEMP/trivy-report.json" "$VARIANT"
