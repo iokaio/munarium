@@ -14,6 +14,7 @@
 
 pub(crate) mod certs;
 pub(crate) mod rust_sources;
+mod sql_inventory;
 pub(crate) mod stubs;
 
 // Requests for transport tests. Keeping these literals with test fixtures

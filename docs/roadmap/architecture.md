@@ -63,24 +63,25 @@ Give each feature a narrow context instead of the whole `AppState`.
 
 ### 2. SQL lives in the HTTP crate, and memory and PostgreSQL modes fork everywhere
 
-**Evidence.** Production code in `munarium-server` makes 230 `sqlx::query`
-calls in 33 files, about as many as `munarium-store-pg` itself (228). There are 239 places across 49
-files that branch on memory or PostgreSQL storage, typically
-`let Some(pool) = state.pg_pool() else { return; };`. The migrations are in
-`munarium-store-pg`, but the server crate queries those tables directly.
-Each query writes its own `WHERE tenant_id = $1`.
+**Current state.** The HTTP crate still queries tables whose migrations
+live in `munarium-store-pg`. Feature code chooses the storage backend
+and supplies its own tenant conditions. The
+[SQL inventory](../../server/src/munarium-server/src/test_support/sql_inventory.txt)
+records the allowed number of production SQLx query sites in each file.
+The [Server test](../../server/src/munarium-server/src/test_support/sql_inventory.rs)
+rejects new sites and requires the list to shrink when sites disappear.
+It counts direct query paths and builder constructors. It cannot resolve
+aliases, expand macros or verify the SQL inside a call.
 
 **Why it slows change.** A feature's schema, SQL and handler sit in two
 crates with no interface between them. Memory mode loses features one at a
 time, often without saying so. Each new query must get tenant scoping right
 by hand.
 
-**Proposal.** First, a CI ratchet that counts `sqlx::` uses in
-`munarium-server` against a shrinking allowlist (S). Then give each feature
-a store trait in a store crate, with a memory implementation or an explicit
-"unsupported in memory mode" capability (M to L). Add one tenant-scoped
-query helper, and evaluate PostgreSQL row-level security as a second layer
-of tenant isolation.
+**Proposal.** Give each feature a store trait in a store crate, with a
+memory implementation or an explicit "unsupported in memory mode"
+capability (M to L). Add one tenant-scoped query helper and evaluate
+PostgreSQL row-level security as a second layer of tenant isolation.
 
 ### 3. `AppState` holds everything, and startup is two very long functions
 
