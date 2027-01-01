@@ -44,7 +44,7 @@ use munarium_core::storage::{NewClaim, StorageBackend};
 use munarium_core::types::*;
 use munarium_core::{KernelError, Result};
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub const DEFAULT_TENANT: &str = "tenant-default";
 
@@ -685,39 +685,76 @@ struct Locked {
 }
 
 /// The facts of a checked chain that `q` asks for.
-///
-/// A read with a scope or a limit uses `part_of_claims` if it can. A read of all
-/// facts is faster with the rule applied here, and its time grows with the
-/// lineage.
-///
-/// The numbers of one version differ, but a parent and its child can have the
-/// same number. Such claims are in the order of their IDs in both forms.
 pub(crate) async fn visible_claims(
     db: &mut sqlx::PgConnection,
     tenant: &str,
     chain: &[String],
     q: &FactQuery,
 ) -> Result<Vec<Claim>> {
+    let chain: Vec<_> = chain.iter().map(|id| (id.clone(), Seq::MAX)).collect();
+    match facts_up_to(db, tenant, &chain, q).await? {
+        Some(claims) => Ok(claims),
+        None => all_claims(db, tenant, &chain, q).await,
+    }
+}
+
+/// The same, where a read sees each version only up to the number beside it, as
+/// if later claims did not exist. Such a claim also replaces no other. A pin in
+/// `q` applies as well. For a standby these are the heads of the versions on the
+/// primary: what it has replayed beyond them is left out.
+///
+/// It sends one statement. `None` says that the claims are not checked in the
+/// database that it asked. Then `visible_claims` can answer with a second
+/// statement, which reads the whole lineage, so send that to the primary.
+///
+/// A read with a scope or a limit uses `part_of_claims`. A read of all facts is
+/// faster with the rule applied here, and its time grows with the lineage.
+///
+/// The numbers of one version differ, but a parent and its child can have the
+/// same number. Such claims are in the order of their IDs in both forms.
+pub(crate) async fn facts_up_to(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    chain: &[(String, Seq)],
+    q: &FactQuery,
+) -> Result<Option<Vec<Claim>>> {
     // PostgreSQL refuses a text parameter with NUL. No stored scope has one.
     let in_sql = match &q.scope_prefix {
         Some(prefix) => !prefix.contains('\0'),
         None => q.limit.is_some(),
     };
     if in_sql {
-        if let Some(claims) = part_of_claims(db, tenant, chain, q).await? {
-            return Ok(claims);
-        }
+        part_of_claims(db, tenant, chain, q).await
+    } else {
+        all_claims(db, tenant, chain, q).await.map(Some)
     }
+}
+
+async fn all_claims(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    chain: &[(String, Seq)],
+    q: &FactQuery,
+) -> Result<Vec<Claim>> {
+    let ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
     let rows = sqlx::query(
         "SELECT * FROM claims WHERE tenant_id = $1 AND version_id = ANY($2)
           ORDER BY seq, id",
     )
     .bind(tenant)
-    .bind(chain)
+    .bind(ids)
     .fetch_all(db)
     .await
     .map_err(storage_err)?;
-    let claims = rows.iter().map(row_to_claim).collect::<Result<_>>()?;
+    let mut claims = rows
+        .iter()
+        .map(row_to_claim)
+        .collect::<Result<Vec<Claim>>>()?;
+    let last: HashMap<&str, Seq> = chain
+        .iter()
+        .map(|(id, last)| (id.as_str(), *last))
+        .collect();
+    claims.retain(|claim| claim.seq <= last[claim.version_id.as_str()]);
     Ok(resolve_slice(claims, q))
 }
 
@@ -730,13 +767,16 @@ pub(crate) async fn visible_claims(
 async fn part_of_claims(
     db: &mut sqlx::PgConnection,
     tenant: &str,
-    chain: &[String],
+    chain: &[(String, Seq)],
     q: &FactQuery,
 ) -> Result<Option<Vec<Claim>>> {
     let statuses: Vec<&str> = match q.statuses.as_slice() {
         [] => vec![status_str(ClaimStatus::Accepted)],
         given => given.iter().map(|s| status_str(*s)).collect(),
     };
+    let ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
+    let pin = q.as_of_seq.unwrap_or(Seq::MAX);
+    let last: Vec<Option<i64>> = chain.iter().map(|c| pg_pin(Some(c.1.min(pin)))).collect();
     let rows = sqlx::query(
         "SELECT checked.ready, c.* FROM (
              SELECT EXISTS (SELECT FROM pg_constraint
@@ -745,24 +785,25 @@ async fn part_of_claims(
                                AND pg_get_constraintdef(oid) = $7) AS ready
              ) AS checked
            LEFT JOIN LATERAL (
-             SELECT c.* FROM unnest($2::text[]) AS v(id) CROSS JOIN LATERAL (
+             SELECT c.* FROM unnest($2::text[], $3::bigint[]) AS v(id, last)
+              CROSS JOIN LATERAL (
                  SELECT * FROM claims c
-                  WHERE c.tenant_id = $1 AND c.version_id = v.id AND c.seq <= $3
+                  WHERE c.tenant_id = $1 AND c.version_id = v.id AND c.seq <= v.last
                     AND c.status = ANY($4)
                     AND ($5::text IS NULL OR c.scope_path = $5
                          OR starts_with(c.scope_path, $5 || '.'))
                     AND NOT EXISTS (
                         SELECT FROM claims s
                          WHERE s.tenant_id = $1 AND s.supersedes_id = c.id
-                           AND s.version_id = ANY($2) AND s.seq <= $3)
+                           AND s.seq <= ($3)[array_position($2, s.version_id)])
                   ORDER BY c.seq DESC LIMIT $6) c
               WHERE checked.ready
               ORDER BY c.seq DESC, c.id DESC LIMIT $6) c ON true
           ORDER BY c.seq, c.id",
     )
     .bind(tenant)
-    .bind(chain)
-    .bind(pg_pin(q.as_of_seq).unwrap_or(i64::MAX))
+    .bind(ids)
+    .bind(last)
     .bind(statuses)
     .bind(&q.scope_prefix)
     .bind(q.limit.map(|n| i64::try_from(n).unwrap_or(i64::MAX)))

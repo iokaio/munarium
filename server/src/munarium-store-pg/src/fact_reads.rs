@@ -101,9 +101,20 @@ async fn a_part_of_the_facts_in_sql_equals_the_resolved_slice() {
                         let read = store.slice_facts(version, &q).await.unwrap();
                         assert_eq!(read, expected, "{q:?}");
                         let mut db = store.pool.acquire().await.unwrap();
-                        let part = part_of_claims(&mut db, tenant, &chain, &q).await;
-                        if scope != Some("a\0") {
-                            assert_eq!(part.unwrap(), ready.then_some(expected), "{q:?}");
+                        let in_sql = (scope.is_some() || limit.is_some()) && scope != Some("a\0");
+                        for (last, beyond) in [(Seq::MAX, Seq::MAX), (3, 10), (7, 5), (0, 8)] {
+                            let ends = [last, beyond];
+                            let chain: Vec<_> = chain.iter().cloned().zip(ends).collect();
+                            let mut seen = all.clone();
+                            seen.retain(|c| {
+                                chain
+                                    .iter()
+                                    .any(|(id, last)| *id == c.version_id && c.seq <= *last)
+                            });
+                            let expected = resolve_slice(seen, &q);
+                            let read = facts_up_to(&mut db, tenant, &chain, &q).await.unwrap();
+                            let answers = ready || !in_sql;
+                            assert_eq!(read, answers.then_some(expected), "{chain:?} {q:?}");
                         }
                     }
                 }
@@ -447,7 +458,7 @@ async fn a_role_without_the_table_reads_in_full_until_the_owner_has_added_the_co
     assert_eq!(found, Check::Done);
     assert_eq!(prepare(own.pool(), None).await.unwrap(), Check::Done);
     let mut db = own.pool().acquire().await.unwrap();
-    let chain = [version.clone()];
+    let chain = [(version.clone(), Seq::MAX)];
     let part = part_of_claims(&mut db, &own.tenant_id, &chain, &newest).await;
     assert_eq!(part.unwrap().unwrap().len(), 1);
     drop(db);
