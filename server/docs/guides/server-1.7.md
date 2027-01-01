@@ -6,6 +6,20 @@ you start, preserve a [tested backup](../ops/backup-restore.md) of the 1.6
 database and the matching source and artifact stores. Keep the 1.6 image
 and configuration. Rehearse on a restored copy with your data and storage.
 
+## Check evidence upload speed and temporary space
+
+Server 1.7.3 adds two receive limits to raw REST evidence PUTs. Clients
+must send data within 60 seconds of the previous data and complete the body
+within 540 seconds. A 256 MiB upload needs about 0.5 MB/s on average.
+Previously these requests had no such receive limits. After a timeout,
+retry from the beginning if the grant is still valid.
+
+Check the temporary volume before upgrading. [Raw uploads](../ops/admission.md#raw-evidence-uploads)
+now share `MUNARIUM_DOWNLOAD_DISK_BYTES` with original downloads. Include
+the manifest length of each concurrent upload when sizing the volume.
+Allow memory for publication after each file arrives. Older replicas
+continue buffering uploads in memory during a rolling upgrade.
+
 ## Allow for blocked queries
 
 Two migrations held locks for seconds in a local PostgreSQL 16.15 upgrade

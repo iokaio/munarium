@@ -121,7 +121,8 @@ reservation since startup in `munarium_request_memory_peak_bytes` and refusals
 in `munarium_request_memory_refusals_total`. These series have no labels.
 Compare each replica with its own `request.memory_bytes` value.
 
-For [original downloads](ops/admission.md#temporary-disk-for-original-downloads),
+For [original downloads](ops/admission.md#temporary-disk-for-original-downloads)
+and [raw evidence uploads](ops/admission.md#raw-evidence-uploads),
 compare `munarium_download_disk_bytes` and `munarium_download_disk_peak_bytes`
 with the replica's `download.disk_bytes`. Both count bytes requested for
 staging. The peak covers the time since startup. Each refusal increments

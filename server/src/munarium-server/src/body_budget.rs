@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Each process has separate buffer and download disk pools. Only memory
+//! Each process has separate buffer and temporary disk pools. Only memory
 //! reservations have a small working allowance outside their pool.
+pub(crate) mod staged;
 use crate::error::{ApiError, CustomError};
 use axum::{
     body::Body,
@@ -371,7 +372,7 @@ pub fn declared(headers: &HeaderMap, body: &Body) -> Result<Option<u64>, CustomE
     }
 }
 
-fn mismatch() -> CustomError {
+pub(crate) fn mismatch() -> CustomError {
     CustomError {
         slug: "invalid-input",
         status: StatusCode::BAD_REQUEST,

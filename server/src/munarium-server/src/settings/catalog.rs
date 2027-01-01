@@ -89,7 +89,7 @@ settings! {
     "Limits" => {
         METADATA_FILTER_MAX_VALUES: UnsignedInteger, munarium_limits::Limit::FilterValues.default_text(), Value, "Maximum entries per metadata filter list.";
         METADATA_FILTER_MAX_VALUE_BYTES: Bytes, munarium_limits::Limit::FilterValueBytes.default_text(), Value, "Maximum UTF-8 bytes per metadata filter value.";
-        DOWNLOAD_DISK_BYTES: Bytes, munarium_limits::Limit::DownloadDisk.default_text(), Value, "Process-wide temporary disk budget for original downloads. Counts the selected range until the staging file closes.";
+        DOWNLOAD_DISK_BYTES: Bytes, munarium_limits::Limit::DownloadDisk.default_text(), Value, "Shared temporary disk budget per process. Counts original download ranges and native REST evidence uploads until each staging file closes.";
         REQUEST_MEMORY_BYTES: Bytes, "half the container memory limit, minimum 1 GiB", Value, "Process pool for large requests, replies and spooled direct builds. Builds may use up to half. Defaults to 1 GiB without a container limit.";
         MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PlaneRequests.default_text(), Value, "Total in-flight request slots per Server plane.";
         CONTROL_RESERVE: UnsignedInteger, munarium_limits::Limit::ControlReserve.default_text(), Value, "Request slots reserved within each plane for designated control operations.";

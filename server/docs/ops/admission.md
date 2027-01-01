@@ -68,8 +68,10 @@ grant, and the final check still enforces expiry and single use.
 
 Set `MUNARIUM_REQUEST_MEMORY_BYTES` to a positive integer in bytes. Each process
 shares one pool across REST, gRPC and MCP. It also accounts for Matrix reply
-buffers and evidence reads. A declared body reserves before collection. For
-an unknown length the reservation grows before each frame is retained.
+buffers and evidence reads. A buffered request with a declared length
+reserves before collection. For an unknown length the reservation grows
+before each frame is retained. [Raw evidence uploads](#raw-evidence-uploads)
+reserve disk while receiving data and memory when publishing it.
 If the reservation fails, Server returns `overloaded` before the operation
 runs. The client can repeat the same request after `Retry-After`. Server
 charges a finished reply even when it takes the total above the limit.
@@ -215,10 +217,12 @@ replica, is in `GET /v1/reports/scale` and on the console Health page
 ## Temporary disk for original downloads
 
 `MUNARIUM_DOWNLOAD_DISK_BYTES` sets a positive byte count per Server process.
-The default is 137,438,953,472 bytes (128 GiB). The 512 default REST slots
-can each stage a full 256 MiB original. The gRPC `DownloadOriginal` bridge
-uses the same REST slots, so the calculation counts each request once.
-The default covers that workload without preallocating any files.
+Original downloads and raw REST evidence uploads share it. Add the selected
+download ranges and the full manifest lengths of simultaneous uploads.
+For example, ten 64 MiB uploads and five 8 MiB ranges need at least 680 MiB.
+The default is 137,438,953,472 bytes (128 GiB), enough for 512 default REST
+slots at 256 MiB each. The gRPC `DownloadOriginal` bridge uses the same
+REST slots. Server counts each request once and preallocates no files.
 
 Check `download.disk_bytes` in `GET /v1/limits`. When several processes use
 one volume, budget for the sum of their limits, filesystem overhead and
@@ -233,6 +237,33 @@ closes the file and releases its reservation once any pending file operation
 finishes. The file is anonymous. The operating system closes its handle on
 process exit. A new process starts with no reservations and never sweeps
 another process's files.
+
+## Raw evidence uploads
+
+For `PUT /v1/evidence/{id}/bytes`, Server checks access, the grant and the
+request size cap. If `Content-Length` differs from the manifest length,
+Server returns 409 `evidence-hash-mismatch` before reserving upload quota
+or disk. Correct the length and retry with the same grant while it is valid.
+
+Server reserves the manifest length from [shared disk](#temporary-disk-for-original-downloads)
+before reading any data. If that space is unavailable, the response is 503
+`overloaded` and names `download.disk_bytes`. Wait for `Retry-After`.
+
+Send data at least once every 60 seconds and finish within 540 seconds.
+A 256 MiB artifact needs about 0.5 MB/s on average. Allow extra time for
+network delays. Empty frames do not reset the idle timer. A timeout returns
+400 `invalid-input` with `evidence.upload_idle_seconds` or
+`evidence.upload_seconds`. A timeout or disconnect releases the quota hold
+and closes the private file once pending disk work finishes. Restart the
+PUT from byte zero while the grant is still valid.
+
+Server checks the length and digest as it writes the anonymous file.
+It then reserves memory to read back the verified content for publication.
+The file closes after readback. Allow for the whole artifact and a storage
+copy in memory at publication, up to 512 MiB for a 256 MiB upload. Server
+checks access, quota and grant again. A storage failure after the grant
+has been spent leaves it spent. Inline seals, the unary bridge and gRPC
+keep their existing buffering and limits.
 
 ## PostgreSQL original reads
 

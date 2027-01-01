@@ -189,10 +189,26 @@ pub async fn capture(
         );
         r
     };
+    // An in-process dispatch from an admitted MCP tool call (`McpInner`, set
+    // only by crate::mcp_tools, never from the wire) already holds its R7
+    // slot, and its heavy token when the route is heavy, and is recorded once
+    // on the `mcp` plane: it is neither admitted nor recorded again here.
+    let mcp_inner = req.extensions().get::<crate::mcp::McpInner>().is_some();
+    let bridge = req
+        .extensions()
+        .get::<crate::grpc_api::BridgeAdmission>()
+        .is_some();
+    let native_upload = !bridge
+        && !mcp_inner
+        && http_method == "PUT"
+        && route == "/v1/evidence/{evidence_id}/bytes";
+    let mut incoming = None;
     let mut platform_tenant = None;
     let count = state.quotas.enabled()
         && crate::quotas::counted(&http_method, &route)
         && crate::body_access::rule(&http_method, &route).is_some();
+    // A confirmed empty, unmetered request has no frames to stage. Keep
+    // its ordinary slot check ahead of query extraction as before.
     if (has_body || count) && route != UNMATCHED_ROUTE {
         use axum::{
             extract::{Path, Query},
@@ -244,10 +260,12 @@ pub async fn capture(
                     Ok(a) => a,
                     Err(e) => return early(e.into_response()),
                 };
-                if let Err(e) =
-                    crate::evidence_api::preflight_upload(&state, &access, &id, &query.grant).await
+                match crate::evidence_api::preflight_upload(&state, &access, &id, &query.grant)
+                    .await
                 {
-                    return early(e.into_response());
+                    Ok(manifest) if native_upload => incoming = Some(manifest),
+                    Ok(_) => {}
+                    Err(e) => return early(e.into_response()),
                 }
             }
         }
@@ -261,16 +279,7 @@ pub async fn capture(
         return early(ApiError::Custom(e).into_response());
     }
 
-    // An in-process dispatch from an admitted MCP tool call (`McpInner`, set
-    // only by crate::mcp_tools, never from the wire) already holds its R7
-    // slot, and its heavy token when the route is heavy, and is recorded once
-    // on the `mcp` plane: it is neither admitted nor recorded again here.
-    let mcp_inner = req.extensions().get::<crate::mcp::McpInner>().is_some();
     let class = crate::admission::rest_class(&http_method, &route);
-    let bridge = req
-        .extensions()
-        .get::<crate::grpc_api::BridgeAdmission>()
-        .is_some();
     if count && !mcp_inner && !bridge {
         let decision = match platform_tenant {
             Some(tenant) => state.quotas.charge(&state, &tenant, "").await,
@@ -409,26 +418,48 @@ pub async fn capture(
         .map(String::from);
 
     let (mut parts, body) = req.into_parts();
+    // A conflicting declaration cannot produce a valid artifact. Reject it
+    // before reserving either upload quota or temporary disk space.
+    let expected = incoming.as_ref().map(|m| m.bytes_len as u64);
+    if let Some((size, declared)) = expected.zip(received).filter(|(a, b)| a != b) {
+        let error = CustomError::evidence_hash_mismatch(format!(
+            "manifest declares bytes_len {size} but the request declares {declared} bytes (Content-Length or exact body size)"
+        ));
+        return early(ApiError::Custom(error).into_response());
+    }
     let mut upload =
         if count && !bridge && !mcp_inner && crate::quotas::bytes::route(&http_method, &route) {
-            match crate::quotas::bytes::Upload::open(&state, &parts.headers, received).await {
+            // Without a wire length, hold the whole manifest until publication.
+            match crate::quotas::bytes::Upload::open(&state, &parts.headers, received.or(expected))
+                .await
+            {
                 Ok(upload) => Some(upload),
                 Err(e) => return early(e.into_response()),
             }
         } else {
             None
         };
-    let req_bytes = if let Some(u) = upload.as_mut() {
-        match crate::body_budget::collect_upload(
-            &state.memory,
-            body,
-            received,
-            limit,
-            body_cap,
-            Some(u),
-        )
-        .await
-        {
+    let req_bytes = if incoming.is_some() || upload.is_some() {
+        let collected = match incoming {
+            Some(manifest) => {
+                parts
+                    .extensions
+                    .insert(crate::evidence_api::upload::FromFile);
+                crate::evidence_api::upload::receive(&state, body, received, &manifest).await
+            }
+            None => {
+                crate::body_budget::collect_upload(
+                    &state.memory,
+                    body,
+                    received,
+                    limit,
+                    body_cap,
+                    upload.as_mut(),
+                )
+                .await
+            }
+        };
+        match collected {
             Ok(bytes) => bytes,
             Err(e) => {
                 if let Some(upload) = upload.take() {

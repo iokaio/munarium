@@ -135,8 +135,14 @@ validation. A false quotation still fails the entire checked answer.
 An oversized seal envelope names `evidence.request_bytes`. Excess decoded
 bytes name `evidence.seal_bytes`. MCP request refusals name `mcp.input_bytes`.
 A full shared buffer pool returns `overloaded` with `request.memory_bytes`.
-An original download that cannot reserve temporary space returns
-`overloaded` with `download.disk_bytes` and the configured process limit.
+An original download or raw evidence PUT that cannot reserve temporary space
+returns `overloaded` with `download.disk_bytes` and the configured process limit.
+When an evidence PUT declares a different length from the manifest, Server
+returns 409 `evidence-hash-mismatch` before reserving upload quota or disk.
+A [raw evidence upload](../ops/admission.md#raw-evidence-uploads) returns 400
+`invalid-input` after 60 seconds without data (`evidence.upload_idle_seconds`)
+or 540 seconds total (`evidence.upload_seconds`). Retry from the beginning
+with the same grant if it is still valid.
 A [PostgreSQL original read](../ops/admission.md#postgresql-original-reads)
 can also return 503 `overloaded` when it times out waiting for capacity or
 staging the document. Wait for `Retry-After` before repeating the request.

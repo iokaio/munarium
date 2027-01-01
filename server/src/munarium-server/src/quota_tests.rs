@@ -1061,6 +1061,97 @@ async fn quota_byte_lost_lease_is_fenced_and_a_new_day_keeps_its_allowance() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    not(munarium_test_database),
+    ignore = "requires MUNARIUM_TEST_DATABASE_URL"
+)]
+async fn evidence_deadlines_release_the_quota_and_preserve_the_grant() {
+    use crate::evidence_api::upload::TEST_SECOND;
+    use crate::evidence_routes::tests::{manifest, CSV};
+    use crate::quotas::STORED;
+    use std::{sync::atomic::Ordering::Relaxed, time::Duration};
+    use tokio::time::{sleep, timeout};
+
+    for (chunk, limit) in [
+        ("", "evidence.upload_idle_seconds limit 60 seconds"),
+        ("x", "evidence.upload_seconds limit 540 seconds"),
+    ] {
+        let (_db, tenant, states) = fixture(1).await.expect("disposable PostgreSQL");
+        let state = &states[0];
+        let router = crate::rest::router(state.clone());
+        set_bytes(&router, STORED, 8192, 0).await;
+        let mut m = manifest(2, &[]);
+        m["tenant"] = json!(tenant);
+        let (code, _, reply) = request(
+            &router,
+            "POST",
+            "/v1/evidence",
+            "writer",
+            json!({"manifest":m}),
+        )
+        .await;
+        assert!(code.is_success(), "{reply}");
+        let id = reply["evidence_id"].as_str().unwrap();
+        let grant = reply["grant"]["grant_id"].as_str().unwrap();
+        let put = |body| {
+            router.clone().oneshot(
+                Request::put(format!("/v1/evidence/{id}/bytes?grant={grant}"))
+                    .header("authorization", "Bearer writer")
+                    .header("x-munarium-uid", "operator")
+                    .body(body)
+                    .unwrap(),
+            )
+        };
+        // Exactly one document fits. A competing request must see the hold
+        // even though the first upload has no Content-Length.
+        set_bytes(&router, STORED, CSV.len() as i64, 1).await;
+        let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<&'static str>>(1);
+        let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
+        let sender = async {
+            tx.send(Ok(chunk)).await.unwrap();
+            drop(tx.reserve().await.unwrap());
+            assert_eq!(state.download_disk.current.load(Relaxed), CSV.len() as u64);
+            assert_eq!(put(Body::from(CSV)).await.unwrap().status(), 429);
+            // An inconsistent declaration must fail even with no quota left.
+            assert_eq!(put(Body::from("short")).await.unwrap().status(), 409);
+            // Twenty simulated seconds between frames. Empty frames cannot
+            // extend the idle limit. Data cannot extend the overall limit.
+            loop {
+                sleep(Duration::from_millis(400)).await;
+                if tx.send(Ok(chunk)).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let (resp, ()) = timeout(Duration::from_secs(18), async {
+            tokio::join!(
+                TEST_SECOND.scope(Duration::from_millis(20), put(body)),
+                sender
+            )
+        })
+        .await
+        .unwrap();
+        let resp = resp.unwrap();
+        assert_eq!(resp.status(), 400);
+        let problem: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 8192).await.unwrap()).unwrap();
+        assert!(
+            problem["detail"].as_str().unwrap().contains(limit),
+            "{problem}"
+        );
+        assert_eq!(state.download_disk.current.load(Relaxed), 0);
+        assert_eq!(put(Body::from(CSV)).await.unwrap().status(), 204);
+        assert_eq!(
+            crate::quotas::usage(state, &tenant, None, STORED)
+                .await
+                .unwrap()
+                .used,
+            CSV.len() as i64
+        );
+    }
+}
+
+#[tokio::test]
 async fn quota_grant_commit_and_inline_replay_charge_each_artifact_once() {
     use crate::evidence_routes::tests::{manifest, CSV};
     use crate::quotas::{DAY, STORED};

@@ -228,7 +228,7 @@ impl Limit {
 }
 
 limits! {
-    DownloadDisk, "download.disk_bytes", "bytes", SharedResource, Deployment, 1, 137438953472, None, "Temporary files for original downloads across REST and gRPC";
+    DownloadDisk, "download.disk_bytes", "bytes", SharedResource, Deployment, 1, 137438953472, None, "Temporary files for original downloads and native REST evidence uploads";
     QuotaDay, "quota.ingested_bytes_per_day", "bytes", SharedResource, Tenant, 0, 0, Some(i64::MAX as u64), "Content ingested during the current UTC day";
     QuotaStored, "quota.stored_bytes", "bytes", SharedResource, Tenant, 0, 0, Some(i64::MAX as u64), "Current source and evidence content";
     QuotaRequests, "quota.requests_per_minute", "requests", SharedResource, Tenant, 0, 0, Some(i64::MAX as u64), "Requests granted across all replicas in the current UTC minute";
@@ -301,6 +301,8 @@ limits! {
     SealBytes, "evidence.seal_bytes", "bytes", Acceptance, Fixed, 0, 8_388_608, Some(8_388_608), "Evidence sealed inline";
     ArtifactBytes, "evidence.artifact_bytes", "bytes", Acceptance, Fixed, 0, 268_435_456, Some(268_435_456), "One sealed artifact";
     UploadGrant, "evidence.grant_seconds", "seconds", SharedResource, Fixed, 0, 900, Some(900), "Upload grant lifetime";
+    UploadIdle, "evidence.upload_idle_seconds", "seconds", SharedResource, Fixed, 1, 60, Some(60), "Time waiting for the next nonempty native REST upload frame";
+    UploadTime, "evidence.upload_seconds", "seconds", SharedResource, Fixed, 1, 540, Some(540), "Total receive time for a native REST evidence upload";
     EvidenceAccess, "evidence.accesses", "entries", Acceptance, Request, 1, 100, Some(1_000), "Evidence access records per page";
     EvidenceRows, "evidence.rows", "rows", Acceptance, Request, 1, 100, Some(10_000), "Evidence rows per REST or MCP page";
     McpOutput, "mcp.output_bytes", "bytes", SharedResource, Deployment, 4_096, 262144, Some(16_777_216), "MCP result envelope";

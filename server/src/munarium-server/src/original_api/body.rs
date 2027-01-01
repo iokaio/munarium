@@ -2,7 +2,7 @@
 //! Verify the exact stored revision before releasing any part of it. Keep
 //! only the requested interval in an anonymous file, owned by the response.
 use super::{damaged, unavailable, ApiError};
-use crate::body_budget::{Budget, Reservation};
+use crate::body_budget::{staged::Staged, Budget};
 use munarium_core::{
     sources::{
         SourceDigest, SourceHasher, SourceKey, SourceReadError, SourceReceiver, SourceStore,
@@ -12,7 +12,6 @@ use munarium_core::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
     future::Future,
     io::{self, Read, Seek, Write},
     ops::Range,
@@ -22,36 +21,10 @@ use std::{
 };
 use tokio::task::{spawn_blocking, JoinHandle};
 
-// Fields drop in order. Even an in-flight filesystem call owns both the
-// handle and its reservation until the call finishes and the handle closes.
-struct Staged {
-    file: File,
-    _disk: Reservation,
-}
-
 impl Staged {
     async fn create(pool: &Arc<Budget>, size: u64) -> Result<Self, ApiError> {
         let disk = pool.reserve(usize::try_from(size).map_err(|_| unavailable())?)?;
-        spawn_blocking(move || {
-            Ok(Self {
-                file: tempfile::tempfile().map_err(|_| unavailable())?,
-                _disk: disk,
-            })
-        })
-        .await
-        .map_err(|_| unavailable())?
-    }
-
-    async fn update(
-        mut self,
-        action: impl FnOnce(&mut File) -> io::Result<()> + Send + 'static,
-    ) -> Result<Self, ApiError> {
-        spawn_blocking(move || {
-            action(&mut self.file).map_err(|_| unavailable())?;
-            Ok(self)
-        })
-        .await
-        .map_err(|_| unavailable())?
+        Self::new(disk).await.map_err(|_| unavailable())
     }
 }
 
@@ -161,7 +134,8 @@ impl Verified {
             .file
             .ok_or_else(unavailable)?
             .update(|f| f.rewind())
-            .await?;
+            .await
+            .map_err(|_| unavailable())?;
         Ok(Self {
             reader: Reader::Ready(file),
             remaining,

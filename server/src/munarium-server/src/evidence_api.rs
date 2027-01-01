@@ -304,6 +304,8 @@ fn trim_hash(hash: &str) -> &str {
     hash.strip_prefix("sha256:").unwrap_or(hash)
 }
 
+pub(crate) mod upload;
+
 /// Check the upload credential before accepting bytes. A slow sender can
 /// outlive or race a grant, so op_put_bytes still verifies and spends it.
 pub(crate) async fn preflight_upload(
@@ -311,7 +313,7 @@ pub(crate) async fn preflight_upload(
     access: &munarium_access::AccessCtx,
     id: &str,
     grant: &str,
-) -> ApiResult<()> {
+) -> ApiResult<EvidenceManifest> {
     let store = state.evidence();
     if !store
         .grant_available(&access.tenant_id, id, grant, &now_rfc3339())
@@ -330,7 +332,7 @@ pub(crate) async fn preflight_upload(
     ) {
         return Err(CustomError::evidence_forbidden().into());
     }
-    Ok(())
+    Ok(artifact.manifest)
 }
 
 /// `PUT /v1/evidence/{id}/bytes` — spend a grant and store the bytes.

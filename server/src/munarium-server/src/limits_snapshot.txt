@@ -71,6 +71,8 @@ evidence.request_bytes bytes 0 13281964 13281964
 evidence.seal_bytes bytes 0 8388608 8388608
 evidence.artifact_bytes bytes 0 268435456 268435456
 evidence.grant_seconds seconds 0 900 900
+evidence.upload_idle_seconds seconds 1 60 60
+evidence.upload_seconds seconds 1 540 540
 evidence.accesses entries 1 100 1000
 evidence.rows rows 1 100 10000
 mcp.output_bytes bytes 4096 262144 16777216

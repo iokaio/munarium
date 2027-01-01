@@ -7,6 +7,17 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- [Raw REST evidence uploads](docs/ops/admission.md#raw-evidence-uploads)
+  now share temporary disk space with original downloads. In a local Windows
+  test with the memory store, the process working set fell from 85 to 22 MiB
+  for one 64 MiB upload and from 652 to 23 MiB for ten concurrent uploads.
+  Senders paused after 63 MiB each. Publication still needs the complete
+  artifact in memory. Server now allows 60 seconds without data and 540
+  seconds to receive the body. A 256 MiB upload needs about 0.5 MB/s.
+  After a timeout, restart the PUT while the grant is still valid.
+  A `Content-Length` that conflicts with the manifest now returns 409
+  before Server reserves upload quota or temporary space.
+
 - [Original downloads](docs/ops/admission.md#postgresql-original-reads)
   verify the full document in one storage read before returning any range.
   PostgreSQL readers share a 256 MiB allowance and use up to half the pool.

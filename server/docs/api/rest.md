@@ -480,6 +480,11 @@ and commit. The grant lasts 15 minutes. An artifact still cannot exceed
 256 MiB. [Memory admission](../ops/admission.md#memory-for-large-requests-and-replies)
 can refuse a request below these limits.
 
+From Server 1.7.3, the [raw REST PUT](../ops/admission.md#raw-evidence-uploads)
+shares temporary disk space with original downloads. It allows 60 seconds
+without data and 540 seconds to receive the body. A timeout leaves the
+grant available for another attempt until it expires.
+
 ### Sealing results from Matrix
 
 Keep Matrix at its default 1 MiB through the Server upgrade. Verify both
