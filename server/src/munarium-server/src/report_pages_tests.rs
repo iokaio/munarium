@@ -91,6 +91,52 @@ async fn large_report_page() {
 
 #[tokio::test]
 #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+async fn audit_metadata_skips_body_decoding_including_the_lookahead() {
+    let (state, tenant) = fixture(3).await;
+    // A valid jsonb array deeper than serde_json's decoding limit makes an
+    // accidental decode observable, even when the DTO omits both bodies.
+    sqlx::query(
+        "UPDATE interactions SET
+             request = CASE WHEN id='r00002' THEN (repeat('[',130)||'0'||repeat(']',130))::jsonb
+                            ELSE jsonb_build_object('input',id) END,
+             response = CASE WHEN id='r00001' THEN (repeat('[',130)||'0'||repeat(']',130))::jsonb
+                             ELSE jsonb_build_object('output',id) END
+         WHERE tenant_id=$1",
+    )
+    .bind(&tenant)
+    .execute(state.pg_pool().unwrap())
+    .await
+    .unwrap();
+
+    let first = get(&state, "audit?limit=1", "operator", 200).await;
+    let row = &first["entries"][0];
+    assert_eq!(row["id"], "r00003");
+    assert!(row.get("request").is_none() && row.get("response").is_none());
+    assert_eq!(first["next_before"], row["created_at"]);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let next = get(
+        &state,
+        &format!("audit?limit=2&cursor={cursor}"),
+        "operator",
+        200,
+    )
+    .await;
+    assert_eq!(next["entries"][0]["id"], "r00002");
+    assert_eq!(next["entries"][1]["id"], "r00001");
+    assert!(next["next_cursor"].is_null());
+    for entry in next["entries"].as_array().unwrap() {
+        assert!(entry.get("request").is_none() && entry.get("response").is_none());
+    }
+
+    let explicit = get(&state, "audit?uid=user-3&bodies=true", "operator", 200).await;
+    let rows = explicit["entries"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["request"]["input"], "r00003");
+    assert_eq!(rows[0]["response"]["output"], "r00003");
+}
+
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
 async fn audit_keeps_ties_and_rechecks_access_across_transports() {
     let (state, tenant) = fixture(4).await;
     let first = get(&state, "audit?limit=1", "operator", 200).await;

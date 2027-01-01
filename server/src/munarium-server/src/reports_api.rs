@@ -441,6 +441,8 @@ async fn audit_page(
         bound,
         Some(bound.default_value()),
     )?;
+    // Keep unrequested bodies out of the PostgreSQL result, including the
+    // extra row used for pagination. sqlx decodes every selected JSON value.
     let rows: Vec<(
         String,
         String,
@@ -457,7 +459,9 @@ async fn audit_page(
         String,
     )> = sqlx::query_as(
         "SELECT id, uid, session_id, request_id, plane, method, runbook_ref,
-                token_jti, status, latency_ms, request, response, created_at::text
+                token_jti, status, latency_ms,
+                CASE WHEN $12 THEN request END AS request,
+                CASE WHEN $12 THEN response END AS response, created_at::text
            FROM interactions
           WHERE tenant_id = $1
             AND ($2::text IS NULL OR uid = $2)
@@ -484,6 +488,7 @@ async fn audit_page(
             .map_err(|_| crate::report_page::invalid())?,
     )
     .bind(page.after.as_ref().map(|k| &k.1))
+    .bind(q.bodies)
     .fetch_all(pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
