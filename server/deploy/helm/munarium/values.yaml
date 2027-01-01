@@ -120,6 +120,12 @@ compute:
     repository: ""
     tag: ""
     digest: ""
+  # Enable only for identical worker budgets after verifying the external
+  # metrics adapter. Set a maximum for this pool before enabling.
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: null
   # Enable only after both images support the queue. The database policy
   # separately controls admission. Names and connections apply to both ends.
   queue:

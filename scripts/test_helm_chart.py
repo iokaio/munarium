@@ -531,6 +531,29 @@ class ComputeWorkerTests(unittest.TestCase):
             self.assertEqual(reused.returncode, 0, reused.stderr)
             self.assertEqual(reused.stdout, render(*COMPUTE).stdout)
 
+    def test_worker_autoscaler_owns_replicas_only_with_a_bounded_queue_pool(self):
+        options = [*COMPUTE, "--set", "compute.queue.enabled=true,compute.queue.name=red"]
+        manual = documents(*options)
+        self.assertIsNone(named(manual, "HorizontalPodAutoscaler", "munarium-compute"))
+        self.assertIn("  replicas: 1", named(manual, "Deployment", "munarium-compute"))
+        auto = [*options, "--set", "compute.autoscaling.enabled=true,compute.autoscaling.maxReplicas=8"]
+        docs = documents(*auto)
+        self.assertNotIn("  replicas:", named(docs, "Deployment", "munarium-compute"))
+        self.assertIn('munarium.io/compute-queue: "red"', named(docs, "Deployment", "munarium-server"))
+        hpa = named(docs, "HorizontalPodAutoscaler", "munarium-compute")
+        for field in ("apiVersion: autoscaling/v2", "minReplicas: 1", "maxReplicas: 8",
+                      "name: munarium_compute_desired_workers", "deployment: munarium-server",
+                      'queue: "red"', "type: AverageValue", 'averageValue: "1"',
+                      "stabilizationWindowSeconds: 300", "periodSeconds: 60", "value: 1"):
+            self.assertIn(field, hpa)
+        for option, reason in (("queue.enabled=false", "requires compute.queue.enabled"),
+                               ("autoscaling.minReplicas=0", "positive minReplicas"),
+                               ("autoscaling.minReplicas=9", "exceeds maxReplicas"),
+                               ("queue.name=red/blue", "Kubernetes label")):
+            out = render(*auto, "--set", "compute." + option)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn(reason, out.stderr)
+
     def test_queue_peers_discovery_and_drain(self):
         options = [*COMPUTE, "--set", "compute.queue.enabled=true"]
         docs = documents(*options, *BUILDER, "--set", "compute.queue.environment=lab,compute.queue.name=red",

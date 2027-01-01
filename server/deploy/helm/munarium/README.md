@@ -583,6 +583,91 @@ large tables. Compose uses the service name `compute` for all worker
 addresses. Its default wait and grace match the chart. Retain the same
 admission and drain sequence.
 
+### Optional worker autoscaling
+
+Start with fixed replicas. Use autoscaling only with a homogeneous worker
+pool and a working external metrics adapter. Every worker in the pool must
+offer the same profiles and usable resources. Each Server reports a view of
+the same queue on its operations endpoint. The worker listener remains on
+loopback. Scrape Server at intervals well below 15 seconds, for example
+every five seconds. Use a cluster-local data source.
+
+Add the namespace, deployment (`munarium-server`) and queue as scrape
+target labels. Keep the instance label so each Server's gauges can be
+matched before aggregation. The chart sets the serving pod label
+`munarium.io/compute-queue` when autoscaling is enabled. For the initial
+manual check, set the queue target label explicitly to the same value.
+For Prometheus pod discovery, restrict the job to the Server operations
+port and use these relabeling rules when the pod label is present.
+
+```yaml
+relabel_configs:
+  - source_labels: [__meta_kubernetes_namespace]
+    target_label: namespace
+  - source_labels: [__meta_kubernetes_pod_label_app]
+    target_label: deployment
+  - source_labels: [__meta_kubernetes_pod_label_munarium_io_compute_queue]
+    target_label: queue
+```
+
+The [Prometheus Adapter external rule](https://github.com/kubernetes-sigs/prometheus-adapter/blob/master/docs/externalmetrics.md)
+below belongs in the adapter configuration. Server supplies the requested
+number of workers, taking into account queued work and reservations. Use
+the maximum across complete, current views. Summing across replicas would
+count the same work repeatedly. Keep all three input gauges on the same
+target with identical labels, apart from the metric name.
+
+```yaml
+externalRules:
+  - seriesQuery: 'munarium_compute_desired_workers{namespace!="",deployment="munarium-server",queue!=""}'
+    resources:
+      overrides:
+        namespace: {resource: namespace}
+    metricsQuery: |
+      max by (namespace, deployment, queue) (
+        <<.Series>>{<<.LabelMatchers>>}
+        and (munarium_compute_coverage_complete{<<.LabelMatchers>>} == 1)
+        and (time() - munarium_compute_sample_timestamp_seconds{<<.LabelMatchers>>} < 15)
+        and (time() >= munarium_compute_sample_timestamp_seconds{<<.LabelMatchers>>})
+      )
+```
+
+Verify that the external metrics API returns a single value for the
+namespace, deployment and queue. If every view is stale or incomplete,
+the adapter must return no value. Alert on missing data and incomplete
+coverage. Never replace missing demand with zero. Check clock agreement
+and restore visibility before relying on downscaling.
+
+**Hand over a fixed pool.** Once metrics are verified, pause admissions
+and drain existing work. Removing `spec.replicas` during the upgrade can
+[temporarily reduce the pool to one worker](https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/#migrating-deployments-and-statefulsets-to-horizontal-autoscaling).
+The new scrape label also rolls the serving pods. Set `minReplicas` to
+the current worker count for the handover. Check the HPA, the number of
+ready workers and Server coverage before resuming admissions. Lower the
+minimum later if appropriate. Use a queue name that fits a Kubernetes label
+and a maximum within the cluster and connection budgets.
+
+For example, to hand over a two-worker pool, add these values.
+
+```yaml
+compute:
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 8
+```
+
+The chart omits worker `spec.replicas` under HPA control. The external
+target is one unit of aggregate demand per worker (`AverageValue: 1`).
+The minimum must be at least one. The default HPA tolerance is 10 percent,
+so a small change in demand may leave the replica count unchanged.
+Downscaling stabilizes for 300 seconds and removes
+at most one pod per minute. New capacity may arrive after the caller's
+deadline. To revert, first set both autoscaler bounds to the desired fixed
+count and allow the pool to converge. Then set `compute.replicas` to that
+count and disable autoscaling in the same upgrade. Verify fixed ownership
+before removing the adapter rule.
+
 ### Transition listener
 
 **Amounts.** Two runs share a pod. Each takes up to 256 MiB, and the worker

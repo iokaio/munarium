@@ -68,6 +68,9 @@ spec:
       {{- end }}
       labels:
         app: munarium-server
+        {{- if include "munarium.scaleWorkers" . }}
+        munarium.io/compute-queue: {{ $q.name | quote }}
+        {{- end }}
         {{- if .Values.workloadIdentity.clientId }}
         # The webhook keys off this label to project the token the UAMI
         # federation expects; without it the pod gets no credential.

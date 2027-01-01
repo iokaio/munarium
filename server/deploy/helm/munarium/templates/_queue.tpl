@@ -77,3 +77,14 @@ division so a large connection count cannot overflow the product. */}}
   {{- fail "compute.queue needs more worker memory for the profile and connections" -}}
 {{- end -}}
 {{- end -}}
+
+{{/* Validate the switch even when the worker itself is disabled. */}}
+{{- define "munarium.scaleWorkers" -}}
+{{- $a := (.Values.compute | default dict).autoscaling | default dict -}}
+{{- $v := toString (dig "enabled" false $a) -}}
+{{- if eq $v "true" -}}
+true
+{{- else if ne $v "false" -}}
+{{- fail "compute.autoscaling.enabled must be true or false" -}}
+{{- end -}}
+{{- end -}}

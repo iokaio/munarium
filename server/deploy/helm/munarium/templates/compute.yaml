@@ -34,7 +34,9 @@ metadata:
   name: munarium-compute
   labels: { app: munarium-compute }
 spec:
+  {{- if not (include "munarium.scaleWorkers" .) }}
   replicas: {{ $replicas }}
+  {{- end }}
   {{- if $q }}
   strategy:
     type: RollingUpdate
