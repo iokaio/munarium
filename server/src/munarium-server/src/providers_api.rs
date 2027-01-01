@@ -693,6 +693,18 @@ async fn complete_guarded(
         munarium_core::provider::CompletionEstimate::for_request(&input, schema.as_ref())?;
     let estimated_units = estimate.total()?;
     entry.admit(state, tenant, estimated_units).await?;
+    // ClearView A8/A9: under an MCP tool dispatch, every physical attempt of
+    // this completion is reserved against the MCP allowances by the attempt
+    // observer, sized by this bound. Native traffic computes nothing here.
+    // An error here comes before the reservation, which would stay held.
+    let mcp_bound = match crate::mcp_generation::current() {
+        Some(_) => Some(crate::mcp_generation::bound_for(
+            &state.mcp.settings.generation,
+            &input,
+            schema.as_ref(),
+        )?),
+        None => None,
+    };
     // Daily token cap (spending caps, 2026-09-01): reserve BEFORE the
     // provider call at the same estimate the rpm/tpm bucket consumes, settle
     // to the provider's actual counts after (`crate::daily_spend`). The
@@ -702,17 +714,6 @@ async fn complete_guarded(
         .daily_spend()
         .reserve(tenant, &entry.doc, tier, estimate)
         .await?;
-    // ClearView A8/A9: under an MCP tool dispatch, every physical attempt of
-    // this completion is reserved against the MCP allowances by the attempt
-    // observer, sized by this bound. Native traffic computes nothing here.
-    let mcp_bound = match crate::mcp_generation::current() {
-        Some(_) => Some(crate::mcp_generation::bound_for(
-            &state.mcp.settings.generation,
-            &input,
-            schema.as_ref(),
-        )?),
-        None => None,
-    };
     let started = std::time::Instant::now();
     let (result, admitted) = crate::money_api::capture(
         state,
