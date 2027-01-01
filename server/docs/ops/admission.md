@@ -79,7 +79,11 @@ It delivers that reply and records the interaction. New large requests
 must fit in the remaining space. A reservation lasts until the last owner
 releases the bytes, including on cancellation or disconnect.
 
-Three caches keep results in memory outside this pool. Each has its own limit
+Audit records have a pool of their own, `MUNARIUM_AUDIT_MEMORY_BYTES`. The
+default is one eighth of the request memory and at least 128 MiB, which is
+also the value without a container limit. The smallest value is 16 MiB.
+
+Three caches keep results in memory outside these pools. Each has its own limit
 in bytes and drops the entry that was unused for longest:
 
 | Cache | Setting | Default |
@@ -90,8 +94,8 @@ in bytes and drops the entry that was unused for longest:
 
 Zero turns a cache off. Every replica has its own caches, and
 a smaller cache only repeats work. `GET /v1/reports/scale` and the Health page
-show what each cache keeps, its limit, and whether request memory and full
-caches together fit into the container. If they do not, Server also warns in
+show what each cache keeps, its limit, and whether request memory, audit
+records and full caches together fit into the container. If they do not, Server also warns in
 its log at startup. The container must hold the program itself as well, so
 leave room above that sum.
 

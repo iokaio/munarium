@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What one process may keep in memory: request buffers and caches, set
-//! against the memory limit of its container. Files that the datastore keeps
+//! What one process may keep in memory: request buffers, audit records and
+//! caches, set against the memory limit of its container. Files that the datastore keeps
 //! on disk are not part of it.
 
+use crate::body_budget::Budget;
 use crate::settings::Spec;
 use crate::state::AppState;
 use munarium_limits::Limit;
 use serde::Serialize;
+use std::sync::Arc;
 use utoipa::ToSchema;
 
-/// The size of one cache and where it comes from.
+/// The size of one cache or pool and where it comes from.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CacheSize {
     pub limit: u64,
@@ -49,6 +51,25 @@ impl CacheSize {
     pub fn bytes(self) -> usize {
         usize::try_from(self.limit).unwrap_or(usize::MAX)
     }
+}
+
+/// The pool for audit records, which lies beside the request memory.
+pub(crate) fn audit_pool(request_memory: u64) -> Result<Arc<Budget>, String> {
+    let setting = crate::settings::AUDIT_MEMORY_BYTES;
+    let configured = std::env::var(setting.name).ok();
+    let size = CacheSize::resolve(
+        Limit::AuditMemory,
+        setting,
+        request_memory,
+        8,
+        configured.as_deref(),
+    )?;
+    Ok(Budget::share(
+        Limit::AuditMemory,
+        size.limit,
+        size.default,
+        size.source,
+    ))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -102,16 +123,19 @@ pub struct CacheUse {
     pub used_bytes: u64,
 }
 
-/// Request memory and caches of this process against its container.
+/// Request memory, audit records and caches of this process against its
+/// container.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct MemoryPlan {
     /// The memory limit of the container. Null when none was found.
     pub container_bytes: Option<u64>,
     /// The pool for large requests and replies, `request.memory_bytes`.
     pub request_bytes: u64,
+    /// The pool for audit records, `audit.memory_bytes`.
+    pub audit_bytes: u64,
     /// The caches, each with its own limit.
     pub caches: Vec<CacheUse>,
-    /// Request memory and all caches when each is full.
+    /// Request memory, audit records and all caches when each is full.
     pub planned_bytes: u64,
     /// Whether that is less than the container's limit, which also has to
     /// hold the program and its working memory. Null without a limit.
@@ -119,13 +143,21 @@ pub struct MemoryPlan {
 }
 
 impl MemoryPlan {
-    fn new(container_bytes: Option<u64>, request_bytes: u64, caches: Vec<CacheUse>) -> Self {
+    fn new(
+        container_bytes: Option<u64>,
+        request_bytes: u64,
+        audit_bytes: u64,
+        caches: Vec<CacheUse>,
+    ) -> Self {
         let planned_bytes = caches
             .iter()
-            .fold(request_bytes, |sum, c| sum.saturating_add(c.limit_bytes));
+            .fold(request_bytes.saturating_add(audit_bytes), |sum, c| {
+                sum.saturating_add(c.limit_bytes)
+            });
         Self {
             container_bytes,
             request_bytes,
+            audit_bytes,
             caches,
             planned_bytes,
             fits: container_bytes.map(|limit| planned_bytes < limit),
@@ -141,6 +173,7 @@ impl MemoryPlan {
         Self::new(
             state.memory.container,
             state.memory.limit,
+            state.audit_memory.limit,
             vec![
                 cache(
                     "embedding",
@@ -165,8 +198,8 @@ impl MemoryPlan {
     pub(crate) fn warning(&self) -> Option<String> {
         let container = self.container_bytes.filter(|_| self.fits == Some(false))?;
         Some(format!(
-            "request memory and caches may take {} bytes together, but the container has {container}. \
-             Raise the container's memory limit or lower MUNARIUM_REQUEST_MEMORY_BYTES and the cache sizes",
+            "request memory, audit records and caches may take {} bytes together, but the container has {container}. \
+             Raise the container's memory limit or lower MUNARIUM_REQUEST_MEMORY_BYTES, MUNARIUM_AUDIT_MEMORY_BYTES and the cache sizes",
             self.planned_bytes
         ))
     }
@@ -225,14 +258,14 @@ mod tests {
             limit_bytes,
             used_bytes: 0,
         };
-        let fits = MemoryPlan::new(Some(1000), 600, vec![cache(300), cache(99)]);
+        let fits = MemoryPlan::new(Some(1000), 500, 100, vec![cache(300), cache(99)]);
         assert_eq!((fits.planned_bytes, fits.fits), (999, Some(true)));
         assert_eq!(fits.warning(), None);
-        let full = MemoryPlan::new(Some(1000), 600, vec![cache(300), cache(100)]);
+        let full = MemoryPlan::new(Some(1000), 500, 100, vec![cache(300), cache(100)]);
         assert_eq!(full.fits, Some(false));
         let warning = full.warning().unwrap();
         assert!(warning.contains("take 1000 bytes") && warning.contains("container has 1000"));
-        let unknown = MemoryPlan::new(None, 600, vec![cache(u64::MAX)]);
+        let unknown = MemoryPlan::new(None, 500, 100, vec![cache(u64::MAX)]);
         assert_eq!((unknown.planned_bytes, unknown.fits), (u64::MAX, None));
         assert_eq!(unknown.warning(), None);
     }

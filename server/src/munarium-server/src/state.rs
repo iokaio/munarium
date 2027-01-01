@@ -220,6 +220,9 @@ pub struct AppState {
     pub admission: crate::admission::Admission,
     pub(crate) quotas: crate::quotas::Quotas,
     pub memory: Arc<crate::body_budget::Budget>,
+    /// Audit records from the start of their requests until they are written.
+    /// A pool of its own, so that neither side can use up the other.
+    pub(crate) audit_memory: Arc<crate::body_budget::Budget>,
     pub(crate) cache_sizes: crate::memory_plan::CacheSizes,
     /// Selected ranges staged for verified originals, across both listeners.
     pub download_disk: Arc<crate::body_budget::Budget>,
@@ -1181,6 +1184,8 @@ impl AppState {
         let (matrix, memory) = Matrix::initialize(&config)?;
         let extraction = Extraction::initialize(&config, extraction_reuse, defaults, memory.limit)?;
         let admission = crate::admission::Admission::new(admission);
+        let audit_memory =
+            crate::memory_plan::audit_pool(memory.limit).map_err(KernelError::InvalidInput)?;
         let cache_sizes = crate::memory_plan::CacheSizes::from_env(memory.limit)
             .map_err(KernelError::InvalidInput)?;
         let inference_settings =
@@ -1282,6 +1287,7 @@ impl AppState {
             retrieval,
             metrics,
             memory,
+            audit_memory,
             cache_sizes,
             download_disk,
             admission,

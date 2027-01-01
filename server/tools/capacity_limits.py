@@ -54,7 +54,7 @@ cases(
     reason="explicit quota, maximum is signed storage width",
 )
 cases(
-    "download.disk_bytes request.memory_bytes requests.ordinary requests.heavy requests.plane",
+    "audit.memory_bytes download.disk_bytes request.memory_bytes requests.ordinary requests.heavy requests.plane",
     "exhaust effective admission budget",
     "overloaded",
     503,

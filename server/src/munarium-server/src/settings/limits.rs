@@ -130,6 +130,10 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                     source = state.memory.source;
                     Some(state.memory.limit)
                 }
+                AuditMemory => {
+                    source = state.audit_memory.source;
+                    Some(state.audit_memory.limit)
+                }
                 EmbeddingCache | EvidenceCache | ValidationCache => {
                     let size = cache_size(state, id);
                     source = size.source;
@@ -248,6 +252,8 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 used: quota.filter(|_| value.is_some()).map(|q| q.used as u64),
                 default: if id == Limit::RequestMemory {
                     Some(state.memory.default)
+                } else if id == Limit::AuditMemory {
+                    Some(state.audit_memory.default)
                 } else if matches!(id, EmbeddingCache | EvidenceCache | ValidationCache) {
                     Some(cache_size(state, id).default)
                 } else if id == Limit::PdfWorkers {

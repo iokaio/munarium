@@ -1477,6 +1477,7 @@ class MaxTokensResponse(_Model):
 
 
 class MemoryPlan(_Model):
+    audit_bytes: UInt64
     caches: list[CacheUse]
     container_bytes: UInt64 | None = None
     fits: bool | None = None

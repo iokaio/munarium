@@ -96,6 +96,11 @@ impl Budget {
         ))
     }
 
+    /// A pool beside the request memory with a size worked out elsewhere.
+    pub fn share(resource: Limit, limit: u64, default: u64, source: &'static str) -> Arc<Self> {
+        Self::pool(resource, limit, default, source, None)
+    }
+
     fn pool(
         resource: Limit,
         limit: u64,
@@ -333,6 +338,18 @@ impl Reservation {
         self.held = size as u64;
         self.pool.publish(next);
         Ok(())
+    }
+
+    /// Returns what is left over once the real size is known.
+    #[allow(dead_code)] // called by the audit writer that follows
+    pub fn shrink_to(&mut self, size: usize) {
+        let size = size as u64;
+        if size < self.held && self.build == 0 {
+            let mut usage = self.pool.usage();
+            usage.bytes -= u128::from(self.held - size);
+            self.held = size;
+            self.pool.publish(usage.bytes);
+        }
     }
 
     pub fn grow_reply(&mut self, size: usize) {

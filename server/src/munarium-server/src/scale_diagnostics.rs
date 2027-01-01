@@ -602,6 +602,7 @@ mod tests {
             memory: crate::memory_plan::MemoryPlan {
                 container_bytes: Some(2 << 30),
                 request_bytes: 1 << 30,
+                audit_bytes: 0,
                 caches: Vec::new(),
                 planned_bytes: 1 << 30,
                 fits: Some(true),
@@ -716,7 +717,7 @@ mod tests {
         r.memory.fits = Some(false);
         let html = health_section(&r);
         assert!(
-            html.contains("warning: request memory and caches"),
+            html.contains("warning: request memory, audit records and caches"),
             "{html}"
         );
 

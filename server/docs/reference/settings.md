@@ -98,6 +98,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_METADATA_FILTER_MAX_VALUE_BYTES` | bytes | 1024 | no | yes | Maximum UTF-8 bytes per metadata filter value. |
 | `MUNARIUM_DOWNLOAD_DISK_BYTES` | bytes | 137438953472 | no | yes | Shared temporary disk budget per process. Counts original download ranges and native REST evidence uploads until each staging file closes. |
 | `MUNARIUM_REQUEST_MEMORY_BYTES` | bytes | half the container memory limit, minimum 1 GiB | no | yes | Process pool for large requests, replies and spooled direct builds. Builds may use up to half. Defaults to 1 GiB without a container limit. |
+| `MUNARIUM_AUDIT_MEMORY_BYTES` | bytes | one eighth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 128 MiB | no | yes | Memory per process for audit records from the start of their requests until they are written. A request without room for its record is refused before it starts. |
 | `MUNARIUM_EMBEDDING_CACHE_BYTES` | bytes | one eighth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 64 MiB | no | yes | Memory per process for embedding responses that may be asked for again. The response unused for longest leaves first. Zero keeps none. |
 | `MUNARIUM_EVIDENCE_CACHE_BYTES` | bytes | one quarter of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 288 MiB | no | yes | Memory per process for verified evidence tables, so that further pages need no new read. The table unused for longest leaves first. Zero keeps none. |
 | `MUNARIUM_VALIDATION_CACHE_BYTES` | bytes | one sixty-fourth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 8 MiB | no | yes | Memory per process for the results of shape validation. The result unused for longest leaves first. Zero keeps none. |
@@ -298,6 +299,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `request.memory_bytes` | bytes | 1 | 1073741824 | none | refused | deployment operator | Process-wide large request and response buffer pool |
 | `request.small_bytes` | bytes | 0 | 65536 | 65536 | refused | fixed in Server | Public sign-in form and public RPC byte ceiling |
 | `upload.bytes` | bytes | 0 | 268435456 | 268435456 | refused | fixed in Server | Upload request including multipart framing |
+| `audit.memory_bytes` | bytes | 16777216 | 134217728 | none | refused | deployment operator | Audit records of requests in progress and waiting to be written, per process. By default one eighth of request memory |
 | `request.working_bytes` | bytes | 0 | 2097152 | 2097152 | refused | fixed in Server | Per-request working allowance outside the shared memory pool |
 | `request.bytes` | bytes | 0 | 8388608 | 8388608 | refused | fixed in Server | Ordinary JSON request body |
 | `upload.batch_files` | files | 1 | 500 | 500 | refused | fixed in Server | Files per batch or bulk chunk |

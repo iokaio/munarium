@@ -2294,6 +2294,7 @@ pub struct MaxTokensResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryPlan {
+    pub audit_bytes: u64,
     pub caches: Vec<CacheUse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container_bytes: Option<u64>,

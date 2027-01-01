@@ -1814,6 +1814,7 @@ public sealed record MaxTokensResponse
 
 public sealed record MemoryPlan
 {
+    [JsonPropertyName("audit_bytes")] public required ulong AuditBytes { get; init; }
     [JsonPropertyName("caches")] public required List<CacheUse> Caches { get; init; }
     [JsonPropertyName("container_bytes")] public ulong? ContainerBytes { get; init; }
     [JsonPropertyName("fits")] public bool? Fits { get; init; }

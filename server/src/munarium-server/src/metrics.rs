@@ -57,6 +57,9 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     ("munarium_direct_build_space_stops_total", "counter", "Direct builds stopped for insufficient staging space."),
     ("munarium_direct_build_space_unknown_total", "counter", "Direct builds continuing after a failed free space reading."),
     ("munarium_certified_answers_total", "counter", "Certified answers reused by question path."),
+    ("munarium_audit_memory_bytes", "gauge", "Bytes currently reserved for audit records."),
+    ("munarium_audit_memory_peak_bytes", "gauge", "Highest simultaneous reservation for audit records in bytes since process start."),
+    ("munarium_audit_memory_refusals_total", "counter", "Requests refused without room for their audit record since process start."),
     ("munarium_request_memory_bytes", "gauge", "Bytes currently reserved in the process large buffer pool."),
     ("munarium_request_memory_peak_bytes", "gauge", "Highest simultaneous reservation in bytes since process start."),
     ("munarium_request_memory_refusals_total", "counter", "Large buffer reservations refused since process start."),
@@ -748,6 +751,12 @@ pub fn render_with(
         (
             "munarium_direct_build_memory_bytes",
             &state.memory.build_bytes,
+        ),
+        ("munarium_audit_memory_bytes", &state.audit_memory.current),
+        ("munarium_audit_memory_peak_bytes", &state.audit_memory.peak),
+        (
+            "munarium_audit_memory_refusals_total",
+            &state.audit_memory.refusals,
         ),
         ("munarium_request_memory_bytes", &state.memory.current),
         ("munarium_request_memory_peak_bytes", &state.memory.peak),

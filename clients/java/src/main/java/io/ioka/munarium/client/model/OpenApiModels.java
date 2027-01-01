@@ -1750,12 +1750,14 @@ public final class OpenApiModels {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record MemoryPlan(
+            @JsonProperty("audit_bytes") BigInteger auditBytes,
             @JsonProperty("caches") List<CacheUse> caches,
             @JsonProperty("container_bytes") BigInteger containerBytes,
             @JsonProperty("fits") Boolean fits,
             @JsonProperty("planned_bytes") BigInteger plannedBytes,
             @JsonProperty("request_bytes") BigInteger requestBytes) {
         public MemoryPlan {
+            checkUnsigned(auditBytes);
             checkUnsigned(containerBytes);
             checkUnsigned(plannedBytes);
             checkUnsigned(requestBytes);

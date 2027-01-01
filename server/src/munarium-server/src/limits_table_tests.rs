@@ -127,6 +127,10 @@ fn proof(limit: Limit) -> Proof {
             "server/src/body_budget_tests.rs",
             "exhausted_upload_pool_allows_health_and_ordinary_bodies",
         ),
+        AuditMemory => Test(
+            "server/src/body_budget_tests.rs",
+            "audit_memory_is_a_pool_of_its_own_that_refuses_when_full",
+        ),
         SmallBody => Test(
             "server/src/reply_tests.rs",
             "application_key_routes_use_the_public_allowance",
@@ -669,6 +673,13 @@ async fn cache_sizes_are_in_the_limits_and_in_the_scale_report() {
     let state = test_state_with_auth(None, AuthMode::Disabled).await;
     let report = crate::settings::limits::report(&state, "t").await.unwrap();
     let plan = crate::memory_plan::MemoryPlan::of(&state);
+    let audit = report
+        .limits
+        .iter()
+        .find(|row| row.name == "audit.memory_bytes");
+    assert_eq!(audit.unwrap().value, Some(state.audit_memory.limit));
+    assert_eq!(audit.unwrap().default, Some(state.audit_memory.default));
+    assert_eq!(plan.audit_bytes, state.audit_memory.limit);
     for (name, cache, size) in [
         (
             "embedding.cache_bytes",

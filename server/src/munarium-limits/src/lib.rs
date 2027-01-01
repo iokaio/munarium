@@ -323,6 +323,7 @@ limits! {
     RequestMemory, "request.memory_bytes", "bytes", SharedResource, Deployment, 1, 1073741824, None, "Process-wide large request and response buffer pool";
     SmallBody, "request.small_bytes", "bytes", SharedResource, Fixed, 0, 65536, Some(65536), "Public sign-in form and public RPC byte ceiling";
     UploadBytes, "upload.bytes", "bytes", Acceptance, Fixed, 0, 268_435_456, Some(268_435_456), "Upload request including multipart framing";
+    AuditMemory, "audit.memory_bytes", "bytes", SharedResource, Deployment, 16_777_216, 134_217_728, None, "Audit records of requests in progress and waiting to be written, per process. By default one eighth of request memory";
     WorkingBytes, "request.working_bytes", "bytes", SharedResource, Fixed, 0, 2_097_152, Some(2_097_152), "Per-request working allowance outside the shared memory pool";
     RequestBytes, "request.bytes", "bytes", Acceptance, Fixed, 0, 8_388_608, Some(8_388_608), "Ordinary JSON request body";
     BatchFiles, "upload.batch_files", "files", Acceptance, Fixed, 1, 500, Some(500), "Files per batch or bulk chunk";

@@ -724,3 +724,30 @@ async fn expired_and_signed_out_sessions_never_poll_a_form() {
         }
     }
 }
+
+/// A full pool for audit records refuses at once by its own name, counts the
+/// refusal and leaves the request memory alone.
+#[test]
+fn audit_memory_is_a_pool_of_its_own_that_refuses_when_full() {
+    use crate::body_budget::Budget;
+    use std::sync::atomic::Ordering::Relaxed;
+    let pool = Budget::share(munarium_limits::Limit::AuditMemory, 1000, 1000, "default");
+    let mut record = pool.reserve_exact(600).unwrap();
+    let refused = pool.reserve_exact(401).unwrap_err();
+    assert_eq!(refused.slug, "overloaded");
+    assert!(
+        refused.detail.contains("audit.memory_bytes"),
+        "{}",
+        refused.detail
+    );
+    assert_eq!(pool.refusals.load(Relaxed), 1);
+    // The record turned out smaller, which leaves room for the next one.
+    record.shrink_to(100);
+    let other = pool.reserve_exact(900).unwrap();
+    assert_eq!(pool.current.load(Relaxed), 1000);
+    record.shrink_to(500);
+    assert_eq!(pool.current.load(Relaxed), 1000, "shrinking never grows");
+    drop((record, other));
+    assert_eq!(pool.current.load(Relaxed), 0);
+    assert_eq!(pool.peak.load(Relaxed), 1000);
+}

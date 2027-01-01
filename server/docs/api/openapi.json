@@ -15422,13 +15422,20 @@
       },
       "MemoryPlan": {
         "type": "object",
-        "description": "Request memory and caches of this process against its container.",
+        "description": "Request memory, audit records and caches of this process against its\ncontainer.",
         "required": [
           "request_bytes",
+          "audit_bytes",
           "caches",
           "planned_bytes"
         ],
         "properties": {
+          "audit_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The pool for audit records, `audit.memory_bytes`.",
+            "minimum": 0
+          },
           "caches": {
             "type": "array",
             "items": {
@@ -15455,7 +15462,7 @@
           "planned_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Request memory and all caches when each is full.",
+            "description": "Request memory, audit records and all caches when each is full.",
             "minimum": 0
           },
           "request_bytes": {
