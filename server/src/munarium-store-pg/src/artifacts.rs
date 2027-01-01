@@ -657,7 +657,30 @@ impl ArtifactCatalog {
         reason: Option<&str>,
     ) -> Result<BindingRow> {
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        let binding = self
+            .promote_staged_in(
+                &mut tx,
+                index_version_id,
+                expected_staged_generation,
+                expected_serving_generation,
+                actor,
+                reason,
+            )
+            .await?;
+        tx.commit().await.map_err(storage_err)?;
+        Ok(binding)
+    }
 
+    /// Preserve the action checks and locks when consuming a console approval.
+    pub async fn promote_staged_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        index_version_id: &str,
+        expected_staged_generation: i64,
+        expected_serving_generation: i64,
+        actor: &str,
+        reason: Option<&str>,
+    ) -> Result<BindingRow> {
         // Stable lock order: both slots in one statement, ordered by slot
         // text, so two concurrent promotions serialize instead of deadlocking.
         let locked = sqlx::query(
@@ -667,7 +690,7 @@ impl ArtifactCatalog {
         )
         .bind(&self.tenant_id)
         .bind(index_version_id)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(storage_err)?;
 
@@ -709,7 +732,7 @@ impl ArtifactCatalog {
         .bind(&self.tenant_id)
         .bind(index_version_id)
         .bind(&staged_artifact)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(storage_err)?;
         if state.as_deref() != Some("verified") {
@@ -736,12 +759,12 @@ impl ArtifactCatalog {
         .bind(new_generation)
         .bind(actor)
         .bind(reason)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(storage_err)?;
 
         self.append_event(
-            &mut tx,
+            tx,
             index_version_id,
             BindingSlot::Serving,
             serving.as_ref().map(|(a, _)| a.as_str()),
@@ -766,11 +789,10 @@ impl ArtifactCatalog {
         .bind(&self.tenant_id)
         .bind(index_version_id)
         .bind(staged_generation)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(storage_err)?;
 
-        tx.commit().await.map_err(storage_err)?;
         Ok(BindingRow {
             index_version_id: index_version_id.to_string(),
             slot: BindingSlot::Serving,

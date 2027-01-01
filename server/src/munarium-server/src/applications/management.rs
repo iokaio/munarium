@@ -28,6 +28,9 @@ pub async fn manage_application_grants(
     input: std::result::Result<Json<GrantCommand>, axum::extract::rejection::JsonRejection>,
 ) -> std::result::Result<Response, ApiError> {
     let Json(req) = input.map_err(|_| invalid())?;
+    if matches!(req.action, Action::Revoke { .. }) {
+        crate::dashboard::approvals::guard(&state, "token.revoke")?;
+    }
     let tenant = &req.tenant;
     let app = &req.application_id;
     let key = VerifiedKey::read(&state, &headers, tenant, app).await?;

@@ -43,6 +43,13 @@ pub async fn change_source_retention(
     ProblemJson(request): ProblemJson<dto::SourceRetentionRequest>,
 ) -> Result<Json<dto::SourceRetentionRecord>, ApiError> {
     let ctx = auth_ctx(&state, &headers)?;
+    match request.action.as_str() {
+        "deny" => crate::dashboard::approvals::guard(&state, "source.retention.deny")?,
+        "deny-and-erase-pg-original" => {
+            crate::dashboard::approvals::guard(&state, "source.retention.erase")?
+        }
+        _ => {}
+    }
     ctx.require_mgmt()?;
     let pool = pool(&state)?;
     munarium_store_pg::source_retention::change(

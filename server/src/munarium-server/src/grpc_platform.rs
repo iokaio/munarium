@@ -504,6 +504,8 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         req: Request<pb::IssueAccessTokenRequest>,
     ) -> Result<Response<pb::IssueAccessTokenResponse>, Status> {
         let ctx = mgmt_principal(&self.state, req.metadata())?;
+        crate::dashboard::approvals::guard(&self.state, "token.issue")
+            .map_err(|e| e.to_status())?;
         let issued_by = uid_or_anonymous_md(req.metadata());
         let inner = req.into_inner();
         let dto_req = munarium_api_types::IssueTokenRequest {
@@ -569,6 +571,8 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         req: Request<pb::RevokeAccessTokenRequest>,
     ) -> Result<Response<pb::RevokeAccessTokenResponse>, Status> {
         let ctx = mgmt_principal(&self.state, req.metadata())?;
+        crate::dashboard::approvals::guard(&self.state, "token.revoke")
+            .map_err(|e| e.to_status())?;
         let inner = req.into_inner();
         let resp = crate::reports_api::op_revoke_token(&self.state, &ctx.tenant_id, inner.jti)
             .await

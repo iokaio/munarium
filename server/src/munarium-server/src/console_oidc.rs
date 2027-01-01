@@ -46,7 +46,7 @@ pub(crate) struct Claims {
     #[serde(rename = "iat")]
     issued_at: i64,
     #[serde(default)]
-    exp: serde_json::Value,
+    pub(crate) exp: serde_json::Value,
     #[serde(default)]
     aud: serde_json::Value,
     #[serde(default)]

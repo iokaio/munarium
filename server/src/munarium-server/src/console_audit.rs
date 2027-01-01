@@ -489,6 +489,14 @@ pub(crate) async fn record_action(
     ) && !admin.custom_action_allowed(action.fields().0)
     {
         Completion::Refused("permission_required").respond(StatusCode::FORBIDDEN.into_response())
+    } else if let Err(e) = crate::dashboard::approvals::guard(state, action.fields().0) {
+        if admin.read_only() && admin.operator.is_some() {
+            Completion::Refused("permission_required")
+                .respond(StatusCode::FORBIDDEN.into_response())
+        } else {
+            Completion::Refused("two_person_approval")
+                .respond(crate::error::ApiError::from(e).into_response())
+        }
     } else {
         run.await
     };

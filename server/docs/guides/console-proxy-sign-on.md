@@ -144,6 +144,96 @@ claims. The console labels a combined custom grant `custom`. Session storage
 uses the `view` class for custom grants and keeps no permission list. The
 current mapping determines what the person can do.
 
+## Two-person approval
+
+Omit `approvals` or use `approvals: []` to keep single-operator behavior.
+To require two people, enable proxy or direct sign-in with PostgreSQL and
+add a top-level list to the operator file. For example, these rules let
+one group propose a token and another group decide.
+
+```yaml
+version: 1
+approvals: [token.issue]
+roles:
+  - name: proposer
+    permissions: [approvals.read, approval.file, tokens.read, token.issue]
+  - name: reviewer
+    permissions: [approvals.read, approval.approve, approval.decline, tokens.read, token.issue]
+operators:
+  - {match: {group: support}, tenant: example, server: proposer}
+  - {match: {group: supervisors}, tenant: example, server: reviewer}
+```
+
+The deployment operator must restart every replica with the same list.
+Drain replicas with the old settings before allowing traffic. The list
+applies to every tenant. Tenants and the console cannot edit it. An unknown
+or repeated name stops startup. Matrix ignores this list in a shared file.
+Older Matrix versions need a separate file.
+
+Open **Two-person approval** on the overview or go to `/admin/approvals`.
+Enter a command and a reason. For example, to request a query token, enter
+
+```json
+{"action":"token.issue","request":{"uid":"reader","access_level":1,"scopes":["query"],"ttl_secs":600}}
+```
+
+The following names are the complete list of settings. Use each name as
+the command's `action` unless the table describes a wrapper.
+
+| Setting | Command fields and scope |
+|---|---|
+| `source.retention.deny` | `path` permanently denies a source at its stable path. |
+| `source.retention.erase` | `path` denies the source and requests cleanup of the PostgreSQL original. Holds and other owners can still block cleanup. |
+| `index.promote` | `index_version_id`, `expected_staged_generation` and `expected_serving_generation` (zero for no serving binding). The usual fleet and artifact checks apply. |
+| `collection.index.activate` | `collection_id`, `index_version_id` and `expected_active` (null for no active version). This covers the explicit collection pointer change. |
+| `token.issue` | `request` contains the access-token issue body. |
+| `token.revoke` | `jti` identifies the token. This also gates application management and application-grant revocation of the same token. |
+| `console-session.revoke` | `session_id` is the public ID for administrative revocation. Personal sign-out remains available. |
+| `application.register`, `application.replace`, `application.set-state`, `application.issue-key`, `application.revoke-key` | Use `{"action":"application","request":{...}}` with the existing application management body. Its inner `action` is `register`, `replace`, `set_state`, `issue_key` or `revoke_key`. The inner `revoke_token` command uses `token.revoke`. |
+
+Holds, release of holds, runbook cutover, inference enrollment, application
+description, key exchange, listing and receipt lookup remain separate
+operations. `POST /v1/indexes/{shape_ref}/build` builds and activates a
+shape index in one call. No setting in `approvals` covers that route,
+including `index.promote` and `collection.index.activate`.
+Server has no console editor for sign-in configuration.
+Static, management, shared and asserted identities cannot perform a listed
+change. The ordinary API and console actions return
+[`two-person-approval`](../api/errors.md#problem-two-person-approval)
+before changing the target. This includes typed gRPC and the REST bridge.
+MCP exposes none of these writes. A memory store cannot execute a listed
+operation.
+
+A different named person opens the request, checks the exact arguments,
+reason, versions and digest, and approves or declines within ten minutes.
+For either index change the approver must also type the target ID and
+provide an `rw` credential for the same tenant. The credential stays out of
+the request record. Both people must have `approvals.read` and the target
+permission including its page read. The proposer needs `approval.file`.
+The reviewer needs `approval.approve` or `approval.decline` for that decision.
+
+Server checks both live sessions, the current mapping and the target again.
+If the mapping file becomes unreadable or invalid, ordinary sign-in can
+use the last valid map. Filing and deciding requests require a successful
+read. Restore a valid file before trying again.
+Keep both sessions active. Direct sign-in uses the claims from sign-in.
+For proxy sign-in, Server uses the latest verified claims presented on
+that session and checks their expiry. Directory changes invisible to those
+claims require a refreshed sign-in or revocation. Equal issuer and subject,
+or a shared directory object ID under the same issuer, identify one person
+across sign-in methods. Different subjects without a common object ID and
+accounts at different issuers cannot be linked reliably. Assign only
+individual accounts to these roles.
+
+A changed target or elapsed deadline requires a new request. A successful
+decision and the target change commit together. Reopen the request after
+a lost reply to see the recorded outcome. New credentials appear once.
+If a reply containing a credential is lost, revoke the credential and
+request another. The queue retains commands, reasons and public receipts
+in PostgreSQL, so keep secrets out of reasons and command fields. Audit,
+trace and audit export correlate the filing and decision by opaque request
+ID. They exclude the command, reason and credential.
+
 ## Proxy and Server both serve HTTPS
 
 Send the console's public traffic through oauth2-proxy. Set

@@ -59,6 +59,7 @@ pub mod artifact_damage;
 pub mod artifacts;
 pub mod attempts;
 pub mod budget;
+pub mod console_approvals;
 pub mod evidence;
 pub mod job_failure;
 pub mod jobs;

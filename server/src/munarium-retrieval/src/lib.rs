@@ -831,6 +831,31 @@ impl Retrieval {
             .await
     }
 
+    /// Serialize a reviewed activation with the version comparison.
+    pub async fn lock_collection_activation(
+        &self,
+        tx: &mut munarium_retrieval_pg::ActivationTransaction<'_>,
+        collection_id: &str,
+    ) -> Result<()> {
+        self.pg.lock_collection_activation(tx, collection_id).await
+    }
+
+    /// Keep the serving guard and consume the decision in the same
+    /// transaction as the active pointer update.
+    pub async fn activate_collection_index_cas_in(
+        &self,
+        tx: &mut munarium_retrieval_pg::ActivationTransaction<'_>,
+        collection_id: &str,
+        index_id: &str,
+        expected_active: Option<&str>,
+    ) -> Result<bool> {
+        self.guard_activation("collection", collection_id, index_id)
+            .await?;
+        self.pg
+            .activate_collection_index_cas_in(tx, collection_id, index_id, expected_active)
+            .await
+    }
+
     /// Whether `scope` is one the rollout selector routes to the datastore
     /// on THIS replica — `Ok(false)` in every other mode, `Err` for a
     /// datastore-mode replica with no plane (it cannot tell, and guessing is

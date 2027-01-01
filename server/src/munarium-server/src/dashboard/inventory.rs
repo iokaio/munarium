@@ -1689,7 +1689,7 @@ pub(super) async fn token_issue_page(
 
 const TOKEN_ISSUE_ACTION: &str = "token.issue";
 
-fn private_token_page(mut response: Response) -> Response {
+pub(super) fn private_token_page(mut response: Response) -> Response {
     response.headers_mut().insert(
         axum::http::header::REFERRER_POLICY,
         axum::http::HeaderValue::from_static("no-referrer"),

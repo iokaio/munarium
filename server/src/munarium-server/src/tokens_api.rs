@@ -23,6 +23,16 @@ pub async fn op_issue_token(
     tenant_id: &str,
     req: dto::IssueTokenRequest,
 ) -> Result<dto::IssueTokenResponse, KernelError> {
+    issue_in(state, None, issued_by, tenant_id, req).await
+}
+
+pub(crate) async fn issue_in(
+    state: &AppState,
+    db: Option<&mut sqlx::PgConnection>,
+    issued_by: &str,
+    tenant_id: &str,
+    req: dto::IssueTokenRequest,
+) -> Result<dto::IssueTokenResponse, KernelError> {
     if munarium_access::requires_named_person(&req.scopes)
         && matches!(state.config.auth, crate::config::AuthMode::Disabled)
     {
@@ -67,7 +77,7 @@ pub async fn op_issue_token(
 
     // Issuance audit (pg mode). The memory store keeps dev friction-free.
     if let Some(pool) = state.pg_pool() {
-        sqlx::query(
+        let insert = sqlx::query(
             "INSERT INTO access_tokens
                (tenant_id, jti, uid, access_level, compartments, scopes,
                 runbook_refs, mcp_sets, issued_by, expires_at, signing_id)
@@ -83,9 +93,11 @@ pub async fn op_issue_token(
         .bind(&claims.mcp_sets)
         .bind(issued_by)
         .bind(expires_at)
-        .bind(keys.signing_id())
-        .execute(pool)
-        .await
+        .bind(keys.signing_id());
+        match db {
+            Some(db) => insert.execute(db).await,
+            None => insert.execute(pool).await,
+        }
         .map_err(|e| KernelError::Storage(e.to_string()))?;
     }
 
@@ -116,6 +128,7 @@ pub async fn issue_access_token(
 ) -> ApiResult<axum::response::Response> {
     use axum::response::IntoResponse;
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
+    crate::dashboard::approvals::guard(&state, "token.issue")?;
     ctx.require_mgmt()?;
     let issued_by = crate::middleware::uid_or_anonymous(uid.as_ref());
     let resp = op_issue_token(&state, &issued_by, &ctx.tenant_id, req).await?;

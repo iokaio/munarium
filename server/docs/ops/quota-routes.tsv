@@ -459,6 +459,10 @@ console	GET	/admin/mcp/tool-sets/review	minute	authenticated request
 console	POST	/admin/mcp/tool-sets/confirm	minute	authenticated request
 console	GET	/admin/mcp/tool-sets/history/{name}	minute	authenticated request
 console	GET	/admin/attention	minute	authenticated request
+console	GET	/admin/approvals	minute	authenticated request
+console	POST	/admin/approvals	minute	authenticated request
+console	GET	/admin/approvals/{id}	minute	authenticated request
+console	POST	/admin/approvals/{id}	minute	authenticated request
 console	GET	/admin/reviews	minute	authenticated request
 console	GET	/admin/reviews/{id}	minute	authenticated request
 console	POST	/admin/reviews/{id}	minute	authenticated request

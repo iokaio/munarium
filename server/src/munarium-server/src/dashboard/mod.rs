@@ -45,6 +45,7 @@
 //! "needs the postgres store" note wherever a table is the source; the
 //! registries (shapes, providers, chronology rules) render on both stores.
 
+pub(crate) mod approvals;
 mod attention;
 mod console_actions;
 mod console_sessions;
@@ -892,6 +893,17 @@ async fn authenticate_console_request(
                 )
             }
         };
+        // A verified token that no longer maps to an operator must also
+        // withdraw that session's pending approval authority.
+        if let Some(handle) = handle.as_deref() {
+            if approvals::observe(state, handle, &claims).await.is_err() {
+                return refuse(
+                    "session_unavailable",
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The console session could not be checked.",
+                );
+            }
+        }
         let (tenant, operator) = match proxy.mapping.resolve(&claims).await {
             Ok(grant) => grant,
             Err(reason) => {
@@ -1096,6 +1108,15 @@ async fn authenticate_console_request(
                 .await;
             }
         };
+        if let Some(handle) = new_handle.as_deref() {
+            if approvals::observe(state, handle, &claims).await.is_err() {
+                return refuse(
+                    "session_unavailable",
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The console session could not be checked.",
+                );
+            }
+        }
         (live, Some(operator), Some(Secret::new(token.to_owned())))
     } else {
         if let (Some(_), Some(handle)) = (&proxy.direct, handle.as_deref()) {
@@ -1248,7 +1269,17 @@ async fn proxy_session_response(
             landing_page = NAV
                 .iter()
                 .flat_map(|g| g.pages)
-                .find(|p| person.role.can_read(p.href));
+                .find(|p| person.role.can_read(p.href))
+                .map(|p| p.href)
+                .or_else(|| {
+                    (person.role.can_read("/admin/approvals")
+                        && state
+                            .console
+                            .proxy
+                            .as_ref()
+                            .is_some_and(|proxy| !proxy.mapping.approvals.is_empty()))
+                    .then_some("/admin/approvals")
+                });
         }
         if landing_page.is_none() && !person.role.authorize(&request) {
             let response = proxy_sign_in_document(
@@ -1291,7 +1322,7 @@ async fn proxy_session_response(
     };
     let settings = &state.console.settings;
     let mut response = if let Some(page) = landing_page {
-        Redirect::to(page.href).into_response()
+        Redirect::to(page).into_response()
     } else if request.uri().path() == "/admin/login" {
         Redirect::to("/admin").into_response()
     } else {
@@ -2644,6 +2675,7 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         // 1.6.0 pages (unit S-01): each module owns its routes, so the unit
         // that implements a page changes only its own module.
         .merge(attention::routes())
+        .merge(approvals::routes())
         .merge(reviews::routes())
         .merge(matrix::routes())
         .merge(inference::routes())
@@ -2683,6 +2715,7 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod approval_tests;
     mod direct_tests;
     use crate::config::{AuthMode, Config, DocIntelConfig, SourceStoreConfig, StoreKind};
     use tower::ServiceExt;
@@ -9252,7 +9285,11 @@ operators:
         let snapshot = |upgraded: bool| {
             let pool = &pool;
             async move {
-                let suffix = if upgraded { " - 'bootstrap'" } else { "" };
+                let suffix = if upgraded {
+                    " - 'bootstrap' - 'approval_inputs'"
+                } else {
+                    ""
+                };
                 let sessions: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
                     "SELECT to_jsonb(s){suffix} FROM console_sessions s ORDER BY session_id"
                 ))
@@ -9284,6 +9321,7 @@ operators:
         assert_eq!(snapshot(true).await, original);
         for (table, column) in [
             ("console_sessions", "bootstrap"),
+            ("console_sessions", "approval_inputs"),
             ("console_actions", "token_sign_in_kind"),
             ("console_actions", "decision_id"),
             ("console_actions", "reason"),

@@ -477,8 +477,22 @@ pub(super) async fn overview(State(state): State<Arc<AppState>>, headers: Header
             },
         ],
     );
+    let approvals = if admin
+        .operator
+        .as_ref()
+        .is_some_and(|op| op.role.can_read("/admin/approvals"))
+        && state
+            .console
+            .proxy
+            .as_ref()
+            .is_some_and(|p| !p.mapping.approvals.is_empty())
+    {
+        r#"<p><a href="/admin/approvals">Two-person approval</a></p>"#
+    } else {
+        ""
+    };
     let body = format!(
-        r#"{attention}{products}<h2>control plane</h2>{inventory}
+        r#"{attention}{products}{approvals}<h2>control plane</h2>{inventory}
 <h2>traffic · 24h</h2><div class="tiles">{}{}{}{}{}</div>{}
 <h2>requests (24h)</h2><div class="card">{spark}</div>
 <h2>latency (24h)</h2><div class="card">{lat}</div>"#,

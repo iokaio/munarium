@@ -206,6 +206,8 @@ struct MapFile {
     /// Server alone interprets console permissions in a shared map.
     #[serde(default, rename = "roles")]
     _server_roles: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "approvals")]
+    _server_approvals: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     operators: Vec<RuleFile>,
 }
@@ -1635,7 +1637,7 @@ operators:
 
     #[test]
     fn shared_console_roles_do_not_grant_matrix_roles() {
-        let yaml = "version: 1\nroles: [{name: reviewer, permissions: [reviews.read, review.change]}]\noperators:\n  - {match: {subject: a}, tenant: t, server: reviewer}\n  - {match: {subject: b}, tenant: t, server: reviewer, matrix: [ro]}";
+        let yaml = "version: 1\napprovals: [token.issue]\nroles: [{name: reviewer, permissions: [reviews.read, review.change]}]\noperators:\n  - {match: {subject: a}, tenant: t, server: reviewer}\n  - {match: {subject: b}, tenant: t, server: reviewer, matrix: [ro]}";
         let map = OperatorMap::parse(yaml).unwrap();
         assert_eq!(map.matrix_rules(), 1);
         let claims_for = |subject| {

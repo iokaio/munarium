@@ -190,6 +190,7 @@ overload from other failures.
 
 | Slug | HTTP | gRPC code | Meaning |
 |---|---|---|---|
+| `two-person-approval`<a id="problem-two-person-approval"></a> | 403 | `PERMISSION_DENIED` | The deployment lists this operation in `approvals`. Two named people must use the [console approval queue](../guides/console-proxy-sign-on.md#two-person-approval). |
 | `uid-required`<a id="problem-uid-required"></a> | 400 | `INVALID_ARGUMENT` | `X-Munarium-Uid` header (REST) / `munarium-uid` metadata (gRPC) missing on a `/v1` / `mmp.v1` call while `MUNARIUM_REQUIRE_UID=true` (the default) **and** the bearer is not a capability JWT — when it is, the token's `sub` supplies the uid and the call proceeds. Feedback and proposals always require a named uid. |
 | `uid-mismatch`<a id="problem-uid-mismatch"></a> | 403 | `PERMISSION_DENIED` | the asserted uid differs from the capability token's `sub` claim. |
 | `token-expired`<a id="problem-token-expired"></a> | 401 | `UNAUTHENTICATED` | The verified token, key or registration has expired. HS256 retains 30 seconds of leeway. |

@@ -69,6 +69,8 @@ struct Mapping {
     #[serde(default)]
     roles: Vec<RoleDefinition>,
     #[serde(default)]
+    approvals: Vec<String>,
+    #[serde(default)]
     operators: Vec<Rule>,
 }
 
@@ -94,6 +96,12 @@ impl Mapping {
         let mut map: Self = serde_saphyr::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
         if map.version != 1 {
             return None;
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for key in &map.approvals {
+            if !crate::dashboard::approvals::ACTIONS.contains(&key.as_str()) || !names.insert(key) {
+                return None;
+            }
         }
         let mut roles = std::collections::BTreeMap::from([
             ("view", ConsoleRole::View),
@@ -171,6 +179,8 @@ impl Mapping {
 
 #[derive(Debug)]
 pub(crate) struct IdentityMap {
+    // Deployment policy is fixed at startup. Only operator grants reload.
+    pub(crate) approvals: Vec<String>,
     path: PathBuf,
     loaded: Mutex<Loaded>,
 }
@@ -200,6 +210,7 @@ impl IdentityMap {
             .ok_or_else(error)?;
         Ok(Self {
             path,
+            approvals: map.approvals.clone(),
             loaded: Mutex::new(Loaded {
                 bytes,
                 modified,
@@ -254,6 +265,23 @@ impl IdentityMap {
         claims: &Claims,
     ) -> Result<(TenantCtx, Operator), MappingRefusal> {
         self.refresh().await.map.resolve(claims)
+    }
+
+    pub(crate) async fn allows_approval(
+        &self,
+        tenant: &str,
+        action: &str,
+        participants: &[(&Claims, &str)],
+    ) -> bool {
+        let loaded = self.refresh().await;
+        !loaded.reload_failed
+            && participants.iter().all(|(claims, decision)| {
+                loaded.map.resolve(claims).is_ok_and(|(ctx, op)| {
+                    ctx.tenant_id == tenant
+                        && op.role.allows_action(action)
+                        && op.role.allows_action(decision)
+                })
+            })
     }
 
     pub(crate) async fn reload_failed(&self) -> bool {

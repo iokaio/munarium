@@ -18,6 +18,9 @@ async fn database() -> Option<PgPool> {
         "CREATE SCHEMA {schema};
         CREATE TABLE {schema}.interactions (LIKE interactions INCLUDING ALL);
         CREATE TABLE {schema}.console_actions (LIKE console_actions INCLUDING ALL);
+        CREATE TABLE {schema}.console_sessions (LIKE console_sessions INCLUDING ALL);
+        ALTER TABLE {schema}.console_sessions DROP COLUMN approval_inputs;
+        CREATE TABLE {schema}.console_oidc_actions (LIKE console_oidc_actions INCLUDING ALL);
         CREATE TABLE {schema}.mcp_invocations (LIKE mcp_invocations INCLUDING ALL);
         CREATE TABLE {schema}.audit_trace_reads (LIKE audit_trace_reads INCLUDING ALL);"
     ))
@@ -31,8 +34,10 @@ async fn database() -> Option<PgPool> {
         .connect_with(options)
         .await
         .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../../munarium-store-pg/migrations/0119_audit_export.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../../../munarium-store-pg/migrations/0119_audit_export.sql"),
+        "\n",
+        include_str!("../../../munarium-store-pg/migrations/0124_console_approvals.sql")
     ))
     .execute(&isolated)
     .await
@@ -1342,5 +1347,57 @@ async fn resumption_records_one_global_interval_per_name_after_a_real_outage() {
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[2].record()["status"], 202);
     drop(c);
+    cleanup(pool).await;
+}
+
+#[tokio::test]
+async fn two_person_export_only_carries_the_public_decision_reference() {
+    use munarium_store_pg::console_approvals::{audit, Decision};
+    let Some(pool) = database().await else { return };
+    enable(&pool).await;
+    let tenant = unique();
+    let id = uuid::Uuid::now_v7();
+    let mut tx = pool.begin().await.unwrap();
+    for action in ["approval.file", "approval.approve", "approval.decline"] {
+        audit(
+            &mut tx,
+            Decision {
+                tenant: &tenant,
+                instance: "marker-instance",
+                session: "marker-session",
+                issuer: "marker-issuer",
+                subject: "marker-subject",
+                direct: action == "approval.approve",
+                id,
+                action,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    eligible(&pool).await;
+    let mut db = pool.acquire().await.unwrap();
+    let rows = page(&mut db, (0, 0)).await.unwrap();
+    assert_eq!(rows.len(), 6);
+    for (pair, action) in rows.as_chunks::<2>().0.iter().zip([
+        "approval.file",
+        "approval.approve",
+        "approval.decline",
+    ]) {
+        for (row, phase) in pair.iter().zip(["attempt", "finish"]) {
+            let record = row.record();
+            assert_eq!(record["approval_id"], id.to_string());
+            assert_eq!(record["action"], action);
+            assert_eq!(record["phase"], phase);
+            assert!(!record.to_string().contains("marker"));
+            assert!(
+                record.get("reason").is_none()
+                    && record.get("request").is_none()
+                    && record.get("receipt").is_none()
+            );
+        }
+    }
+    drop(db);
     cleanup(pool).await;
 }

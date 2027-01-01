@@ -185,6 +185,18 @@ impl SourceStore for GuardedSources {
 /// Management transition. `deny` is permanent for this stable path. Holds do
 /// not grant read access, and releasing a hold never releases a denial.
 pub async fn change(pool: &PgPool, tenant: &str, path: &str, action: &str) -> Result<()> {
+    let mut tx = pool.begin().await.map_err(storage_err)?;
+    change_in(&mut tx, tenant, path, action).await?;
+    tx.commit().await.map_err(storage_err)
+}
+
+/// Apply a reviewed action in the transaction that consumes its decision.
+pub async fn change_in(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: &str,
+    path: &str,
+    action: &str,
+) -> Result<()> {
     munarium_core::sources::refuse_reserved_document_path(path)?;
     let key = SourceKey::new(tenant, path, "")?;
     if !["deny", "deny-and-erase-pg-original", "hold", "release-hold"].contains(&action) {
@@ -192,15 +204,14 @@ pub async fn change(pool: &PgPool, tenant: &str, path: &str, action: &str) -> Re
             "unknown source retention action".into(),
         ));
     }
-    let mut tx = pool.begin().await.map_err(storage_err)?;
-    lock_source(&mut tx, tenant, path).await?;
+    lock_source(tx, tenant, path).await?;
     if action == "deny-and-erase-pg-original" {
         let backend: Option<String> = sqlx::query_scalar(
             "SELECT storage_backend FROM sources WHERE tenant_id=$1 AND source_id=$2",
         )
         .bind(tenant)
         .bind(key.source_id())
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(storage_err)?;
         if backend.as_deref() != Some("pg") {
@@ -208,13 +219,13 @@ pub async fn change(pool: &PgPool, tenant: &str, path: &str, action: &str) -> Re
         }
     }
     sqlx::query("INSERT INTO source_retention (tenant_id,source_id,path) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
-        .bind(tenant).bind(key.source_id()).bind(path).execute(&mut *tx).await.map_err(storage_err)?;
+        .bind(tenant).bind(key.source_id()).bind(path).execute(&mut **tx).await.map_err(storage_err)?;
     let row = sqlx::query(
         "SELECT cleanup_state FROM source_retention WHERE tenant_id=$1 AND source_id=$2 FOR UPDATE",
     )
     .bind(tenant)
     .bind(key.source_id())
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(storage_err)?;
     if action == "hold" && row.get::<String, _>("cleanup_state") == "completed" {
@@ -223,8 +234,8 @@ pub async fn change(pool: &PgPool, tenant: &str, path: &str, action: &str) -> Re
         ));
     }
     sqlx::query("UPDATE source_retention SET denied=denied OR $3, hold=CASE WHEN $4='hold' THEN true WHEN $4='release-hold' THEN false ELSE hold END, cleanup_state=CASE WHEN $4='deny-and-erase-pg-original' AND cleanup_state<>'completed' THEN 'pending' ELSE cleanup_state END, updated_at=now() WHERE tenant_id=$1 AND source_id=$2")
-        .bind(tenant).bind(key.source_id()).bind(action.starts_with("deny")).bind(action).execute(&mut *tx).await.map_err(storage_err)?;
-    tx.commit().await.map_err(storage_err)
+        .bind(tenant).bind(key.source_id()).bind(action.starts_with("deny")).bind(action).execute(&mut **tx).await.map_err(storage_err)?;
+    Ok(())
 }
 
 /// A failed transaction leaves both bytes and pending work intact. Shared

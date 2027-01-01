@@ -28,6 +28,7 @@ const CLASSIFIED: &[(&str, Option<(bool, &str)>)] = &[
     ("invalid-input", None),
     ("unauthenticated", None),
     ("forbidden", None),
+    ("two-person-approval", None),
     ("rate-limited", Some((false, "retry_later"))),
     ("daily-cap-reached", Some((false, "retry_later"))),
     ("provider-error", None),

@@ -178,6 +178,12 @@ skip and can go backwards. Only batch numbers are consecutive.
 | `audit_trace_reads` | Admission metadata only, if the table exists when the migration runs. |
 | `capture` | A destination-specific `gap` of `capture_dropped` or `insert_failed` and its `count`, aggregated over selected interaction tenants. Also counted gaps for `retention` and `receiver_rejected`, and a `capture_off` interval with `start` and `end`. |
 
+For [two-person approval](../guides/console-proxy-sign-on.md#two-person-approval),
+`approval.file`, `approval.approve` and `approval.decline` events carry an
+opaque `approval_id` so a receiver can pair the request and decision.
+Commands, reasons, operator identities and issued credentials stay out of
+the export.
+
 The export omits application IDs and grant subjects from interactions.
 Application key and grant events in `application_audit` stay in the local
 audit record. They identify callers and fall outside the metadata sources

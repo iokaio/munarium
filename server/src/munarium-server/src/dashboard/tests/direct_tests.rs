@@ -3,7 +3,7 @@ use super::*;
 use crate::console_sessions::ProxySignIn;
 use munarium_providers::outbound::OutboundPolicy;
 
-fn settings(
+pub(super) fn settings(
     mapping: &std::path::Path,
     issuer: &str,
     change: (&str, &str),

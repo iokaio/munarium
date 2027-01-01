@@ -561,6 +561,30 @@ pub async fn op_promote_artifact(
     req: &dto::IndexArtifactPromoteRequest,
     actor: &str,
 ) -> Result<dto::IndexArtifactBindingDto> {
+    check_promotion(state, tenant_id, index_version_id).await?;
+    let ctx = state.mirror_context(tenant_id)?;
+    let bound = ctx
+        .catalog
+        .promote_staged(
+            index_version_id,
+            req.expected_staged_generation,
+            req.expected_serving_generation,
+            actor,
+            req.reason.as_deref(),
+        )
+        .await?;
+    Ok(dto::IndexArtifactBindingDto {
+        slot: bound.slot.as_str().to_string(),
+        artifact_id: bound.artifact_id,
+        generation: bound.generation,
+    })
+}
+
+pub(crate) async fn check_promotion(
+    state: &AppState,
+    tenant_id: &str,
+    index_version_id: &str,
+) -> Result<()> {
     let pool = state
         .pg_pool()
         .ok_or_else(|| KernelError::InvalidInput("promotion requires the postgres store".into()))?;
@@ -656,21 +680,7 @@ pub async fn op_promote_artifact(
         }
     }
 
-    let bound = ctx
-        .catalog
-        .promote_staged(
-            index_version_id,
-            req.expected_staged_generation,
-            req.expected_serving_generation,
-            actor,
-            req.reason.as_deref(),
-        )
-        .await?;
-    Ok(dto::IndexArtifactBindingDto {
-        slot: bound.slot.as_str().to_string(),
-        artifact_id: bound.artifact_id,
-        generation: bound.generation,
-    })
+    Ok(())
 }
 
 /// Mirror every serving-required version of a collection.
@@ -1038,6 +1048,7 @@ pub async fn activate_collection_index(
     crate::rest::ProblemJson(req): crate::rest::ProblemJson<dto::CollectionIndexActivateRequest>,
 ) -> ApiResult<axum::Json<dto::CollectionIndexActivateResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
+    crate::dashboard::approvals::guard(&state, "collection.index.activate")?;
     Ok(axum::Json(
         op_activate_collection_index(&state, &ctx, &collection_id, &req).await?,
     ))
@@ -1114,6 +1125,7 @@ pub async fn promote_artifact(
     crate::rest::ProblemJson(req): crate::rest::ProblemJson<dto::IndexArtifactPromoteRequest>,
 ) -> ApiResult<axum::Json<dto::IndexArtifactBindingDto>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
+    crate::dashboard::approvals::guard(&state, "index.promote")?;
     ctx.require_rw()?;
     Ok(axum::Json(
         op_promote_artifact(

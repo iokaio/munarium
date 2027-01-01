@@ -45,6 +45,9 @@ use std::sync::Arc;
 
 use index_build_metrics::{IndexBuildKind, IndexBuildObserver, IndexBuildPhase, IndexBuildTimer};
 
+/// Borrowed by the facade when activation is part of a larger decision.
+pub type ActivationTransaction<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
+
 mod collection_retention;
 mod collections;
 pub mod direct;

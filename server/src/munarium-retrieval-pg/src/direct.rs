@@ -1698,14 +1698,28 @@ impl PgRetrieval {
         expected_active: Option<&str>,
     ) -> Result<bool> {
         let mut tx = self.pool().begin().await.map_err(storage_err)?;
+        let activated = self
+            .activate_collection_index_cas_in(&mut tx, collection_id, index_id, expected_active)
+            .await?;
+        tx.commit().await.map_err(storage_err)?;
+        Ok(activated)
+    }
+
+    /// Preserve the action checks and locks when consuming a console approval.
+    pub async fn activate_collection_index_cas_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        collection_id: &str,
+        index_id: &str,
+        expected_active: Option<&str>,
+    ) -> Result<bool> {
         // Serialize activations per collection with an advisory lock. The
         // `FOR UPDATE` below locks the CURRENT active row, which is enough
         // when one exists — but when nothing is active it locks nothing, and
         // two concurrent CAS calls with `expected_active = None` would both
         // compare equal, both proceed, and both report `Ok(true)` while only
         // the last writer's version stayed active.
-        self.lock_collection_activation(&mut tx, collection_id)
-            .await?;
+        self.lock_collection_activation(tx, collection_id).await?;
         // Lock the collection's version rows so a concurrent activation
         // serializes against this comparison rather than racing it.
         let current: Option<String> = sqlx::query_scalar(
@@ -1715,13 +1729,13 @@ impl PgRetrieval {
         )
         .bind(&self.tenant_id)
         .bind(collection_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(storage_err)?;
         if current.as_deref() != expected_active {
             return Ok(false);
         }
-        self.prepare_collection_activation(&mut tx, collection_id, index_id)
+        self.prepare_collection_activation(tx, collection_id, index_id)
             .await?;
 
         sqlx::query(
@@ -1730,7 +1744,7 @@ impl PgRetrieval {
         )
         .bind(&self.tenant_id)
         .bind(collection_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(storage_err)?;
         let updated = sqlx::query(
@@ -1742,7 +1756,7 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(index_id)
         .bind(collection_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(storage_err)?;
         if updated.rows_affected() == 0 {
@@ -1751,7 +1765,6 @@ impl PgRetrieval {
                 id: index_id.to_string(),
             });
         }
-        tx.commit().await.map_err(storage_err)?;
         Ok(true)
     }
 

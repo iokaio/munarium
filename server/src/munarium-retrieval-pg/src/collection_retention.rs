@@ -180,7 +180,7 @@ impl PgRetrieval {
         Ok(())
     }
 
-    pub(crate) async fn lock_collection_activation(
+    pub async fn lock_collection_activation(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         collection: &str,

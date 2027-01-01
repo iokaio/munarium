@@ -13,6 +13,23 @@ struct Area {
 
 const AREAS: &[Area] = &[
     Area {
+        read: "approvals.read",
+        routes: &["/admin/approvals", "/admin/approvals/{id}"],
+        actions: &[
+            "approval.file",
+            "approval.approve",
+            "approval.decline",
+            "source.retention.deny",
+            "source.retention.erase",
+            "index.promote",
+            "application.register",
+            "application.replace",
+            "application.set-state",
+            "application.issue-key",
+            "application.revoke-key",
+        ],
+    },
+    Area {
         read: "overview.read",
         routes: &["/admin", "/admin/", "/admin/attention"],
         actions: &[],
@@ -179,6 +196,8 @@ fn area(path: &str) -> Option<&'static Area> {
 // again after decoding the typed form or path, before running it.
 fn post_actions(path: &str) -> Option<&'static [&'static str]> {
     Some(match path {
+        "/admin/approvals" => area(path)?.actions,
+        "/admin/approvals/{id}" => &["approval.approve", "approval.decline"],
         "/admin/reviews/{id}" => &["review.change"],
         "/admin/tokens/issue" => &["token.issue"],
         "/admin/tokens/{jti}/revoke" | "/admin/tokens/{jti}/revoke/confirm" => &["token.revoke"],
@@ -207,17 +226,17 @@ fn post_actions(path: &str) -> Option<&'static [&'static str]> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Permissions {
-    bits: u64,
+    bits: u128,
     writable: bool,
 }
 
 impl Permissions {
-    fn bit(key: &str) -> Option<u64> {
+    fn bit(key: &str) -> Option<u128> {
         let index = AREAS
             .iter()
             .flat_map(|a| std::iter::once(a.read).chain(a.actions.iter().copied()))
             .position(|name| name == key)?;
-        1u64.checked_shl(index as u32)
+        1u128.checked_shl(index as u32)
     }
 
     fn has(self, key: &str) -> bool {
@@ -231,6 +250,16 @@ impl Permissions {
 }
 
 impl ConsoleRole {
+    pub(crate) fn allows_action(self, key: &str) -> bool {
+        match self {
+            Self::Mgmt => true,
+            Self::View => false,
+            Self::Custom(set) => AREAS
+                .iter()
+                .any(|a| a.actions.contains(&key) && set.has(a.read) && set.has(key)),
+        }
+    }
+
     pub(crate) fn named(names: &[String]) -> Option<Self> {
         let mut set = Permissions::default();
         for key in names {
@@ -307,12 +336,7 @@ impl ConsoleRole {
 impl AdminCtx {
     pub(crate) fn custom_action_allowed(&self, key: &str) -> bool {
         match self.operator.as_ref().map(|op| op.role) {
-            Some(ConsoleRole::Custom(set)) => {
-                !self.view_only
-                    && AREAS
-                        .iter()
-                        .any(|a| a.actions.contains(&key) && set.has(a.read) && set.has(key))
-            }
+            Some(role @ ConsoleRole::Custom(_)) => !self.view_only && role.allows_action(key),
             _ => true,
         }
     }

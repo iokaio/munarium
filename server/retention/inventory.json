@@ -3066,7 +3066,7 @@
         "decision_id": "text",
         "reason": "text"
       },
-      "content": "Tenant-scoped console action attempts with operator attribution, public target identifiers, request IDs, outcomes and duration. Nullable decision IDs and reasons record Matrix author and mapping decisions. Decision IDs correlate with the Matrix journal. Credentials and form secrets are excluded. A nullable token sign-in kind records bootstrap and break-glass attribution.",
+      "content": "Tenant-scoped console action attempts with operator attribution, public target identifiers, request IDs, outcomes and duration. Nullable decision IDs and reasons record Matrix author and mapping decisions. Decision IDs correlate with the Matrix journal. Credentials and form secrets are excluded. A nullable token sign-in kind records bootstrap and break-glass attribution. The decision ID also links both stages of a two-person approval.",
       "json_content": {},
       "owner": "Tenant console operators and management callers. The database operator controls retained copies.",
       "policy": "console_actions",
@@ -3075,7 +3075,8 @@
         "src/munarium-store-pg/migrations/0098_console_bootstrap.sql",
         "src/munarium-store-pg/migrations/0099_console_action_decision_id.sql",
         "src/munarium-store-pg/migrations/0100_console_action_reason.sql",
-        "src/munarium-server/src/console_audit.rs"
+        "src/munarium-server/src/console_audit.rs",
+        "src/munarium-store-pg/src/console_approvals.rs"
       ]
     },
     "console_sessions": {
@@ -3099,10 +3100,13 @@
         "issuer": "text",
         "subject": "text",
         "display_name": "text",
-        "bootstrap": "boolean"
+        "bootstrap": "boolean",
+        "approval_inputs": "jsonb"
       },
       "content": "Console sign-in records: opaque handle digest, public session id, tenant and role, sign-in kind, proxy issuer, subject and display name or the static credential digest, server-side CSRF/plan binding secret, signing-in replica, times, expiry and revocation, and deployment environment and fleet epoch. Raw tokens and handles are absent. A nullable flag identifies sessions bound to the bootstrap record.",
-      "json_content": {},
+      "json_content": {
+        "approval_inputs": "For configured approvals, the last verified proxy issuer, audience, subject, display label, object ID, roles, groups, group overage flag, issue and expiry times. No sign-in token."
+      },
       "owner": "Tenant console operators (mgmt role) and the database operator, who controls retained copies and the fleet-wide rollback revocation.",
       "policy": "console_sessions",
       "origins": [
@@ -3110,7 +3114,9 @@
         "src/munarium-store-pg/migrations/0087_replica_heartbeats_console_fleet.sql",
         "src/munarium-store-pg/migrations/0093_console_proxy_identity.sql",
         "src/munarium-store-pg/migrations/0098_console_bootstrap.sql",
-        "src/munarium-server/src/console_sessions.rs"
+        "src/munarium-server/src/console_sessions.rs",
+        "src/munarium-store-pg/migrations/0124_console_approvals.sql",
+        "src/munarium-store-pg/src/console_approvals.rs"
       ]
     },
     "console_oidc_actions": {
@@ -3966,6 +3972,30 @@
       "policy": "interactions",
       "origins": [
         "src/munarium-store-pg/migrations/0122_quotas.sql"
+      ]
+    },
+    "console_approvals": {
+      "columns": {
+        "tenant_id": "text",
+        "id": "uuid",
+        "request": "jsonb",
+        "digest": "text",
+        "created_at": "timestamptz",
+        "expires_at": "timestamptz",
+        "outcome": "text",
+        "receipt": "jsonb"
+      },
+      "content": "Named console change proposals, including operator input and the result of a decision. An expired or decided proposal cannot execute. The records remain in PostgreSQL until removed by the deployment operator.",
+      "json_content": {
+        "request": "Tenant, public session ID, issuer, subject, directory ID, sign-in kind, typed operation and parameters, reason, versions and expiry. Reasons may contain personal data.",
+        "receipt": "Public operation identifiers and results only. Newly issued credentials are returned once and excluded from storage."
+      },
+      "owner": "Named tenant operators with the approval and target permissions, and the database operator responsible for stored copies.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0124_console_approvals.sql",
+        "src/munarium-store-pg/src/console_approvals.rs",
+        "src/munarium-server/src/dashboard/approvals.rs"
       ]
     }
   },

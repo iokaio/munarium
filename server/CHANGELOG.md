@@ -36,6 +36,13 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.2 (unreleased)
 
+- The optional [`approvals` list](docs/guides/console-proxy-sign-on.md#two-person-approval)
+  requires two named console operators for each listed change. Server refuses
+  those changes through static and management credentials or shared sign-ins.
+  Migration 0124 stores the requests and decisions in PostgreSQL. Restart
+  all replicas with the same list. An absent or empty list keeps the current
+  behavior.
+
 - Inference and evidence reports take their default end from the PostgreSQL
   clock. A Server clock behind the database no longer hides the newest entries.
 

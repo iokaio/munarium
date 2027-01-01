@@ -1574,6 +1574,7 @@ pub async fn revoke_token(
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::RevokeTokenResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
+    crate::dashboard::approvals::guard(&state, "token.revoke")?;
     ctx.require_mgmt()?;
     Ok(Json(op_revoke_token(&state, &ctx.tenant_id, jti).await?))
 }
@@ -1669,13 +1670,25 @@ pub async fn op_revoke_token_if_unrevoked(
     tenant: &str,
     jti: &str,
 ) -> std::result::Result<bool, KernelError> {
+    let mut db = pool(state)?
+        .acquire()
+        .await
+        .map_err(|e| KernelError::Storage(e.to_string()))?;
+    revoke_in(&mut db, tenant, jti).await
+}
+
+pub(crate) async fn revoke_in(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    jti: &str,
+) -> std::result::Result<bool, KernelError> {
     let updated = sqlx::query(
         "UPDATE access_tokens SET revoked_at = now()
           WHERE tenant_id = $1 AND jti = $2 AND revoked_at IS NULL",
     )
     .bind(tenant)
     .bind(jti)
-    .execute(pool(state)?)
+    .execute(db)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
     Ok(updated.rows_affected() == 1)

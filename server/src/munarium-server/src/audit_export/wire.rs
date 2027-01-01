@@ -83,6 +83,9 @@ pub(crate) fn known_action(action: &str) -> bool {
             | "token.issue"
             | "token.revoke"
             | "console-session.revoke"
+            | "approval.file"
+            | "approval.approve"
+            | "approval.decline"
             | "review.change"
             | "run.step.approve"
             | "inference.check"
@@ -140,6 +143,7 @@ impl Event {
                 "outcome",
                 "duration_ms",
                 "phase",
+                "approval_id",
             ],
             "mcp_invocations" => &["tool", "form"],
             "capture" if m["gap"] == "capture_off" => &["gap", "start", "end"],
@@ -149,6 +153,14 @@ impl Event {
         for &key in keys {
             let field = &m[key];
             let keep = match key {
+                "approval_id" => {
+                    matches!(
+                        m["action"].as_str(),
+                        Some("approval.file" | "approval.approve" | "approval.decline")
+                    ) && field.as_str().is_some_and(|id| {
+                        uuid::Uuid::parse_str(id).is_ok_and(|key| key.to_string() == id)
+                    })
+                }
                 "route" => field.as_str().is_some_and(known_route),
                 "method" => field.as_str().is_some_and(known_grpc),
                 "action" => field.as_str().is_some_and(known_action),

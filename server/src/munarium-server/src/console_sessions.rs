@@ -720,7 +720,7 @@ impl ConsoleSessions {
     }
 
     /// The `$2` and `$3` bounds of [`PG_LIVE`] ([`liveness_bounds`]).
-    fn bounds(&self) -> (i64, i64) {
+    pub(crate) fn bounds(&self) -> (i64, i64) {
         liveness_bounds(&self.settings)
     }
 }
@@ -1220,53 +1220,11 @@ async fn end_session(
     let nonce = new_reentry_nonce();
     match state.pg_pool() {
         Some(pool) => {
-            let target = if tenant.is_some() {
-                "session_id = $1 AND tenant_id = $2"
-            } else {
-                "handle_digest = $1 AND $2::text IS NULL"
-            };
             let mut tx = pool
                 .begin_with(SESSION_TRANSACTION)
                 .await
                 .map_err(storage)?;
-            let identity: Option<(String, String, String)> = sqlx::query_as(&format!(
-                "SELECT tenant_id, issuer, subject FROM console_sessions
-                  WHERE {target} AND revoked_at IS NULL AND auth_kind = 'proxy'
-                    AND NOT EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = console_sessions.session_id)"
-            ))
-            .bind(key)
-            .bind(tenant)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(storage)?;
-            if let Some((tenant, issuer, subject)) = &identity {
-                lock_proxy_identity(&mut tx, (tenant, issuer, subject)).await?;
-            }
-            let changed: bool = sqlx::query_scalar(&format!(
-                "WITH ended AS (
-                     UPDATE console_sessions
-                        SET revoked_at = clock_timestamp(), revoked_reason = $3
-                      WHERE {target} AND revoked_at IS NULL
-                      RETURNING tenant_id, issuer, subject, revoked_at, auth_kind, session_id
-                 ), watermark AS (
-                     INSERT INTO console_proxy_session_watermarks
-                         (tenant_id, issuer, subject, ended_at, signed_out, reentry_nonce)
-                     SELECT tenant_id, issuer, subject, revoked_at, $3 = 'sign-out', $4
-                       FROM ended WHERE auth_kind = 'proxy'
-                         AND NOT EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = ended.session_id)
-                     ON CONFLICT (tenant_id, issuer, subject) DO UPDATE
-                         SET ended_at = EXCLUDED.ended_at, signed_out = EXCLUDED.signed_out,
-                             reentry_nonce = EXCLUDED.reentry_nonce, reentry_pending = TRUE
-                 )
-                 SELECT EXISTS (SELECT FROM ended)"
-            ))
-            .bind(key)
-            .bind(tenant)
-            .bind(end.reason())
-            .bind(&nonce)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage)?;
+            let changed = end_in(&mut tx, tenant, key, end, &nonce).await?;
             tx.commit().await.map_err(storage)?;
             Ok(changed.then_some(nonce))
         }
@@ -1302,6 +1260,74 @@ async fn end_session(
             Ok(Some(nonce))
         }
     }
+}
+
+pub(crate) async fn revoke_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: &str,
+    key: &str,
+) -> Result<bool> {
+    end_in(
+        tx,
+        Some(tenant),
+        key,
+        ProxySessionEnd::Revoked,
+        &new_reentry_nonce(),
+    )
+    .await
+}
+
+async fn end_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: Option<&str>,
+    key: &str,
+    end: ProxySessionEnd,
+    nonce: &str,
+) -> Result<bool> {
+    let target = if tenant.is_some() {
+        "session_id = $1 AND tenant_id = $2"
+    } else {
+        "handle_digest = $1 AND $2::text IS NULL"
+    };
+    let identity: Option<(String, String, String)> = sqlx::query_as(&format!(
+                "SELECT tenant_id, issuer, subject FROM console_sessions
+                  WHERE {target} AND revoked_at IS NULL AND auth_kind = 'proxy'
+                    AND NOT EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = console_sessions.session_id)"
+            ))
+            .bind(key)
+            .bind(tenant)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(storage)?;
+    if let Some((tenant, issuer, subject)) = &identity {
+        lock_proxy_identity(tx, (tenant, issuer, subject)).await?;
+    }
+    let changed: bool = sqlx::query_scalar(&format!(
+                "WITH ended AS (
+                     UPDATE console_sessions
+                        SET revoked_at = clock_timestamp(), revoked_reason = $3
+                      WHERE {target} AND revoked_at IS NULL
+                      RETURNING tenant_id, issuer, subject, revoked_at, auth_kind, session_id
+                 ), watermark AS (
+                     INSERT INTO console_proxy_session_watermarks
+                         (tenant_id, issuer, subject, ended_at, signed_out, reentry_nonce)
+                     SELECT tenant_id, issuer, subject, revoked_at, $3 = 'sign-out', $4
+                       FROM ended WHERE auth_kind = 'proxy'
+                         AND NOT EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = ended.session_id)
+                     ON CONFLICT (tenant_id, issuer, subject) DO UPDATE
+                         SET ended_at = EXCLUDED.ended_at, signed_out = EXCLUDED.signed_out,
+                             reentry_nonce = EXCLUDED.reentry_nonce, reentry_pending = TRUE
+                 )
+                 SELECT EXISTS (SELECT FROM ended)"
+            ))
+            .bind(key)
+            .bind(tenant)
+            .bind(end.reason())
+            .bind(nonce)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(storage)?;
+    Ok(changed)
 }
 
 /// The tenant's sessions, newest first, at most [`LIST_LIMIT`].

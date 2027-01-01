@@ -94,7 +94,7 @@ token.
 
 `MUNARIUM_MATRIX_OPERATOR_MAP_FILE` names a YAML file. It has the same format
 as Server's console identity mapping, so one file can be mounted into both
-products. Matrix ignores the optional top-level `roles` section that defines Server
+products. Matrix ignores the optional top-level `approvals` list and the `roles` section that defines Server
 console permissions. Each rule matches **one** claim and names one tenant:
 
 ```yaml

@@ -208,6 +208,20 @@ pub enum ApplicationCommand {
     },
 }
 
+impl ApplicationCommand {
+    pub(crate) fn approval_action(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Describe { .. } => return None,
+            Self::Register { .. } => "application.register",
+            Self::Replace { .. } => "application.replace",
+            Self::SetState { .. } => "application.set-state",
+            Self::IssueKey { .. } => "application.issue-key",
+            Self::RevokeKey { .. } => "application.revoke-key",
+            Self::RevokeToken { .. } => "token.revoke",
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Issuance {
     pub tenant: String,
@@ -331,6 +345,9 @@ pub async fn manage_application(
 ) -> std::result::Result<Response, ApiError> {
     let Json(command) = input.map_err(|_| invalid())?;
     let ctx = rest::auth_ctx(&state, &headers)?;
+    if let Some(key) = command.approval_action() {
+        crate::dashboard::approvals::guard(&state, key)?;
+    }
     ctx.require_mgmt()?;
     if ctx.disabled_mode {
         return Err(refused().into());
@@ -344,6 +361,17 @@ pub async fn manage_application(
         .begin()
         .await
         .map_err(storage("begin_management"))?;
+    let receipt = manage_in(&mut tx, tenant, &actor, command).await?;
+    tx.commit().await.map_err(storage("commit_management"))?;
+    Ok(response(receipt))
+}
+
+pub(crate) async fn manage_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: &str,
+    actor: &str,
+    command: ApplicationCommand,
+) -> std::result::Result<Value, ApiError> {
     let (operation_id, application_id) = match &command {
         ApplicationCommand::Register { operation_id, .. } => (operation_id, id("application")),
         ApplicationCommand::IssueKey {
@@ -372,37 +400,37 @@ pub async fn manage_application(
             ..
         } => (operation_id, application_id.clone()),
         ApplicationCommand::Describe { application_id } => {
-            let row = lock_registration(&mut tx, tenant, application_id).await?;
+            let row = lock_registration(tx, tenant, application_id).await?;
             let keys:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('key_id',key_id,'expires_at',extract(epoch from expires_at)::bigint,
                 'last_used_at',last_used_at,'revoked_at',revoked_at) FROM application_keys
                 WHERE tenant_id=$1 AND application_id=$2 ORDER BY key_id")
-                .bind(tenant).bind(application_id).fetch_all(&mut *tx).await.map_err(storage("list_keys"))?;
-            return Ok(response(
+                .bind(tenant).bind(application_id).fetch_all(&mut **tx).await.map_err(storage("list_keys"))?;
+            return Ok(
                 json!({"application_id":application_id,"revision":row.revision,"state":row.state,"registration":row.registration.0,"keys":keys}),
-            ));
+            );
         }
     };
     let app = application_id.as_str();
     let op = Operation {
         tenant,
-        actor: &actor,
+        actor,
         operation: operation_id,
     };
-    if let Some(receipt) = op.begin(&mut tx, &command).await? {
-        return Ok(response(receipt));
+    if let Some(receipt) = op.begin(tx, &command).await? {
+        return Ok(receipt);
     }
     let mut receipt = json!({"application_id":app,"operation_id":operation_id});
     let mut secret = None;
     let (revision, event) = if let ApplicationCommand::Register { registration, .. } = &command {
         registration.validate()?;
         sqlx::query("INSERT INTO application_registrations(tenant_id,application_id,created_by,registration,expires_at)
-            VALUES($1,$2,$3,$4,to_timestamp($5))").bind(tenant).bind(app).bind(&actor)
+            VALUES($1,$2,$3,$4,to_timestamp($5))").bind(tenant).bind(app).bind(actor)
             .bind(sqlx::types::Json(registration)).bind(registration.expires_at as f64)
-            .execute(&mut *tx).await.map_err(storage("register_application"))?;
+            .execute(&mut **tx).await.map_err(storage("register_application"))?;
         receipt["state"] = json!("active");
         (1, "registered")
     } else {
-        let row = lock_registration(&mut tx, tenant, app).await?;
+        let row = lock_registration(tx, tenant, app).await?;
         match &command {
             ApplicationCommand::IssueKey { expires_at, .. } => {
                 row.active().map_err(rest::promote_auth_error)?;
@@ -417,7 +445,7 @@ pub async fn manage_application(
                 )
                 .bind(tenant)
                 .bind(app)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await
                 .map_err(storage("count_active_keys"))?;
                 if count >= 2 {
@@ -434,7 +462,7 @@ pub async fn manage_application(
                 );
                 sqlx::query("INSERT INTO application_keys(tenant_id,application_id,key_id,digest,expires_at)
                     VALUES($1,$2,$3,$4,to_timestamp($5))").bind(tenant).bind(app).bind(&key_id)
-                    .bind(request_hash(key.as_bytes())).bind(*expires_at as f64).execute(&mut *tx).await.map_err(storage("issue_key"))?;
+                    .bind(request_hash(key.as_bytes())).bind(*expires_at as f64).execute(&mut **tx).await.map_err(storage("issue_key"))?;
                 secret = Some(key);
                 receipt["key_id"] = json!(key_id);
                 receipt["expires_at"] = json!(expires_at);
@@ -448,7 +476,7 @@ pub async fn manage_application(
                 .bind(tenant)
                 .bind(app)
                 .bind(key_id)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 .map_err(storage("revoke_key"))?;
                 if update.rows_affected() != 1 {
@@ -460,7 +488,7 @@ pub async fn manage_application(
             ApplicationCommand::RevokeToken { jti, .. } => {
                 let (key_id,signing_id,issued_at_revision):(String,String,i64)=sqlx::query_as("UPDATE access_tokens SET revoked_at=COALESCE(revoked_at,clock_timestamp())
                     WHERE tenant_id=$1 AND application_id=$2 AND jti=$3 RETURNING application_key_id,signing_id,application_revision")
-                    .bind(tenant).bind(app).bind(jti).fetch_optional(&mut *tx).await.map_err(storage("revoke_token"))?.ok_or_else(missing)?;
+                    .bind(tenant).bind(app).bind(jti).fetch_optional(&mut **tx).await.map_err(storage("revoke_token"))?.ok_or_else(missing)?;
                 receipt["key_id"] = json!(key_id);
                 receipt["signing_id"] = json!(signing_id);
                 receipt["jti"] = json!(jti);
@@ -478,7 +506,7 @@ pub async fn manage_application(
                 }
                 sqlx::query("UPDATE application_registrations SET registration=$3, expires_at=to_timestamp($4), revision=revision+1
                     WHERE tenant_id=$1 AND application_id=$2").bind(tenant).bind(app)
-                    .bind(sqlx::types::Json(registration)).bind(registration.expires_at as f64).execute(&mut *tx).await.map_err(storage("replace_registration"))?;
+                    .bind(sqlx::types::Json(registration)).bind(registration.expires_at as f64).execute(&mut **tx).await.map_err(storage("replace_registration"))?;
                 (row.revision + 1, "updated")
             }
             ApplicationCommand::SetState {
@@ -495,7 +523,7 @@ pub async fn manage_application(
                 .bind(tenant)
                 .bind(app)
                 .bind(state)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 .map_err(storage("change_application_state"))?;
                 receipt["state"] = json!(state);
@@ -506,13 +534,12 @@ pub async fn manage_application(
     };
     receipt["revision"] = json!(revision);
     receipt["event"] = json!(event);
-    op.audit(&mut tx, app, revision, event, &receipt).await?;
-    op.finish(&mut tx, &receipt).await?;
-    tx.commit().await.map_err(storage("commit_management"))?;
+    op.audit(tx, app, revision, event, &receipt).await?;
+    op.finish(tx, &receipt).await?;
     if let Some(key) = secret {
         receipt["key"] = json!(key)
     }
-    Ok(response(receipt))
+    Ok(receipt)
 }
 
 #[derive(sqlx::FromRow)]
