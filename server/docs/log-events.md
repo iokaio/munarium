@@ -13,6 +13,7 @@ Generated from the event definitions in the Server logging module. Match alerts 
 | `server.interaction.write_failed` | WARN | PostgreSQL did not confirm an interaction write. | Check database health and audit continuity. |
 | `server.interaction.unconfirmed` | WARN | Interaction writes were unconfirmed at shutdown. | Check the shutdown grace period and database availability. |
 | `server.query.expansion_unavailable` | WARN | Optional query expansion failed. | Check the provider and its budget using error.code. The original query was used. |
+| `server.certification.skipped` | WARN | A certification candidate exceeded the answer size limit or the tenant reached its record limit. | Check the named limit and the tenant's retained records. The caller received the ordinary answer. |
 | `server.runtime.error` | ERROR | A component reported a failure. | Check the target and message for the affected component. |
 | `server.runtime.warn` | WARN | A component reported a warning. | Check the target and message for the affected component. |
 | `server.runtime.info` | INFO | A component reported its status. | Use for diagnosis only. |

@@ -258,6 +258,7 @@ events! {
     AUDIT_WRITE, "server.interaction.write_failed", "WARN", "PostgreSQL did not confirm an interaction write.", "Check database health and audit continuity.";
     AUDIT_SHUTDOWN, "server.interaction.unconfirmed", "WARN", "Interaction writes were unconfirmed at shutdown.", "Check the shutdown grace period and database availability.";
     EXPANSION, "server.query.expansion_unavailable", "WARN", "Optional query expansion failed.", "Check the provider and its budget using error.code. The original query was used.";
+    CERTIFICATION_SKIPPED, "server.certification.skipped", "WARN", "A certification candidate exceeded the answer size limit or the tenant reached its record limit.", "Check the named limit and the tenant's retained records. The caller received the ordinary answer.";
     RUNTIME_ERROR, "server.runtime.error", "ERROR", "A component reported a failure.", "Check the target and message for the affected component.";
     RUNTIME_WARN, "server.runtime.warn", "WARN", "A component reported a warning.", "Check the target and message for the affected component.";
     RUNTIME_INFO, "server.runtime.info", "INFO", "A component reported its status.", "Use for diagnosis only.";

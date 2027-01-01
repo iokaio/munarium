@@ -76,6 +76,9 @@ impl Fixture {
         Self::configured(url, false).await
     }
     async fn configured(url: String, applications: bool) -> Self {
+        Self::with_capacity(url, applications, None).await
+    }
+    async fn with_capacity(url: String, applications: bool, limit: Option<usize>) -> Self {
         let guard = FIXTURE.lock().await;
         let tenant = format!("certified-{}", uuid::Uuid::new_v4());
         // Identify connections from this fixture even on a shared test server.
@@ -105,7 +108,13 @@ impl Fixture {
                     .unwrap();
             config.token_keys=munarium_access::CapabilityKeys::parse(&json!({"signing":{"kid":"current","key":base64::engine::general_purpose::STANDARD.encode(key.as_ref())}}).to_string()).unwrap();
         }
-        let state = AppState::new(config).await.unwrap();
+        let mut state = AppState::new(config).await.unwrap();
+        if let Some(limit) = limit {
+            Arc::get_mut(&mut state)
+                .unwrap()
+                .curation
+                .certified_max_records = limit;
+        }
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
         let model_reply = Arc::new(tokio::sync::RwLock::new(()));
@@ -462,3 +471,5 @@ async fn certified_first_turn_and_withdrawal() {
 
 #[path = "certified_cases.rs"]
 mod cases;
+#[path = "certified_limit_tests.rs"]
+mod limits;

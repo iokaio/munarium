@@ -264,6 +264,16 @@ impl Question {
         })
     }
 
+    fn log_skipped(&self, tenant: &str, limit: Limit) {
+        tracing::warn!(
+            event.name = crate::logging::CERTIFICATION_SKIPPED,
+            tenant_id = tenant,
+            session_id = self.session.as_deref().unwrap_or_default(),
+            limit = limit.definition().name,
+            "certification candidate skipped"
+        );
+    }
+
     pub(crate) async fn save(
         &self,
         state: &AppState,
@@ -343,16 +353,21 @@ impl Question {
         })
         .map_err(|_| storage())?;
         if !Limit::CertifiedBytes.accepts(contents.to_string().len() as u64) {
+            self.log_skipped(tenant, Limit::CertifiedBytes);
             return Ok(());
         }
-        sqlx::query("INSERT INTO certified_answers(tenant_id,author,session_id,runbook_ref,collections,source_ids,claim_ids,rule,match_key,contents)
+        let inserted = sqlx::query("INSERT INTO certified_answers(tenant_id,author,session_id,runbook_ref,collections,source_ids,claim_ids,rule,match_key,contents)
             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
             WHERE (SELECT count(*) FROM certified_answers WHERE tenant_id=$1 AND contents IS NOT NULL)<$11")
             .bind(tenant).bind(&a.uid).bind(&self.session).bind(&self.runbook)
             .bind(&record.collections).bind(sources).bind(&record.claim_ids).bind(RULE).bind(&self.key)
             .bind(contents).bind(state.curation.certified_max_records as i64)
             .execute(&mut *tx).await.map_err(database)?;
-        tx.commit().await.map_err(database)
+        tx.commit().await.map_err(database)?;
+        if inserted.rows_affected() == 0 {
+            self.log_skipped(tenant, Limit::CertifiedRecords);
+        }
+        Ok(())
     }
 }
 
