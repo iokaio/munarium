@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# Add after docker-compose.code-mode.yml once both images support protocol 2.
+# Keep tenant admission off until every replica and the database policy agree.
+x-queue-server: &queue-server
+  stop_grace_period: 100s
+  environment:
+    MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID: &installation "${MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID:-local}"
+    MUNARIUM_COMPUTE_QUEUE: &queue "${MUNARIUM_COMPUTE_QUEUE:-default}"
+    MUNARIUM_COMPUTE_CONNECTIONS: &connections "${MUNARIUM_COMPUTE_CONNECTIONS:-16}"
+    MUNARIUM_COMPUTE_QUEUE_LENGTH: "${MUNARIUM_COMPUTE_QUEUE_LENGTH:-0}"
+    MUNARIUM_COMPUTE_QUEUE_TENANT: "${MUNARIUM_COMPUTE_QUEUE_TENANT:-0}"
+    MUNARIUM_COMPUTE_TOKEN_RUNS: "${MUNARIUM_COMPUTE_TOKEN_RUNS:-0}"
+    # Leave 55 seconds after the wait and another 15 before Docker kills Server.
+    MUNARIUM_COMPUTE_WAIT_MS: "30000"
+    MUNARIUM_SHUTDOWN_GRACE_SECS: "85"
+
+services:
+  munarium-server: *queue-server
+  munarium-server-b: *queue-server
+  compute:
+    stop_grace_period: 60s
+    environment:
+      COMPUTE_ENVIRONMENT: *installation
+      COMPUTE_QUEUE: *queue
+      COMPUTE_CONNECTIONS: *connections
+      COMPUTE_STANDARD_MILLICORES: "${COMPUTE_STANDARD_MILLICORES:-500}"
+      COMPUTE_LARGE_MILLICORES: "${COMPUTE_LARGE_MILLICORES:-1000}"
+      COMPUTE_EXCLUDE_TICKETS: "${COMPUTE_EXCLUDE_TICKETS:-8}"
+      COMPUTE_EXCLUDE_MS: "${COMPUTE_EXCLUDE_MS:-3000}"

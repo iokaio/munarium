@@ -1,0 +1,79 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{/* Read once per template, including with values from before queue support.
+Return {} for the transition listener. The two peers must agree on identity
+and the maximum size of a Membership reply. */}}
+{{- define "munarium.queue" -}}
+{{- $v := (.Values.compute | default dict).queue | default dict -}}
+{{- $enabled := toString (dig "enabled" false $v) -}}
+{{- if eq $enabled "false" -}}
+{}
+{{- else if ne $enabled "true" -}}
+{{- fail "compute.queue.enabled must be true or false" -}}
+{{- else -}}
+{{- if not (include "munarium.computeEnabled" .) -}}
+{{- fail "compute.queue.enabled requires compute.enabled" -}}
+{{- end -}}
+{{- $q := dict -}}
+{{- range $key, $default := dict "environment" "local" "name" "default" -}}
+  {{- $id := dig $key $default $v -}}
+  {{- if or (not (kindIs "string" $id)) (empty $id) (ne (trim $id) $id) (gt (len $id) 1024) (regexMatch "\\p{Cc}" $id) (contains "$(" $id) -}}
+    {{- fail (printf "compute.queue.%s must be a literal trimmed name of 1 to 1024 UTF-8 bytes without control characters" $key) -}}
+  {{- end -}}
+  {{- $_ := set $q $key $id -}}
+{{- end -}}
+{{- $numbers := dict "connections" 16 "length" 0 "tenant" 0 "tokenRuns" 0 "waitMs" 30000 "callDeadlineSecs" 300
+    "standardMillicores" 500 "largeMillicores" 1000 "excludeTickets" 8 "excludeMs" 3000 -}}
+{{- if ne $v.parallelism nil -}}
+  {{- $_ := set $numbers "parallelism" 1 -}}
+{{- end -}}
+{{- range $key, $default := $numbers -}}
+  {{- $raw := toString (dig $key $default $v) -}}
+  {{- if or (not (regexMatch "^(0|[1-9][0-9]{0,9})$" $raw)) (gt (int64 $raw) 2147483647) (and (eq $raw "0") (ne $key "length") (ne $key "tenant") (ne $key "tokenRuns")) -}}
+    {{- fail (printf "invalid compute.queue.%s integer" $key) -}}
+  {{- end -}}
+  {{- $_ := set $q $key (int64 $raw) -}}
+{{- end -}}
+{{- if or (and $q.tenant (lt $q.tenant $q.tokenRuns)) (and $q.length (lt $q.length (max $q.tenant $q.tokenRuns))) -}}
+  {{- fail "compute.queue needs tokenRuns <= tenant <= length after resolution" -}}
+{{- end -}}
+{{- if or (gt $q.callDeadlineSecs 3600) (gt (add $q.waitMs 47000) (mul $q.callDeadlineSecs 1000)) -}}
+  {{- fail "compute.queue.callDeadlineSecs must cover waitMs plus 47 seconds and be at most 3600" -}}
+{{- end -}}
+{{- $_ := set $q "grace" (add 55 (div (add $q.waitMs 999) 1000)) -}}
+{{- if or (lt $q.standardMillicores 500) (lt $q.largeMillicores (max 1000 $q.standardMillicores)) -}}
+  {{- fail "compute.queue requires standardMillicores >= 500 and largeMillicores >= 1000 and >= standardMillicores" -}}
+{{- end -}}
+{{- if gt (add 32 (mul 18 $q.connections)) 4294967295 -}}
+  {{- fail "compute.queue.connections would exceed the Membership length field" -}}
+{{- end -}}
+{{- mustToJson $q -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Match the worker's parent allowance. Check the reply allocation by
+division so a large connection count cannot overflow the product. */}}
+{{- define "munarium.queueResources" -}}
+{{- $q := include "munarium.queue" . | fromJson -}}
+{{- $resources := .Values.compute.resources | default (dict "limits" (dict "cpu" "2" "memory" "1Gi")) -}}
+{{- $limits := $resources.limits | default dict -}}
+{{- if or (empty $limits.cpu) (empty $limits.memory) -}}
+  {{- fail "compute.queue needs finite CPU and memory limits" -}}
+{{- end -}}
+{{- $large := include "munarium.computeLarge" . -}}
+{{- $disk := ternary 536870912 67108864 (ne $large "") -}}
+{{- if and (empty .Values.sourceStore.account) (lt (include "munarium.downloadDiskBytes" . | int64) (int64 $disk)) -}}
+  {{- fail (printf "PostgreSQL originals need downloadDiskBytes of at least %d for this queue" $disk) -}}
+{{- end -}}
+{{- $cpu := include "munarium.milliCpu" $limits.cpu | int64 -}}
+{{- $need := add 250 (ternary $q.largeMillicores $q.standardMillicores (ne $large "")) -}}
+{{- if lt $cpu $need -}}
+  {{- fail (printf "compute.queue needs a CPU limit of at least %dm" $need) -}}
+{{- end -}}
+{{- $mib := include "munarium.memoryMi" $limits.memory | int64 -}}
+{{- $extra := max 0 (sub $q.connections 16) -}}
+{{- $available := sub $mib (add 256 (mul 2 $extra) (ternary 1344 320 (ne $large ""))) -}}
+{{- $growth := max 0 (sub (add 32 (mul 18 $q.connections)) 4096) -}}
+{{- if or (lt $available 0) (gt (mul 128 $growth) (div (mul $available 1048576) $q.connections)) -}}
+  {{- fail "compute.queue needs more worker memory for the profile and connections" -}}
+{{- end -}}
+{{- end -}}

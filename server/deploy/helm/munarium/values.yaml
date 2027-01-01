@@ -14,8 +14,8 @@ replicas: 2
 # it.
 # providerReplicaCount: auto
 
-# Deployment update strategy, rendered verbatim when set. Empty keeps the
-# Kubernetes default (RollingUpdate with 25% surge) that v1.4 used. Surge pods
+# An empty strategy uses one surge pod and zero unavailable in queue mode.
+# Otherwise it keeps the Kubernetes default (25% surge). Surge pods
 # need database connections of their own; `rollingUpdate: {maxSurge: 0}` bounds
 # the live processes at `replicas`. platform-v1 requires `type: Recreate`.
 strategy: {}
@@ -120,12 +120,33 @@ compute:
     repository: ""
     tag: ""
     digest: ""
-  # Two runs at a time in each replica.
+  # Enable only after both images support the queue. The database policy
+  # separately controls admission. Names and connections apply to both ends.
+  queue:
+    enabled: false
+    # Keep the existing installation ID. Changing it separates builder and
+    # serving heartbeats from the prior console fleet and node history.
+    environment: local
+    name: default
+    connections: 16
+    # Zero derives length from live Servers and MCP concurrency. Auto tenant
+    # and token limits each take a quarter of their parent, at least one.
+    length: 0
+    tenant: 0
+    tokenRuns: 0
+    waitMs: 30000
+    callDeadlineSecs: 300
+    standardMillicores: 500
+    largeMillicores: 1000
+    # Optional lower ceiling on concurrent runs. By default use the budget.
+    parallelism: null
+    excludeTickets: 8
+    excludeMs: 3000
   replicas: 1
   # `true` also allows tables of up to 1,000,000 rows and 256 MiB, on the
-  # worker and on Server together. Such a run is alone in its replica and takes
-  # up to 45 seconds. It needs a memory limit of at least 1536Mi and a
-  # terminationGracePeriodSeconds above 45; the render fails otherwise. Read
+  # worker and on Server together. In queue mode allow at least 1600Mi and
+  # 1250m of CPU limit for one large run and 60 seconds for termination.
+  # Only the transition listener accepts 1536Mi and a grace above 45. Read
   # "Large tables" in docs/ops/code-mode.md before you turn it on.
   large: false
   # Mutual TLS. Both Secrets carry `ca.crt`, `tls.crt` and `tls.key` and must
@@ -144,8 +165,8 @@ compute:
   resources:
     requests: { cpu: "1", memory: 1Gi }
     limits: { cpu: "2", memory: 1Gi }
-  # A stopping worker finishes its runs, which takes up to 15 seconds.
-  terminationGracePeriodSeconds: 30
+  # Defaults to 60 seconds with a queue and 30 during the transition.
+  terminationGracePeriodSeconds: null
   # Only AMD64 is tested.
   nodeSelector:
     kubernetes.io/os: linux

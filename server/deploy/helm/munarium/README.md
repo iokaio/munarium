@@ -81,7 +81,7 @@ digest value; use a Helm post-renderer to replace the image with
 | `autoscaling.*` | disabled | autoscaler of the serving pods. See [more serving pods](#more-serving-pods) |
 | `podDisruptionBudget.*` | disabled | how many serving pods a planned disruption may stop at once: `maxUnavailable` (`1`) or `minAvailable` |
 | `topologySpreadConstraints` | `[]` | spread of the serving pods over nodes or zones, rendered verbatim. An entry without a `labelSelector` gets the one of the serving pods |
-| `strategy` | `{}` | Deployment update strategy, rendered verbatim when set. Empty keeps the Kubernetes default (RollingUpdate, 25% surge) |
+| `strategy` | `{}` | Deployment update strategy, rendered verbatim when set. Empty allows one surge pod and zero unavailable with the queue, otherwise the Kubernetes default (25% surge) |
 | `downloadDiskBytes` | `17179869184` | `MUNARIUM_DOWNLOAD_DISK_BYTES` of each Server pod: the node disk, in bytes, that simultaneous raw uploads and original downloads may take. Only this budget limits them. The pod's `/tmp` is a disk-backed `emptyDir` whose own limit, 1 GiB higher, normally does not count these files. See [temporary disk](#temporary-disk) |
 | `mcp.setPolicy` | `null` | Optional [MCP collection policy](../../../docs/ops/mcp.md#collection-policy). The chart mounts the same read-only file on serving and builder pods and rolls both groups on changes. |
 | `mcp.generationPolicy` | `null` | Trusted v1.5 MCP generation policy object. Set `version: 1` and the collection rules documented in the [MCP guide](../../../docs/ops/mcp.md). One ConfigMap is mounted read-only on both pod groups, and policy edits roll both deployments. Set MCP and paid-tool opt-ins separately on serving pods. |
@@ -92,11 +92,12 @@ digest value; use a Helm post-renderer to replace the image with
 | `builder.staging.sizeLimit` | `""` | a size such as `64Gi` mounts a disk-backed `emptyDir` of that size for the build workspace (`MUNARIUM_DATASTORE_STAGING_ROOT=/var/munarium/staging`) and adds the same size to the builder's [`/tmp`](#temporary-disk) for scratch. Empty mounts no build workspace |
 | `compute.enabled` | `false` | 1.7.0: renders the optional [compute worker](#compute-worker) for Code Mode and gives the serving pods the four `MUNARIUM_COMPUTE_*` settings. Off renders nothing for it |
 | `compute.image.repository` / `compute.image.tag` / `compute.image.digest` | _(required)_ / `""` / `""` | the worker image, built from `server/compute/Dockerfile`. An empty tag means the chart's app version, because the worker must match Server and a release gives both one version. The chart names no repository while no worker image is published. If you build the worker yourself, set the tag or the digest of your build. A digest (`sha256:...`) replaces the tag |
-| `compute.replicas` | `1` | worker pods. Each runs two programs at a time |
+| `compute.replicas` | `1` | worker pods. Queue mode derives concurrency from available resources |
 | `compute.tls.secretName` / `compute.tls.clientSecretName` | `munarium-compute-tls` / `munarium-compute-client-tls` | Secrets with `ca.crt`, `tls.crt` and `tls.key`: the worker's own pair, and the pair with which Server identifies itself to the worker |
 | `compute.tls.serverName` | `munarium-server` | `COMPUTE_SERVER_NAME`: the exact DNS name in Server's client certificate. The worker refuses every other caller, also one with a certificate of the same CA |
 | `compute.resources` | 1 CPU and `1Gi` requested, 2 CPU and `1Gi` at most | the worker container's resources. The render fails below 1 CPU (request, and limit if set) or `768Mi` of memory. Write memory in `Mi` or `Gi` |
-| `compute.terminationGracePeriodSeconds` | `30` | must be above 15, so a stopping worker finishes its runs |
+| `compute.terminationGracePeriodSeconds` | automatic | 60 seconds or more in queue mode, otherwise 30 by default |
+| `compute.queue.enabled` | `false` | [Enable queue connections](#shared-compute-queue) on Server and worker together |
 | `compute.nodeSelector` | Linux on AMD64 | the tested platform. ARM64 is not offered yet |
 | `tls.enabled` | `true` | 1.6.0: HTTPS on Server's REST and direct gRPC listeners. Mounts the Secret below read-only at `/etc/munarium/tls` (mode `0440`, the pod's `fsGroup` 65532), sets `MUNARIUM_TLS_CERT_FILE` and `MUNARIUM_TLS_KEY_FILE`, and switches the probes to `scheme: HTTPS`, on both pod groups. Values without a `tls` key (as reused from a 1.5 release) render TLS too. `false` renders the explicit plaintext opt-out `MUNARIUM_TLS=disabled` and nothing else |
 | `tls.secretName` | `munarium-server-tls` | a `kubernetes.io/tls` Secret: `tls.crt` holds the leaf and then any intermediates, `tls.key` its key. The certificate must list the names callers use, such as `munarium-server`. `munarium-server tls-init --out <dir> --name munarium-server` generates a set; `kubectl create secret tls munarium-server-tls --cert <dir>/munarium-server.crt --key <dir>/munarium-server.key` installs it. Rotate by replacing the Secret and restarting |
@@ -471,6 +472,116 @@ capabilities, user 65532, a read-only root file system and the seccomp profile
 `RuntimeDefault`. The metrics of the worker listen on loopback in the pod, so
 the chart adds no scrape annotation. The probes run `/worker live` and
 `/worker ready` in the container.
+
+### Shared compute queue
+
+For a new installation, use matching Server and worker builds with queue
+support. Enable `compute.enabled` and `compute.queue.enabled`. The second
+switch defaults to false for the transition. For example, add this to the
+image and TLS settings above.
+
+```yaml
+compute:
+  enabled: true
+  replicas: 2
+  queue:
+    enabled: true
+    environment: lab
+    name: default
+    connections: 16
+```
+
+1. Before a change, stop new Code Mode admissions and drain work and cleanup
+   holds. Upgrade both images and the database before admitting work. Do
+   not mix the two protocols. The worker and Server never fall back from
+   a queue connection to the old listener.
+2. Give every serving replica and worker in the pool the same persistent
+   installation ID and queue name. The chart maps `environment` (default
+   `local`) to `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID` and `COMPUTE_ENVIRONMENT`,
+   and `name` to `MUNARIUM_COMPUTE_QUEUE` and `COMPUTE_QUEUE`. Use trimmed
+   names of at most 1,024 UTF-8 bytes without control characters. Keep
+   tenants routed to their assigned queue across all serving replicas.
+   Keep the existing installation ID, including any value previously set
+   outside Helm. This ID scopes both serving and builder heartbeats, node
+   snapshots and console fleet mode. Changing it creates a different fleet
+   scope and requires enabling console sessions again. Keep the same ID
+   on both groups if you remove the queue configuration.
+3. The headless Service returns each ready worker address for the existing
+   certificate name. When converting an existing ClusterIP Service, plan a
+   maintenance window and recreate only the drained worker Service before
+   the Helm upgrade. Kubernetes cannot change its cluster IP in place.
+   Check that Server discovers every ready worker over mutual TLS.
+4. Enable the matching database queue policy only after both sides have
+   switched. Then enable Code Mode for the intended tenants. A chart change
+   alone grants no access. Drain again before a rollback or reassignment.
+
+**Sharing work.** In `compute.queue`, zero selects automatic limits.
+Server derives `length` from live Server count and MCP concurrency. The
+automatic `tenant` share is a quarter of that length, and `tokenRuns` a
+quarter of the effective tenant share, each at least one. Positive overrides
+must satisfy `tokenRuns <= tenant <= length` after resolution. All replicas
+must agree. For PostgreSQL originals, half the download disk budget must
+fit the largest table. Allow at least 64 MiB total for standard tables or
+512 MiB for large ones.
+
+**Sizing connections.** Set `compute.queue.connections` once for both
+`MUNARIUM_COMPUTE_CONNECTIONS` and `COMPUTE_CONNECTIONS`. Allow for every
+serving pod including rollout surge and for certificate rotation. A large
+run can need 47 seconds remaining on a 60 second connection. Budget up to
+five overlapping connections per Server. The default 16 covers three
+simultaneous Servers by this estimate. Allow 96 file descriptors plus one
+per connection above 16 and eight per run. Leave process and CPU headroom
+for the worker runtime.
+
+The parent reserves 256 MiB and 250 millicores. Above 16 connections add
+2 MiB per extra connection. The Control reply limit in bytes is
+`max(4096, 32 + 18 × connections)`. For every byte above 4,096 add four
+bytes for each of 32 queued replies on every connection. This part grows
+quadratically. The calculated extra memory over the default is about
+1.24 GiB at 500 connections and 3.6 GiB at 1,000. Another option is to
+partition tenants across separate named queues with disjoint Server and
+worker pools. Each queue orders and scales independently.
+
+**Worker limits.** Use finite CPU and memory limits. Each standard run
+reserves 320 MiB and 500 millicores. Each large run reserves 1,344 MiB.
+With a large run present, budget 1,000 millicores for every run. Large
+tables therefore require at least 1,600 MiB and 1,250 millicores at the
+default connection budget. The default CPU request of one core covers
+one standard run under contention. Request at least 1,250 millicores for
+two standard runs or one large run.
+Raise `standardMillicores` or `largeMillicores` on slower hosts, or set
+`parallelism` to a lower count. The worker checks actual cgroup, process
+and descriptor limits before offering room. If an internal panic leaves
+cleanup unconfirmed, the worker can stay live but unready. After checking
+for that condition, replace the affected pod to recover its capacity. `excludeTickets` (8) and
+`excludeMs` (3,000) bound how long it avoids a silent owner.
+
+**Shutdown and routing.** Server allows the configured `waitMs` (30,000)
+rounded up to seconds, plus 55 seconds for preflight, execution and cleanup.
+The default grace is 85 seconds and the pod gets 15 seconds more. Allow
+at least 60 seconds for worker termination. Keep a ready replica during
+rollout and account separately for any additional hooks. The Gateway
+uses `callDeadlineSecs` (300) plus ten seconds for both request timeouts
+on `/mcp` and `/mcp/{set}`. Keep upstream idle limits at least that long,
+disable retries, and verify effective policy on the installed controller.
+Other paths retain the general timeouts.
+
+**Compose.** From `server/`, with the token secret supplied as described in
+the Code Mode overlay, run the following after both images are ready.
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.code-mode.yml \
+  -f docker-compose.code-mode-queue.yml up --build
+```
+
+Set `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`, `MUNARIUM_COMPUTE_QUEUE` and
+`MUNARIUM_COMPUTE_CONNECTIONS` once. The overlay uses those same values
+for the worker. Add `-f docker-compose.code-mode-large.yml` before `up` for
+large tables. Compose uses the service name `compute` for all worker
+addresses. Its default wait and grace match the chart. Retain the same
+admission and drain sequence.
+
+### Transition listener
 
 **Amounts.** Two runs share a pod. Each takes up to 256 MiB, and the worker
 holds up to two tables of 32 MiB beside them. With the worker itself and a

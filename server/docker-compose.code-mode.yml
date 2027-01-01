@@ -5,6 +5,8 @@
 #   export MUNARIUM_TOKEN_SECRET=$(openssl rand -hex 32)
 #   docker compose -f docker-compose.yml -f docker-compose.code-mode.yml up --build
 #
+# For protocol 2 add -f docker-compose.code-mode-queue.yml after this file.
+# See deploy/helm/munarium/README.md for activation and sizing.
 # Without this file the stack has no worker and no compute setting. Every tenant
 # starts with Code Mode off; an operator turns it on in the console.
 #
@@ -55,8 +57,7 @@ services:
       - { type: volume, source: compute-tls, target: /tls/ca.crt, read_only: true, volume: { subpath: set/ca.crt } }
       - { type: volume, source: compute-tls, target: /tls/tls.crt, read_only: true, volume: { subpath: set/compute.crt } }
       - { type: volume, source: compute-tls, target: /tls/tls.key, read_only: true, volume: { subpath: set/compute.key } }
-    # The limits of the Helm chart. Less than one processor for the two slots
-    # can turn a correct program into a timeout.
+    # Queue mode derives room from these limits after reserving the parent.
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

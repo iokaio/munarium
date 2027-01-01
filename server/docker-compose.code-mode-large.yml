@@ -11,9 +11,9 @@ services:
   compute:
     environment:
       COMPUTE_LARGE: enabled
-    # One run of 1 GiB, its table of 256 MiB, the worker itself and a margin.
-    mem_limit: 1536m
-    memswap_limit: 1536m
+    # Queue mode needs at least 1600 MiB with 16 connections. Allow headroom.
+    mem_limit: 2g
+    memswap_limit: 2g
     # A large run with its checks takes up to 45 seconds.
     stop_grace_period: 60s
 

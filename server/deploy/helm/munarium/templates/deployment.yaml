@@ -1,6 +1,7 @@
 {{- $hasSetPolicy := ne (.Values.mcp | default dict).setPolicy nil -}}
 {{- $mcpPolicy := (.Values.mcp | default dict).generationPolicy -}}
 {{- $tls := include "munarium.tlsEnabled" . -}}
+{{- $q := include "munarium.queue" . | fromJson -}}
 {{- $compute := include "munarium.computeEnabled" . -}}
 {{- $console := .Values.console | default dict -}}
 {{- $auth := $console.auth | default "token" -}}
@@ -31,9 +32,13 @@ spec:
   {{- else }}
   replicas: {{ .Values.replicas }}
   {{- end }}
+  {{- if and $q (empty .Values.strategy) }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  {{- end }}
   {{- with .Values.strategy }}
-  # Rendered only when set. Empty keeps the Kubernetes default (RollingUpdate,
-  # 25% surge, 25% unavailable) that v1.4 used. A platform-v1 deployment
+  # Explicit strategies apply in either mode. A platform-v1 deployment
   # needs `type: Recreate` so its single process is never overlapped.
   strategy:
     {{- toYaml . | nindent 4 }}
@@ -69,6 +74,9 @@ spec:
         azure.workload.identity/use: "true"
         {{- end }}
     spec:
+      {{- if $q }}
+      terminationGracePeriodSeconds: {{ add $q.grace 15 }}
+      {{- end }}
       {{- if .Values.workloadIdentity.clientId }}
       serviceAccountName: munarium
       {{- end }}
@@ -128,6 +136,16 @@ spec:
             {{- end }}
             {{- end }}
             {{- if $compute }}
+            {{- if $q }}
+            - { name: MUNARIUM_COMPUTE_QUEUE, value: {{ $q.name | quote }} }
+            - { name: MUNARIUM_COMPUTE_CONNECTIONS, value: {{ $q.connections | int64 | quote }} }
+            - { name: MUNARIUM_COMPUTE_QUEUE_LENGTH, value: {{ $q.length | int64 | quote }} }
+            - { name: MUNARIUM_COMPUTE_QUEUE_TENANT, value: {{ $q.tenant | int64 | quote }} }
+            - { name: MUNARIUM_COMPUTE_TOKEN_RUNS, value: {{ $q.tokenRuns | int64 | quote }} }
+            - { name: MUNARIUM_COMPUTE_WAIT_MS, value: {{ $q.waitMs | int64 | quote }} }
+            - { name: MUNARIUM_MCP_CALL_DEADLINE_SECS, value: {{ $q.callDeadlineSecs | int64 | quote }} }
+            - { name: MUNARIUM_SHUTDOWN_GRACE_SECS, value: {{ $q.grace | int64 | quote }} }
+            {{- end }}
             # The compute worker for Code Mode, over mutual TLS (compute.enabled).
             - { name: MUNARIUM_COMPUTE_URL, value: "https://munarium-compute:50052" }
             - { name: MUNARIUM_COMPUTE_CA_FILE, value: /etc/munarium/compute/ca.crt }

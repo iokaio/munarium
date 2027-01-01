@@ -278,6 +278,9 @@ compute settings, the builder group its role settings.
 */}}
 {{- define "munarium.serverEnv" -}}
 - { name: MUNARIUM_STORE, value: postgres }
+{{- with (include "munarium.queue" . | fromJson) }}
+- { name: MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID, value: {{ .environment | quote }} }
+{{- end }}
 - name: MUNARIUM_DATABASE_URL
   valueFrom:
     secretKeyRef: { name: munarium-cell-a-app, key: uri } # CNPG-generated app secret

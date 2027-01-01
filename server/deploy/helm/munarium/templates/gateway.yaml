@@ -59,6 +59,15 @@ spec:
             - { name: content-type, type: RegularExpression, value: "application/grpc.*" }
       timeouts: { request: {{ $requestTimeout | quote }} }
       backendRefs: [{ name: munarium-server, port: 50051 }]
+    {{- with (include "munarium.queue" . | fromJson) }}
+    # Do not add retries for admitted tool calls.
+    - matches:
+        - path: { type: PathPrefix, value: /mcp }
+      timeouts:
+        request: {{ add .callDeadlineSecs 10 }}s
+        backendRequest: {{ add .callDeadlineSecs 10 }}s
+      backendRefs: [{ name: munarium-server, port: 8080 }]
+    {{- end }}
     - timeouts: { request: {{ $requestTimeout | quote }} }
       backendRefs: [{ name: munarium-server, port: 8080 }]
 ---

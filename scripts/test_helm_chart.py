@@ -531,6 +531,44 @@ class ComputeWorkerTests(unittest.TestCase):
             self.assertEqual(reused.returncode, 0, reused.stderr)
             self.assertEqual(reused.stdout, render(*COMPUTE).stdout)
 
+    def test_queue_peers_discovery_and_drain(self):
+        options = [*COMPUTE, "--set", "compute.queue.enabled=true"]
+        docs = documents(*options, *BUILDER, "--set", "compute.queue.environment=lab,compute.queue.name=red",
+                         "--set", "compute.queue.connections=24,compute.queue.waitMs=30001",
+                         "--set", "compute.queue.parallelism=1,compute.queue.callDeadlineSecs=200")
+        server = named(docs, "Deployment", "munarium-server")
+        worker = named(docs, "Deployment", "munarium-compute")
+        for setting, value in (("ENVIRONMENT", "lab"), ("QUEUE", "red"), ("CONNECTIONS", "24")):
+            key = "DEPLOYMENT_ENVIRONMENT_ID" if setting == "ENVIRONMENT" else "COMPUTE_" + setting
+            self.assertIn(f'MUNARIUM_{key}, value: "{value}"', server)
+            self.assertIn(f'COMPUTE_{setting}, value: "{value}"', worker)
+        builder = named(docs, "Deployment", "munarium-builder")
+        self.assertIn('MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID, value: "lab"', builder)
+        self.assertNotIn("MUNARIUM_COMPUTE_", builder)
+        self.assertIn('COMPUTE_PARALLELISM, value: "1"', worker)
+        self.assertIn('MUNARIUM_SHUTDOWN_GRACE_SECS, value: "86"', server)
+        self.assertIn("terminationGracePeriodSeconds: 101", server)
+        self.assertIn("terminationGracePeriodSeconds: 60", worker)
+        self.assertIn("clusterIP: None", named(docs, "Service", "munarium-compute"))
+        route = named(docs, "HTTPRoute", "munarium-rest")
+        self.assertIn("type: PathPrefix, value: /mcp", route)
+        self.assertIn("request: 210s", route)
+        self.assertIn("backendRequest: 210s", route)
+        self.assertEqual(route.count("backendRefs:"), 3)
+
+    def test_queue_refuses_invalid_identity_and_insufficient_room(self):
+        for option, reason in (
+            ("queue.name= ", "trimmed name"),
+            ("queue.enabled=true,downloadDiskBytes=67108863", "PostgreSQL originals"),
+            ("queue.connections=500", "more worker memory"),
+            ("queue.length=2,compute.queue.tenant=3", "tokenRuns <= tenant"),
+            ("terminationGracePeriodSeconds=59", "at least 60"),
+            ("large=true,compute.resources.limits.memory=1536Mi", "more worker memory"),
+        ):
+            out = render(*COMPUTE, "--set", "compute.queue.enabled=true", "--set", "compute." + option)
+            self.assertNotEqual(out.returncode, 0, option)
+            self.assertIn(reason, out.stderr)
+
     def test_the_worker_gets_its_certificate_and_nothing_else(self):
         doc = named(documents(*COMPUTE), "Deployment", "munarium-compute")
         self.assertEqual(env_lines(doc), [
