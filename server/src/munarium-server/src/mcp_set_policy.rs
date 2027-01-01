@@ -334,18 +334,8 @@ pub(crate) async fn recorded_facts_visible(
     let (Some(pool), Ok(store)) = (state.pg_pool(), state.store_for(tenant).await) else {
         return false;
     };
-    let Ok(versions) = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT DISTINCT layer->>'memory_version'
-           FROM session_turns
-          CROSS JOIN LATERAL jsonb_array_elements(hierarchy->'layers') AS layer
-          WHERE tenant_id=$1 AND session_id=$2 AND ($3::int IS NULL OR ordinal=$3)
-            AND layer->>'block'='fact_slice'",
-    )
-    .bind(tenant)
-    .bind(session)
-    .bind(ordinal)
-    .fetch_all(pool)
-    .await
+    let Ok(versions) =
+        munarium_store_pg::session_turns::fact_versions(pool, tenant, session, ordinal).await
     else {
         return false;
     };

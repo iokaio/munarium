@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use crate::query_api::CollectionQueryResponse;
+use munarium_store_pg::session_turns;
 
 pub(crate) enum Reused {
     Query(Box<CollectionQueryResponse>),
@@ -136,15 +137,10 @@ impl Question {
             }
             // The source turn also records the memory version of each fact
             // layer, which the reply does not show.
-            let mut hierarchy: Option<Value> = sqlx::query_scalar(
-                "SELECT hierarchy FROM session_turns
-                  WHERE tenant_id=$1 AND session_id=$2 AND ordinal=1",
-            )
-            .bind(tenant)
-            .bind(&record.session_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(database)?;
+            let mut hierarchy =
+                session_turns::first_hierarchy(&mut tx, tenant, record.session_id.as_deref())
+                    .await
+                    .map_err(database)?;
             for layer in hierarchy
                 .iter_mut()
                 .filter_map(|h| h["layers"].as_array_mut())

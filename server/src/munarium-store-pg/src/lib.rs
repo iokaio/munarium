@@ -73,6 +73,7 @@ pub mod platform_authority;
 pub mod quota;
 pub mod report_windows;
 pub mod rollout;
+pub mod session_turns;
 pub mod source_retention;
 pub mod sources;
 pub use artifacts::{ArtifactCatalog, ArtifactState, BindingSlot, InsertOutcome};
