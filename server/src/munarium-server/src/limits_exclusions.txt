@@ -1,3 +1,5 @@
+core/evidence_csv/calendar.rs MAX_DATE_COLUMNS
+core/evidence_csv/calendar.rs MAX_DATE_YEARS
 core/platform_authority.rs MAX_INTEGER
 extract/isolated/mod.rs NOTE_CAP
 extract/isolated/mod.rs STDERR_CAP
