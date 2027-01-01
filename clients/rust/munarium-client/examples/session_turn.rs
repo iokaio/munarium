@@ -35,6 +35,7 @@ async fn main() -> munarium_client::Result<()> {
         .turn_stream(
             &session.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query,
                 ..Default::default()
             },

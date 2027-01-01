@@ -30,6 +30,7 @@ message SessionModelOverride {
 }
 
 message TurnRequest {
+  bool decline_certified = 9; // Always take the ordinary path.
   string session_id = 1;
   string query = 2;
   uint32 top_k = 3;                   // 0 = runbook default
@@ -150,7 +151,13 @@ message ModelContext {
   uint32 reserved_output_tokens = 6;
 }
 
+message Certification {
+  int64 id = 1;
+  string reviewed_at = 2; // UTC time of the review.
+}
+
 message TurnCompletion {
+  Certification certification = 11; // Present only on reuse.
   string provider = 1;
   string model = 2;
   bool was_override = 3;

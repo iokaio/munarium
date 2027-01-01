@@ -260,6 +260,7 @@ impl Fixture {
         policy: &str,
     ) -> std::result::Result<pb::TurnResponse, tonic::Status> {
         let mut request = tonic::Request::new(pb::TurnRequest {
+            decline_certified: false,
             session_id: session.into(),
             query: "orchid nebula".into(),
             complete: true,
@@ -756,6 +757,7 @@ async fn metadata_filter_applies_to_turns_and_streams_after_clearance() {
     };
     for selected in [true, false] {
         let mut request = tonic::Request::new(pb::TurnRequest {
+            decline_certified: false,
             session_id: id.clone(),
             query: "orchid".into(),
             complete: false,

@@ -510,7 +510,13 @@ class ModelContext(_Model):
     reserved_output_tokens: UInt32
 
 
+class Certification(_Model):
+    id: int
+    reviewed_at: str
+
+
 class TurnCompletion(_Model):
+    certification: Certification | None = None
     model_context: ModelContext | None = None
     provider: str
     model: str
@@ -744,6 +750,7 @@ class RevokeResult(_Model):
 
 
 class UsageRow(_Model):
+    certified_answers: int | None = None
     #: The grouping key value (a uid, session id, runbook ref, or collection).
     key: str
     interactions: int

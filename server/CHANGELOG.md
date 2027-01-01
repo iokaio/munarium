@@ -33,6 +33,11 @@ for registry availability, digests and public signing instructions. The detailed
   Migration 0122 enables shared counters and audited changes.
   The console shows use. No quota is set on upgrade.
 
+- Enable [certified answers](docs/guides/certified-answers.md) per collection
+  on PostgreSQL. Reviewers can approve a stored answer from the queue, REST
+  or gRPC. A matching query or first turn checks current evidence and access,
+  marks reuse and spends zero model tokens. Invalidations enter the queue.
+
 - **Upgrade impact.** Migration 0116 builds four indexes and blocks writes to
   the affected tables while it builds them, taking about one second per
   million rows per index on the test machine.

@@ -26,6 +26,7 @@ use store::Store;
 pub(crate) struct GrpcRequest;
 
 pub(crate) struct Records {
+    pub(crate) certified_max_records: usize,
     pub(crate) max_records: usize,
     pub(crate) text_bytes: usize,
     pub(crate) record_bytes: usize,
@@ -35,6 +36,12 @@ pub(crate) struct Records {
 impl Records {
     pub(crate) fn from_env() -> Result<Self> {
         use crate::settings::values;
+        let certified_max_records = values::CERTIFIED_MAX_RECORDS
+            .read()
+            .map_err(KernelError::InvalidInput)?;
+        munarium_limits::Limit::CertifiedRecords
+            .check(certified_max_records as u64)
+            .map_err(KernelError::InvalidInput)?;
         let max_records = values::CURATION_MAX_RECORDS
             .read()
             .map_err(KernelError::InvalidInput)?;
@@ -54,6 +61,7 @@ impl Records {
             ));
         }
         Ok(Self {
+            certified_max_records,
             max_records,
             text_bytes,
             record_bytes,

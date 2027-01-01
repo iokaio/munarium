@@ -153,8 +153,14 @@ impl Server {
     pub fn turn(&self, session: &Session, query: &str) -> Result<Value> {
         let result = self.request(
             &["v1", "sessions", &session.id, "turns"],
-            Some(json!({"query":query,"complete":true})),
+            Some(json!({"query":query,"complete":true,"decline_certified":true})),
         );
+        if result
+            .as_ref()
+            .is_ok_and(|v| !v["completion"]["certification"].is_null())
+        {
+            return Err("certified answer is not a model result".into());
+        }
         if matches!(&result,Err(e) if e=="statement-support-refused") {
             // A refusal is persisted but the 424 response itself has no receipt.
             let Ok(history) = self.request(&["v1", "sessions", &session.id], None) else {

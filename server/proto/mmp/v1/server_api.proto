@@ -34,6 +34,8 @@ service ServerApiService {
   rpc Readyz(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1.2/answers
   rpc ComposeAnswer(ServerApiRequest) returns (ServerApiResponse);
+  // PUT /v1.2/collections/{id}/certified-answers
+  rpc SetCertifiedAnswers(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1.2/collections/{id}/governance
   rpc GetCollectionGovernance(ServerApiRequest) returns (ServerApiResponse);
   // PUT /v1.2/collections/{id}/governance
@@ -108,6 +110,14 @@ service ServerApiService {
   rpc BudgetEvidence(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/capabilities
   rpc GetCapabilities(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/certified-answers
+  rpc ListCertifiedAnswers(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/certified-answers
+  rpc CertifyAnswer(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/certified-answers/{id}
+  rpc GetCertifiedAnswer(ServerApiRequest) returns (ServerApiResponse);
+  // POST /v1/certified-answers/{id}/withdraw
+  rpc WithdrawCertifiedAnswer(ServerApiRequest) returns (ServerApiResponse);
   // POST /v1/chronology-rules
   rpc ApplyRules(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/chronology-rules/{name}

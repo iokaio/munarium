@@ -330,7 +330,9 @@ its deployment. [Inference setup](inference-endpoints.md)
   ID. Use the request ID to find a corresponding Matrix journal entry
   when Matrix provides one.
 - **[Review queue](review-queue.md)** lists disputes, findings, flagged
-  answers and proposals. Open an item for its history and a preview of
+  answers, proposals and invalidated answers. Review an original answer
+  under **[Certified answers](certified-answers.md)** to approve or withdraw
+  it. Open a queue item for its history and a preview of
   the next action. View-only sessions can read the same pages.
 - **Gate findings** shows recorded gate findings. **MCP** shows recorded
   MCP activity and active MCP tokens. It links to a separate page,

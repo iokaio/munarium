@@ -104,7 +104,7 @@ fn key(id: &str) -> Option<(&str, i64, &str)> {
     let (kind, raw) = id.split_once('-')?;
     match kind {
         "dispute" if !raw.is_empty() => Some((kind, 0, raw)),
-        "finding" | "flag" | "proposal" => {
+        "finding" | "flag" | "proposal" | "certification" => {
             let n = raw.parse::<i64>().ok()?;
             (n > 0 && raw == n.to_string()).then_some((kind, n, ""))
         }
@@ -151,8 +151,10 @@ async fn select(
         let mut claims = Vec::new();
         let mut findings = Vec::new();
         let mut records = Vec::new();
+        let mut certifications = Vec::new();
         for (kind, number, claim) in &batch {
             match kind.as_str() {
+                "certification" => certifications.push(*number),
                 "dispute" => claims.push(claim.as_str()),
                 "finding" => findings.push(*number),
                 "flag" | "proposal" => records.push(*number),
@@ -177,6 +179,7 @@ async fn select(
             .bind(state.config.session_idle_ttl_secs as f64)
             .bind(&findings)
             .bind(&records)
+            .bind(&certifications)
             .fetch_all(&mut **tx)
             .await
             .map_err(db("select_reviews"))?;

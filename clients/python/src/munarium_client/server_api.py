@@ -73,6 +73,19 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def set_certified_answers(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """PUT /v1.2/collections/{id}/certified-answers"""
+        return self._call(
+            "SetCertifiedAnswers",
+            "PUT",
+            "/v1.2/collections/{id}/certified-answers",
+            "application/json",
+            request,
+        )
+
     def get_collection_governance(
         self,
         request: ApiRequest | None = None,
@@ -550,6 +563,58 @@ class ServerApiClient(BaseServerApi):
             "GetCapabilities",
             "GET",
             "/v1/capabilities",
+            "application/json",
+            request,
+        )
+
+    def list_certified_answers(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/certified-answers"""
+        return self._call(
+            "ListCertifiedAnswers",
+            "GET",
+            "/v1/certified-answers",
+            "application/json",
+            request,
+        )
+
+    def certify_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/certified-answers"""
+        return self._call(
+            "CertifyAnswer",
+            "POST",
+            "/v1/certified-answers",
+            "application/json",
+            request,
+        )
+
+    def get_certified_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/certified-answers/{id}"""
+        return self._call(
+            "GetCertifiedAnswer",
+            "GET",
+            "/v1/certified-answers/{id}",
+            "application/json",
+            request,
+        )
+
+    def withdraw_certified_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/certified-answers/{id}/withdraw"""
+        return self._call(
+            "WithdrawCertifiedAnswer",
+            "POST",
+            "/v1/certified-answers/{id}/withdraw",
             "application/json",
             request,
         )
@@ -2246,6 +2311,19 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             request,
         )
 
+    async def set_certified_answers(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """PUT /v1.2/collections/{id}/certified-answers"""
+        return await self._call(
+            "SetCertifiedAnswers",
+            "PUT",
+            "/v1.2/collections/{id}/certified-answers",
+            "application/json",
+            request,
+        )
+
     async def get_collection_governance(
         self,
         request: ApiRequest | None = None,
@@ -2724,6 +2802,58 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "GetCapabilities",
             "GET",
             "/v1/capabilities",
+            "application/json",
+            request,
+        )
+
+    async def list_certified_answers(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/certified-answers"""
+        return await self._call(
+            "ListCertifiedAnswers",
+            "GET",
+            "/v1/certified-answers",
+            "application/json",
+            request,
+        )
+
+    async def certify_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/certified-answers"""
+        return await self._call(
+            "CertifyAnswer",
+            "POST",
+            "/v1/certified-answers",
+            "application/json",
+            request,
+        )
+
+    async def get_certified_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/certified-answers/{id}"""
+        return await self._call(
+            "GetCertifiedAnswer",
+            "GET",
+            "/v1/certified-answers/{id}",
+            "application/json",
+            request,
+        )
+
+    async def withdraw_certified_answer(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """POST /v1/certified-answers/{id}/withdraw"""
+        return await self._call(
+            "WithdrawCertifiedAnswer",
+            "POST",
+            "/v1/certified-answers/{id}/withdraw",
             "application/json",
             request,
         )

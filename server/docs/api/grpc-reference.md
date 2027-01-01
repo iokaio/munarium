@@ -1094,6 +1094,7 @@ models.allowOverrides policy. Empty strings mean "not set".
 
 | # | Field | Type | Notes |
 |---|---|---|---|
+| 9 | decline_certified | bool | Always take the ordinary path. |
 | 1 | session_id | string |  |
 | 2 | query | string |  |
 | 3 | top_k | uint32 | 0 = runbook default |
@@ -1240,10 +1241,18 @@ never provider-measured token usage.
 | 5 | passages_omitted | uint32 |  |
 | 6 | reserved_output_tokens | uint32 |  |
 
+### message Certification
+
+| # | Field | Type | Notes |
+|---|---|---|---|
+| 1 | id | int64 |  |
+| 2 | reviewed_at | string | UTC time of the review. |
+
 ### message TurnCompletion
 
 | # | Field | Type | Notes |
 |---|---|---|---|
+| 11 | certification | Certification | Present only on reuse. |
 | 1 | provider | string |  |
 | 2 | model | string |  |
 | 3 | was_override | bool |  |
@@ -1376,6 +1385,7 @@ no evidence rows appear here.
 | OpenapiJson | ServerApiRequest | ServerApiResponse | GET /openapi.json |
 | Readyz | ServerApiRequest | ServerApiResponse | GET /readyz |
 | ComposeAnswer | ServerApiRequest | ServerApiResponse | POST /v1.2/answers |
+| SetCertifiedAnswers | ServerApiRequest | ServerApiResponse | PUT /v1.2/collections/{id}/certified-answers |
 | GetCollectionGovernance | ServerApiRequest | ServerApiResponse | GET /v1.2/collections/{id}/governance |
 | ReplaceCollectionGovernance | ServerApiRequest | ServerApiResponse | PUT /v1.2/collections/{id}/governance |
 | DownloadOriginal | ServerApiRequest | stream ServerApiResponse | GET /v1.2/collections/{id}/originals/{source_id}/{sha256} |
@@ -1413,6 +1423,10 @@ no evidence rows appear here.
 | ReconcileBudget | ServerApiRequest | ServerApiResponse | POST /v1/budgets/{id}/adjustments |
 | BudgetEvidence | ServerApiRequest | ServerApiResponse | GET /v1/budgets/{id}/evidence |
 | GetCapabilities | ServerApiRequest | ServerApiResponse | GET /v1/capabilities |
+| ListCertifiedAnswers | ServerApiRequest | ServerApiResponse | GET /v1/certified-answers |
+| CertifyAnswer | ServerApiRequest | ServerApiResponse | POST /v1/certified-answers |
+| GetCertifiedAnswer | ServerApiRequest | ServerApiResponse | GET /v1/certified-answers/{id} |
+| WithdrawCertifiedAnswer | ServerApiRequest | ServerApiResponse | POST /v1/certified-answers/{id}/withdraw |
 | ApplyRules | ServerApiRequest | ServerApiResponse | POST /v1/chronology-rules |
 | GetRules | ServerApiRequest | ServerApiResponse | GET /v1/chronology-rules/{name} |
 | GetClaim | ServerApiRequest | ServerApiResponse | GET /v1/claims/{claim_id} |

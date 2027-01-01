@@ -146,7 +146,10 @@ public class ServerApiTransport implements AutoCloseable {
     }
     private static boolean recordRoute(String path) {
         return path.equals("/v1/answer-feedback") || path.equals("/v1/vocabulary-proposals")
-            || path.equals("/v1/reviews") || path.equals("/v1/reviews/{id}");
+            || path.equals("/v1/reviews") || path.equals("/v1/reviews/{id}")
+            || path.equals("/v1/certified-answers") || path.equals("/v1/certified-answers/{id}")
+            || path.equals("/v1/certified-answers/{id}/withdraw")
+            || path.equals("/v1.2/collections/{id}/certified-answers");
     }
     private HttpResponse<InputStream> http(String method, String path, String media, ApiRequest input) throws IOException, InterruptedException {
         var request = HttpRequest.newBuilder(URI.create(endpoint.toString().replaceAll("/$", "") + uri(path, input)))

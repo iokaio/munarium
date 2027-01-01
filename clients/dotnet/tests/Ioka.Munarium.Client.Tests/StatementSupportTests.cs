@@ -35,6 +35,21 @@ public class StatementSupportTests
     }
 
     [Fact]
+    public void CertifiedCompletionMatchesRest()
+    {
+        var turn = new Mmp.V1.TurnResponse { Completion = new Mmp.V1.TurnCompletion() };
+        Assert.Null(GrpcTransport.ToTurnResult(turn).Completion!.Certification);
+        turn.Completion.Certification = new Mmp.V1.Certification { Id = 42, ReviewedAt = "2027-01-05T14:02:00Z" };
+        var rest = JsonSerializer.Deserialize<TurnCompletion>("""
+            {"provider":"fixture","model":"fixed","text":"Example.",
+             "certification":{"id":42,"reviewed_at":"2027-01-05T14:02:00Z"}}
+            """)!.Certification;
+        Assert.NotNull(rest);
+        Assert.Equal(42, rest.Id);
+        Assert.Equal(rest, GrpcTransport.ToTurnResult(turn).Completion!.Certification);
+    }
+
+    [Fact]
     public void ModelContextMatchesRest()
     {
         var turn = new Mmp.V1.TurnResponse { Completion = new Mmp.V1.TurnCompletion() };

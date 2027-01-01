@@ -451,6 +451,7 @@ internal sealed partial class GrpcTransport
             // omitted key is.
             FilterJson = request.Filter?.GetRawText() ?? "",
             CollectionAvailability = request.CollectionAvailability ?? "",
+            DeclineCertified = request.DeclineCertified ?? false,
         };
         if (request.ModelOverride is { } o)
         {
@@ -564,6 +565,8 @@ internal sealed partial class GrpcTransport
                         report.Conflicts.Select(pair => new CollectionConflict(
                             ToConflictSide(pair.Left), ToConflictSide(pair.Right))).ToArray())
                     : null,
+                Certification = c.Certification is { } mark
+                    ? new Certification(mark.Id, mark.ReviewedAt) : null,
                 ModelContext = c.ModelContext is { } context
                     ? new ModelContext(context.Window, context.HasWindowTokens ? context.WindowTokens : null,
                         context.HasEstimate ? context.Estimate : null, context.PassagesSent,

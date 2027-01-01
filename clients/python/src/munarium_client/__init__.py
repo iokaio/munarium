@@ -381,6 +381,7 @@ class _ThreadedSessions(_Threaded):
         research_profile: str | None = None,
         collection_availability: models.CollectionAvailability | None = None,
         filter: dict[str, Any] | None = None,
+        decline_certified: bool = False,
     ) -> AsyncIterator[models.TurnStreamEvent]:
         # The sync plane raises UnsupportedError; nothing is ever yielded.
         for item in self._inner.turn_stream(
@@ -391,6 +392,7 @@ class _ThreadedSessions(_Threaded):
             model_override=model_override,
             research_profile=research_profile,
             collection_availability=collection_availability,
+            decline_certified=decline_certified,
             filter=filter,
         ):
             yield item

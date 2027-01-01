@@ -1656,6 +1656,7 @@ mod hierarchy_wire_tests {
     #[test]
     fn a_turn_request_without_a_profile_gains_no_key() {
         let req = dto::TurnRequest {
+            decline_certified: false,
             query: "vacation".into(),
             ..Default::default()
         };
@@ -1669,6 +1670,7 @@ mod hierarchy_wire_tests {
     #[test]
     fn a_named_profile_rides_the_documented_key() {
         let req = dto::TurnRequest {
+            decline_certified: false,
             query: "holdings".into(),
             research_profile: Some("register-first".into()),
             ..Default::default()
@@ -2216,6 +2218,7 @@ mod clearview_wire_tests {
 
     fn turn_request(policy: Option<dto::CollectionAvailabilityDto>) -> dto::TurnRequest {
         dto::TurnRequest {
+            decline_certified: false,
             query: "q".into(),
             collection_availability: policy,
             ..Default::default()

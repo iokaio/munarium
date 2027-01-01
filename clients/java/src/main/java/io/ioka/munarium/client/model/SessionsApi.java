@@ -97,6 +97,8 @@ public final class SessionsApi {
             String window, Long windowTokens, String estimate, long passagesSent,
             long passagesOmitted, long reservedOutputTokens) {}
 
+    public record Certification(long id, String reviewedAt) {}
+
     public record TurnCompletion(
             String provider,
             String model,
@@ -107,7 +109,15 @@ public final class SessionsApi {
             TurnVerification verification,
             StatementSupport statementSupport,
             MultiCollection multiCollection,
-            ModelContext modelContext) {
+            ModelContext modelContext,
+            Certification certification) {
+        public TurnCompletion(String provider, String model, boolean wasOverride, String text,
+                long inputTokens, long outputTokens, TurnVerification verification,
+                StatementSupport support, MultiCollection multiCollection, ModelContext modelContext) {
+            this(provider, model, wasOverride, text, inputTokens, outputTokens, verification,
+                    support, multiCollection, modelContext, null);
+        }
+
         public TurnCompletion(String provider, String model, boolean wasOverride, String text,
                 long inputTokens, long outputTokens, TurnVerification verification,
                 StatementSupport support, MultiCollection multiCollection) {

@@ -227,6 +227,7 @@ pub(crate) mod values {
         ANSWER_MAX_SOURCE_BYTES: u64,
         ANSWER_MAX_CITATIONS: u64,
         ANSWER_MAX_BYTES: u64,
+        CERTIFIED_MAX_RECORDS: usize,
         CURATION_MAX_RECORDS: usize,
         CURATION_MAX_TEXT_BYTES: usize,
         CURATION_MAX_RECORD_BYTES: usize,

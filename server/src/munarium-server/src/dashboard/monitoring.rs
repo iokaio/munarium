@@ -1038,6 +1038,7 @@ mod tests {
     #[test]
     fn usage_counts_name_their_units() {
         let row = |key: &str, interactions: i64, turns: i64| munarium_api_types::UsageRow {
+            certified_answers: None,
             key: key.into(),
             interactions,
             turns,

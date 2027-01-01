@@ -24,6 +24,9 @@ public final class ServerApiClient extends ServerApiTransport {
     /** POST /v1.2/answers */
     public ApiResponse composeAnswer(ApiRequest request) { return call("ComposeAnswer", "POST", "/v1.2/answers", "application/json", request); }
     public CompletableFuture<ApiResponse> composeAnswerAsync(ApiRequest request) { return async(() -> composeAnswer(request)); }
+    /** PUT /v1.2/collections/{id}/certified-answers */
+    public ApiResponse setCertifiedAnswers(ApiRequest request) { return call("SetCertifiedAnswers", "PUT", "/v1.2/collections/{id}/certified-answers", "application/json", request); }
+    public CompletableFuture<ApiResponse> setCertifiedAnswersAsync(ApiRequest request) { return async(() -> setCertifiedAnswers(request)); }
     /** GET /v1.2/collections/{id}/governance */
     public ApiResponse getCollectionGovernance(ApiRequest request) { return call("GetCollectionGovernance", "GET", "/v1.2/collections/{id}/governance", "application/json", request); }
     public CompletableFuture<ApiResponse> getCollectionGovernanceAsync(ApiRequest request) { return async(() -> getCollectionGovernance(request)); }
@@ -135,6 +138,18 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/capabilities */
     public ApiResponse getCapabilities(ApiRequest request) { return call("GetCapabilities", "GET", "/v1/capabilities", "application/json", request); }
     public CompletableFuture<ApiResponse> getCapabilitiesAsync(ApiRequest request) { return async(() -> getCapabilities(request)); }
+    /** GET /v1/certified-answers */
+    public ApiResponse listCertifiedAnswers(ApiRequest request) { return call("ListCertifiedAnswers", "GET", "/v1/certified-answers", "application/json", request); }
+    public CompletableFuture<ApiResponse> listCertifiedAnswersAsync(ApiRequest request) { return async(() -> listCertifiedAnswers(request)); }
+    /** POST /v1/certified-answers */
+    public ApiResponse certifyAnswer(ApiRequest request) { return call("CertifyAnswer", "POST", "/v1/certified-answers", "application/json", request); }
+    public CompletableFuture<ApiResponse> certifyAnswerAsync(ApiRequest request) { return async(() -> certifyAnswer(request)); }
+    /** GET /v1/certified-answers/{id} */
+    public ApiResponse getCertifiedAnswer(ApiRequest request) { return call("GetCertifiedAnswer", "GET", "/v1/certified-answers/{id}", "application/json", request); }
+    public CompletableFuture<ApiResponse> getCertifiedAnswerAsync(ApiRequest request) { return async(() -> getCertifiedAnswer(request)); }
+    /** POST /v1/certified-answers/{id}/withdraw */
+    public ApiResponse withdrawCertifiedAnswer(ApiRequest request) { return call("WithdrawCertifiedAnswer", "POST", "/v1/certified-answers/{id}/withdraw", "application/json", request); }
+    public CompletableFuture<ApiResponse> withdrawCertifiedAnswerAsync(ApiRequest request) { return async(() -> withdrawCertifiedAnswer(request)); }
     /** POST /v1/chronology-rules */
     public ApiResponse applyRules(ApiRequest request) { return call("ApplyRules", "POST", "/v1/chronology-rules", "text/yaml", request); }
     public CompletableFuture<ApiResponse> applyRulesAsync(ApiRequest request) { return async(() -> applyRules(request)); }

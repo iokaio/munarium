@@ -211,9 +211,12 @@ pub(crate) async fn list(state: &AppState, r: &Reviewer, mut f: Filters) -> Resu
         .limit
         .unwrap_or(Limit::ReviewPage.default_value() as usize);
     if !Limit::ReviewPage.accepts(limit as u64)
-        || f.kind
-            .as_deref()
-            .is_some_and(|k| !matches!(k, "flag" | "proposal" | "dispute" | "finding"))
+        || f.kind.as_deref().is_some_and(|k| {
+            !matches!(
+                k,
+                "flag" | "proposal" | "dispute" | "finding" | "certification"
+            )
+        })
         || f.state.as_deref().is_some_and(|s| {
             !matches!(
                 s,
@@ -375,7 +378,7 @@ fn transition(
                 (item.kind.as_str(), input.decision.as_deref()),
                 (_, Some("dismiss"))
                     | ("dispute", Some("resolve"))
-                    | ("finding", Some("acknowledge"))
+                    | ("finding" | "certification", Some("acknowledge"))
                     | ("proposal", Some("accept"))
                     | ("flag", Some("confirm"))
             );

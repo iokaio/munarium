@@ -185,6 +185,8 @@ class Server(BaseHTTPRequestHandler):
             answer = "Insufficient evidence." if question == "Second?" else "Alpha"
             completion = {"provider": "fixed", "model": "v1", "text": answer,
                           "input_tokens": 0, "output_tokens": 2}
+            if mode == "certified":
+                completion["certification"] = {"id": 3, "reviewed_at": "2026-07-01T00:00:00Z"}
             if mode == "unknown":
                 del completion["output_tokens"]
             if mode == "ambiguous":
@@ -267,6 +269,17 @@ class Runner(Command):
             self.assertIn("4 logical", result.stderr)
         return json.loads(result.stdout)
 
+    def test_certified_reply_never_counts_as_a_model_result(self):
+        self.server.mode = "certified"
+        report = self.run_eval(3)
+        self.assertFalse(report["valid_frozen"])
+        self.assertEqual(self.server.turns, 1)
+        self.assertEqual(report["rows"][0]["status"], "interrupted")
+        self.assertEqual(report["rows"][0]["reason"], "certified answer is not a model result")
+        self.assertNotIn("turn", report["rows"][0])
+        self.assertEqual(report["measures"]["answer_correctness"]["numerator"], 0)
+        self.assertNotIn("Alpha", str(report))
+
     def test_private_requests_and_experts(self):
         report = self.run_eval(3)
         self.assertEqual(self.server.sessions, 3)
@@ -284,14 +297,14 @@ class Runner(Command):
         self.assertEqual(report["measures"]["tokens"]["input_tokens"], 0)
         self.assertEqual(report["manifest"]["pins"]["collections"], {"visible": "i1"})
         self.assertEqual([json.loads(body) for path, _, body in self.server.requests if path.endswith("/turns")],
-                         [{"query": c["ask"], "complete": True} for c in self.cases])
+                         [{"query": c["ask"], "complete": True, "decline_certified": True} for c in self.cases])
         for path, headers, body in self.server.requests:
             for local in ("Alpha", "key-path", "local-id", "validation", "expert", "key-only", "exact_answers", "open.md"):
                 self.assertNotIn(local, str((path, headers, body)))
             self.assertIn("Bearer test-credential", headers)
             self.assertIn("x-munarium-uid: tester", headers.lower())
             if path.endswith("/turns"):
-                self.assertEqual(set(json.loads(body)), {"query", "complete"})
+                self.assertEqual(set(json.loads(body)), {"query", "complete", "decline_certified"})
             else:
                 self.assertFalse(body)
         for f in self.out.glob("*"):

@@ -34,7 +34,8 @@ class SessionModelOverride(_message.Message):
     def __init__(self, provider: _Optional[str] = ..., model: _Optional[str] = ..., tier: _Optional[str] = ...) -> None: ...
 
 class TurnRequest(_message.Message):
-    __slots__ = ("session_id", "query", "top_k", "complete", "model_override", "research_profile", "collection_availability", "filter_json")
+    __slots__ = ("decline_certified", "session_id", "query", "top_k", "complete", "model_override", "research_profile", "collection_availability", "filter_json")
+    DECLINE_CERTIFIED_FIELD_NUMBER: _ClassVar[int]
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     QUERY_FIELD_NUMBER: _ClassVar[int]
     TOP_K_FIELD_NUMBER: _ClassVar[int]
@@ -43,6 +44,7 @@ class TurnRequest(_message.Message):
     RESEARCH_PROFILE_FIELD_NUMBER: _ClassVar[int]
     COLLECTION_AVAILABILITY_FIELD_NUMBER: _ClassVar[int]
     FILTER_JSON_FIELD_NUMBER: _ClassVar[int]
+    decline_certified: bool
     session_id: str
     query: str
     top_k: int
@@ -51,7 +53,7 @@ class TurnRequest(_message.Message):
     research_profile: str
     collection_availability: str
     filter_json: str
-    def __init__(self, session_id: _Optional[str] = ..., query: _Optional[str] = ..., top_k: _Optional[int] = ..., complete: _Optional[bool] = ..., model_override: _Optional[_Union[SessionModelOverride, _Mapping]] = ..., research_profile: _Optional[str] = ..., collection_availability: _Optional[str] = ..., filter_json: _Optional[str] = ...) -> None: ...
+    def __init__(self, decline_certified: _Optional[bool] = ..., session_id: _Optional[str] = ..., query: _Optional[str] = ..., top_k: _Optional[int] = ..., complete: _Optional[bool] = ..., model_override: _Optional[_Union[SessionModelOverride, _Mapping]] = ..., research_profile: _Optional[str] = ..., collection_availability: _Optional[str] = ..., filter_json: _Optional[str] = ...) -> None: ...
 
 class TurnHit(_message.Message):
     __slots__ = ("collection", "chunk_id", "source_id", "source_path", "source_content_hash", "text", "score")
@@ -215,8 +217,17 @@ class ModelContext(_message.Message):
     reserved_output_tokens: int
     def __init__(self, window: _Optional[str] = ..., window_tokens: _Optional[int] = ..., estimate: _Optional[str] = ..., passages_sent: _Optional[int] = ..., passages_omitted: _Optional[int] = ..., reserved_output_tokens: _Optional[int] = ...) -> None: ...
 
+class Certification(_message.Message):
+    __slots__ = ("id", "reviewed_at")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    REVIEWED_AT_FIELD_NUMBER: _ClassVar[int]
+    id: int
+    reviewed_at: str
+    def __init__(self, id: _Optional[int] = ..., reviewed_at: _Optional[str] = ...) -> None: ...
+
 class TurnCompletion(_message.Message):
-    __slots__ = ("provider", "model", "was_override", "text", "input_tokens", "output_tokens", "statement_support", "multi_collection", "model_context", "verification")
+    __slots__ = ("certification", "provider", "model", "was_override", "text", "input_tokens", "output_tokens", "statement_support", "multi_collection", "model_context", "verification")
+    CERTIFICATION_FIELD_NUMBER: _ClassVar[int]
     PROVIDER_FIELD_NUMBER: _ClassVar[int]
     MODEL_FIELD_NUMBER: _ClassVar[int]
     WAS_OVERRIDE_FIELD_NUMBER: _ClassVar[int]
@@ -227,6 +238,7 @@ class TurnCompletion(_message.Message):
     MULTI_COLLECTION_FIELD_NUMBER: _ClassVar[int]
     MODEL_CONTEXT_FIELD_NUMBER: _ClassVar[int]
     VERIFICATION_FIELD_NUMBER: _ClassVar[int]
+    certification: Certification
     provider: str
     model: str
     was_override: bool
@@ -237,7 +249,7 @@ class TurnCompletion(_message.Message):
     multi_collection: MultiCollection
     model_context: ModelContext
     verification: TurnVerification
-    def __init__(self, provider: _Optional[str] = ..., model: _Optional[str] = ..., was_override: _Optional[bool] = ..., text: _Optional[str] = ..., input_tokens: _Optional[int] = ..., output_tokens: _Optional[int] = ..., statement_support: _Optional[_Union[StatementSupport, _Mapping]] = ..., multi_collection: _Optional[_Union[MultiCollection, _Mapping]] = ..., model_context: _Optional[_Union[ModelContext, _Mapping]] = ..., verification: _Optional[_Union[TurnVerification, _Mapping]] = ...) -> None: ...
+    def __init__(self, certification: _Optional[_Union[Certification, _Mapping]] = ..., provider: _Optional[str] = ..., model: _Optional[str] = ..., was_override: _Optional[bool] = ..., text: _Optional[str] = ..., input_tokens: _Optional[int] = ..., output_tokens: _Optional[int] = ..., statement_support: _Optional[_Union[StatementSupport, _Mapping]] = ..., multi_collection: _Optional[_Union[MultiCollection, _Mapping]] = ..., model_context: _Optional[_Union[ModelContext, _Mapping]] = ..., verification: _Optional[_Union[TurnVerification, _Mapping]] = ...) -> None: ...
 
 class TurnResponse(_message.Message):
     __slots__ = ("session_id", "ordinal", "collections_searched", "skipped", "hits", "envelopes", "completion", "hierarchy", "coverage", "filter_json", "documents_without_metadata_left_out", "shortened_stages")

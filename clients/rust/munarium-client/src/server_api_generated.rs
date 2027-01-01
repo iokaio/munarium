@@ -22,6 +22,10 @@ impl ServerApiClient {
     pub async fn compose_answer(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("ComposeAnswer", "POST", "/v1.2/answers", "application/json", request).await
     }
+    /// PUT /v1.2/collections/{id}/certified-answers
+    pub async fn set_certified_answers(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("SetCertifiedAnswers", "PUT", "/v1.2/collections/{id}/certified-answers", "application/json", request).await
+    }
     /// GET /v1.2/collections/{id}/governance
     pub async fn get_collection_governance(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("GetCollectionGovernance", "GET", "/v1.2/collections/{id}/governance", "application/json", request).await
@@ -169,6 +173,22 @@ impl ServerApiClient {
     /// GET /v1/capabilities
     pub async fn get_capabilities(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("GetCapabilities", "GET", "/v1/capabilities", "application/json", request).await
+    }
+    /// GET /v1/certified-answers
+    pub async fn list_certified_answers(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("ListCertifiedAnswers", "GET", "/v1/certified-answers", "application/json", request).await
+    }
+    /// POST /v1/certified-answers
+    pub async fn certify_answer(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("CertifyAnswer", "POST", "/v1/certified-answers", "application/json", request).await
+    }
+    /// GET /v1/certified-answers/{id}
+    pub async fn get_certified_answer(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetCertifiedAnswer", "GET", "/v1/certified-answers/{id}", "application/json", request).await
+    }
+    /// POST /v1/certified-answers/{id}/withdraw
+    pub async fn withdraw_certified_answer(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("WithdrawCertifiedAnswer", "POST", "/v1/certified-answers/{id}/withdraw", "application/json", request).await
     }
     /// POST /v1/chronology-rules
     pub async fn apply_rules(&self, request: ApiRequest) -> Result<ApiResponse> {

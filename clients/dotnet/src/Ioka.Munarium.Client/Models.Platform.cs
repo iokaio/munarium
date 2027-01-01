@@ -469,6 +469,7 @@ public sealed record ModelOverride
 /// <summary>One retrieval turn's request.</summary>
 public sealed record TurnRequest
 {
+    [JsonPropertyName("decline_certified")] public bool? DeclineCertified { get; init; }
     [JsonPropertyName("filter")] public JsonElement? Filter { get; init; }
     [JsonPropertyName("query")] public required string Query { get; init; }
     /// <summary>Null = runbook default.</summary>
@@ -610,8 +611,13 @@ public sealed record ModelContext(
     [property: JsonPropertyName("passages_omitted")] uint PassagesOmitted,
     [property: JsonPropertyName("reserved_output_tokens")] uint ReservedOutputTokens);
 
+public sealed record Certification(
+    [property: JsonPropertyName("id")] long Id,
+    [property: JsonPropertyName("reviewed_at")] string ReviewedAt);
+
 public sealed record TurnCompletion
 {
+    [JsonPropertyName("certification")] public Certification? Certification { get; init; }
     [JsonPropertyName("model_context")] public ModelContext? ModelContext { get; init; }
     [JsonPropertyName("provider")] public required string Provider { get; init; }
     [JsonPropertyName("model")] public required string Model { get; init; }
@@ -935,6 +941,7 @@ public sealed record TokenRevocation
 
 public sealed record UsageRow
 {
+    [JsonPropertyName("certified_answers")] public long? CertifiedAnswers { get; init; }
     /// <summary>The grouping key value (a uid, session id, runbook ref, or
     /// collection id).</summary>
     [JsonPropertyName("key")] public required string Key { get; init; }

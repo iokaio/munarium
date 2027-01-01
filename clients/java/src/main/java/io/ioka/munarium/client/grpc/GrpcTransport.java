@@ -1394,6 +1394,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
         // ClearView C1: "" is the v1.4 behavior (no policy).
         b.setFilterJson(o.filter() == null ? "" : o.filter().toString());
         b.setCollectionAvailability(orEmpty(o.collectionAvailability()));
+        b.setDeclineCertified(Boolean.TRUE.equals(o.declineCertified()));
         var req = b.build();
         // Send-once, never auto-retried, and DEADLINE-EXEMPT like the REST
         // twin: aborting client-side does not stop the paid completion.
@@ -1470,7 +1471,9 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                     c.getWasOverride(), c.getText(), unsigned("input_tokens", c.getInputTokens()),
                     unsigned("output_tokens", c.getOutputTokens()),
                     verification, support,
-                    c.hasMultiCollection() ? comparison(c.getMultiCollection()) : null, context);
+                    c.hasMultiCollection() ? comparison(c.getMultiCollection()) : null, context,
+                    c.hasCertification() ? new SessionsApi.Certification(c.getCertification().getId(),
+                            c.getCertification().getReviewedAt()) : null);
         }
         // Present only when a research profile ran; a legacy turn leaves the
         // message unset and the record member null, matching REST.

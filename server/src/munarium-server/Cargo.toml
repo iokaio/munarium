@@ -19,6 +19,8 @@ json-arbitrary-precision = ["serde_json/arbitrary_precision"]
 vector-diskann = ["munarium-retrieval/vector-diskann"]
 
 [dependencies]
+caseless = "=0.2.2"
+unicode-normalization = "=0.1.25"
 munarium-limits = { path = "../munarium-limits" }
 munarium-platform-identity = { path = "../munarium-platform-identity" }
 munarium-core = { path = "../munarium-core" }

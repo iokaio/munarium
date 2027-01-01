@@ -1495,6 +1495,7 @@ async fn statement_support_disclose_and_refuse_before_delivery() {
     };
     let request = |session: &str| {
         let mut req = tonic::Request::new(TurnRequest {
+            decline_certified: false,
             session_id: session.to_owned(),
             query: "orchid nebula".into(),
             complete: true,

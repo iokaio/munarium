@@ -50,6 +50,9 @@ mod budget_api;
 mod capabilities;
 #[cfg(test)]
 mod capability_tests;
+mod certified;
+#[cfg(test)]
+mod certified_tests;
 mod charts;
 mod chronology_api;
 mod collections_api;

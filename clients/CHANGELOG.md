@@ -16,6 +16,10 @@
   valid delay can trigger a quota retry. Existing attempt timeouts and
   send-once rules still apply.
 
+- Rust, Python, .NET and Java support certified answer review operations,
+  the first-turn opt-out, the review ID and date, and counts in usage reports.
+  See [certified answers](README.md#certified-answers).
+
 - Rust, Python, .NET and Java expose [multi-collection answers](../server/docs/guides/multi-collection.md)
   over REST and gRPC when a runbook version opts in.
 - List review items, read history and record review actions through the

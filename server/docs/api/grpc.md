@@ -98,6 +98,16 @@ from the JSON reply. REST and the named RPCs accept each other's cursors.
 as REST. The gRPC message allows another 65,536 bytes for parameters and
 protobuf framing. This allowance does not increase the JSON limit.
 
+## Certified answers
+
+`ServerApiService` exposes `SetCertifiedAnswers`, `ListCertifiedAnswers`,
+`GetCertifiedAnswer`, `CertifyAnswer` and `WithdrawCertifiedAnswer`. Use
+the [REST fields and access rules](rest.md#certified-answers) with `id` in
+`path_parameters`, pagination in `query_parameters` and JSON in `body`.
+A typed session turn accepts `decline_certified` and returns
+`TurnCompletion.certification` on reuse. A replica without these operations
+returns `UNIMPLEMENTED`.
+
 ## Review queue
 
 Use `ServerApiService.ListReviews`, `GetReview` and `ChangeReview` with the

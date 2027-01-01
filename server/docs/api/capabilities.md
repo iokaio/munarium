@@ -62,6 +62,7 @@ definitions when adding entries and increment `catalogue_version`.
 | `server.target.comparison.1` | 1 | This installation meets the requirements of a target release. |
 | `server.audit.export.1` | 1 | This replica is configured to export audit metadata. Delivery is checked separately. |
 | `server.review.1` | 1 | This replica serves the review queue. Review rights and current subject access are required. |
+| `server.certified.answers.1` | 1 | This replica supports certified answers in PostgreSQL. Each collection requires explicit opt-in. |
 
 The revocation entry reports whether the replica checks recorded revocations
 for all capability token IDs. With the HS256 check disabled, Ed25519 tokens

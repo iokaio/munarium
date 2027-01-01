@@ -22,6 +22,12 @@ WITH mode AS NOT MATERIALIZED (
      WHERE operation=mode.action
        AND ($10 IS NULL OR (mode.action='assign' AND actor=$10))
 ), subjects(kind, number, claim) AS (
+    (SELECT 'certification'::text,id,''::text FROM certified_answers
+      WHERE tenant_id=$1 AND state='invalid' AND reviewed_at IS NOT NULL
+        AND ($3::text IS NULL OR $3='certification') AND $4::text COLLATE "C" <= 'certification'
+        AND id > CASE WHEN $4='certification' THEN $5::bigint ELSE 0 END
+      ORDER BY id LIMIT $7)
+    UNION ALL
     (SELECT 'dispute'::text, 0::bigint, id
        FROM claims
       WHERE $2 AND $8 AND tenant_id=$1 AND status='disputed'
@@ -55,7 +61,7 @@ WITH mode AS NOT MATERIALIZED (
     SELECT acted.* FROM acted, mode
      WHERE mode.action IS NOT NULL
        AND ($3 IS NULL OR kind=$3)
-       AND (($2 AND $8) OR kind IN ('flag','proposal'))
+       AND (($2 AND $8) OR kind IN ('flag','proposal','certification'))
        AND ($9 IS DISTINCT FROM 'ended' OR kind<>'finding')
        AND (kind COLLATE "C", number, claim COLLATE "C") > ($4, $5, $6)
 )

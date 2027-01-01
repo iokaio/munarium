@@ -102,7 +102,9 @@ impl ServerAction<'_> {
         match self {
             Self::Review(id) => {
                 let valid = id.split_once('-').is_some_and(|(kind, key)| match kind {
-                    "flag" | "proposal" | "finding" => key.parse::<i64>().is_ok_and(|n| n > 0),
+                    "flag" | "proposal" | "finding" | "certification" | "answer" => {
+                        key.parse::<i64>().is_ok_and(|n| n > 0)
+                    }
                     "dispute" => key
                         .strip_prefix("claim-")
                         .is_some_and(|s| Uuid::parse_str(s).is_ok()),

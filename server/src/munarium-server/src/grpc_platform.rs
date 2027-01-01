@@ -182,6 +182,7 @@ impl pb::session_service_server::SessionService for SessionSvc {
             ),
         };
         let dto_req = munarium_api_types::TurnRequest {
+            decline_certified: inner.decline_certified,
             filter: crate::metadata_filter::wire(&inner.filter_json).map_err(|e| to_status(&e))?,
             collection_availability,
             // gRPC carries the profile too; None on an older client,
@@ -289,6 +290,10 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 })
                 .collect(),
             completion: resp.completion.map(|c| pb::TurnCompletion {
+                certification: c.certification.map(|m| pb::Certification {
+                    id: m.id,
+                    reviewed_at: m.reviewed_at,
+                }),
                 provider: c.provider,
                 model: c.model,
                 was_override: c.was_override,

@@ -1489,6 +1489,9 @@ pub struct CollectionsResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UsageRow {
+    /// Reused questions, including standalone collection queries. Absent at zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certified_answers: Option<i64>,
     /// The grouping key value (a uid, session id, runbook ref, or collection id).
     pub key: String,
     /// API interactions attributed to the key in the window.
@@ -2057,6 +2060,9 @@ pub struct CreateSessionResponse {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct TurnRequest {
+    /// Always take the ordinary path, including for evaluation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decline_certified: bool,
     /// Optional source_path_prefixes and media_types, with OR inside lists and AND across fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type=Option<Object>)]
@@ -2229,7 +2235,16 @@ pub struct CollectionEnvelopeDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CertificationDto {
+    pub id: i64,
+    pub reviewed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct TurnCompletionDto {
+    /// Present only when a reviewer-certified answer was reused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certification: Option<CertificationDto>,
     pub provider: String,
     pub model: String,
     /// Whether an API model override decided the provider/model.

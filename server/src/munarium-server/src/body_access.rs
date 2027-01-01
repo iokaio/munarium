@@ -74,7 +74,8 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
         | ("POST", "/v1/runbooks/{name}/sessions")
         | ("POST", "/v1/sessions/{id}/turns")
         | ("POST", "/v1/sessions/{id}/turns/stream") => Data(SCOPE_QUERY),
-        ("GET", "/v1.2/collections/{id}/governance")
+        ("PUT", "/v1.2/collections/{id}/certified-answers")
+        | ("GET", "/v1.2/collections/{id}/governance")
         | ("PUT", "/v1.2/collections/{id}/governance")
         | ("PUT", "/v1.2/vocabulary-settings")
         | ("POST", "/v1/authoring/drafts")
@@ -192,9 +193,13 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
         | ("GET", "/v1/reports/usage")
         | ("GET", "/v1/source-retention")
         | ("POST", "/v1/source-retention") => Management,
-        ("GET", "/v1/reviews") | ("GET", "/v1/reviews/{id}") | ("POST", "/v1/reviews/{id}") => {
-            Review
-        }
+        ("GET", "/v1/certified-answers")
+        | ("POST", "/v1/certified-answers")
+        | ("GET", "/v1/certified-answers/{id}")
+        | ("POST", "/v1/certified-answers/{id}/withdraw")
+        | ("GET", "/v1/reviews")
+        | ("GET", "/v1/reviews/{id}")
+        | ("POST", "/v1/reviews/{id}") => Review,
         ("GET", "/v1/answer-feedback") | ("POST", "/v1/answer-feedback") => Feedback,
         ("GET", "/v1/capabilities") => Data(munarium_access::SCOPE_CAPABILITIES_READ),
         ("POST", "/v1/evidence")

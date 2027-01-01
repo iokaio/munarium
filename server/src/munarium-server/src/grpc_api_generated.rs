@@ -18,6 +18,9 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn compose_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1.2/answers", "application/json").await
     }
+    async fn set_certified_answers(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "PUT", "/v1.2/collections/{id}/certified-answers", "application/json").await
+    }
     async fn get_collection_governance(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1.2/collections/{id}/governance", "application/json").await
     }
@@ -129,6 +132,18 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     }
     async fn get_capabilities(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/capabilities", "application/json").await
+    }
+    async fn list_certified_answers(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/certified-answers", "application/json").await
+    }
+    async fn certify_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/certified-answers", "application/json").await
+    }
+    async fn get_certified_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/certified-answers/{id}", "application/json").await
+    }
+    async fn withdraw_certified_answer(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "POST", "/v1/certified-answers/{id}/withdraw", "application/json").await
     }
     async fn apply_rules(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "POST", "/v1/chronology-rules", "text/yaml").await
@@ -514,6 +529,7 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "OpenapiJson" => Some(("GET", "/openapi.json")),
         "Readyz" => Some(("GET", "/readyz")),
         "ComposeAnswer" => Some(("POST", "/v1.2/answers")),
+        "SetCertifiedAnswers" => Some(("PUT", "/v1.2/collections/{id}/certified-answers")),
         "GetCollectionGovernance" => Some(("GET", "/v1.2/collections/{id}/governance")),
         "ReplaceCollectionGovernance" => Some(("PUT", "/v1.2/collections/{id}/governance")),
         "DownloadOriginal" => Some(("GET", "/v1.2/collections/{id}/originals/{source_id}/{sha256}")),
@@ -551,6 +567,10 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "ReconcileBudget" => Some(("POST", "/v1/budgets/{id}/adjustments")),
         "BudgetEvidence" => Some(("GET", "/v1/budgets/{id}/evidence")),
         "GetCapabilities" => Some(("GET", "/v1/capabilities")),
+        "ListCertifiedAnswers" => Some(("GET", "/v1/certified-answers")),
+        "CertifyAnswer" => Some(("POST", "/v1/certified-answers")),
+        "GetCertifiedAnswer" => Some(("GET", "/v1/certified-answers/{id}")),
+        "WithdrawCertifiedAnswer" => Some(("POST", "/v1/certified-answers/{id}/withdraw")),
         "ApplyRules" => Some(("POST", "/v1/chronology-rules")),
         "GetRules" => Some(("GET", "/v1/chronology-rules/{name}")),
         "GetClaim" => Some(("GET", "/v1/claims/{claim_id}")),

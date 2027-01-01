@@ -98,6 +98,7 @@ settings! {
         ANSWER_MAX_SOURCE_BYTES: Bytes, munarium_limits::Limit::AnswerSourceBytes.default_text(), Value, "Maximum combined UTF-8 bytes of supplied passage text.";
         ANSWER_MAX_CITATIONS: UnsignedInteger, munarium_limits::Limit::AnswerCitations.default_text(), Value, "Maximum citations requested and checked per stateless answer.";
         ANSWER_MAX_BYTES: Bytes, munarium_limits::Limit::AnswerBytes.default_text(), Value, "Maximum UTF-8 bytes of checked answer text.";
+        CERTIFIED_MAX_RECORDS: UnsignedInteger, munarium_limits::Limit::CertifiedRecords.default_text(), Value, "Maximum retained answer candidates and reviews per tenant. Collection authors must also enable certification.";
         CURATION_MAX_RECORDS: UnsignedInteger, munarium_limits::Limit::CurationRecords.default_text(), Value, "Maximum retained feedback and vocabulary proposals combined per tenant and author.";
         CURATION_MAX_TEXT_BYTES: Bytes, munarium_limits::Limit::CurationText.default_text(), Value, "Maximum UTF-8 bytes in one feedback note or proposal reason.";
         CURATION_MAX_RECORD_BYTES: Bytes, munarium_limits::Limit::CurationRecord.default_text(), Value, "Maximum encoded bytes per submission and per stored record, including provenance.";

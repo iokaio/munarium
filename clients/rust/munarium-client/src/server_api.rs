@@ -175,7 +175,14 @@ fn uri(template: &str, input: &ApiRequest) -> Result<String> {
 fn record_route(path: &str) -> bool {
     matches!(
         path,
-        "/v1/answer-feedback" | "/v1/vocabulary-proposals" | "/v1/reviews" | "/v1/reviews/{id}"
+        "/v1/answer-feedback"
+            | "/v1/vocabulary-proposals"
+            | "/v1/reviews"
+            | "/v1/reviews/{id}"
+            | "/v1/certified-answers"
+            | "/v1/certified-answers/{id}"
+            | "/v1/certified-answers/{id}/withdraw"
+            | "/v1.2/collections/{id}/certified-answers"
     )
 }
 

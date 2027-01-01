@@ -103,6 +103,7 @@ enum Evidence {
     Matrix,
     PeerVersion,
     Coverage,
+    Certified,
     Unchecked,
 }
 
@@ -115,7 +116,7 @@ struct Definition {
     evidence: Evidence,
 }
 
-const CATALOGUE_VERSION: u32 = 3;
+const CATALOGUE_VERSION: u32 = 4;
 const CATALOGUE: &[Definition] = &[
     Definition {
         id: "server.report.1",
@@ -176,6 +177,12 @@ const CATALOGUE: &[Definition] = &[
         version: 1,
         meaning: "This replica serves the review queue. Review rights and current subject access are required.",
         evidence: Evidence::Report,
+    },
+    Definition {
+        id: "server.certified.answers.1",
+        version: 1,
+        meaning: "This replica supports certified answers in PostgreSQL. Each collection requires explicit opt-in.",
+        evidence: Evidence::Certified,
     },
 ];
 
@@ -260,7 +267,8 @@ impl Facts {
         use Evidence::*;
         let mut at = now;
         let reason = match definition.evidence {
-            Report => Serving,
+            Certified if !self.postgres => PostgresRequired,
+            Report | Certified => Serving,
             Revocation if !self.revocation => ConfiguredOff,
             Revocation if !self.postgres => PostgresRequired,
             Revocation => ConfiguredOn,
@@ -419,6 +427,10 @@ mod tests {
         (
             10,
             "5a9883ba38eec4d2daa76b4134657860cde9ddc9109dd3a53f39920fb7921f5e",
+        ),
+        (
+            11,
+            "33e84a3fa8ccc4f7c4daaba67c84bda42c353c5e2ed13e70c0f9014ef610da38",
         ),
     ];
 

@@ -20,6 +20,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OPENAPI = os.path.join(HERE, "api", "openapi.json")
 
 CHAPTERS = [
+    ("/v1/certified-answers", "[Certified answers](certified-answers.md)"),
+    ("/v1.2/collections/{id}/certified-answers", "[Certified answers](certified-answers.md)"),
     ("/v1/max-tokens", "§20 (spend governance); docs/tokenbudgets.md"),
     ("/v1/reports/budgets", "§20 (spend governance)"),
     ("/v1/reports/", "§20; rest.md Reports rows"),

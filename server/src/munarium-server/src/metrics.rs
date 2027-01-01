@@ -47,6 +47,7 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     ("munarium_direct_build_memory_waits_total", "counter", "Direct build waits for process memory before claiming."),
     ("munarium_direct_build_space_stops_total", "counter", "Direct builds stopped for insufficient staging space."),
     ("munarium_direct_build_space_unknown_total", "counter", "Direct builds continuing after a failed free space reading."),
+    ("munarium_certified_answers_total", "counter", "Certified answers reused by question path."),
     ("munarium_request_memory_bytes", "gauge", "Bytes currently reserved in the process large buffer pool."),
     ("munarium_request_memory_peak_bytes", "gauge", "Highest simultaneous reservation in bytes since process start."),
     ("munarium_request_memory_refusals_total", "counter", "Large buffer reservations refused since process start."),

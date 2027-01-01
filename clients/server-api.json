@@ -42,6 +42,14 @@
       "streaming": false
     },
     {
+      "name": "set_certified_answers",
+      "rpc": "SetCertifiedAnswers",
+      "method": "PUT",
+      "path": "/v1.2/collections/{id}/certified-answers",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "get_collection_governance",
       "rpc": "GetCollectionGovernance",
       "method": "GET",
@@ -334,6 +342,38 @@
       "rpc": "GetCapabilities",
       "method": "GET",
       "path": "/v1/capabilities",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "list_certified_answers",
+      "rpc": "ListCertifiedAnswers",
+      "method": "GET",
+      "path": "/v1/certified-answers",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "certify_answer",
+      "rpc": "CertifyAnswer",
+      "method": "POST",
+      "path": "/v1/certified-answers",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "get_certified_answer",
+      "rpc": "GetCertifiedAnswer",
+      "method": "GET",
+      "path": "/v1/certified-answers/{id}",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "withdraw_certified_answer",
+      "rpc": "WithdrawCertifiedAnswer",
+      "method": "POST",
+      "path": "/v1/certified-answers/{id}/withdraw",
       "content_type": "application/json",
       "streaming": false
     },

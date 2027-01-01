@@ -105,6 +105,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_ANSWER_MAX_SOURCE_BYTES` | bytes | 100000 | no | yes | Maximum combined UTF-8 bytes of supplied passage text. |
 | `MUNARIUM_ANSWER_MAX_CITATIONS` | unsigned integer | 4 | no | yes | Maximum citations requested and checked per stateless answer. |
 | `MUNARIUM_ANSWER_MAX_BYTES` | bytes | 16000 | no | yes | Maximum UTF-8 bytes of checked answer text. |
+| `MUNARIUM_CERTIFIED_MAX_RECORDS` | unsigned integer | 100000 | no | yes | Maximum retained answer candidates and reviews per tenant. Collection authors must also enable certification. |
 | `MUNARIUM_CURATION_MAX_RECORDS` | unsigned integer | 1000 | no | yes | Maximum retained feedback and vocabulary proposals combined per tenant and author. |
 | `MUNARIUM_CURATION_MAX_TEXT_BYTES` | bytes | 2048 | no | yes | Maximum UTF-8 bytes in one feedback note or proposal reason. |
 | `MUNARIUM_CURATION_MAX_RECORD_BYTES` | bytes | 32768 | no | yes | Maximum encoded bytes per submission and per stored record, including provenance. |

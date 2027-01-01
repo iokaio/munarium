@@ -252,6 +252,14 @@ and HTTP statuses, with a `Bearer` challenge on 401.
 
 ## Review queue
 
+[Certified answers](rest.md#certified-answers) use existing problem types.
+Invalid pages or reasons return 400. Missing review authority or a decision
+on one's own question returns 403. An unknown or inaccessible answer
+returns 404. A conflicting decision or a lock timeout while reviewing
+returns 409. Read the current state before deciding again. A failed reuse
+check follows ordinary question handling and exposes no separate problem
+type.
+
 A [review change](rest.md#review-queue) requires an `Idempotency-Key`.
 Reusing the same tenant review key across REST and gRPC with the same
 item, actor and action returns the recorded result after access checks.

@@ -1046,6 +1046,7 @@ public final class RestTransport implements Transport {
         // ClearView C1: sent only when a policy was selected.
         member(body, "filter", o.filter());
         member(body, "collection_availability", o.collectionAvailability());
+        member(body, "decline_certified", o.declineCertified());
         return body;
     }
 

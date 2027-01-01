@@ -44,6 +44,10 @@ REST	GET	/v1/budgets/{id}/evidence	minute	authenticated request
 bridge	BudgetEvidence	GET /v1/budgets/{id}/evidence	minute	outer call only, authenticated request
 REST	GET	/v1/capabilities	minute	authenticated request
 bridge	GetCapabilities	GET /v1/capabilities	minute	outer call only, authenticated request
+REST	GET	/v1/certified-answers	minute	authenticated request
+bridge	ListCertifiedAnswers	GET /v1/certified-answers	minute	outer call only, authenticated request
+REST	GET	/v1/certified-answers/{id}	minute	authenticated request
+bridge	GetCertifiedAnswer	GET /v1/certified-answers/{id}	minute	outer call only, authenticated request
 REST	GET	/v1/chronology-rules/{name}	minute	authenticated request
 bridge	GetRules	GET /v1/chronology-rules/{name}	minute	outer call only, authenticated request
 REST	GET	/v1/claims/{claim_id}	minute	authenticated request
@@ -202,6 +206,10 @@ REST	POST	/v1/authoring/drafts/{draft_id}/validate	minute	authenticated request
 bridge	ValidateDraft	POST /v1/authoring/drafts/{draft_id}/validate	minute	outer call only, authenticated request
 REST	POST	/v1/budgets/{id}/adjustments	minute	authenticated request
 bridge	ReconcileBudget	POST /v1/budgets/{id}/adjustments	minute	outer call only, authenticated request
+REST	POST	/v1/certified-answers	minute	authenticated request
+bridge	CertifyAnswer	POST /v1/certified-answers	minute	outer call only, authenticated request
+REST	POST	/v1/certified-answers/{id}/withdraw	minute	authenticated request
+bridge	WithdrawCertifiedAnswer	POST /v1/certified-answers/{id}/withdraw	minute	outer call only, authenticated request
 REST	POST	/v1/chronology-rules	minute	authenticated request
 bridge	ApplyRules	POST /v1/chronology-rules	minute	outer call only, authenticated request
 REST	POST	/v1/collections	minute	authenticated request
@@ -314,6 +322,8 @@ REST	POST	/v1/versions/{version_id}/promises/{key}/fulfill	minute	authenticated 
 bridge	FulfillPromise	POST /v1/versions/{version_id}/promises/{key}/fulfill	minute	outer call only, authenticated request
 REST	POST	/v1/vocabulary-proposals	minute	authenticated request
 bridge	CreateVocabularyProposal	POST /v1/vocabulary-proposals	minute	outer call only, authenticated request
+REST	PUT	/v1.2/collections/{id}/certified-answers	minute	authenticated request
+bridge	SetCertifiedAnswers	PUT /v1.2/collections/{id}/certified-answers	minute	outer call only, authenticated request
 REST	PUT	/v1.2/collections/{id}/governance	minute	authenticated request
 bridge	ReplaceCollectionGovernance	PUT /v1.2/collections/{id}/governance	minute	outer call only, authenticated request
 REST	PUT	/v1.2/collections/{id}/vocabulary	minute	authenticated request

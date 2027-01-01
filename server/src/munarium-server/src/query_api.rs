@@ -26,6 +26,9 @@ use utoipa::ToSchema;
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CollectionQuery {
+    /// Always take the ordinary path.
+    #[serde(default)]
+    pub decline_certified: bool,
     /// Optional publication_ids, source_path_prefixes and media_types. Match any value in each list and all supplied keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type=Option<Object>)]
@@ -35,8 +38,10 @@ pub struct CollectionQuery {
     /// Governing business date; defaults to today. It is not a caller version pin.
     pub effective_on: Option<String>,
 }
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CollectionQueryResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certification: Option<munarium_api_types::CertificationDto>,
     /// Retrieval and expansion stages that used a shorter query.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shortened_stages: Vec<String>,
@@ -48,7 +53,7 @@ pub struct CollectionQueryResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documents_without_metadata_left_out: Option<bool>,
     /// Present only if more matching terms existed than could be added.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub vocabulary_truncated: bool,
     #[serde(flatten)]
     pub answer: AnswerResponse,
@@ -229,7 +234,8 @@ pub async fn query_collections(
     headers: HeaderMap,
     uid: Option<axum::Extension<crate::middleware::Uid>>,
     crate::rest::ProblemJson(req): crate::rest::ProblemJson<CollectionQuery>,
-) -> Result<Json<CollectionQueryResponse>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
     let uid = crate::middleware::uid_or_anonymous(uid.as_ref());
     let access =
         crate::rest::data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY)
@@ -383,6 +389,34 @@ pub async fn query_collections(
         )
         .into());
     };
+    let certification = if at == today && !decisions_require_review {
+        let members = snapshots.iter().map(|s| s.info.clone()).collect::<Vec<_>>();
+        crate::certified::Question::prepare(
+            &state,
+            &access,
+            &req.question,
+            req.filter.as_ref(),
+            &members,
+            None,
+        )
+        .await
+    } else {
+        None
+    };
+    if let Some(q) = certification.as_ref().filter(|_| !req.decline_certified) {
+        if let Some(crate::certified::Reused::Query(mut reply)) = q.reuse(&state, &access).await? {
+            reply.filter = req.filter;
+            let mut response = Json(*reply).into_response();
+            response
+                .extensions_mut()
+                .insert(crate::interactions::InteractionMeta {
+                    collection_ids: Some(q.collections.keys().cloned().collect()),
+                    redact_response: true,
+                    ..Default::default()
+                });
+            return Ok(response);
+        }
+    }
     crate::answers_api::preflight(
         &state,
         &access.tenant_id,
@@ -620,6 +654,7 @@ pub async fn query_collections(
         }
     }
     recheck(&state, &headers, &uid, &snapshots, &targets).await?;
+    let sent = certification.as_ref().map(|_| sources.clone());
     let answer = if sources.is_empty() {
         no_answer(if decisions_require_review {
             "review"
@@ -643,7 +678,8 @@ pub async fn query_collections(
         .await?
     };
     recheck(&state, &headers, &uid, &snapshots, &targets).await?;
-    Ok(Json(CollectionQueryResponse {
+    let reply = CollectionQueryResponse {
+        certification: None,
         shortened_stages,
         vocabulary_truncated: expansion.truncated,
         documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
@@ -665,5 +701,19 @@ pub async fn query_collections(
         effective_on: at.to_string(),
         execution: (!stages.is_empty())
             .then_some(munarium_api_types::ReadExecutionDto { version: 1, stages }),
-    }))
+    };
+    if let (Some(q), Some(sources), Some(receipt)) =
+        (certification, sent, reply.answer.model_context.as_ref())
+    {
+        if reply.answer.content.status == "supported" {
+            if let Some(pins) =
+                crate::certified::Pins::query(&sources, &references, receipt.passages_sent as usize)
+            {
+                if let Ok(value) = serde_json::to_value(&reply) {
+                    let _ = q.save(&state, &access, value, pins).await;
+                }
+            }
+        }
+    }
+    Ok(Json(reply).into_response())
 }

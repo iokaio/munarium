@@ -38,6 +38,18 @@ def test_statement_support_wire() -> None:
     assert decoded.statement_support == value.statement_support
 
 
+def test_certified_completion() -> None:
+    assert session_pb2.TurnCompletion.DESCRIPTOR.fields_by_name["certification"].number == 11
+    turn = session_pb2.TurnResponse()
+    turn.completion.text = "Approved."
+    old = _grpc_common.parse_turn_response(turn).completion
+    assert old is not None and old.certification is None
+    mark = models.Certification(id=42, reviewed_at="2027-01-05T14:02:00Z")
+    turn.completion.certification.CopyFrom(session_pb2.Certification(**mark.model_dump()))
+    result = _grpc_common.parse_turn_response(turn).completion
+    assert result is not None and result.certification == mark
+
+
 def test_model_context_wire() -> None:
     fields = session_pb2.TurnCompletion.DESCRIPTOR.fields_by_name
     assert fields["multi_collection"].number == 9

@@ -48,6 +48,18 @@ impl Settings {
     }
 }
 
+pub(crate) fn current(state: &AppState, s: &StatementSupportDto) -> bool {
+    s.results.iter().all(|row| {
+        row.result == "not_statement"
+            || state.statement_support.as_ref().is_some_and(|settings| {
+                row.model_revision.as_ref() == Some(&settings.model_revision)
+                    && row.limits.as_ref().is_some_and(|limits| {
+                        limits.weak == settings.weak && limits.supported == settings.supported
+                    })
+            })
+    })
+}
+
 fn classify(value: f64, limits: StatementLimitsDto) -> &'static str {
     if value >= limits.supported {
         "supported"
@@ -373,7 +385,9 @@ pub(crate) async fn check_history(
         .map_or(session.runbook_ref.as_str(), |(name, _)| name);
     if session.turns.iter().any(|turn| {
         turn.completion.as_ref().is_some_and(|v| {
-            v.get("statement_support").is_some() || v.get("multi_collection").is_some()
+            v.get("statement_support").is_some()
+                || v.get("multi_collection").is_some()
+                || v.get("certification").is_some()
         })
     }) && (!access.permits(session.access_level, &session.compartments)
         || !access.permits_runbook(name))
@@ -393,6 +407,21 @@ pub(crate) async fn check_report_access(
     use crate::multi_collection::denied;
     use serde::Deserialize;
     let mut names = BTreeSet::new();
+    let mut reviews = BTreeSet::new();
+    for turn in turns {
+        if let Some(mark) = turn
+            .completion
+            .as_ref()
+            .and_then(|v| v.get("certification"))
+        {
+            reviews.insert(mark["id"].as_i64().ok_or_else(denied)?);
+            names.extend(turn.collections_searched.iter().cloned());
+        }
+    }
+    if !reviews.is_empty() {
+        crate::certified::check_transcript(state, access, &reviews.into_iter().collect::<Vec<_>>())
+            .await?;
+    }
     for value in turns
         .iter()
         .filter_map(|t| t.completion.as_ref()?.get("multi_collection"))

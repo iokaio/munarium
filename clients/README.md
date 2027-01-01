@@ -399,6 +399,16 @@ Per-plane usage guides with snippets in all four languages live under
 - [authoring.md](docs/guides/authoring.md) — guided runbook authoring, from
   pattern to hosted
 
+## Certified answers
+
+Use the complete Server API over REST or gRPC in each client to enable
+a collection, list candidates, read a record, certify it or withdraw it.
+The [walkthrough](../server/docs/guides/certified-answers.md) gives the
+request bodies. Pass `decline_certified` to request a fresh answer. Check
+`certification` on a query or inside the turn completion for the review
+ID and date. Upgrade the Server before sending the new option. An absent
+review operation on an older replica is an error.
+
 ## Review queue
 
 Use `ServerApiClient` with REST or gRPC and a named reviewer. Check

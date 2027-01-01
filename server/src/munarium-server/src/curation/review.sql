@@ -38,6 +38,14 @@ WITH eligible AS MATERIALIZED (
                    'message',g.message,'scope_path',g.scope_path,'detail',g.detail)) END,false
       FROM gate_findings g WHERE $2 AND g.tenant_id=$1 AND cardinality($16::bigint[])>0 AND g.finding_id=ANY($16)
     UNION ALL
+    SELECT 'certification-'||z.id,'certification',NULL,z.reviewer,to_jsonb(z.reviewer_kind),
+           z.collections,NULL,CASE WHEN $7 IS NOT NULL THEN jsonb_build_object('id',z.id) END,false
+      FROM certified_answers z
+     WHERE z.tenant_id=$1 AND z.id=ANY($18::bigint[]) AND z.state='invalid' AND z.reviewed_at IS NOT NULL
+       AND NOT EXISTS (SELECT FROM unnest(z.collections) c(id) WHERE NOT EXISTS(
+           SELECT FROM collections k WHERE k.tenant_id=$1 AND k.id=c.id AND k.status='active'
+               AND ($2 OR (k.access_level<=$3 AND k.compartments <@ $4::text[]))))
+    UNION ALL
     SELECT r.category||'-'||r.id,r.category,NULL,r.author,r.record->'author_kind',
            CASE WHEN r.kind='vocabulary' THEN ARRAY[r.collection_id] ELSE searched.ids END,
            ending.cause,

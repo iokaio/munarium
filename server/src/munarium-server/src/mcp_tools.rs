@@ -2043,7 +2043,7 @@ async fn load_session(state: &AppState, tenant: &str, id: &str) -> Option<Sessio
 /// than native here by design: a narrower same-uid token cannot reach a
 /// session opened under wider authority). Refusals never say which check
 /// failed or whether the session exists.
-async fn session_authority(
+pub(super) async fn session_authority(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     session_id: &str,

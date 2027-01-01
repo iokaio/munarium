@@ -1008,6 +1008,7 @@ class SyncGrpcSessions:
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
         filter: dict[str, Any] | None = None,
+        decline_certified: bool = False,
     ) -> m.TurnResult:
         gc.reject_zero("top_k", top_k)
         override = None
@@ -1028,6 +1029,7 @@ class SyncGrpcSessions:
             research_profile=research_profile or "",
             # ClearView C1: "" is the v1.4 behavior (no policy selected).
             collection_availability=collection_availability or "",
+            decline_certified=decline_certified,
             filter_json=json.dumps(filter) if filter is not None else "",
         )
         # A turn spends provider tokens — send once, never auto-retried,
@@ -1047,6 +1049,7 @@ class SyncGrpcSessions:
         research_profile: str | None = None,
         collection_availability: m.CollectionAvailability | None = None,
         filter: dict[str, Any] | None = None,
+        decline_certified: bool = False,
     ) -> Iterator[m.TurnStreamEvent]:
         raise UnsupportedError(
             "streaming turns have no gRPC RPC today — use the REST client "

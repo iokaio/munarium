@@ -43,7 +43,7 @@ pub struct AnswerContent {
     pub answer: String,
     pub citations: Vec<AnswerCitation>,
 }
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AnswerResponse {
     /// Absent when no model was called.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,7 +59,7 @@ pub struct AnswerResponse {
     pub output_tokens: u64,
 }
 
-#[derive(Clone, Debug, Serialize, ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct SourceReference {
     pub id: String,
     pub collection_id: String,
@@ -82,7 +82,7 @@ pub struct SourceReference {
     pub publication_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, ToSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct PageRegion {
     pub x: f64,
     pub y: f64,

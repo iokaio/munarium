@@ -143,7 +143,9 @@ public sealed partial class ServerApiClient : IAsyncDisposable
     {
         if (input.Body.Length > MaxBytes) throw new InvalidInputException("request exceeds payload budget");
         bool records = path is "/v1/answer-feedback" or "/v1/vocabulary-proposals"
-            or "/v1/reviews" or "/v1/reviews/{id}";
+            or "/v1/reviews" or "/v1/reviews/{id}"
+            or "/v1/certified-answers" or "/v1/certified-answers/{id}"
+            or "/v1/certified-answers/{id}/withdraw" or "/v1.2/collections/{id}/certified-answers";
         var refusal = _refusals?.Begin();
         if (_channel != null)
         {

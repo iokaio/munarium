@@ -14297,6 +14297,10 @@ the problem slugs.
 | `/v1/application-grants` | POST | access-tokens | [Read grants](application-credentials.md#list-reconcile-and-revoke) |
 | `/v1/access-tokens` | GET · POST | access-tokens | §20 |
 | `/v1/access-tokens/{jti}/revoke` | POST | access-tokens | §20 |
+| `/v1.2/collections/{id}/certified-answers` | PUT | review | [Certified answers](certified-answers.md) |
+| `/v1/certified-answers` | GET · POST | review | [Certified answers](certified-answers.md) |
+| `/v1/certified-answers/{id}` | GET | review | [Certified answers](certified-answers.md) |
+| `/v1/certified-answers/{id}/withdraw` | POST | review | [Certified answers](certified-answers.md) |
 | `/v1/reviews` | GET | review | rest.md |
 | `/v1/reviews/{id}` | GET · POST | review | rest.md |
 | `/v1/answer-feedback` | GET · POST | curation | rest.md |

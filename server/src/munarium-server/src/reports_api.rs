@@ -194,6 +194,34 @@ async fn usage_page(
         )
     };
 
+    let group = match group_by {
+        "uid" => "uid",
+        "session" => "session_id",
+        "runbook" => "runbook_ref",
+        _ => "unnest(collections)",
+    };
+    // Count only completed reuses. Their question text and evidence never
+    // enter these usage rows. Interactions can expire before the usage
+    // record, so apply the collection policy to usage-only keys as well.
+    let policy = if group_by == "collection" {
+        "WHERE $9::text[] IS NULL OR key=ANY($9)"
+    } else {
+        ""
+    };
+    // Reuses belong to the same insert snapshot as interactions and turns.
+    // Include usage-only keys before applying the continuation and page limit.
+    let include = visible("", "$8", "$4");
+    let sql = format!(
+        "WITH base AS ({sql}), reused AS (
+        SELECT key,count(*) AS n FROM (
+          SELECT {group} AS key FROM certified_answer_usage
+           WHERE tenant_id=$1 AND ($2::timestamptz IS NULL OR created_at>=$2)
+           AND ($3::timestamptz IS NULL OR created_at<$3) AND {include}
+        ) u WHERE key IS NOT NULL GROUP BY key)
+        SELECT key,COALESCE(base.interactions,0) AS interactions,COALESCE(base.turns,0),
+               COALESCE(base.itok,'0'),COALESCE(base.otok,'0'),base.avg_latency,COALESCE(reused.n,0)
+        FROM base FULL OUTER JOIN reused USING(key) {policy}"
+    );
     let sql = format!(
         "SELECT * FROM ({sql}) AS ranked
         WHERE $5::bigint IS NULL OR interactions < $5 OR (interactions=$5 AND key>$6)
@@ -227,27 +255,32 @@ async fn usage_page(
         };
         query = query.bind(keys);
     }
-    let mut rows: Vec<(String, i64, i64, String, String, Option<f64>)> = query
+    type UsageTotals = (String, i64, i64, String, String, Option<f64>, i64);
+    let mut rows: Vec<UsageTotals> = query
         .fetch_all(pool(state)?)
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
     let next = page.finish(&mut rows, |row| (row.1, row.0.clone()))?;
     let rows = rows
         .into_iter()
-        .map(|(key, interactions, turns, itok, otok, avg_latency)| {
-            let (completion_input_tokens, completion_input_tokens_exact) = report_total(itok)?;
-            let (completion_output_tokens, completion_output_tokens_exact) = report_total(otok)?;
-            Ok(dto::UsageRow {
-                key,
-                interactions,
-                turns,
-                completion_input_tokens,
-                completion_input_tokens_exact,
-                completion_output_tokens,
-                completion_output_tokens_exact,
-                avg_latency_ms: avg_latency,
-            })
-        })
+        .map(
+            |(key, interactions, turns, itok, otok, avg_latency, certified)| {
+                let (completion_input_tokens, completion_input_tokens_exact) = report_total(itok)?;
+                let (completion_output_tokens, completion_output_tokens_exact) =
+                    report_total(otok)?;
+                Ok(dto::UsageRow {
+                    certified_answers: (certified > 0).then_some(certified),
+                    key,
+                    interactions,
+                    turns,
+                    completion_input_tokens,
+                    completion_input_tokens_exact,
+                    completion_output_tokens,
+                    completion_output_tokens_exact,
+                    avg_latency_ms: avg_latency,
+                })
+            },
+        )
         .collect::<Result<_>>()?;
     Ok((rows, next))
 }

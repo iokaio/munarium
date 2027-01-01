@@ -404,6 +404,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
         .turn(
             &session_a.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "vacation".into(),
                 ..Default::default()
             },
@@ -420,6 +421,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
         .turn(
             &session_b.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "vacation".into(),
                 ..Default::default()
             },
@@ -441,6 +443,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
         .turn(
             &session_b.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "blackout".into(),
                 ..Default::default()
             },
@@ -462,6 +465,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
         .turn(
             &session_b.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "x".into(),
                 ..Default::default()
             },
@@ -478,6 +482,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
         .turn(
             &session_b.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "x".into(),
                 complete: Some(true),
                 model_override: Some(dto::ModelOverrideDto {
@@ -1298,6 +1303,7 @@ async fn turn_stream_sse(env: &Env) -> R {
         .turn_stream(
             &session.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "vacation".into(),
                 ..Default::default()
             },
@@ -1349,6 +1355,7 @@ async fn turn_stream_sse(env: &Env) -> R {
         .turn_stream(
             &session.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "x".into(),
                 ..Default::default()
             },
@@ -1473,6 +1480,7 @@ async fn grpc_platform(env: &Env) -> R {
         .turn(
             &session.session_id,
             dto::TurnRequest {
+                decline_certified: false,
                 query: "vacation".into(),
                 ..Default::default()
             },

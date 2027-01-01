@@ -587,6 +587,11 @@ def parse_turn_response(resp: Any) -> m.TurnResult:
             )
         context = c.model_context
         completion = m.TurnCompletion(
+            certification=(
+                m.Certification(id=c.certification.id, reviewed_at=c.certification.reviewed_at)
+                if c.HasField("certification")
+                else None
+            ),
             model_context=(
                 m.ModelContext(
                     window=context.window,

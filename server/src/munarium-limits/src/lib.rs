@@ -300,6 +300,8 @@ limits! {
     CurationRecords, "curation.records", "records", SharedResource, Deployment, 1, 1000, None, "Retained feedback and vocabulary proposals per tenant and author";
     CurationText, "curation.text_bytes", "bytes", Acceptance, Deployment, 1, 2048, Some(Self::WorkingBytes.max()), "Feedback note or proposal reason in UTF-8";
     CurationRecord, "curation.record_bytes", "bytes", Acceptance, Deployment, 1, 32768, Some(Self::WorkingBytes.max()), "Encoded submission or stored record including provenance";
+    CertifiedBytes, "certified.answer_bytes", "bytes", Acceptance, Fixed, 1, 2097152, Some(2097152), "Stored certified answer with evidence";
+    CertifiedRecords, "certified.records", "records", SharedResource, Deployment, 1, 100000, Some(1000000), "Stored answer candidates and reviews per tenant";
     ReviewPage, "review.page", "rows", Acceptance, Request, 1, 25, Some(100), "Review items per page";
     ReviewReason, "review.reason_bytes", "bytes", Acceptance, Fixed, 0, 2048, Some(2048), "Review reason in UTF-8";
     DatabaseConnections, "database.connections", "connections", SharedResource, Deployment, 2, 10, None, "PostgreSQL connections per process";

@@ -974,9 +974,22 @@ pub(crate) async fn check_live(
     state: &AppState,
     access: &munarium_access::AccessCtx,
 ) -> Result<()> {
+    let mut db = pool(state)?
+        .acquire()
+        .await
+        .map_err(storage("read_live_grant"))?;
+    check_live_on(state, access, &mut db).await
+}
+
+/// Use the caller's transaction when the issuance, registration and grant
+/// policy must remain current until an answer has been recorded.
+pub(crate) async fn check_live_on(
+    state: &AppState,
+    access: &munarium_access::AccessCtx,
+    db: &mut PgConnection,
+) -> Result<()> {
     let tenant = &access.tenant_id;
     let jti = &access.jti;
-    let db = pool(state)?;
     let row = sqlx::query(
         "SELECT t.application_id,t.application_revision,t.application_key_id,t.signing_id,
         t.access_level,t.scopes,t.compartments,t.runbook_refs,t.application_ttl,t.uid,
@@ -992,7 +1005,7 @@ pub(crate) async fn check_live(
     )
     .bind(tenant)
     .bind(jti)
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await
     .map_err(storage("read_live_grant"))?
     .ok_or_else(refused)?;

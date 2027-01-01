@@ -152,6 +152,57 @@
         }
       }
     },
+    "/v1.2/collections/{id}/certified-answers": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "set_certified_answers",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CertifiedSetting"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertifiedSetting"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1.2/collections/{id}/governance": {
       "parameters": [
         {
@@ -1867,6 +1918,179 @@
           },
           "403": {
             "description": "Missing capabilities_read scope or refused principal"
+          }
+        }
+      }
+    },
+    "/v1/certified-answers": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "list_certified_answers",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "certify_answer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CertifyAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerReview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/certified-answers/{id}": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "get_certified_answer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerReview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/certified-answers/{id}/withdraw": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "review"
+        ],
+        "operationId": "withdraw_certified_answer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerReview"
+                }
+              }
+            }
           }
         }
       }
@@ -8592,6 +8816,27 @@
         },
         "additionalProperties": false
       },
+      "AnswerPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnswerReview"
+            }
+          },
+          "next_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "AnswerRequest": {
         "type": "object",
         "required": [
@@ -8675,6 +8920,86 @@
               "$ref": "#/components/schemas/SourceReference"
             },
             "description": "Server-resolved references, keyed by the citation id. These are opaque\nprovenance tags. Use the exact pin to request a retained original."
+          }
+        }
+      },
+      "AnswerReview": {
+        "type": "object",
+        "required": [
+          "id",
+          "author",
+          "state",
+          "collections",
+          "created_at",
+          "history"
+        ],
+        "properties": {
+          "answer": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "author": {
+            "type": "string"
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "ended_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "question": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
+          "withdrawal": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -10132,6 +10457,51 @@
           "unavailable"
         ]
       },
+      "CertificationDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "reviewed_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reviewed_at": {
+            "type": "string"
+          }
+        }
+      },
+      "CertifiedSetting": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CertifyAnswer": {
+        "type": "object",
+        "required": [
+          "id",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "Change": {
         "type": "object",
         "required": [
@@ -10756,6 +11126,10 @@
               "type": "string"
             }
           },
+          "decline_certified": {
+            "type": "boolean",
+            "description": "Always take the ordinary path."
+          },
           "effective_on": {
             "type": [
               "string",
@@ -10789,6 +11163,16 @@
               "effective_on"
             ],
             "properties": {
+              "certification": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CertificationDto"
+                  }
+                ]
+              },
               "documents_without_metadata_left_out": {
                 "type": [
                   "boolean",
@@ -18238,6 +18622,17 @@
           "output_tokens"
         ],
         "properties": {
+          "certification": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CertificationDto",
+                "description": "Present only when a reviewer-certified answer was reused."
+              }
+            ]
+          },
           "input_tokens": {
             "type": "integer",
             "format": "int64",
@@ -18915,6 +19310,10 @@
             ],
             "description": "Run the runbook's completion step (when the spec declares one)."
           },
+          "decline_certified": {
+            "type": "boolean",
+            "description": "Always take the ordinary path, including for evaluation."
+          },
           "filter": {
             "type": [
               "object",
@@ -19165,6 +19564,14 @@
               "null"
             ],
             "format": "double"
+          },
+          "certified_answers": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Reused questions, including standalone collection queries. Absent at zero."
           },
           "completion_input_tokens": {
             "type": "integer",
@@ -19653,6 +20060,18 @@
                 "$ref": "#/components/schemas/Sampling"
               }
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "WithdrawAnswer": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
           }
         },
         "additionalProperties": false

@@ -1681,6 +1681,22 @@ pub(crate) fn native_routes() -> NativeRoutes {
             "/v1/runbooks/{name}/sessions",
             post(crate::sessions_api::create_session),
         )
+        .route(
+            "/v1/certified-answers",
+            get(crate::certified::list_certified_answers).post(crate::certified::certify_answer),
+        )
+        .route(
+            "/v1/certified-answers/{id}",
+            get(crate::certified::get_certified_answer),
+        )
+        .route(
+            "/v1/certified-answers/{id}/withdraw",
+            post(crate::certified::withdraw_certified_answer),
+        )
+        .route(
+            "/v1.2/collections/{id}/certified-answers",
+            axum::routing::put(crate::certified::set_certified_answers),
+        )
         .route("/v1/reviews", get(crate::curation::review::list_reviews))
         .route(
             "/v1/reviews/{id}",

@@ -565,7 +565,13 @@ pub async fn capture(
     // Keep attribution, route, outcome and latency without a second content copy.
     let private = matches!(
         route.as_str(),
-        "/v1/answer-feedback" | "/v1/vocabulary-proposals" | "/v1/reviews" | "/v1/reviews/{id}"
+        "/v1/certified-answers"
+            | "/v1/certified-answers/{id}"
+            | "/v1/certified-answers/{id}/withdraw"
+            | "/v1/answer-feedback"
+            | "/v1/vocabulary-proposals"
+            | "/v1/reviews"
+            | "/v1/reviews/{id}"
     );
     let redact = private || credentials || meta.redact_response;
     // Arm the interaction before the first await after dispatch, so a

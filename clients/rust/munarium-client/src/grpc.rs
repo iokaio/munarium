@@ -1617,6 +1617,7 @@ impl SessionsPlane for GrpcTransport {
     ) -> Result<dto::CoveredTurnResponse> {
         reject_zero("top_k", req.top_k.map(u64::from))?;
         let msg = pb::TurnRequest {
+            decline_certified: req.decline_certified,
             filter_json: req
                 .filter
                 .as_ref()
@@ -1884,6 +1885,10 @@ fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
             .collect(),
         envelopes,
         completion: completion.map(|c| dto::TurnCompletionDto {
+            certification: c.certification.map(|m| dto::CertificationDto {
+                id: m.id,
+                reviewed_at: m.reviewed_at,
+            }),
             multi_collection,
             provider: c.provider,
             model: c.model,
@@ -2568,6 +2573,32 @@ mod clearview_mapping_tests {
         assert_eq!(decoded.conflicts[0].right.quote, "south");
         report.conflicts[0].left = None;
         assert!(super::comparison(report).is_err());
+    }
+
+    #[test]
+    fn certified_completion_preserves_the_review() {
+        let mut wire = pb::TurnResponse {
+            completion: Some(pb::TurnCompletion::default()),
+            ..Default::default()
+        };
+        assert!(super::turn_response_dto(wire.clone())
+            .unwrap()
+            .completion
+            .unwrap()
+            .certification
+            .is_none());
+        wire.completion.as_mut().unwrap().certification = Some(pb::Certification {
+            id: 42,
+            reviewed_at: "2027-01-05T14:02:00Z".into(),
+        });
+        let mark = super::turn_response_dto(wire)
+            .unwrap()
+            .completion
+            .unwrap()
+            .certification
+            .unwrap();
+        assert_eq!(mark.id, 42);
+        assert_eq!(mark.reviewed_at, "2027-01-05T14:02:00Z");
     }
 
     #[test]

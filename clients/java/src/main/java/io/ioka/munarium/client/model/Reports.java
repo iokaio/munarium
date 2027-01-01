@@ -17,7 +17,14 @@ public final class Reports {
             long completionOutputTokens,
             Double avgLatencyMs,
             String completionInputTokensExact,
-            String completionOutputTokensExact) {
+            String completionOutputTokensExact,
+            Long certifiedAnswers) {
+        public UsageRow(String key, long interactions, long turns, long completionInputTokens,
+                        long completionOutputTokens, Double avgLatencyMs, String inExact, String outExact) {
+            this(key, interactions, turns, completionInputTokens, completionOutputTokens,
+                    avgLatencyMs, inExact, outExact, null);
+        }
+
         public UsageRow(String key, long interactions, long turns, long completionInputTokens,
                         long completionOutputTokens, Double avgLatencyMs) {
             this(key, interactions, turns, completionInputTokens, completionOutputTokens,

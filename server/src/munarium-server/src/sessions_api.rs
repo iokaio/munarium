@@ -1550,6 +1550,39 @@ pub async fn op_turn_covered(
         }
     }
 
+    let certification = if req.complete.unwrap_or(false) {
+        crate::certified::Question::prepare(
+            state,
+            access,
+            &req.query,
+            req.filter.as_ref(),
+            &permitted,
+            Some(crate::certified::Session {
+                id: session_id,
+                runbook: &session.runbook_ref,
+                profile: profile.map(|p| p.name.as_str()),
+                availability: req.collection_availability,
+            }),
+        )
+        .await
+    } else {
+        None
+    };
+    if let Some(q) = certification.as_ref().filter(|_| !req.decline_certified) {
+        if let Some(crate::certified::Reused::Turn(mut reply)) = q.reuse(state, access).await? {
+            let meta = InteractionMeta {
+                filter: req.filter.clone(),
+                session_id: Some(session_id.to_owned()),
+                runbook_ref: Some(session.runbook_ref.clone()),
+                collection_ids: Some(reply.turn.collections_searched.clone()),
+                redact_response: true,
+            };
+            reply.filter = req.filter;
+            return Ok((*reply, meta));
+        }
+    }
+    let mut served_context = None;
+
     // Include the comparison instructions in the same prompt at preflight,
     // when choosing a coverage notice and when fitting whole passages.
     let render = |template: &str, context: &str| {
@@ -2158,8 +2191,12 @@ pub async fn op_turn_covered(
         if let Some(report) = &multi_collection {
             audit["multi_collection"] = crate::error::to_json(report, "multi-collection report")?;
         }
+        if certification.is_some() && hierarchy_blocks.is_some() {
+            served_context = Some(context);
+        }
         completion_audit = Some(audit);
         completion_dto = Some(dto::TurnCompletionDto {
+            certification: None,
             model_context: Some(receipt),
             provider: resp.provider,
             model: resp.model,
@@ -2265,28 +2302,40 @@ pub async fn op_turn_covered(
         .retrieval_for(tenant)?
         .assert_sources_readable(&hits.iter().map(|h| h.source_id.clone()).collect::<Vec<_>>())
         .await?;
-    Ok((
-        dto::CoveredTurnResponse {
-            documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
-            filter: req.filter,
-            turn: dto::TurnResponse {
-                shortened_stages,
-                session_id: session_id.to_string(),
-                ordinal: ordinal as u32,
-                collections_searched: searched,
-                skipped,
-                hits,
-                envelopes,
-                completion: completion_dto,
-                hierarchy: hierarchy_dto,
-            },
-            coverage,
-            // IR-3: present only when an enrolled member was searched, so a
-            // turn over unenrolled collections is byte-identical to v1.4.
-            execution: (!stages.is_empty()).then_some(dto::ReadExecutionDto { version: 1, stages }),
+    let response = dto::CoveredTurnResponse {
+        documents_without_metadata_left_out: req.filter.as_ref().map(|_| true),
+        filter: req.filter,
+        turn: dto::TurnResponse {
+            shortened_stages,
+            session_id: session_id.to_string(),
+            ordinal: ordinal as u32,
+            collections_searched: searched,
+            skipped,
+            hits,
+            envelopes,
+            completion: completion_dto,
+            hierarchy: hierarchy_dto,
         },
-        meta,
-    ))
+        coverage,
+        // IR-3: present only when an enrolled member was searched, so a
+        // turn over unenrolled collections is byte-identical to v1.4.
+        execution: (!stages.is_empty()).then_some(dto::ReadExecutionDto { version: 1, stages }),
+    };
+    if let Some(q) = certification
+        .filter(|_| ordinal == 1 && response.coverage.as_ref().is_none_or(|c| c.complete))
+    {
+        if let Some(pins) = crate::certified::Pins::turn(
+            &q,
+            &response.turn,
+            hierarchy_blocks.as_deref(),
+            served_context.as_deref(),
+        ) {
+            if let Ok(value) = serde_json::to_value(&response) {
+                let _ = q.save(state, access, value, pins).await;
+            }
+        }
+    }
+    Ok((response, meta))
 }
 
 /// The reason recorded for a member skipped because it has no active index

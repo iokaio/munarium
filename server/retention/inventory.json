@@ -1705,6 +1705,88 @@
         "src/munarium-store-pg/migrations/0013_sessions.sql"
       ]
     },
+    "certified_answer_settings": {
+      "columns": {
+        "tenant_id": "text",
+        "collection_id": "text",
+        "enabled": "boolean",
+        "actor": "text",
+        "changed_at": "timestamptz"
+      },
+      "content": "Per-collection opt-in, tenant, actor and time.",
+      "json_content": {},
+      "owner": "Tenant data and audit owners. Check current reviewer and evidence access before release.",
+      "policy": "sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0123_certified_answers.sql"
+      ]
+    },
+    "certified_answers": {
+      "columns": {
+        "tenant_id": "text",
+        "id": "bigserial",
+        "author": "text",
+        "session_id": "text",
+        "runbook_ref": "text",
+        "collections": "text[]",
+        "source_ids": "text[]",
+        "claim_ids": "text[]",
+        "rule": "text",
+        "match_key": "text",
+        "contents": "jsonb",
+        "state": "text",
+        "created_at": "timestamptz",
+        "reviewer": "text",
+        "reviewer_kind": "text",
+        "reviewed_at": "timestamptz",
+        "ended_at": "timestamptz"
+      },
+      "content": "Candidate and review identities, evidence links, question match digest and decision state. Remove content at the first governing end of retention.",
+      "json_content": {
+        "contents": "Original question, unchanged response including passages, evidence and policy versions, review and withdrawal reasons. Clear on invalidation or parent deletion. Treat all nested fields as customer content."
+      },
+      "owner": "Tenant data and audit owners. Check current reviewer and evidence access before release.",
+      "policy": "sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0123_certified_answers.sql"
+      ]
+    },
+    "certified_answer_events": {
+      "columns": {
+        "tenant_id": "text",
+        "event_id": "bigserial",
+        "answer_id": "bigint",
+        "actor": "text",
+        "actor_kind": "text",
+        "action": "text",
+        "at": "timestamptz"
+      },
+      "content": "Decision and access audit metadata. No question, reason or reply.",
+      "json_content": {},
+      "owner": "Tenant data and audit owners. Check current reviewer and evidence access before release.",
+      "policy": "sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0123_certified_answers.sql"
+      ]
+    },
+    "certified_answer_usage": {
+      "columns": {
+        "tenant_id": "text",
+        "answer_id": "bigint",
+        "uid": "text",
+        "session_id": "text",
+        "runbook_ref": "text",
+        "collections": "text[]",
+        "created_at": "timestamptz"
+      },
+      "content": "Reused question counts by subject, runbook, collections, session and review. No model usage or answer text.",
+      "json_content": {},
+      "owner": "Tenant data and audit owners. Check current reviewer and evidence access before release.",
+      "policy": "sessions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0123_certified_answers.sql"
+      ]
+    },
     "review_actions": {
       "columns": {
         "tenant_id": "text",
