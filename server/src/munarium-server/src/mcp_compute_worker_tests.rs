@@ -374,3 +374,113 @@ async fn empty_source_is_program_invalid_without_an_invocation_or_a_worker_call(
         .fetch_one(f.pool()).await.unwrap();
     assert_eq!(n, 0);
 }
+
+// Several storage windows, and more than one request's working allowance.
+fn long_table(rows: usize) -> String {
+    let mut csv = String::from("\"dome\",\"state\"\n");
+    for n in 0..rows {
+        csv += &format!("\"{n:08}\",\"{}\"\n", "x".repeat(1000));
+    }
+    csv
+}
+impl Example {
+    async fn run_on(&self, id: &str, csv: &str) -> Value {
+        let hash = format!("sha256:{}", hex::encode(Sha256::digest(csv)));
+        self.call(
+            Revision::Modern,
+            json!({"mode":"run","evidence_id":id,"artifact_hash":hash,"program":PROGRAM}),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_table_passes_through_without_a_share_of_the_request_memory() {
+    let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let mut fake = worker();
+    fake.done.as_mut().unwrap().rows_read = 4000;
+    let f = example(&url, &fake, |_| {}).await;
+    let csv = long_table(4000);
+    let id = seal_csv(&f.app, &f.token, &csv, ["dome", "state"], 4000).await;
+    // Every further copy of this table would be refused.
+    let pool = &f.app.memory;
+    let _others = pool.reserve(pool.limit as usize - csv.len()).unwrap();
+    assert!(pool.copies(csv.len(), 2).is_err());
+    let r = f.run_on(&id, &csv).await;
+    assert_eq!(r["structuredContent"]["derived"], true, "{r}");
+    assert_eq!(fake.table_bytes(), csv.len() as u64);
+}
+
+#[tokio::test]
+async fn a_damaged_or_shortened_table_never_arrives_complete_and_frees_the_lease() {
+    let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let mut fake = worker();
+    fake.done.as_mut().unwrap().rows_read = 300;
+    let f = example(&url, &fake, |_| {}).await;
+    let csv = long_table(300);
+    let id = seal_csv(&f.app, &f.token, &csv, ["dome", "state"], 300).await;
+    let store = async |bytes: &[u8]| {
+        sqlx::query("UPDATE source_blobs SET bytes=$1 WHERE octet_length(bytes)>1000")
+            .bind(bytes)
+            .execute(f.pool())
+            .await
+            .unwrap();
+    };
+    let len = csv.len();
+    let mut last_byte = csv.clone().into_bytes();
+    last_byte[len - 3] ^= 1;
+    for (stored, arrives) in [(&last_byte[..], true), (&csv.as_bytes()[..len - 1], false)] {
+        let before = fake.table_bytes();
+        store(stored).await;
+        let r = f.run_on(&id, &csv).await;
+        assert_eq!(problem_slug(&r), "evidence-hash-mismatch");
+        assert!(r["structuredContent"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("stored"));
+        let arrived = fake.table_bytes() - before;
+        assert!(arrived < len as u64);
+        assert_eq!(arrived > 0, arrives);
+        let leases: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_compute_leases")
+            .fetch_one(f.pool())
+            .await
+            .unwrap();
+        assert_eq!(leases, 0);
+    }
+    // A program is kept exactly when it was sent.
+    let programs: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_compute_programs")
+        .fetch_one(f.pool())
+        .await
+        .unwrap();
+    assert_eq!(programs, 1);
+    store(csv.as_bytes()).await;
+    let r = f.run_on(&id, &csv).await;
+    assert_eq!(r["structuredContent"]["derived"], true, "{r}");
+}
+
+#[tokio::test]
+async fn a_missing_object_is_refused_before_the_program_is_sent() {
+    let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let fake = worker();
+    let f = example(&url, &fake, |_| {}).await;
+    sqlx::query("DELETE FROM source_blobs WHERE tenant_id=$1")
+        .bind(TENANT)
+        .execute(f.pool())
+        .await
+        .unwrap();
+    assert_eq!(problem_slug(&f.run().await), "storage-error");
+    let (refused, programs): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM mcp_compute_completions WHERE outcome='refused'),
+                (SELECT count(*) FROM mcp_compute_programs)",
+    )
+    .fetch_one(f.pool())
+    .await
+    .unwrap();
+    assert_eq!((refused, programs), (1, 0));
+}

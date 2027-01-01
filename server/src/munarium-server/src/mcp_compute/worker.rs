@@ -145,7 +145,13 @@ impl Connection {
 }
 
 use super::{contract, custom_problem, problem, storage, Request};
-use munarium_core::{evidence::EvidenceArtifact, sources::SourceKey};
+use crate::error::CustomError;
+use munarium_core::{
+    evidence::EvidenceArtifact,
+    sources::{
+        SourceDigest, SourceHasher, SourceKey, SourceReadError, SourceReceiver, SourceStore,
+    },
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
@@ -176,6 +182,84 @@ async fn send(
     tx.send(v1::RunRequest { frame: Some(frame) })
         .await
         .map_err(|_| problem::unavailable())
+}
+
+/// Passes the windows of one table on to the worker, one at a time. The last
+/// window stays here until the length and digest of all of them are right, so
+/// a worker can never start a program on a damaged or shortened table. The
+/// program goes out just before the first window.
+struct Windows<'a> {
+    tx: &'a mpsc::Sender<v1::RunRequest>,
+    program: Option<Vec<u8>>,
+    hash: SourceHasher,
+    last: Vec<u8>,
+    sent: &'a mut bool,
+    closed: bool,
+}
+
+impl Windows<'_> {
+    async fn pass(&mut self, window: Vec<u8>) {
+        use v1::run_request::Frame;
+        if let Some(program) = self.program.take() {
+            self.closed = send(self.tx, Frame::Program(program)).await.is_err();
+            *self.sent = !self.closed;
+        }
+        if !self.closed && !window.is_empty() {
+            self.closed = send(self.tx, Frame::Table(window)).await.is_err();
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SourceReceiver for Windows<'_> {
+    async fn receive(&mut self, _offset: u64, window: Vec<u8>) -> munarium_core::Result<()> {
+        self.hash.update(&window);
+        let previous = std::mem::replace(&mut self.last, window);
+        if !previous.is_empty() {
+            self.pass(previous).await;
+        }
+        if self.closed {
+            return Err(munarium_core::KernelError::Storage("upload closed".into()));
+        }
+        Ok(())
+    }
+}
+
+/// False if the worker stopped reading. It then explains why in Done.
+async fn upload(
+    store: &dyn SourceStore,
+    key: &SourceKey,
+    open: &v1::Open,
+    program: &[u8],
+    tx: &mpsc::Sender<v1::RunRequest>,
+    sent: &mut bool,
+) -> Result<bool, Value> {
+    let mut windows = Windows {
+        tx,
+        program: Some(program.to_vec()),
+        hash: SourceHasher::default(),
+        last: Vec::new(),
+        sent,
+        closed: false,
+    };
+    let read = store.read_to(key, open.table_bytes, &mut windows).await;
+    if windows.closed {
+        return Ok(false);
+    }
+    read.map_err(|error| match error {
+        SourceReadError::Integrity => problem::mismatch(false),
+        SourceReadError::Busy | SourceReadError::StageTimeout => {
+            custom_problem(CustomError::overloaded())
+        }
+        SourceReadError::Store(_) => storage(),
+    })?;
+    match std::mem::take(&mut windows.hash).finish(open.table_bytes) {
+        SourceDigest::Complete { sha256, .. } if sha256 == key.content_hash => {}
+        _ => return Err(problem::mismatch(false)),
+    }
+    let last = std::mem::take(&mut windows.last);
+    windows.pass(last).await;
+    Ok(!windows.closed)
 }
 
 impl Progress {
@@ -301,31 +385,23 @@ impl Request {
             _ => return Err(problem::unavailable()),
         };
         // Never open or fetch the object until this worker admits its lengths.
-        let uploaded = {
-            let n = m.bytes_len as usize;
-            let _reservation = self.state.memory.copies(n, 2).map_err(custom_problem)?;
-            let key = SourceKey::new(&self.admission.tenant_id, &artifact.blob_path, hash)
-                .map_err(|_| storage())?;
-            let table = self
-                .state
-                .source_store()
-                .get_bounded(&key, n)
-                .await
-                .map_err(|_| storage())?;
-            if table.len() != n || contract::sha(&table) != m.artifact_hash {
-                return Err(problem::mismatch(false));
-            }
-            let mut uploaded = send(&tx, Frame::Program(source.to_vec())).await.is_ok();
-            progress.sent = uploaded;
-            for chunk in table.chunks(wire::MAX_CHUNK_BYTES) {
-                if !uploaded {
-                    break;
-                }
-                uploaded = send(&tx, Frame::Table(chunk.to_vec())).await.is_ok();
-            }
-            uploaded
-        };
+        let key = SourceKey::new(&self.admission.tenant_id, &artifact.blob_path, hash)
+            .map_err(|_| storage())?;
+        let store = self.state.source_store();
+        let sent = upload(store.as_ref(), &key, &open, source, &tx, &mut progress.sent).await;
         drop(tx);
+        let uploaded = match sent {
+            Ok(uploaded) => uploaded,
+            Err(problem) => {
+                // The worker has less than the declared table and ends the run
+                // itself. Wait for that, so that the lease can be released.
+                if progress.sent {
+                    let end = progress.finish(replies, &digest, false);
+                    let _ = tokio::time::timeout(Duration::from_secs(2), end).await;
+                }
+                return Err(problem);
+            }
+        };
         let mut done = progress.finish(replies, &digest, uploaded).await?;
         // Check the original counters before converting microseconds or
         // recording any measurements. PostgreSQL BIGINT is signed.

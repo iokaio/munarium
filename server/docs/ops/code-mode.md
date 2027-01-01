@@ -237,6 +237,14 @@ It places the validated bytes and row offsets in guest memory before execution. 
 text or null. An unquoted empty field is null and a quoted empty field is
 empty text. The guest decodes records as the program requests them.
 
+Server passes the stored table on to the worker in parts of 64 KiB and never
+holds the whole table in memory. It checks length and digest while it reads
+and keeps the last part back until both are right. The worker checks them
+again before it starts the program. With sources in PostgreSQL this read
+takes part in the
+[allowance for original reads](admission.md#postgresql-original-reads), so
+many large downloads at the same time can refuse a run as `overloaded`.
+
 Every admitted run writes a new invocation, even when the client repeats
 the same program. The read-only and idempotent hints describe its effect
 on evidence. Server never retries the program on its own. Each committed
