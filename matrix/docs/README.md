@@ -1,6 +1,7 @@
 # Munarium Matrix documentation
 
 See the [telemetry profile](../../docs/reference/telemetry-profile.md) for current log, metric and request ID coverage.
+The [log event catalog](log-events.md) lists alert codes and operator actions.
 
 Start with the [Matrix README](../README.md) to run Matrix. Paths and commands
 in these guides start in `matrix/` unless stated otherwise. See the

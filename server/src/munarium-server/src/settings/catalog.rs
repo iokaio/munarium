@@ -231,7 +231,8 @@ settings! {
         AUTHORITY_PROFILE: Choice, "legacy", Value, "Selects the Server authority profile.";
         PLATFORM_CONFIG_FILE: File, UNSET, File, "Path to the settings for the experimental Platform profile.";
         LOG: Text, "info", Value, "Tracing filter for Server logs.";
-        LOG_FORMAT: Choice, "pretty", Value, "Selects structured JSON or human-readable logs.";
+        LOG_FORMAT: Choice, "pretty", Value, "Use json for structured logs or text (also pretty) for human-readable logs. Images default to json.";
+        LOG_REDACT_TENANT: Boolean, "false", Value, "Use a per-process keyed hash for tenant IDs in logs and spans.";
     }
     "Compatibility and bootstrap" [false] => {
         MATRIX_ADMIN_URL: Url, UNSET, Url, "Legacy Matrix console address. The former link has been retired.";

@@ -27,7 +27,7 @@ fn known_route(route: &str) -> bool {
     })
 }
 
-fn known_grpc(method: &str) -> bool {
+pub(crate) fn known_grpc(method: &str) -> bool {
     // Read names from the same descriptor the Server publishes. Never
     // fall back to an incoming RPC path, even on a successful response.
     static METHODS: LazyLock<HashSet<String>> = LazyLock::new(|| {

@@ -49,6 +49,15 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.2 (unreleased)
 
+- Server and Matrix images default to JSON logs. Set `MUNARIUM_LOG_FORMAT=text`
+  for text. Check the [common log settings](../docs/reference/telemetry-profile.md#reading-server-and-matrix-logs)
+  before upgrading. Logging errors never stop startup. Invalid filters and
+  formats warn and use the default. Invalid tenant redaction warns and
+  enables hashing. Empty redaction leaves it off.
+  JSON lines now carry `request_id`, `tenant_id`, `method` and `path`
+  at the top level instead of under `span` when present. Each refused request
+  writes one INFO line. To silence it, use `MUNARIUM_LOG=info,munarium_refusals=warn`.
+
 - The optional [`approvals` list](docs/guides/console-proxy-sign-on.md#two-person-approval)
   requires two named console operators for each listed change. Server refuses
   those changes through static and management credentials or shared sign-ins.

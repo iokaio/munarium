@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Check the capture middleware, both outbound clients and the real ops scrape.
 #[path = "../../../telemetry_profile.rs"]
-mod profile;
+pub(crate) mod profile;
 
 use crate::test_support::{
     certs::RunPki,
@@ -34,7 +34,7 @@ async fn telemetry_profile_requests() {
     let logs = tempfile::NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()
         .json()
-        .map_event_format(crate::SqlxOptionLogFormat)
+        .event_format(crate::SqlxOptionLogFormat(crate::logging::Log::new(true)))
         .with_writer(Arc::new(logs.reopen().unwrap()))
         .finish();
     // With only one dispatcher, a thread without this subscriber can cache
@@ -240,7 +240,7 @@ spec:
                 "http.all",
                 health.headers().contains_key(ID) && console.headers().contains_key(ID),
             ),
-            ("http.log", event["span"]["request_id"] == id),
+            ("http.log", event["request_id"] == id),
             ("http.parent", m.1 || l.1),
             ("http.state", m.2 || l.2),
             (
@@ -336,7 +336,7 @@ async fn telemetry_profile_user_attribution_stays_in_audit() {
     let subscriber = tracing_subscriber::fmt()
         .json()
         .with_max_level(tracing::Level::DEBUG)
-        .map_event_format(crate::SqlxOptionLogFormat)
+        .event_format(crate::SqlxOptionLogFormat(crate::logging::Log::new(true)))
         .with_writer(Arc::new(logs.reopen().unwrap()))
         .finish();
     let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
@@ -427,6 +427,27 @@ async fn telemetry_profile_user_attribution_stays_in_audit() {
     .unwrap();
     assert_eq!(reply.headers()["grpc-status"], "7");
     drop(reply);
+
+    const UNKNOWN: &str = "/mmp.v1.CommandService/FictionalCallerPath84";
+    let unknown = tower::service_fn(|_: Request<tonic::body::BoxBody>| async {
+        tracing::info!("unrecognized RPC handler");
+        Ok::<_, std::convert::Infallible>(tonic::Status::unimplemented("unknown").into_http())
+    });
+    let unknown = GrpcCaptureLayer {
+        state: state.clone(),
+    }
+    .layer(unknown)
+    .oneshot(
+        Request::post(UNKNOWN)
+            .header("authorization", format!("Bearer {KEY}"))
+            .header("munarium-uid", CALLER)
+            .body(tonic::body::empty_body())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unknown.headers()["grpc-status"], "12");
+    drop(unknown);
     state.interactions_tx.flush(&state.metrics).await;
     assert_eq!(
         crate::interactions::TEST_TAP
@@ -451,8 +472,10 @@ async fn telemetry_profile_user_attribution_stays_in_audit() {
                 e["fields"]["message"] == "profile HTTP handler" && e["fields"]["status"] == status
             })
             .unwrap();
-        assert_eq!(event["span"]["request_id"], id);
-        assert_eq!(event["span"]["path"], "/v1/sessions/{id}");
+        assert_eq!(event["request_id"], id);
+        assert_eq!(event["path"], "/v1/sessions/{id}");
+        assert_eq!(event["method"], "GET");
+        assert!(event.get("span").is_none());
         if event.to_string().contains(CALLER) {
             exposed.push(format!("HTTP {status}"));
         }
@@ -461,8 +484,15 @@ async fn telemetry_profile_user_attribution_stays_in_audit() {
         .iter()
         .find(|e| e["fields"]["message"] == "profile RPC handler")
         .unwrap();
-    assert!(rpc["span"]["request_id"].is_string());
-    assert!(!log.contains("/mmp.v1.CommandService/CreateVersion"));
+    assert!(rpc["request_id"].is_string());
+    assert_eq!(rpc["tenant_id"], "west");
+    assert_eq!(rpc["method"], "/mmp.v1.CommandService/CreateVersion");
+    let unknown = events
+        .iter()
+        .find(|e| e["fields"]["message"] == "unrecognized RPC handler")
+        .unwrap();
+    assert!(unknown.get("method").is_none());
+    assert!(!log.contains("FictionalCallerPath84"));
     if rpc.to_string().contains(CALLER) {
         exposed.push("gRPC refusal".into());
     }

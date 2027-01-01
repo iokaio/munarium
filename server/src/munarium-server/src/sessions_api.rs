@@ -1140,6 +1140,7 @@ pub(crate) async fn retrieve_documents(
                     ApiError::Custom(e) => e.slug,
                 };
                 tracing::warn!(
+                    event.name = crate::logging::EXPANSION,
                     error.code = code,
                     "optional model query expansion unavailable; using original query"
                 );

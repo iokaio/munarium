@@ -343,7 +343,8 @@ Live analytics tiers belong to Munarium Matrix Enterprise.
 | `MUNARIUM_MATRIX_FILE_ROOT` | Root mount for filesystem `landing` manifests and export files. |
 | `MUNARIUM_MATRIX_MAX_CONCURRENCY` | per-role ceiling |
 | `MUNARIUM_MATRIX_EGRESS_DEFAULT_DENY` | DataSource egress defaults to denied. Document connectors check their own `spec.egress.allowHosts`. |
-| `MUNARIUM_MATRIX_LOG` / `_LOG_FORMAT` | filter; `plain` \| `json` |
+| `MUNARIUM_LOG` / `MUNARIUM_LOG_FORMAT` | tracing filter (default `info`) and `text` or `json` (image default). `MUNARIUM_MATRIX_LOG`, `MUNARIUM_MATRIX_LOG_FORMAT` and `plain` remain aliases. Common names win. |
+| `MUNARIUM_LOG_REDACT_TENANT` | `true` hashes tenant IDs per process in [logs and spans](../docs/reference/telemetry-profile.md#reading-server-and-matrix-logs). Default `false`. |
 
 Roles gate the surface **structurally**: a `sync` container answers 404 on the
 registry because it does not mount those routes at all.

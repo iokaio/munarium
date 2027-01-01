@@ -95,7 +95,8 @@ rcgen = { workspace = true }
 
 tempfile = "=3.27.0"
 
-[dev-dependencies]
 ring = { workspace = true }
+
+[dev-dependencies]
 ed25519-dalek = { workspace = true }
 syn = { version = "2", features = ["full", "visit"] }

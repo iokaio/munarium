@@ -153,7 +153,7 @@ pub(crate) fn warn_unknown() {
     let references = credential_targets(|name| env::var(name).ok());
     for (name, _) in env::vars_os() {
         if is_unknown(&name.to_string_lossy(), &references) {
-            tracing::warn!(variable = ?name, "unknown MUNARIUM environment variable");
+            tracing::warn!(event.name = crate::logging::UNKNOWN_SETTING, variable = %name.to_string_lossy(), "unknown MUNARIUM environment variable");
         }
     }
 }

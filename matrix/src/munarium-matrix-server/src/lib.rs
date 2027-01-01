@@ -36,6 +36,7 @@ pub mod config;
 pub mod document_sources;
 pub mod execute;
 pub mod grpc;
+mod logging;
 pub mod management;
 pub mod mcp;
 pub mod metrics;
@@ -132,26 +133,19 @@ pub async fn run() {
     munarium_matrix_adapter::install_crypto_provider();
 
     // Step 4: tracing.
-    let filter = std::env::var("MUNARIUM_MATRIX_LOG").unwrap_or_else(|_| "info".into());
-    let json = std::env::var("MUNARIUM_MATRIX_LOG_FORMAT").as_deref() == Ok("json");
-    let sub = tracing_subscriber::fmt().with_env_filter(filter);
-    if json {
-        sub.json().init();
-    } else {
-        sub.init();
-    }
+    logging::init();
 
     if let Some(warning) =
         retired_admin_warning(std::env::var("MUNARIUM_MATRIX_ADMIN").ok().as_deref())
     {
-        tracing::warn!("{warning}");
+        tracing::warn!(event.name = logging::RETIRED, "{warning}");
     }
 
     // Step 3: configuration. Exit 2 means nothing was touched.
     let config = match Config::from_env() {
         Ok(c) => c,
         Err(e) => {
-            tracing::error!(error = %e, "config error");
+            tracing::error!(event.name = logging::CONFIG, error = %e, "config error");
             std::process::exit(2);
         }
     };
@@ -179,7 +173,7 @@ pub async fn run() {
     let store = match munarium_matrix_store::MatrixStore::connect(&url, config.db_max_conns).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!(error = %e, "startup error: database");
+            tracing::error!(event.name = logging::DATABASE, error = %e, "startup error: database");
             std::process::exit(1);
         }
     };

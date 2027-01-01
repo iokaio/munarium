@@ -284,7 +284,8 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_MCP_RESULT_MAX_BYTES` / `_INPUT_MAX_BYTES` | `262144` / `4194304` | bounds on a whole MCP response and request body |
 | `MUNARIUM_MCP_AUDIT_DEADLINE_MS` / `_CALL_DEADLINE_SECS` / `_KEY_MAX_VALIDITY_SECS` | `2000` / `300` / `86400` | durable-admission acknowledgment deadline, admitted tool deadline, and the longest operation-key lifetime |
 | `MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS` | `15` | time limit of the exact totals query on the console page `/admin/mcp/whole-table-reads` (1–300) |
-| `MUNARIUM_LOG` / `MUNARIUM_LOG_FORMAT` | `info` / `pretty` | tracing filter / `json` for structured JSON lines |
+| `MUNARIUM_LOG` / `MUNARIUM_LOG_FORMAT` | `info` / `text` (`json` in images) | tracing filter and `json` or `text` (`pretty` also selects text) |
+| `MUNARIUM_LOG_REDACT_TENANT` | `false` | `true` hashes tenant IDs per process in [logs and spans](../docs/reference/telemetry-profile.md#reading-server-and-matrix-logs) |
 | `MUNARIUM_MAX_CONCURRENCY` | `512` | in-flight request ceiling per plane per instance; at the limit new /v1 and /mmp.v1 requests get 503 `overloaded` + `Retry-After: 1` (health routes never shed) |
 | `MUNARIUM_QUOTA_OPERATORS` | unset | SHA-256 fingerprints of the static management credentials permitted to set [tenant quotas](docs/ops/quotas.md) on PostgreSQL |
 | `MUNARIUM_CONTROL_RESERVE` | `0` (off) | slots per plane carved out of `MUNARIUM_MAX_CONCURRENCY`, never added to it, for allowlisted control operations (rollout, job cancel, artifact promote, token revoke and their status reads). A control request uses the reserve only when no ordinary slot is free and only after the route's own authentication and role check pass. Must leave at least one ordinary slot, or startup fails with a config error ([admission classes](docs/ops/admission.md)) |

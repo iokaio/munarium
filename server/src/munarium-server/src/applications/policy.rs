@@ -133,9 +133,10 @@ impl Policies {
         let mut bindings = BTreeMap::new();
         for t in tenants {
             let tenant = label(&t.tenant);
+            let diagnostic = crate::logging::tenant(tenant).unwrap_or_else(|| "<redacted>".into());
             if tenant == "<invalid>" || t.revision <= 0 || policies.0.contains_key(tenant) {
                 return Err(format!(
-                    "invalid or repeated grant policy for tenant {tenant}"
+                    "invalid or repeated grant policy for tenant {diagnostic}"
                 ));
             }
             let mut policy = Policy {
@@ -149,7 +150,7 @@ impl Policies {
             for (i, value) in t.rules.into_iter().enumerate() {
                 let id = label(value["id"].as_str().unwrap_or(""));
                 let error =
-                    format!("invalid grant policy for tenant {tenant}, rule {id} at index {i}");
+                    format!("invalid grant policy for tenant {diagnostic}, rule {id} at index {i}");
                 if id == "<invalid>" || policy.rules.contains_key(id) {
                     return Err(error);
                 }
@@ -236,7 +237,10 @@ impl Policies {
                 .bind(tenant).bind(p.revision).bind(&p.digest).execute(&mut *tx).await.map_err(storage("activate_policy"))?;
             if changed.rows_affected() != 1 {
                 return Err(KernelError::InvalidInput(format!(
-                    "stale or inconsistent grant policy for tenant {tenant}"
+                    "stale or inconsistent grant policy for tenant {}",
+                    crate::logging::tenant(tenant)
+                        .as_deref()
+                        .unwrap_or("<redacted>")
                 )));
             }
         }

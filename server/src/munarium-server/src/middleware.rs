@@ -472,7 +472,10 @@ pub async fn capture(
     // latency_ms measures from middleware entry (auth sniff + body buffering
     // included) — the caller-observed latency, and the same clock the RED
     // histogram uses.
-    let span = tracing::info_span!("http", %request_id, method = %http_method, path = %route);
+    let tenant = principal
+        .as_ref()
+        .and_then(|p| crate::logging::tenant(p.tenant_id()));
+    let span = tracing::info_span!("http", %request_id, tenant_id = tenant.as_deref(), method = %http_method, path = %route);
     let call = next.run(req).instrument(span);
     let response = match upload {
         Some(upload) => upload.run(call).await,
@@ -944,7 +947,14 @@ where
             let request_id = new_request_id();
             let started = Instant::now();
             // Before dispatch, the RPC path may contain arbitrary caller text.
-            let span = tracing::info_span!("grpc", %request_id);
+            let tenant = principal
+                .as_ref()
+                .and_then(|p| crate::logging::tenant(p.tenant_id()));
+            // The published descriptor gives us a bounded name before the final
+            // status is available. Omit the field for an unknown method.
+            let method = crate::audit_export::known_grpc(&path).then_some(path.as_str());
+            let span =
+                tracing::info_span!("grpc", %request_id, tenant_id = tenant.as_deref(), method);
             use crate::quotas::wire::{wrap, Payload};
             let mode = match path.as_str() {
                 "/mmp.v1.IngestService/IngestFiles" => Some(Payload::Files),

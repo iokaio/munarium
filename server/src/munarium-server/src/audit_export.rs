@@ -22,6 +22,7 @@ pub(crate) use store::spawn_cleanup;
 use store::*;
 #[cfg(test)]
 pub(crate) use wire::known_action;
+pub(crate) use wire::known_grpc;
 use wire::*;
 #[cfg(test)]
 mod tests;

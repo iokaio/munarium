@@ -296,21 +296,10 @@ async fn serve() {
     }
 }
 
-fn init_logging() {
-    // MUNARIUM_LOG_FORMAT=json switches to structured JSON lines (the README
-    // row was documented ahead of the code until 2026-08-17); anything else
-    // keeps the human-readable default. Like MUNARIUM_LOG, this is the one
-    // deliberately fail-open surface — logging must not stop a boot.
-    let log = tracing_subscriber::fmt().with_env_filter(
-        tracing_subscriber::EnvFilter::try_from_env("MUNARIUM_LOG")
-            .unwrap_or_else(|_| "info".into()),
-    );
-    if std::env::var("MUNARIUM_LOG_FORMAT").as_deref() == Ok("json") {
-        log.json().map_event_format(SqlxOptionLogFormat).init();
-    } else {
-        log.map_event_format(SqlxOptionLogFormat).init();
-    }
+mod logging;
 
+fn init_logging() {
+    logging::init();
     settings::warn_unknown();
 }
 

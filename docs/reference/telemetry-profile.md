@@ -24,25 +24,25 @@ configuration error must never prevent startup.
 `met` means the checked path meets the rule. A unit number is a gap.
 [T2–T7](../roadmap/telemetry.md#work-units) cover Lens instrumentation,
 common logging, propagation, metrics, export and operator assets,
-respectively. This profile and its tests are T1. They change no defaults.
+respectively. The table covers the current source and image recipes.
 
 | Rule | Server | Matrix | Lens | Requirement and current behavior |
 |---|---|---|---|---|
-| `log.filter` | met | T3 | T2 | `MUNARIUM_LOG` selects a tracing filter. Default `info`. Matrix currently reads `MUNARIUM_MATRIX_LOG`. |
-| `log.format` | met | T3 | T2 | `MUNARIUM_LOG_FORMAT=json` selects JSON lines. `text` selects text. Matrix currently reads `MUNARIUM_MATRIX_LOG_FORMAT`. |
+| `log.filter` | met | met | T2 | `MUNARIUM_LOG` selects a tracing filter. Default `info`. Matrix also accepts `MUNARIUM_MATRIX_LOG`. |
+| `log.format` | met | met | T2 | `MUNARIUM_LOG_FORMAT=json` selects JSON lines. `text` selects text. Matrix also accepts `MUNARIUM_MATRIX_LOG_FORMAT`. |
 | `log.text` | met | met | T2 | Outside images, default to human-readable text with levels. Server also accepts `pretty` as text. Lens prints plain diagnostics without levels. |
-| `log.image` | T3 | T3 | T2 | The published image defaults to JSON. None of the three image recipes selects JSON today. |
-| `log.redact` | T3 | T3 | T2 | `MUNARIUM_LOG_REDACT_TENANT=true` replaces tenant IDs with a keyed hash in logs and spans. Default `false`. |
-| `log.json` | met | met | T2 | Write one JSON object per line to stdout when selected. The current Server and Matrix formatters nest event fields under `fields`. Lens writes to stderr. |
-| `log.timestamp` | T3 | T3 | T2 | `timestamp` is RFC 3339 UTC with exactly three fractional digits. Current JSON uses finer precision. |
+| `log.image` | met | met | T2 | The published image defaults to JSON. Lens still writes plain diagnostics. |
+| `log.redact` | met | met | T2 | `MUNARIUM_LOG_REDACT_TENANT=true` replaces tenant IDs with a keyed hash in logs and spans. Default `false`. |
+| `log.json` | met | met | T2 | Write one JSON object per line to stdout when selected. Server and Matrix retain `fields.message` alongside the common top-level fields. Lens writes to stderr. |
+| `log.timestamp` | met | met | T2 | `timestamp` is RFC 3339 UTC with exactly three fractional digits. |
 | `log.level` | met | met | T2 | `level` is `ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE`. |
 | `log.message` | met | met | T2 | `message` is human-readable text. Existing `fields.message` counts. |
-| `log.service` | T3 | T3 | T2 | `service.name` is `munarium-server`, `munarium-matrix` or `munarium-lens`. |
-| `log.version` | T3 | T3 | T2 | `service.version` identifies the release. |
-| `log.instance` | T3 | T3 | T2 | `service.instance.id` identifies a pod, host or process. |
-| `log.event` | T3 | T3 | T2 | `event.name` is a stable dotted code. Catalog alertable events by code, level, meaning and action. |
-| `log.error` | T3 | T3 | T2 | `error.code` identifies the client problem on failures. |
-| `log.tenant` | T3 | T3 | T2 | `tenant_id` identifies the tenant on tenant events unless pseudonymized. |
+| `log.service` | met | met | T2 | `service.name` is `munarium-server`, `munarium-matrix` or `munarium-lens`. |
+| `log.version` | met | met | T2 | `service.version` identifies the release. |
+| `log.instance` | met | met | T2 | `service.instance.id` identifies a pod, host or process. |
+| `log.event` | met | met | T2 | `event.name` is a stable dotted code. Catalog alertable events by code, level, meaning and action. |
+| `log.error` | met | met | T2 | `error.code` identifies the client problem on failures. |
+| `log.tenant` | met | met | T2 | `tenant_id` identifies the tenant on tenant events unless pseudonymized. |
 | `log.trace` | T4 | T4 | T4 | Include `trace_id` and `span_id` when tracing is active. |
 | `http.accept` | T4 | met | T4 | Accept `x-munarium-request-id` from the upstream service. Server currently replaces caller IDs. Matrix can read the incoming header for its journal. |
 | `http.return` | met | T4 | T4 | Return the standard ID on an ordinary API response. Server generates one even if the caller sends none. |
@@ -77,9 +77,34 @@ respectively. This profile and its tests are T1. They change no defaults.
 
 The standard header must reach every call. The management test covers the
 Matrix version request. It does not establish propagation for every route.
-Keep Matrix's old log settings as aliases for at least one minor release.
-T3 must preserve Server's existing text selection. Add JSON defaults to
-images separately from the default for a local process.
+### Reading Server and Matrix logs
+
+Use `MUNARIUM_LOG=info,sqlx=warn` to select levels. Set
+`MUNARIUM_LOG_FORMAT=text` to read logs in a terminal or `json` to collect
+them. Server accepts `pretty` and Matrix accepts `plain` for text.
+Matrix keeps `MUNARIUM_MATRIX_LOG` and `MUNARIUM_MATRIX_LOG_FORMAT` for
+at least one minor release. Common names take precedence. The Matrix image
+sets the format alias so either spelling can override its JSON default.
+An empty common name lets the Matrix alias take effect. An invalid or empty
+filter or format warns and falls back to `info` or `text`. An invalid
+redaction setting warns and enables hashing. An empty value leaves it off.
+
+**Update log queries for 1.7.2.** JSON lines now carry `request_id`,
+`tenant_id`, `method` and `path` at the top level instead of under `span`
+when those fields apply. Each refused request writes one INFO line with
+`error.code`. Set `MUNARIUM_LOG=info,munarium_refusals=warn` to silence
+those lines and keep other INFO events.
+
+Use `event.name` in alerts. The [Server catalog](../../server/docs/log-events.md)
+and [Matrix catalog](../../matrix/docs/log-events.md) list levels and actions.
+The profile tests regenerate each table in memory and compare it with the
+published copy. Read `error.code` for the problem returned to the client.
+
+Set `MUNARIUM_LOG_REDACT_TENANT=true` to replace a tenant ID in text and
+JSON logs and request spans with a hexadecimal HMAC-SHA256 value. Each
+process draws its own random key at startup and discards it at exit.
+Compare values only within that process lifetime. If the key is unavailable,
+the service omits the ID. Audit and journal records keep their original IDs.
 
 ### Metrics
 

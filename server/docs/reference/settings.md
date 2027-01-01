@@ -265,7 +265,8 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_AUTHORITY_PROFILE` | choice | legacy | no | yes | Selects the Server authority profile. |
 | `MUNARIUM_PLATFORM_CONFIG_FILE` | file path | unset | no | yes | Path to the settings for the experimental Platform profile. |
 | `MUNARIUM_LOG` | text | info | no | yes | Tracing filter for Server logs. |
-| `MUNARIUM_LOG_FORMAT` | choice | pretty | no | yes | Selects structured JSON or human-readable logs. |
+| `MUNARIUM_LOG_FORMAT` | choice | pretty | no | yes | Use json for structured logs or text (also pretty) for human-readable logs. Images default to json. |
+| `MUNARIUM_LOG_REDACT_TENANT` | boolean | false | no | yes | Use a per-process keyed hash for tenant IDs in logs and spans. |
 
 ## Compatibility and bootstrap
 

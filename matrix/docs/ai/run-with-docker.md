@@ -194,7 +194,7 @@ port is bound. Defaults are from `src/munarium-matrix-server/src/config.rs`.
 | `MUNARIUM_MATRIX_PROMOTION_MIN_IDENTITY_PRECISION` | `0.95` | Mode C promotion gate. |
 | `MUNARIUM_MATRIX_PROMOTION_MIN_VALUE_CONFORMANCE` | `0.99` | Mode C promotion gate. |
 | `MUNARIUM_MATRIX_LOG` | `info` | Log filter. Read in `src/munarium-matrix-server/src/lib.rs`. |
-| `MUNARIUM_MATRIX_LOG_FORMAT` | `plain` | `plain` or `json`. |
+| `MUNARIUM_MATRIX_LOG_FORMAT` | `json` in images | Alias for `MUNARIUM_LOG_FORMAT`. Use `text`, `plain` or `json`. |
 | `MUNARIUM_MATRIX_INSTANCE_ID` | random `matrix-<uuid>` | Instance name in logs. |
 
 Secret references take three forms: `env:NAME` reads an environment variable,

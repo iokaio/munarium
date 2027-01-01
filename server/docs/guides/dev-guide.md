@@ -7007,6 +7007,13 @@ default is `info`. A malformed filter falls back to `info` rather than
 exiting. This is the one planned fail-open in startup because log detail is
 not worth stopping the server (§5 step 2).
 
+A wrong or empty filter or format warns and falls back to `info` or
+`text`. An invalid value of `MUNARIUM_LOG_REDACT_TENANT` warns and enables
+hashing. An empty value leaves it off. In 1.7.2, read `request_id`, `tenant_id`,
+`method` and `path` at the top level of each JSON line instead of under `span`
+when present. Each refused request writes one INFO line. To silence it, set
+`MUNARIUM_LOG=info,munarium_refusals=warn`.
+
 The filter reaches every crate in the binary, which gives it much of its
 value. `munarium_server` limits its log volume. At v0.1.2, it has exactly one
 debug-level site. You can leave `munarium_server=debug` on at low cost. Open

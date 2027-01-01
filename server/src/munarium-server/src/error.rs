@@ -551,6 +551,11 @@ impl CustomError {
     pub fn to_status(&self) -> tonic::Status {
         let mut details = ErrorDetails::new();
         let mut metadata = std::collections::HashMap::<String, String>::new();
+        tracing::info!(target: "munarium_refusals",
+            {event.name = crate::logging::PROBLEM,
+            error.code = self.slug},
+            "RPC refused"
+        );
         insert_retry_hint(self.slug, &mut metadata);
         details.set_error_info(self.slug, ERROR_DOMAIN, metadata);
         set_retry_info(&mut details, retry_after(self.slug));
@@ -876,6 +881,13 @@ impl IntoResponse for ApiError {
             ApiError::Mesh(e) => to_problem(e),
             ApiError::Custom(c) => c.to_problem(),
         };
+        if let Some(code) = problem.problem_type.rsplit('/').next() {
+            tracing::info!(target: "munarium_refusals",
+                {event.name = crate::logging::PROBLEM,
+                error.code = code},
+                "request refused"
+            );
+        }
         let retry_after = problem
             .problem_type
             .rsplit('/')
@@ -1011,6 +1023,11 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
         _ => {}
     }
 
+    tracing::info!(target: "munarium_refusals",
+        {event.name = crate::logging::PROBLEM,
+        error.code = slug(e)},
+        "RPC refused"
+    );
     insert_retry_hint(slug(e), &mut metadata);
     let mut details = ErrorDetails::new();
     details.set_error_info(slug(e), ERROR_DOMAIN, metadata);

@@ -160,7 +160,11 @@ impl InteractionQueue {
                 String::new(),
                 dropped,
             );
-            tracing::warn!(dropped, "interaction writes unconfirmed at shutdown");
+            tracing::warn!(
+                event.name = crate::logging::AUDIT_SHUTDOWN,
+                dropped,
+                "interaction writes unconfirmed at shutdown"
+            );
         }
     }
 }
@@ -180,7 +184,7 @@ pub fn record(state: &crate::state::AppState, rec: InteractionRecord) {
         state
             .metrics
             .inc("munarium_interactions_dropped_total", String::new());
-        tracing::warn!(error = %e, "interaction record dropped (writer saturated or closed)");
+        tracing::warn!(event.name = crate::logging::AUDIT_DROP, error = %e, "interaction record dropped (writer saturated or closed)");
     }
 }
 
@@ -237,7 +241,7 @@ pub fn spawn_writer(
                 metrics.inc_by("munarium_interactions_insert_failures_total", String::new(), rows.len() as u64);
                 if !rx.is_closed() {
                     outstanding.fetch_sub(1, Ordering::Relaxed);
-                    tracing::warn!(error = %e, "interaction insert failed");
+                    tracing::warn!(event.name = crate::logging::AUDIT_WRITE, sqlstate = ?e.as_database_error().and_then(|err| err.code()), "interaction insert failed");
                 }
             } else {
                 outstanding.fetch_sub(rows.len() as u64, Ordering::Relaxed);

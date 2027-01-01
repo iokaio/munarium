@@ -166,6 +166,14 @@ pub struct Config {
 const DEFAULT_TARGET_SERVER_VERSION: &str = "1.6.0";
 
 fn process_env(key: &str) -> Option<String> {
+    if key == "LOG_FORMAT" {
+        if let Some(value) = std::env::var("MUNARIUM_LOG_FORMAT")
+            .ok()
+            .filter(|s| !s.is_empty())
+        {
+            return Some(value);
+        }
+    }
     std::env::var(format!("MUNARIUM_MATRIX_{key}"))
         .ok()
         .filter(|v| !v.trim().is_empty())

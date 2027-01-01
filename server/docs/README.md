@@ -1,6 +1,7 @@
 # munarium-server documentation
 
 See the [telemetry profile](../../docs/reference/telemetry-profile.md) for current log, metric and request ID coverage.
+The [log event catalog](log-events.md) lists alert codes and operator actions.
 
 Choose a starting point for your role:
 

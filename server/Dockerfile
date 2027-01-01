@@ -53,6 +53,7 @@ RUN --mount=type=cache,id=munarium-cargo-registry,target=/usr/local/cargo/regist
  && xx-verify --static /out/munarium-server /out/mmctl
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+ENV MUNARIUM_LOG_FORMAT=json
 ARG SOURCE_REVISION="unknown"
 ARG BUILD_VERSION="1.6.0"
 LABEL org.opencontainers.image.source="https://github.com/iokaio/munarium" \

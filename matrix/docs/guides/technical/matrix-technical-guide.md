@@ -1421,7 +1421,7 @@ from a secret provider; this table names references and nonsecret controls.
 | `MUNARIUM_MATRIX_PROMOTION_MIN_VALUE_CONFORMANCE` | `0.99` | Current Mode C promotion gate. |
 | `MUNARIUM_MATRIX_JOB_LEASE_SECS` | `300` | Worker job lease. |
 | `MUNARIUM_MATRIX_LOG` | `info` | Rust tracing filter. |
-| `MUNARIUM_MATRIX_LOG_FORMAT` | `plain`; `json` supported | Structured logging. |
+| `MUNARIUM_MATRIX_LOG_FORMAT` | `text` or `json` in images | Alias for `MUNARIUM_LOG_FORMAT`. `plain` selects text. |
 | `MUNARIUM_MATRIX_SECRET_<NAME>` | No default | Normalized named source secret. |
 
 Matrix clients use `MUNARIUM_MATRIX_URL` and `MUNARIUM_MATRIX_TOKEN`.

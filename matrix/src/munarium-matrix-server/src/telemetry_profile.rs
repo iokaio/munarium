@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Observe the validator and the private Prometheus router without a database.
 #[path = "../../../telemetry_profile.rs"]
-mod profile;
+pub(crate) mod profile;
 use super::{op_record, request_id, router, tests::state_with_role, VIA_API};
 use crate::config::Role;
 use axum::{body::Body, http::Request};
@@ -18,6 +18,42 @@ impl std::io::Write for Log {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn telemetry_profile_single_execution_refusal() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .event_format(crate::logging::Log::new(true))
+        .with_writer(move || writer.clone())
+        .finish();
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let intent = include_str!("../../../contract/examples/query-intent.structured.json");
+    let reply = router(state_with_role(Role::All))
+        .oneshot(
+            Request::post("/v1/contracts/missing/execute")
+                .header("content-type", "application/json")
+                .header("x-munarium-request-id", "fixture-once")
+                .body(Body::from(intent))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 403);
+    let output = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let events: Vec<_> = output
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|line| line["event.name"] == crate::logging::PROBLEM)
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["level"], "INFO");
+    assert_eq!(events[0]["tenant_id"], "tenant-default");
+    assert_eq!(events[0]["request_id"], "fixture-once");
+    assert_eq!(events[0]["error.code"], "policy-denied");
 }
 
 #[tokio::test]
