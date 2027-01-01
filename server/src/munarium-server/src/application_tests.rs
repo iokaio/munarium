@@ -722,7 +722,17 @@ async fn application_key_revoked_while_waiting_cannot_issue() {
         return;
     };
     let mut lock = f.lock().await;
-    let credential = post(&f.b, EXCHANGE, &f.key, &f.request, 401);
+    // The exchange may open its connection after the first look at the
+    // server's sessions. Use a replica that connects later, so that the order
+    // does not depend on which connections the pool already has.
+    sqlx::query("SELECT count(*) FROM pg_stat_activity")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let late = AppState::new_with_mcp(f.b.config.clone(), f.b.mcp.settings.clone())
+        .await
+        .unwrap();
+    let credential = post(&late, EXCHANGE, &f.key, &f.request, 401);
     let revoke = async {
         wait_for_verified_key(&mut lock).await;
         sqlx::query("UPDATE application_keys SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND application_id=$2")
@@ -976,6 +986,10 @@ async fn wait_for_verified_key(lock: &mut sqlx::PgConnection) {
     // Observe the exact waiter on this transaction, without a timing assumption.
     tokio::time::timeout(std::time::Duration::from_secs(8),async {
             loop {
+                // PostgreSQL keeps the first session list it reads for the whole
+                // transaction. Drop it, or a later connection is never seen.
+                sqlx::query("SELECT pg_stat_clear_snapshot()")
+                  .execute(&mut *lock).await.unwrap();
                 let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))")
                   .fetch_one(&mut *lock).await.unwrap();
                 if waiting {break;}
