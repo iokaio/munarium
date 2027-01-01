@@ -117,6 +117,14 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                     source = state.memory.source;
                     Some(state.memory.limit)
                 }
+                CacheText | CacheCoordinates => {
+                    source = if state.extraction.larger_cache {
+                        "deployment"
+                    } else {
+                        "upgrade"
+                    };
+                    Some(id.cache_bound(state.extraction.larger_cache))
+                }
                 VocabularyGroups | VocabularyPhrases if legacy_vocabulary => {
                     source = "replica_fleet";
                     Some(if id == VocabularyGroups {
@@ -212,6 +220,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                     _ => d.minimum,
                 },
                 maximum: match id {
+                    CacheText | CacheCoordinates => value,
                     VocabularyGroups | VocabularyPhrases if legacy_vocabulary => value,
                     BuildMemory if spool.is_some() => {
                         Some(id.max().min(state.memory.build_limit()))

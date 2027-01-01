@@ -258,11 +258,12 @@ pub(crate) struct Extraction {
     /// eligible `exact@1` workbook extraction across the process.
     extractors: Arc<munarium_extract::ExtractorRegistry>,
     extraction_reuse: bool,
+    pub(crate) larger_cache: bool,
     pub(crate) pdf_extraction: crate::config::PdfExtractionConfig,
 }
 
 impl Extraction {
-    fn initialize(config: &Config, extraction_reuse: bool) -> Result<Self> {
+    fn initialize(config: &Config, extraction_reuse: bool, larger_cache: bool) -> Result<Self> {
         let doc_intel = build_doc_intel(config)?;
         match &doc_intel {
             Some(p) => tracing::info!(provider = p.id(), "document intelligence enabled"),
@@ -291,6 +292,7 @@ impl Extraction {
             doc_intel,
             extractors,
             extraction_reuse,
+            larger_cache,
             pdf_extraction,
         })
     }
@@ -1111,7 +1113,15 @@ impl AppState {
         );
         ledger.start(&config, &workers);
         let documents = Documents::initialize(&config, stores, &workers)?;
-        let extraction = Extraction::initialize(&config, extraction_reuse)?;
+        let larger_cache = match ledger.pg_pool() {
+            Some(pool) => {
+                munarium_store_pg::document_defaults::load(pool)
+                    .await?
+                    .larger_cache
+            }
+            None => true,
+        };
+        let extraction = Extraction::initialize(&config, extraction_reuse, larger_cache)?;
         let admission = crate::admission::Admission::new(admission);
         let inference_settings =
             crate::inference::InferenceSettings::from_env().map_err(KernelError::InvalidInput)?;
@@ -1462,6 +1472,7 @@ impl AppState {
         .with_doc_intel(self.extraction.doc_intel.clone())
         .with_extractors(Arc::clone(&self.extraction.extractors))
         .with_extraction_pool(self.memory.extraction_pool())
+        .with_cache_defaults(self.extraction.larger_cache)
         .with_extraction_reuse(self.extraction.extraction_reuse);
         if self.metrics.index_build_enabled() {
             pg = pg.with_index_build_observer(self.metrics.clone());

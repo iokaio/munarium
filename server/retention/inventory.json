@@ -1364,6 +1364,20 @@
         "src/munarium-store-pg/migrations/0006_retrieval.sql"
       ]
     },
+    "document_defaults": {
+      "columns": {
+        "singleton": "boolean",
+        "larger_cache": "boolean",
+        "larger_workers": "boolean"
+      },
+      "content": "Deployment choices for cache size and worker defaults. No documents or tenant data.",
+      "json_content": {},
+      "owner": "Deployment operator. Review the choices on restore before restarting workers.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0125_document_defaults.sql"
+      ]
+    },
     "extraction_cache": {
       "columns": {
         "tenant_id": "text",

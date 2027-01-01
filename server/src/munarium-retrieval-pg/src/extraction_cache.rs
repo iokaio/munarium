@@ -18,8 +18,8 @@ use crate::{
     storage_err, Cancellation, PgRetrieval,
 };
 
-const MAX_TEXT_BYTES: usize = munarium_limits::Limit::CacheText.max() as usize;
-const MAX_COORDINATE_BYTES: usize = munarium_limits::Limit::CacheCoordinates.max() as usize;
+use munarium_limits::Limit;
+use munarium_store_pg::document_defaults;
 
 struct CacheKey<'a> {
     collection: &'a str,
@@ -27,6 +27,7 @@ struct CacheKey<'a> {
     source: &'a PreparedSource,
     content: [u8; 32],
     descriptor: [u8; 32],
+    larger_cache: bool,
 }
 
 type CachedRow = (Vec<u8>, Vec<u8>);
@@ -77,6 +78,10 @@ impl PgRetrieval {
                 source,
                 content,
                 descriptor: Sha256::digest(descriptor.to_string()).into(),
+                larger_cache: match self.cache_defaults {
+                    Some(enabled) => enabled,
+                    None => document_defaults::load(&self.pool).await?.larger_cache,
+                },
             })
         } else {
             None
@@ -125,17 +130,47 @@ impl PgRetrieval {
                 stop,
             )
             .await;
-        let cacheable = cache.is_some()
-            && cacheable_extraction(&result, self.exact_max_chars.is_some(), &bytes);
+        let cache = cache.filter(|key| {
+            cacheable_extraction(
+                &result,
+                self.exact_max_chars.is_some(),
+                &bytes,
+                key.larger_cache,
+            )
+        });
+        drop(bytes);
         if let Some(budget) = budget {
             budget.check_output(&mut result)?;
         }
         if self.extraction_reuse {
             check_cancelled(stop)?;
         }
-        if let Some(cache) = cache.filter(|_| cacheable) {
+        if let Some(cache) = cache {
             let extracted = &result.extracted;
-            if let Some(coordinates) = encode_cache_coordinates(&result) {
+            // Retain the successful result even if the optional cache write
+            // cannot afford the original, encoded parameters, packet and
+            // driver buffers (including spare capacity during growth).
+            let Some(capacity) = coordinate_bytes(&result, cache.larger_cache) else {
+                return Ok(result);
+            };
+            let write_bytes = extracted
+                .text
+                .len()
+                .saturating_add(capacity)
+                .saturating_mul(5);
+            let _write = match self
+                .extraction_budget
+                .as_ref()
+                .map(|pool| pool.reserve(write_bytes))
+                .transpose()
+            {
+                Ok(guard) => guard,
+                Err(detail) => {
+                    tracing::warn!(%detail, "skipped extraction cache write");
+                    return Ok(result);
+                }
+            };
+            if let Some(coordinates) = encode_cache_coordinates(&result, cache.larger_cache) {
                 if let Some(mut stored) = self
                     .cached_extraction(
                         &cache,
@@ -167,7 +202,7 @@ impl PgRetrieval {
         check_cancelled(stop)?;
 
         if let Some((text, coordinates)) = populate {
-            sqlx::query(
+            let inserted = sqlx::query(
                 "INSERT INTO extraction_cache
                     (tenant_id, collection_id, content_sha256, descriptor_sha256, text_bytes, coordinates)
                  VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
@@ -181,21 +216,23 @@ impl PgRetrieval {
             .execute(&mut *tx)
             .await
             .map_err(storage_err)?;
+            if inserted.rows_affected() == 1 {
+                self.assert_extraction_cache_readable(&mut tx, key).await?;
+                self.link_cache_source(tx, key, stop).await?;
+                // The caller holds this exact result already.
+                return Ok(None);
+            }
         }
-        let row: Option<CachedRow> = sqlx::query_as(
-            "SELECT text_bytes, coordinates FROM extraction_cache
-             WHERE tenant_id=$1 AND collection_id=$2 AND content_sha256=$3 AND descriptor_sha256=$4
-             FOR UPDATE",
+        let sizes = document_defaults::lock_cache_sizes(
+            &mut tx,
+            &self.tenant_id,
+            key.collection,
+            &key.content,
+            &key.descriptor,
         )
-        .bind(&self.tenant_id)
-        .bind(key.collection)
-        .bind(key.content.as_slice())
-        .bind(key.descriptor.as_slice())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(storage_err)?;
+        .await?;
         self.assert_extraction_cache_readable(&mut tx, key).await?;
-        let Some((text, coordinates)) = row else {
+        let Some((text_bytes, coordinate_bytes)) = sizes else {
             // The probe already counted a miss before extraction. Eviction
             // can also make this re-read miss after a conflicting insert.
             if populate.is_none() {
@@ -217,9 +254,124 @@ impl PgRetrieval {
             }
             return Ok(None);
         };
+        let size = cache_read_bytes(key.larger_cache, text_bytes, coordinate_bytes)?;
+        // A competing insert already won. We hold the write reservation
+        // and a complete extraction. Never wait for a second reservation
+        // while holding either the first one or a database lock.
+        let _read = if let Some(memory) = &self.extraction_budget {
+            if populate.is_some() {
+                match memory.reserve(size) {
+                    Ok(guard) => Some(guard),
+                    Err(_) => {
+                        self.link_cache_source(tx, key, stop).await?;
+                        return Ok(None);
+                    }
+                }
+            } else {
+                // Commit the read-only probe before any wait. In particular,
+                // deny-and-erase can use this same pool connection.
+                tx.commit().await.map_err(storage_err)?;
+                let guard = self.wait_cache_memory(memory.clone(), size, stop).await?;
+                check_cancelled(stop)?;
+                tx = self.pool.begin().await.map_err(storage_err)?;
+                source_retention::lock_source(&mut tx, &self.tenant_id, &key.source.filename)
+                    .await?;
+                let current = document_defaults::lock_cache_sizes(
+                    &mut tx,
+                    &self.tenant_id,
+                    key.collection,
+                    &key.content,
+                    &key.descriptor,
+                )
+                .await?;
+                self.assert_extraction_cache_readable(&mut tx, key).await?;
+                check_cancelled(stop)?;
+                let Some((text, coordinates)) = current else {
+                    if self
+                        .doc_intel
+                        .as_ref()
+                        .is_some_and(|provider| provider.supports(&key.source.media_type))
+                    {
+                        return Err(KernelError::ExtractionDeferred(
+                            "extraction cache entry evicted while waiting for memory, refusing to repeat a possible paid call".into()
+                        ));
+                    }
+                    self.observe_cache(ExtractionCacheReason::MissAbsent);
+                    return Ok(None);
+                };
+                let required = cache_read_bytes(key.larger_cache, text, coordinates)?;
+                if required > size {
+                    return Err(KernelError::ExtractionDeferred(format!(
+                        "request.memory_bytes: cache entry changed during admission, requires {required} bytes, reserved {size} bytes"
+                    )));
+                }
+                Some(guard)
+            }
+        } else {
+            None
+        };
+        check_cancelled(stop)?;
+        let (text, coordinates): CachedRow = sqlx::query_as(
+            "SELECT text_bytes, coordinates FROM extraction_cache
+             WHERE tenant_id=$1 AND collection_id=$2 AND content_sha256=$3 AND descriptor_sha256=$4
+             FOR UPDATE",
+        )
+        .bind(&self.tenant_id)
+        .bind(key.collection)
+        .bind(key.content.as_slice())
+        .bind(key.descriptor.as_slice())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage_err)?;
         let (method, pages, coordinates) = decode_cache_coordinates(&coordinates)?;
         let text = String::from_utf8(text)
             .map_err(|_| KernelError::Storage("invalid extraction cache text".into()))?;
+        self.link_cache_source(tx, key, stop).await?;
+        Ok(Some(Located {
+            extracted: Extracted {
+                text,
+                status: ExtractionStatus::Ok,
+                method,
+                pages,
+                note: None,
+                failure: None,
+            },
+            coordinates,
+            partial: false,
+            gap: None,
+        }))
+    }
+
+    async fn wait_cache_memory(
+        &self,
+        memory: munarium_extract::ExtractionMemory,
+        size: usize,
+        stop: Option<&Cancellation>,
+    ) -> Result<Box<dyn Send>> {
+        let cancel = stop.map(Cancellation::child).unwrap_or_default();
+        let _cancel_on_drop = cancel.guard();
+        let wait = self.extractors.queue_wait();
+        let result = tokio::task::spawn_blocking(move || {
+            memory.acquire(size, ExtractionMethod::Text, wait, &cancel)
+        })
+        .await
+        .map_err(|e| KernelError::Storage(format!("cache admission failed: {e}")))?;
+        check_cancelled(stop)?;
+        result.map_err(|failure| {
+            KernelError::ExtractionDeferred(
+                failure
+                    .note
+                    .unwrap_or_else(|| "request.memory_bytes: cache admission failed".into()),
+            )
+        })
+    }
+
+    async fn link_cache_source(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        key: &CacheKey<'_>,
+        stop: Option<&Cancellation>,
+    ) -> Result<()> {
         sqlx::query(
             "INSERT INTO extraction_cache_sources
                 (tenant_id, source_id, collection_id, content_sha256, descriptor_sha256)
@@ -235,20 +387,7 @@ impl PgRetrieval {
         .map_err(storage_err)?;
         check_cancelled(stop)?;
         tx.commit().await.map_err(storage_err)?;
-        check_cancelled(stop)?;
-        Ok(Some(Located {
-            extracted: Extracted {
-                text,
-                status: ExtractionStatus::Ok,
-                method,
-                pages,
-                note: None,
-                failure: None,
-            },
-            coordinates,
-            partial: false,
-            gap: None,
-        }))
+        check_cancelled(stop)
     }
 
     async fn assert_extraction_cache_readable(
@@ -276,20 +415,78 @@ impl PgRetrieval {
     }
 }
 
-fn encode_cache_coordinates(result: &Located) -> Option<Vec<u8>> {
-    let mut record = RecordBuffer {
-        bytes: Vec::new(),
-        limit: MAX_COORDINATE_BYTES,
+fn cache_read_bytes(larger_cache: bool, text: i32, coordinates: i32) -> Result<usize> {
+    for (limit, size) in [
+        (Limit::CacheText, text),
+        (Limit::CacheCoordinates, coordinates),
+    ] {
+        let bound = limit.cache_bound(larger_cache);
+        if size as u64 > bound {
+            return Err(KernelError::ExtractionDeferred(
+                limit.refusal(bound, Some(size as u64)),
+            ));
+        }
+    }
+    // Packet, driver and result copies, plus decoded spans and strings.
+    Ok((text as usize)
+        .saturating_mul(5)
+        .saturating_add((coordinates as usize).saturating_mul(8)))
+}
+
+/// Count the same JSON bytes that will be written, including escaping
+/// and repeated names. Stop at the active bound without allocating a
+/// coordinate buffer or reserving the full allowance for a small entry.
+fn coordinate_bytes(result: &Located, larger_cache: bool) -> Option<usize> {
+    struct Count {
+        bytes: usize,
+        limit: usize,
+    }
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if buf.len() > self.limit - self.bytes {
+                return Err(std::io::ErrorKind::FileTooLarge.into());
+            }
+            self.bytes += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count {
+        bytes: 0,
+        limit: Limit::CacheCoordinates.cache_bound(larger_cache) as usize,
     };
+    if write_coordinates(&mut count, result).is_err() {
+        let detail = Limit::CacheCoordinates.refusal(count.limit as u64, None);
+        tracing::warn!(%detail,"skipped extraction cache coordinates");
+        return None;
+    }
+    Some(count.bytes)
+}
+
+fn write_coordinates(out: impl std::io::Write, result: &Located) -> serde_json::Result<()> {
     serde_json::to_writer(
-        &mut record,
+        out,
         &(
             result.extracted.method,
             &result.extracted.pages,
             &result.coordinates,
         ),
     )
-    .ok()?;
+}
+
+fn encode_cache_coordinates(result: &Located, larger_cache: bool) -> Option<Vec<u8>> {
+    let mut record = RecordBuffer {
+        bytes: Vec::new(),
+        limit: Limit::CacheCoordinates.cache_bound(larger_cache) as usize,
+    };
+    write_coordinates(&mut record, result)
+        .map_err(|_| {
+            let detail = Limit::CacheCoordinates.refusal(record.limit as u64, None);
+            tracing::warn!(%detail, "skipped extraction cache coordinates");
+        })
+        .ok()?;
     Some(record.bytes)
 }
 
@@ -328,14 +525,19 @@ fn check_cancelled(stop: Option<&Cancellation>) -> Result<()> {
     Ok(())
 }
 
-fn cacheable_extraction(result: &Located, exact: bool, bytes: &[u8]) -> bool {
+fn cacheable_extraction(result: &Located, exact: bool, bytes: &[u8], larger_cache: bool) -> bool {
     let extracted = &result.extracted;
+    let limit = Limit::CacheText.cache_bound(larger_cache);
+    if extracted.text.len() as u64 > limit {
+        let detail = Limit::CacheText.refusal(limit, Some(extracted.text.len() as u64));
+        tracing::warn!(%detail, "skipped extraction cache text");
+        return false;
+    }
     extracted.status == ExtractionStatus::Ok
         && extracted.failure.is_none()
         && extracted.note.is_none()
         && !result.partial
         && result.gap.is_none()
-        && extracted.text.len() <= MAX_TEXT_BYTES
         && match extracted.method {
             ExtractionMethod::Ocr => false,
             // The unlocated PDF reader cannot identify pages with missing text.
@@ -351,42 +553,160 @@ mod tests {
     use munarium_extract::{CellSpan, CellValueKind};
 
     #[test]
-    fn text_at_the_cache_limit_is_eligible_and_one_byte_more_is_skipped() {
-        let mut result = Located::unknown(Extracted {
-            text: "x".repeat(16 * 1024 * 1024),
-            status: ExtractionStatus::Ok,
-            method: ExtractionMethod::Text,
-            pages: Vec::new(),
-            note: None,
-            failure: None,
-        });
-        assert!(cacheable_extraction(&result, false, b"x"));
-        result.extracted.text.push('x');
-        assert!(!cacheable_extraction(&result, false, b"x"));
+    fn larger_cache_text_boundary() {
+        for (larger, bound) in [(false, 16 * 1024 * 1024), (true, 128 * 1024 * 1024)] {
+            let mut text = String::with_capacity(bound + 1);
+            text.extend(std::iter::repeat_n('x', bound));
+            let mut result = Located::unknown(Extracted {
+                text,
+                status: ExtractionStatus::Ok,
+                method: ExtractionMethod::Text,
+                pages: Vec::new(),
+                note: None,
+                failure: None,
+            });
+            assert!(cacheable_extraction(&result, false, b"x", larger));
+            result.extracted.text.push('x');
+            let before = Limit::CacheText.refusals();
+            assert!(!cacheable_extraction(&result, false, b"x", larger));
+            assert!(Limit::CacheText.refusals() > before);
+        }
     }
 
     #[test]
-    fn coordinate_encoding_skips_rows_larger_than_one_mebibyte() {
-        let mut result = Located::unknown(
-            munarium_extract::ExtractorRegistry::new().extract("text/plain", b"x"),
-        );
-        let cell = |name: Arc<str>| CellSpan {
-            start: 0,
-            end: 1,
-            sheet: name,
-            row: 1,
-            column: 1,
-            value_kind: CellValueKind::Literal,
+    fn larger_cache_coordinates_boundary() {
+        for (larger, bound) in [(false, 1024 * 1024), (true, 16 * 1024 * 1024)] {
+            let mut result = Located::unknown(
+                munarium_extract::ExtractorRegistry::new().extract("text/plain", b"x"),
+            );
+            let cell = |name: Arc<str>| CellSpan {
+                start: 0,
+                end: 1,
+                sheet: name,
+                row: 1,
+                column: 1,
+                value_kind: CellValueKind::Literal,
+            };
+            result.coordinates = Coordinates::Cells(vec![cell("".into())]);
+            let overhead = encode_cache_coordinates(&result, larger).unwrap().len();
+            let name_bytes = bound - overhead;
+            result.coordinates = Coordinates::Cells(vec![cell("x".repeat(name_bytes).into())]);
+            assert_eq!(
+                encode_cache_coordinates(&result, larger).unwrap().len(),
+                bound
+            );
+            result.coordinates = Coordinates::Cells(vec![cell("x".repeat(name_bytes + 1).into())]);
+            let before = Limit::CacheCoordinates.refusals();
+            assert!(encode_cache_coordinates(&result, larger).is_none());
+            assert!(Limit::CacheCoordinates.refusals() > before);
+        }
+    }
+    #[tokio::test]
+    async fn larger_cache_hit_reserves_before_fetch_and_retries() {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            return;
         };
-        result.coordinates = Coordinates::Cells(vec![cell("".into())]);
-        let overhead = encode_cache_coordinates(&result).unwrap().len();
-        let name_bytes = 1024 * 1024 - overhead;
-        result.coordinates = Coordinates::Cells(vec![cell("x".repeat(name_bytes).into())]);
-        assert_eq!(
-            encode_cache_coordinates(&result).unwrap().len(),
-            1024 * 1024
-        );
-        result.coordinates = Coordinates::Cells(vec![cell("x".repeat(name_bytes + 1).into())]);
-        assert!(encode_cache_coordinates(&result).is_none());
+        let tenant = format!("piers-{}", uuid::Uuid::new_v4());
+        let db = munarium_store_pg::PgStore::connect(&url, &tenant)
+            .await
+            .unwrap();
+        let pg = PgRetrieval::new(db.pool().clone(), &tenant).with_extraction_reuse(true);
+        let collection = pg
+            .ensure_collection("harbor", "para", 0, &[], None)
+            .await
+            .unwrap()
+            .id;
+        let (source_id, _, _) = pg
+            .put_source("", "text/plain", "pier.txt", Some("para"), b"Pier")
+            .await
+            .unwrap();
+        pg.bind_source(&collection, &source_id, None).await.unwrap();
+        let content = Sha256::digest(b"Pier").into();
+        let source = PreparedSource {
+            source_id,
+            filename: "pier.txt".into(),
+            content_hash: hex::encode(content),
+            media_type: "text/plain".into(),
+        };
+        let mut key = CacheKey {
+            collection: &collection,
+            larger_cache: true,
+            exclusions: &RetentionExclusions::new(),
+            source: &source,
+            content,
+            descriptor: Sha256::digest(b"lake profile").into(),
+        };
+        for (larger, text_mib, coordinate_mib, charge) in
+            [(false, 16, 1, 92_274_688), (true, 128, 16, 805_306_368)]
+        {
+            key.descriptor = Sha256::digest([u8::from(larger)]).into();
+            key.larger_cache = larger;
+            let mut result = Located::unknown(
+                munarium_extract::ExtractorRegistry::new().extract("text/plain", b"Pier"),
+            );
+            result.coordinates = Coordinates::Cells(vec![CellSpan {
+                start: 0,
+                end: 4,
+                sheet: "".into(),
+                row: 1,
+                column: 1,
+                value_kind: CellValueKind::Literal,
+            }]);
+            let name_bytes = coordinate_mib * 1024 * 1024
+                - encode_cache_coordinates(&result, larger).unwrap().len();
+            if let Coordinates::Cells(cells) = &mut result.coordinates {
+                cells[0].sheet = "a".repeat(name_bytes).into();
+            }
+            let record = encode_cache_coordinates(&result, larger).unwrap();
+            assert_eq!(record.len(), coordinate_mib * 1024 * 1024);
+            assert_eq!(coordinate_bytes(&result, larger), Some(record.len()));
+            drop(result);
+            let text = vec![b'x'; text_mib * 1024 * 1024];
+            pg.cached_extraction(&key, Some((&text, &record)), None)
+                .await
+                .unwrap();
+            drop((text, record));
+            if larger {
+                key.larger_cache = false;
+                let blocked = pg.cached_extraction(&key, None, None).await.err().unwrap();
+                assert!(blocked.to_string().contains("extraction.text_bytes"));
+                key.larger_cache = true;
+            }
+            let denied = pg
+                .clone()
+                .with_extraction_pool(munarium_extract::ExtractionMemory::new(1, |_, _| {
+                    Err::<(), _>("busy".into())
+                }));
+            let err = denied
+                .cached_extraction(&key, None, None)
+                .await
+                .err()
+                .unwrap();
+            for part in [
+                "request.memory_bytes",
+                &format!("requires {charge} bytes"),
+                "pool is 1 bytes",
+            ] {
+                assert!(err.to_string().contains(part), "{err}");
+            }
+            let hit = pg
+                .clone()
+                .with_extraction_pool(munarium_extract::ExtractionMemory::new(
+                    charge,
+                    move |size, _| {
+                        assert_eq!(size, charge);
+                        Ok(())
+                    },
+                ))
+                .cached_extraction(&key, None, None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(hit.extracted.text.len(), text_mib * 1024 * 1024);
+            let Coordinates::Cells(cells) = hit.coordinates else {
+                panic!("missing cell");
+            };
+            assert_eq!(cells[0].sheet.len(), name_bytes);
+        }
     }
 }

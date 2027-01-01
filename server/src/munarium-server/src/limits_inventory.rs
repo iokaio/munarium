@@ -200,11 +200,17 @@ fn frozen_limits_ranges_and_database_checks() {
         observed,
         include_str!("limits_snapshot.txt").replace("\r\n", "\n")
     );
-    let sql = include_str!("../../munarium-store-pg/migrations/0090_extraction_cache.sql");
+    let old = include_str!("../../munarium-store-pg/migrations/0090_extraction_cache.sql");
+    let sql = include_str!("../../munarium-store-pg/migrations/0125_document_defaults.sql");
     for (column, id) in [
         ("text_bytes", Limit::CacheText),
         ("coordinates", Limit::CacheCoordinates),
     ] {
+        assert!(old.contains(&format!(
+            "octet_length({column}) <= {}",
+            id.cache_bound(false)
+        )));
+        assert_eq!(id.max(), id.cache_bound(true));
         assert!(sql.contains(&format!("octet_length({column}) <= {}", id.max())));
     }
 }

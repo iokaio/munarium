@@ -7,6 +7,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- The [extraction cache](docs/guides/datastore.md#choose-extraction-cache-sizes)
+  accepts up to 128 MiB of text and 16 MiB of coordinates. Existing deployments
+  keep their previous limits until the database operator accepts the change.
 - [Spreadsheet extraction](docs/guides/document-intelligence.md#exact-span-extraction)
   reads up to ten million cells, 128 MiB per XLS file and 1 GiB per unpacked
   workbook archive. Upgrade all workers before submitting larger inputs.

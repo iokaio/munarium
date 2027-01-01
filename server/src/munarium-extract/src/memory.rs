@@ -46,7 +46,8 @@ impl ExtractionMemory {
         Ok(())
     }
 
-    pub(crate) fn acquire(
+    /// Wait on a blocking thread, taking the entire reservation or none.
+    pub fn acquire(
         &self,
         size: usize,
         method: ExtractionMethod,

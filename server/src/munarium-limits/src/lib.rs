@@ -113,6 +113,16 @@ impl Limit {
         self.definition().default
     }
 
+    /// Database-wide cache adoption is independent of extractor identity.
+    /// Keep the storage bounds of migration 0090 on an unapproved upgrade.
+    pub const fn cache_bound(self, larger_cache: bool) -> u64 {
+        match (self, larger_cache) {
+            (Self::CacheText, false) => 16_777_216,
+            (Self::CacheCoordinates, false) => 1_048_576,
+            _ => self.default_value(),
+        }
+    }
+
     /// No policy is chosen for an explicit-only row, even when there is
     /// a maximum on the value that the caller can supply.
     pub const fn fallback(self) -> Option<u64> {
@@ -226,8 +236,8 @@ limits! {
     XlsBytes, "workbook.xls_bytes", "bytes", Acceptance, Fixed, 0, 134_217_728, Some(134_217_728), "Legacy XLS file";
     WorkbookArchive, "workbook.archive_bytes", "bytes", Acceptance, Fixed, 0, 1_073_741_824, Some(1_073_741_824), "Unpacked workbook archive";
     DocxXml, "docx.xml_bytes", "bytes", Acceptance, Fixed, 0, 134_217_728, Some(134_217_728), "Unpacked Word document XML";
-    CacheText, "extraction.text_bytes", "bytes", SharedResource, Fixed, 0, 16_777_216, Some(16_777_216), "Text per extraction cache entry";
-    CacheCoordinates, "extraction.coordinate_bytes", "bytes", SharedResource, Fixed, 0, 1_048_576, Some(1_048_576), "Coordinates per extraction cache entry";
+    CacheText, "extraction.text_bytes", "bytes", SharedResource, Deployment, 0, 134_217_728, Some(134_217_728), "Text per extraction cache entry";
+    CacheCoordinates, "extraction.coordinate_bytes", "bytes", SharedResource, Deployment, 0, 16_777_216, Some(16_777_216), "Coordinates per extraction cache entry";
     DocIntel, "document_intelligence.bytes", "bytes", Spending, Deployment, 0, 104857600, None, "Document sent for paid extraction";
     BuildMemory, "build.preparation_bytes", "bytes", SharedResource, Deployment, 4_096, 268435456, Some(1_073_741_824), "Direct preparation bytes per attempt. Builds share half the process memory pool and wait before claiming when full";
     BuildSources, "build.parallel_sources", "documents", SharedResource, Deployment, 1, 2, Some(32), "Direct build sources prepared at once";

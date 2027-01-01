@@ -20,8 +20,8 @@ workbook.text_bytes bytes 0 67108864 67108864
 workbook.xls_bytes bytes 0 134217728 134217728
 workbook.archive_bytes bytes 0 1073741824 1073741824
 docx.xml_bytes bytes 0 134217728 134217728
-extraction.text_bytes bytes 0 16777216 16777216
-extraction.coordinate_bytes bytes 0 1048576 1048576
+extraction.text_bytes bytes 0 134217728 134217728
+extraction.coordinate_bytes bytes 0 16777216 16777216
 document_intelligence.bytes bytes 0 104857600 none
 build.preparation_bytes bytes 4096 268435456 1073741824
 build.parallel_sources documents 1 2 32

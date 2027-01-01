@@ -463,6 +463,7 @@ async fn oversized_extractions_build_successfully_without_cache_rows() {
         return;
     };
     let (pg, events) = corpus.reuse();
+    let pg = pg.with_cache_defaults(false);
     let built = pg
         .extract_collection_prepared(&corpus.collection, text_limit + 1)
         .await
@@ -477,10 +478,233 @@ async fn oversized_extractions_build_successfully_without_cache_rows() {
         .put_source("", "text/csv", PATH, Some("para"), csv.as_bytes())
         .await
         .unwrap();
-    let built = corpus.prepare(&pg.with_exact_spans(64)).await;
+    let pg = pg.with_exact_spans(64);
+    let built = corpus.prepare(&pg).await;
     assert_eq!(built.chunks.len(), 16_000);
     assert_eq!(events.take(), [MissAbsent]);
     assert_eq!(corpus.count_entries().await, 0);
+
+    let current = pg.clone().with_cache_defaults(true);
+    assert_eq!(
+        pg.extraction_profile_sha256(),
+        current.extraction_profile_sha256()
+    );
+    for reason in [MissAbsent, Hit] {
+        let admitted = corpus.prepare(&current).await;
+        assert_eq!(admitted.chunks.len(), built.chunks.len());
+        assert_eq!(events.take(), [reason]);
+        assert_eq!(corpus.count_entries().await, 1);
+    }
+}
+
+#[tokio::test]
+async fn cache_write_reservation_tracks_small_and_large_results() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    // Reuse remains useful even when the whole pool is smaller than the
+    // maximum size of the encoded coordinates.
+    for (length, expected_entries) in [(24usize, 1), (1024 * 1024, 0)] {
+        let Some(corpus) = Corpus::new("text/plain", "x".repeat(length)).await else {
+            return;
+        };
+        let charge = Arc::new(AtomicUsize::new(0));
+        let (pg, events) = corpus.reuse();
+        let pg = pg.with_cache_defaults(true).with_extraction_pool(
+            munarium_extract::ExtractionMemory::new(3 * 1024 * 1024, {
+                let charge = charge.clone();
+                move |size, _| {
+                    charge.store(size, SeqCst);
+                    if size > 3 * 1024 * 1024 {
+                        Err("full".into())
+                    } else {
+                        Ok(())
+                    }
+                }
+            }),
+        );
+        let prepared = corpus.prepare(&pg).await;
+        assert!(!prepared.chunks.is_empty());
+        assert_eq!(events.take(), [MissAbsent]);
+        assert_eq!(corpus.count_entries().await, expected_entries);
+        let size = charge.load(SeqCst);
+        assert!(
+            size > length * 5 && size < (length + 1024) * 5,
+            "unexpected charge {size}"
+        );
+        if expected_entries == 1 {
+            corpus.prepare(&pg).await;
+            assert_eq!(events.take(), [Hit]);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WhileWaiting {
+    Release,
+    Cancel,
+    Erase,
+    EvictLocal,
+    EvictPaid,
+}
+
+struct CountCalls {
+    enabled: bool,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl DocumentIntelligence for CountCalls {
+    fn id(&self) -> &'static str {
+        "offline-reuse"
+    }
+    fn supports(&self, _: &str) -> bool {
+        self.enabled
+    }
+    async fn analyze(&self, _: &str, _: &[u8]) -> Result<AnalyzedDocument> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(KernelError::InvalidInput("unexpected repeat call".into()))
+    }
+}
+
+async fn cache_wait_case(action: WhileWaiting) {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let Some(corpus) = Corpus::new("text/plain", "Fictional harbor roster.").await else {
+        return;
+    };
+    // A single connection also detects waiting inside a transaction, even
+    // when the next operation happens to avoid the same source or row.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let provider = Arc::new(CountCalls {
+        enabled: matches!(action, WhileWaiting::EvictPaid),
+        calls: 0.into(),
+    });
+    let events = Arc::new(Events::default());
+    let pg = PgRetrieval::new(pool.clone(), &corpus.tenant)
+        .with_extraction_reuse(true)
+        .with_doc_intel(Some(provider.clone()))
+        .with_index_build_observer(events.clone());
+    let cold = corpus.prepare(&pg).await;
+    assert_eq!(events.take(), [MissAbsent]);
+    assert_eq!(corpus.count_entries().await, 1);
+    let ready = Arc::new(AtomicBool::new(false));
+    let attempted = Arc::new(tokio::sync::Notify::new());
+    let pg = pg.with_extraction_budget({
+        let ready = ready.clone();
+        let attempted = attempted.clone();
+        move |_| {
+            if ready.load(SeqCst) {
+                return Ok(());
+            }
+            attempted.notify_one();
+            Err("busy".into())
+        }
+    });
+    let stop = Cancellation::new();
+    let warm = pg.extract_collection_prepared_stoppable(
+        &corpus.collection,
+        JOB_MAX_CHARS,
+        |_, _| async { Ok(()) },
+        &stop,
+    );
+    tokio::pin!(warm);
+    tokio::select! {
+        biased;
+        result = &mut warm => panic!("cache read returned before release: {:?}",result.err()),
+        _ = attempted.notified() => (),
+        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("never attempted to reserve"),
+    }
+    let other = async {
+        match action {
+            WhileWaiting::Cancel => stop.cancel(),
+            WhileWaiting::Erase => {
+                source_retention::change(&pool, &corpus.tenant, PATH, "deny-and-erase-pg-original")
+                    .await
+                    .unwrap();
+                assert!(
+                    source_retention::cleanup_one(&pool, &corpus.tenant, &corpus.source_id)
+                        .await
+                        .unwrap()
+                );
+                assert_eq!(corpus.count_entries().await, 0);
+            }
+            WhileWaiting::EvictLocal | WhileWaiting::EvictPaid => {
+                evict(&pool, &corpus.tenant).await
+            }
+            WhileWaiting::Release => {
+                let _connection = pool.acquire().await.unwrap();
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), other)
+        .await
+        .expect("hit kept a lock or connection");
+    if !matches!(action, WhileWaiting::Cancel) {
+        ready.store(true, SeqCst);
+    }
+    let result = tokio::time::timeout(Duration::from_secs(5), warm)
+        .await
+        .expect("cache read stuck");
+    match action {
+        WhileWaiting::Cancel => assert!(
+            matches!(result,Err(KernelError::InvalidInput(message)) if message.contains("cancelled"))
+        ),
+        WhileWaiting::Erase => assert!(
+            matches!(result,Err(KernelError::InvalidInput(message)) if message.starts_with(source_retention::DENIED_PREFIX))
+        ),
+        // Only an unsupported media type may fall back to local extraction.
+        WhileWaiting::EvictPaid => {
+            assert!(matches!(result, Err(KernelError::ExtractionDeferred(_))))
+        }
+        WhileWaiting::Release | WhileWaiting::EvictLocal => {
+            let expected = if matches!(action, WhileWaiting::Release) {
+                Hit
+            } else {
+                MissAbsent
+            };
+            assert_eq!(events.take(), [expected]);
+            assert_eq!(
+                serde_json::to_value(cold.chunks).unwrap(),
+                serde_json::to_value(result.unwrap().chunks).unwrap()
+            );
+        }
+    }
+    assert_eq!(provider.calls.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn cache_wait_release() {
+    cache_wait_case(WhileWaiting::Release).await;
+}
+
+#[tokio::test]
+async fn cache_wait_cancel() {
+    cache_wait_case(WhileWaiting::Cancel).await;
+}
+
+#[tokio::test]
+async fn cache_wait_erase() {
+    cache_wait_case(WhileWaiting::Erase).await;
+}
+
+#[tokio::test]
+async fn cache_wait_evict_local() {
+    cache_wait_case(WhileWaiting::EvictLocal).await;
+}
+
+#[tokio::test]
+async fn cache_wait_evict_paid() {
+    cache_wait_case(WhileWaiting::EvictPaid).await;
+}
+
+async fn evict(pool: &sqlx::PgPool, tenant: &str) {
+    sqlx::query("DELETE FROM extraction_cache WHERE tenant_id=$1")
+        .bind(tenant)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -492,11 +716,7 @@ async fn eviction_preserves_original_and_index_version() {
     let first = corpus.build(&pg).await;
     assert_eq!(events.take(), [MissAbsent]);
     let original_chunks = corpus.texts(&first.id).await;
-    sqlx::query("DELETE FROM extraction_cache WHERE tenant_id=$1")
-        .bind(&corpus.tenant)
-        .execute(pg.pool())
-        .await
-        .unwrap();
+    evict(pg.pool(), &corpus.tenant).await;
     let links: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM extraction_cache_sources WHERE tenant_id=$1")
             .bind(&corpus.tenant)

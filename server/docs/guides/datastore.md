@@ -979,17 +979,61 @@ ID and path, and recheck denial for that source and the collection.
 
 The cache is available for PostgreSQL source blobs and uses the same database
 at-rest policy. Admission requires a complete, successful extraction from bytes
-that match the snapshot hash. The cache stores up to 16 MiB of text and 1 MiB
-of encoded coordinates per entry. OCR results and unlocated PDF text stay on the
+that match the snapshot hash. OCR results and unlocated PDF text stay on the
 extraction path because they can omit pages. Shape-only indexes and other source
 backends use the recipe identity and verify fetched bytes without caching.
 
 Successful PostgreSQL deny-and-erase cleanup removes linked cache entries for
 the source's earlier revisions as well as its current one. [Source retention](../ops/source-retention.md)
 
+#### Choose extraction cache sizes
+
+New installations allow 128 MiB of text (`extraction.text_bytes`) and
+16 MiB of encoded coordinates (`extraction.coordinate_bytes`) per entry.
+If either value is too large, the build keeps the extraction, skips the
+write and logs the limit name. A cache hit reserves five times the text
+bytes plus eight times the encoded coordinate bytes for database and
+decoder buffers. The largest old entry needs 92,274,688 bytes (88 MiB).
+The largest new entry needs 805,306,368 bytes (768 MiB). Both fit in the
+default 1 GiB process pool. An explicit `MUNARIUM_REQUEST_MEMORY_BYTES`
+can be as small as one byte. If the entry would exceed the entire pool,
+Server immediately reports `request.memory_bytes` and both byte counts.
+Increase the pool within host capacity before retrying.
+
+A temporary shortage waits within the extraction queue wait (120 seconds
+by default). Cancellation stops the wait. No cache row, source lock,
+transaction or database connection is held during the wait. Server checks
+denial and sizes again before reading. An eviction during this wait permits
+local extraction only when no configured provider supports the media type.
+Otherwise the build defers, avoiding a repeated paid call. An optional
+cache write skips a busy pool and keeps the extraction.
+
+Migration 0125 keeps 16 MiB and 1 MiB on databases with existing sources,
+collections, indexes or cached results. The console and `GET /v1/limits`
+show the active sizes and the new defaults. Allow for up to 127 MiB of
+additional storage per eligible revision before adopting them. This
+decision leaves extraction identities and stored results unchanged.
+
+During a rolling upgrade, keep the old cache sizes while any older binary
+can serve or build. If the database was empty when migration 0125 ran,
+hold new submissions and builds until all replicas have upgraded.
+
+To accept the new sizes, upgrade every serving replica and build worker
+first. Stop builds, then have the database operator run the following
+statement. Restart every replica and worker before resuming builds.
+
+```sql
+UPDATE document_defaults SET larger_cache = true WHERE singleton;
+```
+
+Before rolling back to older binaries, stop builds, restore the setting
+to `false` and check for entries above the old limits. Keep the newer
+binaries until those entries are pruned or the database has been
+restored to a compatible backup. Pruning can require another extraction.
+
 #### Prune the extraction cache
 
-Each eligible content revision can add a cache row of up to about 17 MiB of
+Each eligible content revision can add a cache row of up to 144 MiB of
 text and coordinates, plus database and index overhead. Old revisions can
 accumulate without a total size limit in a frequently edited collection.
 Automatic eviction is follow-up work. The cache records neither creation nor

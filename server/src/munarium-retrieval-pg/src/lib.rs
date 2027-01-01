@@ -363,6 +363,7 @@ pub struct PgRetrieval {
     pub(crate) index_build_observer: Option<Arc<dyn IndexBuildObserver>>,
     exact_max_chars: Option<usize>,
     extraction_reuse: bool,
+    cache_defaults: Option<bool>,
 }
 
 impl PgRetrieval {
@@ -389,6 +390,7 @@ impl PgRetrieval {
             index_build_observer: None,
             exact_max_chars: None,
             extraction_reuse: false,
+            cache_defaults: None,
         }
     }
 
@@ -447,6 +449,13 @@ impl PgRetrieval {
     /// stored with the profile so a direct BuildSpec can bind it before commit.
     pub fn with_exact_spans(mut self, max_chars: usize) -> Self {
         self.exact_max_chars = Some(max_chars);
+        self
+    }
+
+    /// Share Server's startup snapshot of the operator's cache decision.
+    /// Standalone callers read the database setting when reuse is enabled.
+    pub fn with_cache_defaults(mut self, larger_cache: bool) -> Self {
+        self.cache_defaults = Some(larger_cache);
         self
     }
 

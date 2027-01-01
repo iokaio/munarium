@@ -441,6 +441,11 @@ impl ExtractorRegistry {
         self
     }
 
+    /// Cache reads and local extraction share the worker queue policy.
+    pub fn queue_wait(&self) -> std::time::Duration {
+        self.queue_wait
+    }
+
     pub fn isolated_policy(&self) -> IsolatedPdfPolicy {
         self.isolated_policy
     }

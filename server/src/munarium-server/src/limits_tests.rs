@@ -247,6 +247,20 @@ async fn limits_follow_the_callers_budget() {
         assert_eq!(row("tokens.turn_completion")["value"], expected);
         assert_eq!(row("tokens.turn_completion")["source"], source);
         assert_eq!(row("upload.bytes")["value"], 268435456);
+        for (name, previous, current) in [
+            ("extraction.text_bytes", 16_777_216, 134_217_728),
+            ("extraction.coordinate_bytes", 1_048_576, 16_777_216),
+        ] {
+            let effective = if state.extraction.larger_cache {
+                current
+            } else {
+                previous
+            };
+            assert_eq!(row(name)["value"], effective);
+            assert_eq!(row(name)["maximum"], effective);
+            assert_eq!(row(name)["default"], current);
+            assert_eq!(row(name)["owner"], "deployment operator");
+        }
         for (name, setting, default, maximum) in [
             ("answer.sources", "MUNARIUM_ANSWER_MAX_SOURCES", 32, 200),
             (
