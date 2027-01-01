@@ -25,7 +25,7 @@ async fn take(state: &AppState, tenant: &str, run: &str) -> Option<RunLease> {
 
 async fn carry_on(state: &AppState, lease: RunLease, version: &str) -> Result<String> {
     let doc = load_runbook(state, &lease.tenant, "recovery@1").await?;
-    runs::under(state, lease, |lease| async move {
+    runs::under(&state.run_leases, lease, |lease| async move {
         execute(state, &lease, &doc, Some(version), Some(CUTOVER)).await
     })
     .await

@@ -41,6 +41,8 @@ const CONTINUATIONS: i32 = 3;
 /// The leases under which this process works. A sender that is dropped tells
 /// the work that another Server has its run.
 pub(crate) struct RunLeases {
+    /// Absent with the memory store, which has no runs.
+    pool: Option<PgPool>,
     held: Mutex<HashMap<Uuid, oneshot::Sender<()>>>,
     /// One connection, opened while runs are executed. Requests can use up
     /// the pool of the Server, but never delay a renewal.
@@ -56,6 +58,7 @@ impl RunLeases {
                 .connect_lazy_with((*pool.connect_options()).clone())
         });
         Self {
+            pool: pool.cloned(),
             held: Mutex::default(),
             renewals,
         }
@@ -72,6 +75,15 @@ impl RunLeases {
         timeout(STATEMENT, run_leases::renew(pool, tokens))
             .await
             .map_err(|_| KernelError::Storage("run lease renewal timed out".into()))?
+    }
+
+    /// Records the last state of a run that has no step left.
+    pub(super) async fn finish(&self, lease: &RunLease) -> Result<()> {
+        self.ready(lease).await?;
+        let Some(pool) = &self.pool else {
+            return Err(lease.lost());
+        };
+        lease.set_state(pool, Some("done"), true).await
     }
 
     /// Waits until the run may write: the database answers, and nobody else
@@ -102,13 +114,13 @@ impl Drop for Held<'_> {
 
 /// Executes `work` while this Server holds the lease, and then ends the lease.
 pub(super) async fn under<T, F: Future<Output = Result<T>>>(
-    state: &AppState,
+    leases: &RunLeases,
     lease: RunLease,
     work: impl FnOnce(RunLease) -> F,
 ) -> Result<T> {
     let (sender, taken) = oneshot::channel();
-    state.run_leases.held().insert(lease.token, sender);
-    let held = Held(&state.run_leases, lease.token);
+    leases.held().insert(lease.token, sender);
+    let held = Held(leases, lease.token);
     let result = tokio::select! {
         biased;
         result = work(lease.clone()) => result,
@@ -118,21 +130,24 @@ pub(super) async fn under<T, F: Future<Output = Result<T>>>(
         }
     };
     drop(held);
-    let release = lease.release(super::pool(state)?);
-    if !matches!(timeout(STATEMENT, release).await, Ok(Ok(()))) {
+    let released = match &leases.pool {
+        Some(pool) => matches!(timeout(STATEMENT, lease.release(pool)).await, Ok(Ok(()))),
+        None => false,
+    };
+    if !released {
         tracing::warn!(tenant = %lease.tenant, run = %lease.run, "could not release the run lease, which ends within half a minute");
     }
     result
 }
 
 /// Renews every lease of this process with one statement.
-async fn renew(state: &AppState) -> Result<()> {
-    let tokens: Vec<Uuid> = state.run_leases.held().keys().copied().collect();
+async fn renew(leases: &RunLeases) -> Result<()> {
+    let tokens: Vec<Uuid> = leases.held().keys().copied().collect();
     if tokens.is_empty() {
         return Ok(());
     }
-    let kept = state.run_leases.renew(&tokens).await?;
-    let mut held = state.run_leases.held();
+    let kept = leases.renew(&tokens).await?;
+    let mut held = leases.held();
     for token in tokens.iter().filter(|token| !kept.contains(token)) {
         held.remove(token);
     }
@@ -141,8 +156,8 @@ async fn renew(state: &AppState) -> Result<()> {
 
 /// Keeps the leases of this process for as long as it lives.
 pub(crate) fn start_renewals(state: &Arc<AppState>) {
-    every(RENEW_EVERY, state, |state| async move {
-        if let Err(error) = renew(&state).await {
+    every(RENEW_EVERY, state, &state.run_leases, |leases| async move {
+        if let Err(error) = renew(&leases).await {
             tracing::warn!(%error, "run leases could not be renewed");
         }
     });
@@ -151,7 +166,7 @@ pub(crate) fn start_renewals(state: &Arc<AppState>) {
 /// Continues runs whose Server stopped, one after the other, while the
 /// instance has a place for heavy work.
 pub(crate) fn start_continuations(state: &Arc<AppState>) {
-    every(LOOK_EVERY, state, |state| async move {
+    every(LOOK_EVERY, state, state, |state| async move {
         loop {
             if state.draining.load(std::sync::atomic::Ordering::Relaxed) {
                 return;
@@ -188,22 +203,25 @@ async fn continue_one(state: &Arc<AppState>) -> Result<bool> {
     Ok(true)
 }
 
-fn every<F>(
+/// Runs `turn` with `value` until the value is gone.
+fn every<T, F>(
     interval: Duration,
-    state: &Arc<AppState>,
-    turn: impl Fn(Arc<AppState>) -> F + Send + 'static,
+    state: &AppState,
+    value: &Arc<T>,
+    turn: impl Fn(Arc<T>) -> F + Send + 'static,
 ) where
+    T: Send + Sync + 'static,
     F: Future<Output = ()> + Send + 'static,
 {
     if state.pg_pool().is_none() {
         return;
     }
-    let weak = Arc::downgrade(state);
+    let weak = Arc::downgrade(value);
     state.workers.start(async move {
         loop {
             sleep(interval).await;
-            let Some(state) = weak.upgrade() else { return };
-            turn(state).await;
+            let Some(value) = weak.upgrade() else { return };
+            turn(value).await;
         }
     });
 }
@@ -218,7 +236,7 @@ async fn resume(state: &AppState, run: Interrupted) {
     } = run;
     let (tenant, id) = (lease.tenant.clone(), lease.run.clone());
     let version = version_id.as_deref();
-    let result = under(state, lease, |lease| async move {
+    let result = under(&state.run_leases, lease, |lease| async move {
         if interruptions > CONTINUATIONS {
             return fail(
                 state,
@@ -256,7 +274,7 @@ async fn fail(
 ) -> Result<String> {
     let run = super::op_get_run(state, &lease.tenant, &lease.run).await?;
     let Some(step) = run.steps.iter().find(|step| step.state != "done") else {
-        super::finish(state, lease).await?;
+        state.run_leases.finish(lease).await?;
         return Ok("done".into());
     };
     let detail = serde_json::json!({ "error": reason });
@@ -282,7 +300,7 @@ pub(crate) mod testing {
 
     /// One turn of the loop now.
     pub(crate) async fn renew_now(state: &AppState) -> Result<()> {
-        renew(state).await
+        renew(&state.run_leases).await
     }
 
     /// Continues this run only, because tests share one database.

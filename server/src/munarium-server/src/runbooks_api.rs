@@ -770,13 +770,8 @@ async fn execute(
             }
         }
     }
-    finish(state, lease).await?;
+    state.run_leases.finish(lease).await?;
     Ok("done".into())
-}
-
-async fn finish(state: &AppState, lease: &RunLease) -> Result<()> {
-    state.run_leases.ready(lease).await?;
-    lease.set_state(pool(state)?, Some("done"), true).await
 }
 
 // ---------------------------------------------------------------------------
@@ -921,7 +916,7 @@ pub async fn op_run_runbook(
     tx.commit()
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let state_now = runs::under(state, lease, |lease| async move {
+    let state_now = runs::under(&state.run_leases, lease, |lease| async move {
         execute(state, &lease, &doc, version_id, None).await
     })
     .await?;
@@ -1024,7 +1019,7 @@ pub async fn op_approve_step(
                 })
             }
         };
-    runs::under(state, lease, |lease| async move {
+    runs::under(&state.run_leases, lease, |lease| async move {
         execute(state, &lease, &doc?, version_id.as_deref(), Some(ordinal)).await
     })
     .await

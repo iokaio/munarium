@@ -346,7 +346,7 @@ async fn work_ends_when_its_lease_is_gone() {
     // Renewed, although it had ended: the work goes on.
     let first = w.lease().await;
     let server = w.server.clone();
-    let mut work = tokio::spawn(async move { under(&server, first, pending).await });
+    let mut work = tokio::spawn(async move { under(&server.run_leases, first, pending).await });
     while w.server.run_leases.held().is_empty() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
