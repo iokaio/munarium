@@ -35,7 +35,7 @@ server/metadata_filter.rs FilterValues FilterValueBytes
 server/curation.rs CurationRecords CurationText CurationRecord
 server/curation/review.rs ReviewPage ReviewReason
 server/mcp_tools.rs McpCollections McpList McpTurns QuestionBytes
-server/reports_api.rs UsageRows ReportRows ReportList EndpointRows
+server/reports_api.rs UsageRows AuditBytes ReportRows ReportList EndpointRows
 server/dashboard/inventory.rs ConsoleBrowse ConsoleAudit
 server/console_audit.rs ConsoleList
 server/config.rs PlaneRequests DatabaseConnections

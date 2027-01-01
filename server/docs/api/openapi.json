@@ -9961,7 +9961,7 @@
               "string",
               "null"
             ],
-            "description": "Keyset cursor for the next (older) page: pass it back as `before`.\nPresent only when this page was full — absence means the trail is\nexhausted."
+            "description": "Timestamp of the last entry sent, for the legacy before filter.\nPresent when more rows remain, even on a short page, and on an\nexactly full final page. Follow next_cursor until absent to keep\nentries with equal timestamps."
           },
           "next_cursor": {
             "type": [

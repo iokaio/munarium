@@ -266,6 +266,7 @@ pub(crate) mod values {
         EVIDENCE_PURGE_INTERVAL_SECS: u64,
         IDEMPOTENCY_TTL_SECS: u64,
         INTERACTION_BODY_MAX: usize,
+        REPORT_AUDIT_BYTES: usize,
         MAX_CONCURRENCY: usize,
         METADATA_FILTER_MAX_VALUES: usize,
         METADATA_FILTER_MAX_VALUE_BYTES: usize,

@@ -60,6 +60,11 @@ cases(
     503,
     reason="no independent compiled maximum",
 )
+cases(
+    "report.audit_bytes",
+    "read an audit page with captured bodies",
+    reason="deployment setting, whole rows continue on the next page, no refusal",
+)
 cases("requests.reserve", "control slots", reason="derived from plane ceiling")
 cases(
     "pdf.memory_bytes pdf.cpu_seconds pdf.wall_ms pdf.output_bytes build.spool_bytes database.connections",

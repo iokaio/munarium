@@ -655,6 +655,26 @@ and fleet summaries still describe the whole report. The fixed windows of
 `timeseries` and `sessions` and the state groups in `runbooks` fit one
 response. See the [client examples](../../../clients/docs/guides/tokens-and-reports.md#report-pages).
 
+### Audit pages with bodies
+
+With `bodies=true`, Server stops at the requested row count or at
+`MUNARIUM_REPORT_AUDIT_BYTES`, whichever comes first. The setting defaults to
+8 MiB (8,388,608 bytes) and accepts positive byte counts. It covers the
+uncompressed UTF-8 JSON reply including metadata and continuation fields.
+If the first entry is larger, Server sends it whole on its own page. This
+allows a reader to continue past a record captured under a larger setting.
+The gRPC `Audit` method uses the same JSON page. The dashboard requests
+metadata only.
+
+**Follow `next_cursor` even on a short page.** A 1.6 client that treats fewer
+rows than requested as the end can miss later entries. For example, 100 rows
+with two ordinary 32 KiB captures each generally fit at the default setting.
+A request for more than about 125 such rows can return a shorter page.
+Metadata and encoding affect the exact count. When more rows remain, both
+`next_cursor` and the legacy `next_before` refer to the last entry sent.
+A timestamp alone can skip rows that share that time. An exactly full final
+page can still have `next_before`. Use the absence of `next_cursor` to stop.
+
 ## Certified answers
 
 PostgreSQL only. [Walk through an example](../guides/certified-answers.md).

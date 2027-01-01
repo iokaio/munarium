@@ -1564,9 +1564,10 @@ pub struct AuditResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub entries: Vec<AuditEntryDto>,
-    /// Keyset cursor for the next (older) page: pass it back as `before`.
-    /// Present only when this page was full — absence means the trail is
-    /// exhausted.
+    /// Timestamp of the last entry sent, for the legacy before filter.
+    /// Present when more rows remain, even on a short page, and on an
+    /// exactly full final page. Follow next_cursor until absent to keep
+    /// entries with equal timestamps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_before: Option<String>,
 }

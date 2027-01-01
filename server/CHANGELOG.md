@@ -7,6 +7,15 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- [Audit reports with bodies](docs/api/rest.md#audit-pages-with-bodies)
+  now page at 8 MiB of JSON by default. Operators can change
+  `MUNARIUM_REPORT_AUDIT_BYTES`. A larger first entry is sent whole
+  on its own page. A default page of 100 rows with two 32 KiB captures
+  per row generally fits, but a request for more than about 125 such rows
+  can return fewer than requested. **Update 1.6 clients that stop on a
+  short page** to follow `next_cursor` until absent or they can miss
+  records. `next_before` remains available for older clients.
+
 - Fixed the gateway of the [Helm chart](deploy/helm/munarium/README.md#gateway).
   In 1.6.0, every gRPC call through it failed, because Envoy Gateway sent it
   to the REST port. A REST request that took longer than 15 seconds ended

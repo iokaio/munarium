@@ -413,6 +413,37 @@ pub async fn op_audit(
     .await
 }
 
+pub(crate) fn configured_audit_bytes() -> Result<usize> {
+    use crate::settings;
+    let bytes: usize = settings::values::REPORT_AUDIT_BYTES
+        .read()
+        .map_err(KernelError::InvalidInput)?;
+    Limit::AuditBytes.check(bytes as u64).map_err(|e| {
+        KernelError::InvalidInput(format!("{}: {e}", settings::REPORT_AUDIT_BYTES.name))
+    })?;
+    Ok(bytes)
+}
+
+// Count the same compact encoding as axum::Json without keeping a second
+// copy of a large body. The empty response already accounts for the brackets.
+fn json_bytes(value: &impl serde::Serialize) -> Result<usize> {
+    struct Count(usize);
+
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).map_err(|e| KernelError::Storage(e.to_string()))?;
+    Ok(count.0)
+}
+
 #[allow(clippy::type_complexity)]
 async fn audit_page(
     state: &AppState,
@@ -441,24 +472,40 @@ async fn audit_page(
         bound,
         Some(bound.default_value()),
     )?;
-    // Keep unrequested bodies out of the PostgreSQL result, including the
-    // extra row used for pagination. sqlx decodes every selected JSON value.
-    let rows: Vec<(
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<i32>,
-        Option<i32>,
-        Option<serde_json::Value>,
-        Option<serde_json::Value>,
-        String,
-    )> = sqlx::query_as(
-        "SELECT id, uid, session_id, request_id, plane, method, runbook_ref,
+    let size = page.size.unwrap_or(bound.default_value() as usize);
+    // One snapshot keeps a concurrent capture or retention pass from
+    // moving the boundary while a body page is being assembled.
+    let db = pool(state)?;
+    let storage = |e: sqlx::Error| KernelError::Storage(e.to_string());
+    let mut snapshot = if q.bodies {
+        Some(
+            db.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .await
+                .map_err(storage)?,
+        )
+    } else {
+        None
+    };
+    let mut after = page.after.clone();
+    let mut entries = Vec::new();
+    let mut entry_bytes = 0;
+    let mut result = dto::AuditResponse {
+        entries: Vec::new(),
+        next_cursor: None,
+        next_before: None,
+    };
+    'batches: loop {
+        // Sixteen rows with both default captures are about one MiB.
+        // Fetch one extra to distinguish a continuation from exhaustion.
+        let remaining = size - entries.len();
+        let batch = if q.bodies {
+            remaining.min(16)
+        } else {
+            remaining
+        };
+        // The database omits unrequested bodies, including the lookahead.
+        let query = sqlx::query_as(
+            "SELECT id, uid, session_id, request_id, plane, method, runbook_ref,
                 token_jti, status, latency_ms,
                 CASE WHEN $12 THEN request END AS request,
                 CASE WHEN $12 THEN response END AS response, created_at::text
@@ -473,28 +520,43 @@ async fn audit_page(
             AND (NOT $9 OR status >= 400)
             AND ($10::timestamptz IS NULL OR (created_at,id)<($10,$11))
           ORDER BY created_at DESC,id DESC LIMIT $7",
-    )
-    .bind(tenant)
-    .bind(&q.uid)
-    .bind(&q.session_id)
-    .bind(&q.runbook)
-    .bind(from)
-    .bind(to)
-    .bind(page.fetch())
-    .bind(before)
-    .bind(q.errors_only)
-    .bind(
-        parse_cursor(&page.after.as_ref().map(|k| k.0.clone()))
-            .map_err(|_| crate::report_page::invalid())?,
-    )
-    .bind(page.after.as_ref().map(|k| &k.1))
-    .bind(q.bodies)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let mut entries: Vec<dto::AuditEntryDto> = rows
-        .into_iter()
-        .map(
+        )
+        .bind(tenant)
+        .bind(&q.uid)
+        .bind(&q.session_id)
+        .bind(&q.runbook)
+        .bind(from)
+        .bind(to)
+        .bind((batch + 1) as i64)
+        .bind(before)
+        .bind(q.errors_only)
+        .bind(
+            parse_cursor(&after.as_ref().map(|k| k.0.clone()))
+                .map_err(|_| crate::report_page::invalid())?,
+        )
+        .bind(after.as_ref().map(|k| &k.1))
+        .bind(q.bodies);
+        let rows: Vec<(
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<i32>,
+            Option<i32>,
+            Option<serde_json::Value>,
+            Option<serde_json::Value>,
+            String,
+        )> = match snapshot.as_mut() {
+            Some(tx) => query.fetch_all(&mut **tx).await,
+            None => query.fetch_all(db).await,
+        }
+        .map_err(storage)?;
+        let count = rows.len();
+        let items = rows.into_iter().map(
             |(
                 id,
                 uid,
@@ -524,19 +586,46 @@ async fn audit_page(
                 response: q.bodies.then_some(response).flatten(),
                 created_at,
             },
-        )
-        .collect();
-    // A full page implies more may exist; the last row's created_at is the
-    // cursor for the next (older) page.
-    let next_cursor = page.finish(&mut entries, |row| (row.created_at.clone(), row.id.clone()))?;
-    let next_before = (Some(entries.len()) == page.size)
-        .then(|| entries.last().map(|e| e.created_at.clone()))
-        .flatten();
-    Ok(dto::AuditResponse {
-        next_cursor,
-        entries,
-        next_before,
-    })
+        );
+        if !q.bodies {
+            entries.extend(items);
+            result.next_cursor =
+                page.finish(&mut entries, |row| (row.created_at.clone(), row.id.clone()))?;
+            if entries.len() == size {
+                result.next_before = entries.last().map(|row| row.created_at.clone());
+            }
+            break;
+        }
+        for (i, entry) in items.take(batch).enumerate() {
+            let more = i + 1 < count;
+            let key = (entry.created_at.clone(), entry.id.clone());
+            let envelope = dto::AuditResponse {
+                entries: Vec::new(),
+                next_cursor: if more {
+                    Some(page.encode(key.clone())?)
+                } else {
+                    None
+                },
+                next_before: (more || entries.len() + 1 == size).then(|| entry.created_at.clone()),
+            };
+            entry_bytes += usize::from(!entries.is_empty()) + json_bytes(&entry)?;
+            // Always make progress. Never split an oversized first row.
+            if !entries.is_empty() && entry_bytes + json_bytes(&envelope)? > state.audit_bytes {
+                break 'batches;
+            }
+            entries.push(entry);
+            after = Some(key);
+            result = envelope;
+        }
+        if count <= batch || entries.len() == size {
+            break;
+        }
+    }
+    if let Some(tx) = snapshot {
+        tx.commit().await.map_err(storage)?;
+    }
+    result.entries = entries;
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------

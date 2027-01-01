@@ -12143,6 +12143,12 @@ limited by `MUNARIUM_INTERACTION_BODY_MAX`, which defaults to 32 KiB. Larger or
 non-JSON bodies are stored as a `{sha256, bytes_len}` summary. The gRPC
 plane records envelopes only, so REST is the full-body audit surface.
 
+For pages with bodies, `MUNARIUM_REPORT_AUDIT_BYTES` defaults to 8 MiB
+of JSON per page. A larger first entry is sent whole by itself. A 1.6
+client that stops when it receives fewer rows than requested can miss
+entries. Follow [the report cursor](../api/rest.md#audit-pages-with-bodies)
+on every page until it is absent.
+
 Under overload, capture is best-effort by design. Records travel through a
 bounded channel to one writer task. When the channel fills, the system
 drops a record with a warning instead of slowing the data plane.

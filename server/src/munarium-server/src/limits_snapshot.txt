@@ -94,6 +94,7 @@ code_mode.table_bytes bytes 0 33554432 268435456
 code_mode.output_bytes bytes 0 32768 32768
 mcp.turns turns 1 5 10
 report.usage_rows rows 1 500 500
+report.audit_bytes bytes 1 8388608 none
 report.rows rows 1 100 1000
 report.endpoints rows 1 20 1000
 console.audit_rows rows 1 100 500

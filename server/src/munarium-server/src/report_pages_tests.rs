@@ -49,6 +49,107 @@ async fn get(state: &Arc<AppState>, path: &str, token: &str, status: u16) -> Val
     serde_json::from_slice(&body).unwrap()
 }
 
+async fn captured_audit(rows: i32, bytes: i32) -> (Arc<AppState>, String) {
+    let (state, tenant) = fixture(rows).await;
+    sqlx::query(
+        "UPDATE interactions SET
+             uid = 'capture',
+             request = to_jsonb(repeat('x', $2)),
+             response = to_jsonb(repeat('y', $2))
+         WHERE tenant_id=$1",
+    )
+    .bind(&tenant)
+    .bind(bytes)
+    .execute(state.pg_pool().unwrap())
+    .await
+    .unwrap();
+    (state, tenant)
+}
+
+async fn next_audit(state: &Arc<AppState>, cursor: &str) -> Value {
+    let mut request = tonic::Request::new(pb::ServerApiRequest {
+        query_parameters: [
+            ("uid", "capture"),
+            ("bodies", "true"),
+            ("cursor", cursor),
+            ("limit", "1000"),
+        ]
+        .into_iter()
+        .map(|(name, value)| pb::ServerApiParameter {
+            name: name.into(),
+            value: value.into(),
+        })
+        .collect(),
+        ..Default::default()
+    });
+    request
+        .metadata_mut()
+        .insert("authorization", "Bearer operator".parse().unwrap());
+    request
+        .metadata_mut()
+        .insert("munarium-uid", "operator".parse().unwrap());
+    let rpc = crate::grpc_api::ServerApiSvc::new(state.clone());
+    serde_json::from_slice(&rpc.audit(request).await.unwrap().into_inner().body).unwrap()
+}
+
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+async fn audit_bodies_end_a_page_early_and_resume_through_grpc() {
+    let (state, _) = captured_audit(129, 32_766).await;
+    let path = "audit?uid=capture&bodies=true&limit=1000";
+    let page = get(&state, path, "operator", 200).await;
+    let rows = page["entries"].as_array().unwrap();
+    // Each pair alone is 65,536 bytes. Even without its metadata a
+    // 128th pair fills 8 MiB, so a 128th entry cannot fit.
+    assert_eq!(rows.len(), 127);
+    assert!(serde_json::to_vec(&page).unwrap().len() <= 8 * 1024 * 1024);
+    assert_eq!(page["next_before"], rows.last().unwrap()["created_at"]);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    get(&state, &format!("{path}&cursor={cursor}"), "other", 400).await;
+    get(&state, &format!("{path}&cursor={cursor}"), "reader", 403).await;
+    get(
+        &state,
+        &format!("audit?uid=capture&cursor={cursor}"),
+        "operator",
+        400,
+    )
+    .await;
+    let rest = next_audit(&state, cursor).await;
+    assert!(rest["next_cursor"].is_null() && rest["next_before"].is_null());
+    let all: Vec<_> = rows
+        .iter()
+        .chain(rest["entries"].as_array().unwrap())
+        .collect();
+    assert_eq!(all.len(), 129);
+    for (i, row) in all.into_iter().enumerate() {
+        assert_eq!(row["created_at"], rows[0]["created_at"]);
+        assert_eq!(row["id"], format!("r{:05}", 129 - i));
+        assert_eq!(row["request"], "x".repeat(32_766));
+        assert_eq!(row["response"], "y".repeat(32_766));
+    }
+    let default = get(&state, "audit?uid=capture&bodies=true", "operator", 200).await;
+    assert_eq!(default["entries"].as_array().unwrap().len(), 100);
+    assert!(default["next_cursor"].is_string() && default["next_before"].is_string());
+    assert!(serde_json::to_vec(&default).unwrap().len() <= 8 * 1024 * 1024);
+}
+
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+async fn audit_bodies_send_an_oversize_first_row_whole() {
+    let (state, tenant) = captured_audit(3, 10).await;
+    sqlx::query("UPDATE interactions SET response=to_jsonb(repeat('z',8388609)) WHERE tenant_id=$1 AND id='r00003'")
+        .bind(tenant).execute(state.pg_pool().unwrap()).await.unwrap();
+    let page = get(&state, "audit?uid=capture&bodies=true", "operator", 200).await;
+    let rows = page["entries"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["response"].as_str().unwrap().len(), 8_388_609);
+    assert_eq!(page["next_before"], rows[0]["created_at"]);
+    let rest = next_audit(&state, page["next_cursor"].as_str().unwrap()).await;
+    assert_eq!(rest["entries"][0]["id"], "r00002");
+    assert_eq!(rest["entries"][1]["id"], "r00001");
+    assert!(rest.get("next_cursor").is_none() && rest.get("next_before").is_none());
+}
+
 #[tokio::test]
 #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
 async fn large_report_page() {
@@ -661,4 +762,62 @@ async fn pg_evidence_default_end_uses_database_time_and_survives_paging() {
     assert!(more["next_cursor"].is_null());
     let fresh = get(&state, "evidence?limit=2", "operator", 200).await;
     assert_eq!(fresh["hierarchy_turns"], 0);
+}
+
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+async fn audit_bodies_count_the_exact_json_and_keep_metadata_independent() {
+    let (mut state, tenant) = captured_audit(3, 512).await;
+    sqlx::query("UPDATE interactions SET request = jsonb_build_object('escaped',repeat(chr(10)||chr(34)||'魚',100)) WHERE tenant_id=$1")
+        .bind(tenant).execute(state.pg_pool().unwrap()).await.unwrap();
+    let path = "audit?uid=capture&bodies=true&limit=3";
+    let full = get(&state, path, "operator", 200).await;
+    assert_eq!(full["entries"].as_array().unwrap().len(), 3);
+    assert!(full.get("next_cursor").is_none());
+    assert_eq!(full["next_before"], full["entries"][2]["created_at"]);
+    let exact = serde_json::to_vec(&full).unwrap().len();
+    Arc::get_mut(&mut state).unwrap().audit_bytes = exact;
+    assert_eq!(get(&state, path, "operator", 200).await, full);
+    Arc::get_mut(&mut state).unwrap().audit_bytes = exact - 1;
+    let cut = get(&state, path, "operator", 200).await;
+    assert_eq!(cut["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(cut["next_before"], cut["entries"][1]["created_at"]);
+    assert!(serde_json::to_vec(&cut).unwrap().len() <= state.audit_bytes);
+    let last = next_audit(&state, cut["next_cursor"].as_str().unwrap()).await;
+    assert_eq!(last["entries"][0], full["entries"][2]);
+    assert!(last.get("next_cursor").is_none() && last.get("next_before").is_none());
+
+    Arc::get_mut(&mut state).unwrap().audit_bytes = 1;
+    let one = get(&state, path, "operator", 200).await;
+    assert_eq!(one["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(one["entries"][0], full["entries"][0]);
+    assert!(one["next_cursor"].is_string());
+    assert_eq!(one["next_before"], one["entries"][0]["created_at"]);
+    let metadata = get(&state, "audit?uid=capture", "operator", 200).await;
+    assert_eq!(metadata["entries"].as_array().unwrap().len(), 3);
+    assert!(metadata["entries"][0].get("request").is_none());
+    let empty = get(&state, "audit?uid=missing&bodies=true", "operator", 200).await;
+    assert_eq!(empty, serde_json::json!({"entries":[]}));
+
+    let response = crate::rest::router(state.clone())
+        .oneshot(
+            Request::get("/admin/audit?uid=capture&bodies=true")
+                .header("authorization", "Bearer operator")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let html = String::from_utf8(
+        to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    for method in ["route-00003", "route-00002", "route-00001"] {
+        assert!(html.contains(method), "{method}");
+    }
+    assert!(!html.contains('魚') && !html.contains(&"y".repeat(512)));
 }

@@ -412,6 +412,7 @@ limits! {
     CodeOutput, "code_mode.output_bytes", "bytes", SharedResource, Fixed, 0, 32_768, Some(32_768), "Result of one Code Mode run";
     McpTurns, "mcp.turns", "turns", Acceptance, Request, 1, 5, Some(10), "Turns per MCP session page";
     UsageRows, "report.usage_rows", "rows", Acceptance, Request, 1, 500, Some(500), "Usage groups per page";
+    AuditBytes, "report.audit_bytes", "bytes", SharedResource, Deployment, 1, 8388608, None, "Audit JSON page with bodies, allowing one larger entry";
     ReportRows, "report.rows", "rows", Acceptance, Request, 1, 100, Some(1_000), "Audit report rows";
     EndpointRows, "report.endpoints", "rows", Acceptance, Request, 1, 20, Some(1_000), "Endpoints report rows";
     ConsoleAudit, "console.audit_rows", "rows", Acceptance, Request, 1, 100, Some(500), "Request audit rows on a console page";
