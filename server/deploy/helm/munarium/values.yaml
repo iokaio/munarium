@@ -61,6 +61,46 @@ builder:
   staging:
     sizeLimit: ""
 
+# Optional compute worker for Code Mode (1.7.0). Off by default, which renders
+# no object and no Server setting for it. Enabled, a separate
+# `munarium-compute` Deployment runs client programs on sealed evidence, each
+# in a process of its own, and the serving pods get the four
+# MUNARIUM_COMPUTE_* settings. The Server image must contain Code Mode, and
+# the tool stays off until an operator turns it on for a tenant.
+compute:
+  enabled: false
+  # The worker image, built from server/compute/Dockerfile. An empty
+  # repository fails the render. An empty tag means the chart's appVersion,
+  # because the worker must match Server. `digest` (sha256:...) replaces the tag.
+  image:
+    repository: ""
+    tag: ""
+    digest: ""
+  # Two runs at a time in each replica.
+  replicas: 1
+  # Mutual TLS. Both Secrets carry `ca.crt`, `tls.crt` and `tls.key` and must
+  # exist before the install. `secretName` is the worker's own pair, for the
+  # Service name munarium-compute. `clientSecretName` is the pair with which
+  # Server identifies itself; `serverName` is the exact DNS name in that
+  # certificate, and the worker refuses every other caller.
+  tls:
+    secretName: munarium-compute-tls
+    clientSecretName: munarium-compute-client-tls
+    serverName: munarium-server
+  # The render fails below one processor (request, and limit if set) or
+  # 768Mi of memory. Two runs take up to 256Mi each and the worker holds up to
+  # two tables of 32Mi beside them; the rest is the worker itself and a margin.
+  # Write memory in Mi or Gi.
+  resources:
+    requests: { cpu: "1", memory: 1Gi }
+    limits: { cpu: "2", memory: 1Gi }
+  # A stopping worker finishes its runs, which takes up to 15 seconds.
+  terminationGracePeriodSeconds: 30
+  # Only AMD64 is tested.
+  nodeSelector:
+    kubernetes.io/os: linux
+    kubernetes.io/arch: amd64
+
 # HTTPS on Server's REST listener (API, MCP, console) and direct gRPC
 # listener: MUNARIUM_TLS, 1.6.0. Enabled is the default and the recommended
 # deployment. `secretName` names a kubernetes.io/tls Secret: `tls.crt` holds

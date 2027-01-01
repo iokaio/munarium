@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check_release_versions import INSTALL_DOCS, check
+from check_release_versions import INSTALL_DOCS, OTHER_PRODUCTS, check
 
 SOURCE = "2.4.0"
 PUBLISHED = "2.3.2"
@@ -118,6 +118,33 @@ class ReleaseVersionTests(unittest.TestCase):
         )
         self.write()
         self.assertTrue(any("README.md" in error for error in check(self.root, ("server",))))
+
+    def test_other_products_are_known_by_file_name_and_version(self):
+        for path, text in OTHER_PRODUCTS:
+            with self.subTest(path=path, text=text):
+                found = next(v for v in ("0.19.0", "2.8.6", "52.0.1") if v in text)
+                self.files[path] = f"uses {text}.\n"
+                self.write()
+                self.assertEqual(check(self.root, ("server",)), [])
+                for line in (
+                    f"Current Server version 9.9.9 with {text}",  # a wrong Munarium version beside it
+                    text.replace(found, "9.9.9"),  # another version of the same product
+                    f"Munarium {found}",  # the same version under another name
+                ):
+                    self.files[path] = f"{line}\n"
+                    self.write()
+                    errors = check(self.root, ("server",))
+                    self.assertEqual(len(errors), 1, (line, errors))
+                    self.assertIn(f"{path}:1:", errors[0])
+                # The same words in another file are not known either.
+                self.files[path] = ""
+                self.files["server/compute/notes.md"] = f"{text}\n"
+                self.write()
+                errors = check(self.root, ("server",))
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("server/compute/notes.md:1:", errors[0])
+                del self.files["server/compute/notes.md"]
+                (self.root / "server/compute/notes.md").unlink()
 
     def test_unpublished_or_mutable_install_tag_fails(self):
         for tag in (f"{SOURCE}-rc.1", "latest", "2.4"):

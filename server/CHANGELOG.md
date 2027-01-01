@@ -45,6 +45,10 @@ for registry availability, digests and public signing instructions. The detailed
   reads up to ten million cells, 128 MiB per XLS file and 1 GiB per unpacked
   workbook archive. Upgrade all workers before submitting larger inputs.
   Upload limits stay unchanged.
+- The [Helm chart](deploy/helm/munarium/README.md#compute-worker) and a second
+  Compose file can run the compute worker for Code Mode. Both leave it off by
+  default. `tls-init --client <name>` generates the client certificate with
+  which Server identifies itself to the worker.
 
 - [Server metrics](docs/guides/measuring-performance.md) now report cumulative
   wait seconds for PostgreSQL connections, evidence and inference admission,

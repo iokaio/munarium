@@ -111,6 +111,8 @@ docker compose up --build          # postgres+pgvector, a generated TLS set, mun
 # optional profiles:
 docker compose --profile gateway up      # + Envoy gateway plane on :8443
 docker compose --profile s3 up -d minio  # + MinIO, the s3 source-store smoke target
+# + the compute worker for Code Mode; docker-compose.code-mode.yml names the setting it needs
+docker compose -f docker-compose.yml -f docker-compose.code-mode.yml up --build
 
 # Server serves HTTPS by default (1.6.0). Trust the generated CA from the host:
 docker compose cp tls-init:/home/nonroot/set/ca.crt munarium-tls/ca.crt

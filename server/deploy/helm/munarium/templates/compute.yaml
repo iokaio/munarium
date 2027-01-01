@@ -1,0 +1,101 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- if include "munarium.computeEnabled" . }}
+{{- $c := .Values.compute }}
+{{- $image := $c.image | default dict }}
+{{- $repository := required "compute.image.repository is required with compute.enabled: set it to a registry that holds your build of server/compute/Dockerfile" $image.repository }}
+{{- $replicas := dig "replicas" 1 $c }}
+{{- if not (regexMatch "^[0-9]+$" (toString $replicas)) }}
+{{- fail (printf "compute.replicas must be a non-negative integer; got %v" $replicas) }}
+{{- end }}
+{{- $term := dig "terminationGracePeriodSeconds" 30 $c }}
+{{- if le (int $term) 15 }}
+{{- fail (printf "compute.terminationGracePeriodSeconds (%v) must be above 15, so a stopping worker can finish its runs" $term) }}
+{{- end }}
+# The optional compute worker for Code Mode. It runs client programs, so it gets
+# nothing but its own certificate: no service account token, no other Secret, no
+# writable file system and no way out of the pod.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: munarium-compute
+  labels: { app: munarium-compute }
+spec:
+  replicas: {{ $replicas }}
+  selector:
+    matchLabels: { app: munarium-compute }
+  template:
+    metadata:
+      labels: { app: munarium-compute }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ $term }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The certificate Secret is mounted group-readable for this group.
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      {{- with dig "nodeSelector" (dict "kubernetes.io/os" "linux" "kubernetes.io/arch" "amd64") $c }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: munarium-compute
+          image: {{ if $image.digest }}{{ printf "%s@%s" $repository $image.digest | quote }}{{ else }}{{ printf "%s:%s" $repository ($image.tag | default .Chart.AppVersion) | quote }}{{ end }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          ports:
+            - { name: compute, containerPort: 50052 }
+          env:
+            - { name: COMPUTE_CA_FILE, value: /etc/munarium/compute/ca.crt }
+            - { name: COMPUTE_CERT_FILE, value: /etc/munarium/compute/tls.crt }
+            - { name: COMPUTE_KEY_FILE, value: /etc/munarium/compute/tls.key }
+            - { name: COMPUTE_SERVER_NAME, value: {{ dig "tls" "serverName" "munarium-server" $c | quote }} }
+          # The operations listener stays on loopback, so the probes run in the pod.
+          livenessProbe:
+            exec: { command: [/worker, live] }
+            timeoutSeconds: 5
+          readinessProbe:
+            exec: { command: [/worker, ready] }
+            timeoutSeconds: 5
+          resources:
+            {{- include "munarium.computeResources" . | nindent 12 }}
+          volumeMounts:
+            - { name: tls, mountPath: /etc/munarium/compute, readOnly: true }
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ dig "tls" "secretName" "munarium-compute-tls" $c | quote }}
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: munarium-compute
+spec:
+  selector: { app: munarium-compute }
+  ports:
+    - { name: compute, port: 50052, targetPort: 50052 }
+---
+# Only the serving pods reach the worker, and the worker reaches nothing. This
+# holds only where the cluster's network plugin enforces network policies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: munarium-compute
+spec:
+  podSelector:
+    matchLabels: { app: munarium-compute }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: munarium-server }
+      ports:
+        - { protocol: TCP, port: 50052 }
+  egress: []
+{{- end }}

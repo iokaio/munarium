@@ -1,6 +1,7 @@
 {{- $hasSetPolicy := ne (.Values.mcp | default dict).setPolicy nil -}}
 {{- $mcpPolicy := (.Values.mcp | default dict).generationPolicy -}}
 {{- $tls := include "munarium.tlsEnabled" . -}}
+{{- $compute := include "munarium.computeEnabled" . -}}
 {{- $console := .Values.console | default dict -}}
 {{- $auth := $console.auth | default "token" -}}
 {{- $direct := eq $auth "oidc" -}}
@@ -71,7 +72,7 @@ spec:
         # distroless nonroot uid/gid.
         runAsUser: 65532
         runAsGroup: 65532
-        {{- if $tls }}
+        {{- if or $tls $compute }}
         # The certificate Secret is mounted group-readable for this group.
         fsGroup: 65532
         {{- end }}
@@ -111,11 +112,18 @@ spec:
             - { name: MUNARIUM_CA_BUNDLE_FILE, value: /etc/munarium/outbound-ca/ca.crt }
             {{- end }}
             {{- end }}
+            {{- if $compute }}
+            # The compute worker for Code Mode, over mutual TLS (compute.enabled).
+            - { name: MUNARIUM_COMPUTE_URL, value: "https://munarium-compute:50052" }
+            - { name: MUNARIUM_COMPUTE_CA_FILE, value: /etc/munarium/compute/ca.crt }
+            - { name: MUNARIUM_COMPUTE_CERT_FILE, value: /etc/munarium/compute/tls.crt }
+            - { name: MUNARIUM_COMPUTE_KEY_FILE, value: /etc/munarium/compute/tls.key }
+            {{- end }}
           livenessProbe:
             httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
           readinessProbe:
             httpGet: { path: /readyz, port: 8080{{ include "munarium.probeScheme" . }} }
-          {{- if or $hasSetPolicy $mcpPolicy $tls $federated }}
+          {{- if or $hasSetPolicy $mcpPolicy $tls $federated $compute }}
           volumeMounts:
             {{- if $hasSetPolicy }}
             - { name: mcp-set-policy, mountPath: /etc/munarium/mcp-sets, readOnly: true }
@@ -131,6 +139,9 @@ spec:
             {{- if $identity.caConfigMap }}
             - { name: outbound-ca, mountPath: /etc/munarium/outbound-ca, readOnly: true }
             {{- end }}
+            {{- end }}
+            {{- if $compute }}
+            - { name: compute-client, mountPath: /etc/munarium/compute, readOnly: true }
             {{- end }}
       volumes:
         {{- if $hasSetPolicy }}
@@ -153,6 +164,12 @@ spec:
           configMap:
             name: {{ . | quote }}
         {{- end }}
+        {{- end }}
+        {{- if $compute }}
+        - name: compute-client
+          secret:
+            secretName: {{ dig "tls" "clientSecretName" "munarium-compute-client-tls" .Values.compute | quote }}
+            defaultMode: 0440
         {{- end }}
           {{- end }}
 {{- if .Values.workloadIdentity.clientId }}

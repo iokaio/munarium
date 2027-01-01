@@ -39,6 +39,18 @@ HISTORY = re.compile(
 EXAMPLE = re.compile(r"(^|/)(demo|fixtures?|examples?|tests?|conformance|lab|q01)(/|_)")
 OTHER = re.compile(r"(^|/)(contract[s]?|release-tools|\.github|_proto)(/|$)|\.lock(file)?$")
 
+# Versions of other products, each bound to one file, one name and one version.
+GUEST = "server/compute/guest/THIRD-PARTY-NOTICES.txt"
+ENGINE = "server/compute/engine/README.md"
+OTHER_PRODUCTS = (
+    (GUEST, "QuickJS-ng 0.19.0"),
+    (GUEST, "https://github.com/quickjs-ng/quickjs/releases/tag/v0.19.0"),
+    (GUEST, "dlmalloc version 2.8.6"),
+    (GUEST, "* Version 2.8.6 Wed Aug 29 06:57:58 2012  Doug Lea"),
+    (ENGINE, "QuickJS-ng 0.19.0"),
+    (ENGINE, "Wasmtime 52.0.1"),
+)
+
 
 def version(value):
     if not isinstance(value, str) or not STABLE.fullmatch(value):
@@ -485,6 +497,10 @@ def context(path, line, token, default):
     after = line[token.end() :]
     names = NAME.findall(before)
     p = names[-1].lower() if names else default
+    for file, text in OTHER_PRODUCTS:
+        at = token.start() - text.find(token[0])
+        if path == file and token[0] in text and at >= 0 and line.startswith(text, at):
+            return p, "other"
     if HISTORY.search(path) or path.endswith((".gitignore", "AGENTS.md")):
         return p, "historical"
     if OTHER.search(path) or "THIRD_PARTY_NOTICES" in path or "Dockerfile" in path:

@@ -2720,6 +2720,7 @@ mod tests {
             &crate::tls_init::Options {
                 out: dir.to_owned(),
                 services: vec!["lens".into()],
+                clients: Vec::new(),
                 sans: vec![],
                 days: 1,
                 keep_existing: false,

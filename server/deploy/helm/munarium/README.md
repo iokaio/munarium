@@ -82,6 +82,14 @@ digest value; use a Helm post-renderer to replace the image with
 | `builder.resources` / `builder.strategy` | `{}` / `{}` | the builder container's resources and the builder Deployment's update strategy, rendered verbatim when set |
 | `builder.shutdownGraceSecs` / `builder.terminationGracePeriodSeconds` | `20` / `30` | the builders' `MUNARIUM_SHUTDOWN_GRACE_SECS` (drain bound) and the pod termination grace. The render fails unless `1 <= shutdownGraceSecs < terminationGracePeriodSeconds` |
 | `builder.staging.sizeLimit` | `""` | a size such as `64Gi` mounts disk-backed `emptyDir` volumes for the build workspace (`MUNARIUM_DATASTORE_STAGING_ROOT=/var/munarium/staging`) and `/tmp` scratch. Empty mounts none |
+| `compute.enabled` | `false` | 1.7.0: renders the optional [compute worker](#compute-worker) for Code Mode and gives the serving pods the four `MUNARIUM_COMPUTE_*` settings. Off renders nothing for it |
+| `compute.image.repository` / `compute.image.tag` / `compute.image.digest` | _(required)_ / `""` / `""` | the worker image, built from `server/compute/Dockerfile`. An empty tag means the chart's app version, because the worker must match Server. A digest (`sha256:...`) replaces the tag |
+| `compute.replicas` | `1` | worker pods. Each runs two programs at a time |
+| `compute.tls.secretName` / `compute.tls.clientSecretName` | `munarium-compute-tls` / `munarium-compute-client-tls` | Secrets with `ca.crt`, `tls.crt` and `tls.key`: the worker's own pair, and the pair with which Server identifies itself to the worker |
+| `compute.tls.serverName` | `munarium-server` | `COMPUTE_SERVER_NAME`: the exact DNS name in Server's client certificate. The worker refuses every other caller, also one with a certificate of the same CA |
+| `compute.resources` | 1 CPU and `1Gi` requested, 2 CPU and `1Gi` at most | the worker container's resources. The render fails below 1 CPU (request, and limit if set) or `768Mi` of memory. Write memory in `Mi` or `Gi` |
+| `compute.terminationGracePeriodSeconds` | `30` | must be above 15, so a stopping worker finishes its runs |
+| `compute.nodeSelector` | Linux on AMD64 | the tested platform. ARM64 is not offered yet |
 | `tls.enabled` | `true` | 1.6.0: HTTPS on Server's REST and direct gRPC listeners. Mounts the Secret below read-only at `/etc/munarium/tls` (mode `0440`, the pod's `fsGroup` 65532), sets `MUNARIUM_TLS_CERT_FILE` and `MUNARIUM_TLS_KEY_FILE`, and switches the probes to `scheme: HTTPS`, on both pod groups. Values without a `tls` key (as reused from a 1.5 release) render TLS too. `false` renders the explicit plaintext opt-out `MUNARIUM_TLS=disabled` and nothing else |
 | `tls.secretName` | `munarium-server-tls` | a `kubernetes.io/tls` Secret: `tls.crt` holds the leaf and then any intermediates, `tls.key` its key. The certificate must list the names callers use, such as `munarium-server`. `munarium-server tls-init --out <dir> --name munarium-server` generates a set; `kubectl create secret tls munarium-server-tls --cert <dir>/munarium-server.crt --key <dir>/munarium-server.key` installs it. Rotate by replacing the Secret and restarting |
 | `tls.publicUrl` | `""` | `MUNARIUM_CONSOLE_PUBLIC_URL`. With `tls.enabled=false` behind a load balancer that serves HTTPS, set its `https://` origin so the console keeps `Secure` cookies. An `http://` origin with `tls.enabled` fails the render |
@@ -277,6 +285,78 @@ and staging capacity ([SCALE-2-T1](../../../docs/design/scale-out.md#scale-2-t1)
 [plan](../../../docs/design/cluster-qualification-plan.md#plan-scale-2-t1)).
 `scripts/test_helm_chart.py` checks the rendering; PostgreSQL tests check the
 drain and release.
+
+## Compute worker
+
+`compute.enabled: true` adds the worker that runs Code Mode programs, a
+Deployment, a Service and a NetworkPolicy named `munarium-compute`. The Server
+image must contain Code Mode, and every tenant starts with it off.
+
+**The NetworkPolicy only has an effect where the cluster's network plugin
+enforces network policies.** Kubernetes accepts the object without an error
+when nothing enforces it. Where it is enforced, only the serving pods reach the
+worker, and the worker reaches nothing, not even DNS. Check this on your
+cluster before you turn Code Mode on for a tenant: a pod without the label
+`app: munarium-server` must not be able to open `munarium-compute:50052`.
+
+Some network plugins apply a policy only shortly after a new pod has started. A
+check on a running pod does not show this. On one k3s v1.34.3 node, another pod
+could connect to a restarted worker for 0.3 to 0.5 seconds although the policy
+already existed. A test pod with the worker's label could open connections to
+other addresses for about one second, and a connection opened in that time
+stayed open. Mutual TLS protects the worker's port meanwhile: it refuses every
+caller without Server's certificate. The worker itself opens no connection. If
+you need the policy from the first moment, use a network plugin that guarantees
+it. The same delay can refuse the first connection of a new serving pod.
+
+**Certificates.** Create both Secrets before you enable the worker, because the
+worker pods and the Server pods wait for them. Generate a set for these two
+alone, or issue the pairs from a corporate CA. The worker's certificate lists
+`munarium-compute`, and Server's is a client certificate that lists
+`compute.tls.serverName`:
+
+```bash
+munarium-server tls-init --out compute-tls --name munarium-compute --client munarium-server
+kubectl -n munarium create secret generic munarium-compute-tls \
+  --from-file=ca.crt=compute-tls/ca.crt \
+  --from-file=tls.crt=compute-tls/munarium-compute.crt \
+  --from-file=tls.key=compute-tls/munarium-compute.key
+kubectl -n munarium create secret generic munarium-compute-client-tls \
+  --from-file=ca.crt=compute-tls/ca.crt \
+  --from-file=tls.crt=compute-tls/munarium-server.crt \
+  --from-file=tls.key=compute-tls/munarium-server.key
+```
+
+Both sides read replaced files for new connections without a restart.
+
+**What the pod gets.** Its own certificate and key, and nothing else: no
+service account token, no service environment variables, no writable volume, no
+capabilities, user 65532, a read-only root file system and the seccomp profile
+`RuntimeDefault`. The metrics of the worker listen on loopback in the pod, so
+the chart adds no scrape annotation. The probes run `/worker live` and
+`/worker ready` in the container.
+
+**Amounts.** Two runs share a pod. Each takes up to 256 MiB, and the worker
+holds up to two tables of 32 MiB beside them. With the worker itself and a
+margin, 768 MiB is the least the chart accepts. It also refuses less than one
+processor: a run that waits for the processor reaches its 10 second limit
+although the program is within every other limit. The chart cannot limit the
+number of processes in the pod. Set `podPidsLimit` on the nodes; 64 is enough.
+
+The MCP settings that publish the tool are not chart values. Set
+`MUNARIUM_MCP`, `MUNARIUM_MCP_TOOL_SETS` and the token secret as described
+below. The chart gives the builder group no compute setting, because it serves
+no MCP request.
+
+To remove the worker, turn Code Mode off for all tenants and set
+`compute.enabled: false`.
+
+Checked on 1 January 2027 on one k3s 1.33.4 node on AMD64, whose network plugin
+enforces policies: the rendered worker started, a pod with the label of the
+serving pods ran the worked example and two tables of the largest size at once,
+pods with other labels were refused, and a pod under the worker's policy reached
+neither the Kubernetes API nor DNS. Not checked yet: other clusters, ARM64,
+several nodes, and the serving pods themselves against the worker.
 
 ## What the chart does NOT wire (and the workaround)
 

@@ -52,6 +52,63 @@ true
 {{- end -}}
 
 {{/*
+"true" when the optional compute worker is enabled (1.7.0), else "". Values
+carried from an earlier release (`--reuse-values`) have no `compute` key,
+which reads as disabled.
+*/}}
+{{- define "munarium.computeEnabled" -}}
+{{- $c := .Values.compute -}}
+{{- if and (kindIs "map" $c) (eq (toString (index $c "enabled")) "true") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* A processor amount in thousandths: 1, "1.5" or "1500m". */}}
+{{- define "munarium.milliCpu" -}}
+{{- $v := toString . -}}
+{{- if regexMatch "^[0-9]+m$" $v -}}
+{{- trimSuffix "m" $v -}}
+{{- else if regexMatch "^[0-9]+([.][0-9]{1,3})?$" $v -}}
+{{- round (mulf (float64 $v) 1000) 0 | int -}}
+{{- else -}}
+{{- fail (printf "compute.resources: cannot read the processor amount %q; write it like 1, 1.5 or 1500m" $v) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* A memory amount in MiB: "1024Mi" or "1Gi". */}}
+{{- define "munarium.memoryMi" -}}
+{{- $v := toString . -}}
+{{- if regexMatch "^[0-9]+Mi$" $v -}}
+{{- trimSuffix "Mi" $v -}}
+{{- else if regexMatch "^[0-9]+Gi$" $v -}}
+{{- mul 1024 (trimSuffix "Gi" $v | int) -}}
+{{- else -}}
+{{- fail (printf "compute.resources: cannot read the memory amount %q; write it in Mi or Gi" $v) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The compute worker's resources, checked. Reused values from an earlier release
+have none, so the defaults of values.yaml are repeated here.
+*/}}
+{{- define "munarium.computeResources" -}}
+{{- $r := .Values.compute.resources | default (dict "requests" (dict "cpu" "1" "memory" "1Gi") "limits" (dict "cpu" "2" "memory" "1Gi")) -}}
+{{- $requests := $r.requests | default dict -}}
+{{- $limits := $r.limits | default dict -}}
+{{- $request := $requests.cpu | default $limits.cpu -}}
+{{- if or (not $request) (lt (include "munarium.milliCpu" $request | int) 1000) -}}
+{{- fail (printf "compute.resources.requests.cpu (%v) must be at least 1: two runs share the processor, and a run that waits for it can reach its 10 second limit" ($request | default "none")) -}}
+{{- end -}}
+{{- if and $limits.cpu (lt (include "munarium.milliCpu" $limits.cpu | int) 1000) -}}
+{{- fail (printf "compute.resources.limits.cpu (%v) must be at least 1, or absent" $limits.cpu) -}}
+{{- end -}}
+{{- if or (not $limits.memory) (lt (include "munarium.memoryMi" $limits.memory | int) 768) -}}
+{{- fail (printf "compute.resources.limits.memory (%v) must be at least 768Mi: two runs of 256Mi, two tables of 32Mi, the worker itself and a margin" ($limits.memory | default "none")) -}}
+{{- end -}}
+{{- toYaml $r -}}
+{{- end -}}
+
+{{/*
 "true" when Server's listeners serve TLS (1.6.0), else "". TLS is the
 default: values without a `tls` key, as carried by `--reuse-values` from a
 1.5 release, render TLS, and so does `tls.enabled` unset. Only an explicit

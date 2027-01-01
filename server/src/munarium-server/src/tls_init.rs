@@ -3,13 +3,16 @@
 //! and Lens (1.6.0, unit S-23).
 //!
 //! ```console
-//! munarium-server tls-init --out <directory> [--name <service>]... [--san <name>]... [--days <n>] [--keep-existing]
+//! munarium-server tls-init --out <directory> [--name <service>]... [--client <name>]... [--san <name>]... [--days <n>] [--keep-existing]
 //! ```
 //!
 //! Writes `ca.crt`, and `<service>.crt` and `<service>.key` for each service
 //! (by default `server`, `matrix` and `lens`). Each leaf lists its service
 //! name, `localhost`, `127.0.0.1` and `::1`, plus every `--san`, so one set
-//! covers Compose service names and a browser or SDK on the host. Keys are
+//! covers Compose service names and a browser or SDK on the host. `--client`
+//! adds `<name>.crt` and `<name>.key` for a caller that identifies itself by
+//! certificate, such as Server at the compute worker. That leaf is valid for
+//! client authentication only and lists exactly its own name. Keys are
 //! ECDSA P-256. The CA's private key exists only in memory and is never
 //! written, so the set cannot be extended: generate a new one instead.
 //!
@@ -41,12 +44,15 @@ const DEFAULT_SERVICES: [&str; 3] = ["server", "matrix", "lens"];
 const DEFAULT_DAYS: u32 = 365;
 const MAX_DAYS: u32 = 3_650;
 const USAGE: &str = "usage: munarium-server tls-init --out <directory> \
-                     [--name <service>]... [--san <name>]... [--days <n>] [--keep-existing]";
+                     [--name <service>]... [--client <name>]... [--san <name>]... [--days <n>] \
+                     [--keep-existing]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     pub out: PathBuf,
     pub services: Vec<String>,
+    /// Callers that authenticate with a client certificate.
+    pub clients: Vec<String>,
     pub sans: Vec<String>,
     pub days: u32,
     /// Succeed without writing when the complete set is already present.
@@ -82,6 +88,7 @@ fn service_name_ok(name: &str) -> bool {
 pub fn parse(args: &[String]) -> Result<Options, String> {
     let mut out = None;
     let mut services = Vec::new();
+    let mut clients = Vec::new();
     let mut sans = Vec::new();
     let mut days = None;
     let mut keep_existing = false;
@@ -94,18 +101,22 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
         };
         match arg.as_str() {
             "--out" => out = Some(PathBuf::from(value("--out")?)),
-            "--name" => {
-                let name = value("--name")?;
+            flag @ ("--name" | "--client") => {
+                let name = value(flag)?;
                 if !service_name_ok(&name) {
                     return Err(format!(
-                        "--name {name:?}: a service name is lower-case letters, digits and \
+                        "{flag} {name:?}: a service name is lower-case letters, digits and \
                          hyphens (a DNS label), and not \"ca\""
                     ));
                 }
-                if services.contains(&name) {
-                    return Err(format!("--name {name:?} is given twice"));
+                if services.contains(&name) || clients.contains(&name) {
+                    return Err(format!("{flag} {name:?} is given twice"));
                 }
-                services.push(name);
+                if flag == "--name" {
+                    services.push(name);
+                } else {
+                    clients.push(name);
+                }
             }
             "--san" => {
                 let san = value("--san")?;
@@ -131,10 +142,14 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
     let out = out.ok_or_else(|| format!("--out is required. {USAGE}"))?;
     if services.is_empty() {
         services = DEFAULT_SERVICES.iter().map(|s| s.to_string()).collect();
+        if let Some(name) = clients.iter().find(|name| services.contains(name)) {
+            return Err(format!("--client {name:?} is also a service of this set"));
+        }
     }
     Ok(Options {
         out,
         services,
+        clients,
         sans,
         days: days.unwrap_or(DEFAULT_DAYS),
         keep_existing,
@@ -148,6 +163,18 @@ macro_rules! ymd {
         let date: chrono::NaiveDate = $date;
         rcgen::date_time_ymd(date.year(), date.month() as u8, date.day() as u8)
     }};
+}
+
+fn leaves(options: &Options) -> impl Iterator<Item = (&String, ExtendedKeyUsagePurpose)> {
+    let services = options
+        .services
+        .iter()
+        .map(|name| (name, ExtendedKeyUsagePurpose::ServerAuth));
+    let clients = options
+        .clients
+        .iter()
+        .map(|name| (name, ExtendedKeyUsagePurpose::ClientAuth));
+    services.chain(clients)
 }
 
 fn generate(
@@ -181,16 +208,14 @@ fn generate(
         contents: ca_cert.pem(),
         private: false,
     }];
-    for service in &options.services {
-        let mut names = vec![
-            service.clone(),
-            "localhost".to_string(),
-            "127.0.0.1".to_string(),
-            "::1".to_string(),
-        ];
-        for san in &options.sans {
-            if !names.contains(san) {
-                names.push(san.clone());
+    for (service, usage) in leaves(options) {
+        let mut names = vec![service.clone()];
+        if usage == ExtendedKeyUsagePurpose::ServerAuth {
+            names.extend(["localhost", "127.0.0.1", "::1"].map(String::from));
+            for san in &options.sans {
+                if !names.contains(san) {
+                    names.push(san.clone());
+                }
             }
         }
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
@@ -202,7 +227,7 @@ fn generate(
         leaf.distinguished_name = dn;
         leaf.is_ca = IsCa::ExplicitNoCa;
         leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        leaf.extended_key_usages = vec![usage];
         leaf.use_authority_key_identifier_extension = true;
         leaf.not_before = ymd!(not_before);
         leaf.not_after = ymd!(not_after);
@@ -255,27 +280,43 @@ fn verify_existing(options: &Options, now: rustls::pki_types::UnixTime) -> Resul
             .add(cert)
             .map_err(|e| unusable(format!("{}: {e}", ca_path.display())))?;
     }
+    let roots = std::sync::Arc::new(roots);
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
-    let verifier =
-        rustls::client::WebPkiServerVerifier::builder_with_provider(roots.into(), provider)
-            .build()
-            .map_err(|e| unusable(format!("{}: {e}", ca_path.display())))?;
-    for service in &options.services {
+    let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        roots.clone(),
+        provider.clone(),
+    )
+    .build()
+    .map_err(|e| unusable(format!("{}: {e}", ca_path.display())))?;
+    let callers = rustls::server::WebPkiClientVerifier::builder_with_provider(roots, provider)
+        .build()
+        .map_err(|e| unusable(format!("{}: {e}", ca_path.display())))?;
+    for (service, usage) in leaves(options) {
         let cert = options.out.join(format!("{service}.crt"));
         let key = options.out.join(format!("{service}.key"));
         crate::listener_tls::LoadedTls::load(&cert, &key).map_err(unusable)?;
         let chain = read_certs(&cert).map_err(unusable)?;
         let name = rustls::pki_types::ServerName::try_from(service.clone())
             .map_err(|e| unusable(format!("{service}: {e}")))?;
-        verifier
-            .verify_server_cert(&chain[0], &chain[1..], &name, &[], now)
-            .map_err(|e| {
-                unusable(format!(
-                    "{} does not verify against {} for {service}: {e}",
-                    cert.display(),
-                    ca_path.display()
-                ))
-            })?;
+        let verified = if usage == ExtendedKeyUsagePurpose::ClientAuth {
+            callers
+                .verify_client_cert(&chain[0], &chain[1..], now)
+                .and_then(|_| {
+                    let leaf = rustls::server::ParsedCertificate::try_from(&chain[0])?;
+                    rustls::client::verify_server_name(&leaf, &name)
+                })
+        } else {
+            verifier
+                .verify_server_cert(&chain[0], &chain[1..], &name, &[], now)
+                .map(|_| ())
+        };
+        verified.map_err(|e| {
+            unusable(format!(
+                "{} does not verify against {} for {service}: {e}",
+                cert.display(),
+                ca_path.display()
+            ))
+        })?;
     }
     Ok(())
 }
@@ -468,6 +509,9 @@ mod tests {
             &["--out", "d", "--name", "Server"][..],
             &["--out", "d", "--name", "ca"][..],
             &["--out", "d", "--name", "a", "--name", "a"][..],
+            &["--out", "d", "--name", "a", "--client", "a"][..],
+            &["--out", "d", "--client", "server"][..],
+            &["--out", "d", "--client", "*"][..],
             &["--out", "d", "--days", "0"][..],
             &["--out", "d", "--days", "3651"][..],
             &["--out", "d", "--days", "x"][..],
@@ -548,6 +592,73 @@ mod tests {
             .unwrap_err()
             .contains("already exists"));
         assert!(!out.join("server.key").exists());
+    }
+
+    /// The compute worker accepts Server by this certificate. It must not
+    /// serve, and no other certificate of the set may act as a caller.
+    #[test]
+    fn a_client_leaf_authenticates_its_one_name_and_nothing_else() {
+        use rustls::{client::danger::ServerCertVerifier as _, pki_types::ServerName};
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("set");
+        let today = date(2026, 12, 7);
+        let options = keep(&out, &["--client", "caller", "--san", "other"]);
+        assert_eq!(
+            run_with(&options, today, noon(today)).unwrap().files.len(),
+            5
+        );
+        assert!(run_with(&options, today, noon(today))
+            .unwrap()
+            .files
+            .is_empty());
+        let read = |name: &str| {
+            let pem = std::fs::read(out.join(name)).unwrap();
+            let der = rustls_pemfile::certs(&mut &pem[..])
+                .next()
+                .unwrap()
+                .unwrap();
+            der
+        };
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(read("ca.crt")).unwrap();
+        let roots = std::sync::Arc::new(roots);
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let callers = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            roots.clone(),
+            provider.clone(),
+        )
+        .build()
+        .unwrap();
+        let servers = rustls::client::WebPkiServerVerifier::builder_with_provider(roots, provider)
+            .build()
+            .unwrap();
+        let (caller, server) = (read("caller.crt"), read("server.crt"));
+        assert!(callers
+            .verify_client_cert(&caller, &[], noon(today))
+            .is_ok());
+        assert!(callers
+            .verify_client_cert(&server, &[], noon(today))
+            .is_err());
+        let name = |n: &'static str| ServerName::try_from(n).unwrap();
+        assert!(servers
+            .verify_server_cert(&server, &[], &name("server"), &[], noon(today))
+            .is_ok());
+        assert!(servers
+            .verify_server_cert(&caller, &[], &name("caller"), &[], noon(today))
+            .is_err());
+        let leaf = rustls::server::ParsedCertificate::try_from(&caller).unwrap();
+        assert!(rustls::client::verify_server_name(&leaf, &name("caller")).is_ok());
+        for other in ["server", "localhost", "other"] {
+            assert!(rustls::client::verify_server_name(&leaf, &name(other)).is_err());
+        }
+        // A service certificate under the caller's name is not a usable set.
+        for ext in ["crt", "key"] {
+            let to = out.join(format!("caller.{ext}"));
+            std::fs::remove_file(&to).unwrap();
+            std::fs::copy(out.join(format!("server.{ext}")), to).unwrap();
+        }
+        let err = run_with(&options, today, noon(today)).unwrap_err();
+        assert!(err.contains("does not verify against"), "{err}");
     }
 
     #[test]

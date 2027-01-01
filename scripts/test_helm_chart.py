@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Rendering checks for the Server Helm chart's replica count (SCALE-1) and
-optional builder group (SCALE-2).
+"""Rendering checks for the Server Helm chart's replica count (SCALE-1),
+optional builder group (SCALE-2) and optional compute worker.
 
 Each case renders the chart with `helm template` and inspects the deployment.
 They cover the bare chart, the production profile, legacy values (including
@@ -14,7 +14,9 @@ the v1.4.0 chart renders them, apart from the 1.6.0 transport change: with
 the explicit opt-out `tls.enabled=false`, the only difference is the
 `MUNARIUM_TLS=disabled` entry. The TLS cases cover the 1.6.0 default (the
 certificate Secret, the probes' scheme, the group-readable key, the gateway's
-backend verification), values without a `tls` key, and the opt-out.
+backend verification), values without a `tls` key, and the opt-out. The
+compute worker cases cover the disabled default, what the worker's pod gets
+and does not get, Server's four settings, and the smallest amounts.
 
 Limits: this proves what the chart renders, not what a cluster does with it.
 Startup guards, effective provider shares, surge, rollback, and adding and
@@ -411,6 +413,149 @@ def without_tls_opt_out(rendered: str) -> str:
             raise AssertionError(f"expected one {line!r} in the render")
         rendered = rendered.replace(line, "", 1)
     return rendered
+
+
+COMPUTE = ["--set", "compute.enabled=true", "--set", "compute.image.repository=example.invalid/compute"]
+COMPUTE_ENV = [
+    '- { name: MUNARIUM_COMPUTE_URL, value: "https://munarium-compute:50052" }',
+    "- { name: MUNARIUM_COMPUTE_CA_FILE, value: /etc/munarium/compute/ca.crt }",
+    "- { name: MUNARIUM_COMPUTE_CERT_FILE, value: /etc/munarium/compute/tls.crt }",
+    "- { name: MUNARIUM_COMPUTE_KEY_FILE, value: /etc/munarium/compute/tls.key }",
+]
+
+
+@unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
+class ComputeWorkerTests(unittest.TestCase):
+    def test_default_disabled_and_absent_values_render_nothing_for_it(self):
+        default = render()
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertNotIn("compute", default.stdout.lower())
+        for args in (
+            ["--set", "compute=null"],
+            ["--set", "compute.enabled=false", "--set", "compute.replicas=4",
+             "--set", "compute.resources.limits.memory=1Mi"],
+        ):
+            out = render(*args)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout, default.stdout, args)
+
+    def test_values_reused_from_a_release_without_the_key_get_the_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chart = Path(tmp) / "chart"
+            shutil.copytree(CHART, chart)
+            values = (chart / "values.yaml").read_text(encoding="utf-8")
+            start = values.index("\ncompute:\n")
+            end = values.index("\n# HTTPS on Server's REST listener", start)
+            (chart / "values.yaml").write_text(values[:start] + values[end:], encoding="utf-8")
+            reused = render(*COMPUTE, chart=chart)
+            self.assertEqual(reused.returncode, 0, reused.stderr)
+            self.assertEqual(reused.stdout, render(*COMPUTE).stdout)
+
+    def test_the_worker_gets_its_certificate_and_nothing_else(self):
+        doc = named(documents(*COMPUTE), "Deployment", "munarium-compute")
+        self.assertEqual(env_lines(doc), [
+            "- { name: COMPUTE_CA_FILE, value: /etc/munarium/compute/ca.crt }",
+            "- { name: COMPUTE_CERT_FILE, value: /etc/munarium/compute/tls.crt }",
+            "- { name: COMPUTE_KEY_FILE, value: /etc/munarium/compute/tls.key }",
+            '- { name: COMPUTE_SERVER_NAME, value: "munarium-server" }',
+        ])
+        for line in (
+            "automountServiceAccountToken: false",
+            "enableServiceLinks: false",
+            "runAsNonRoot: true",
+            "runAsUser: 65532",
+            "seccompProfile: { type: RuntimeDefault }",
+            "readOnlyRootFilesystem: true",
+            "allowPrivilegeEscalation: false",
+            "capabilities: { drop: [ALL] }",
+            "terminationGracePeriodSeconds: 30",
+            "kubernetes.io/arch: amd64",
+            "exec: { command: [/worker, live] }",
+            "exec: { command: [/worker, ready] }",
+        ):
+            self.assertIn(line, doc)
+        self.assertRegex(doc, r'limits:\n\s+cpu: "2"\n\s+memory: 1Gi\n\s+requests:\n\s+cpu: "1"\n\s+memory: 1Gi')
+        self.assertEqual(doc.count("secretName:"), 1)
+        self.assertIn('secretName: "munarium-compute-tls"', doc)
+        self.assertEqual(doc.count("mountPath:"), 1)
+        for absent in ("emptyDir", "serviceAccountName", "hostPath", "envFrom", "privileged"):
+            self.assertNotIn(absent, doc)
+
+    def test_only_serving_pods_reach_the_worker_and_it_reaches_nothing(self):
+        docs = documents(*COMPUTE, *BUILDER)
+        policy = named(docs, "NetworkPolicy", "munarium-compute")
+        spec = policy.split("\nspec:\n", 1)[1]
+        self.assertEqual(spec.rstrip(), """  podSelector:
+    matchLabels: { app: munarium-compute }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: munarium-server }
+      ports:
+        - { protocol: TCP, port: 50052 }
+  egress: []""")
+        service = named(docs, "Service", "munarium-compute")
+        self.assertIn("selector: { app: munarium-compute }", service)
+        self.assertNotIn("type:", service)
+        for route in (d for d in docs if "Route\n" in d):
+            self.assertNotIn("compute", route)
+
+    def test_serving_pods_get_all_four_settings_and_builders_none(self):
+        plain = documents(*BUILDER)
+        for extra in ([], ["--set", "tls.enabled=false"]):
+            docs = documents(*COMPUTE, *BUILDER, *extra)
+            serving = named(docs, "Deployment", "munarium-server")
+            self.assertEqual(env_lines(serving)[-4:], COMPUTE_ENV)
+            self.assertIn("- { name: compute-client, mountPath: /etc/munarium/compute, readOnly: true }", serving)
+            self.assertIn('secretName: "munarium-compute-client-tls"', serving)
+            self.assertIn("fsGroup: 65532", serving)
+            self.assertNotIn("compute", named(docs, "Deployment", "munarium-builder"))
+        self.assertEqual(
+            named(documents(*COMPUTE, *BUILDER), "Deployment", "munarium-builder"),
+            named(plain, "Deployment", "munarium-builder"),
+        )
+
+    def test_names_and_image_are_configurable(self):
+        app = re.search(r'^appVersion: "([^"]+)"', (CHART / "Chart.yaml").read_text(encoding="utf-8"), re.M)[1]
+        default = named(documents(*COMPUTE), "Deployment", "munarium-compute")
+        self.assertIn(f'image: "example.invalid/compute:{app}"', default)
+        docs = documents(*COMPUTE, "--set", "compute.tls.secretName=worker-pair",
+                         "--set", "compute.tls.clientSecretName=server-pair",
+                         "--set", "compute.tls.serverName=caller.example",
+                         "--set", "compute.image.digest=sha256:abc", "--set", "compute.replicas=3")
+        worker = named(docs, "Deployment", "munarium-compute")
+        self.assertIn('image: "example.invalid/compute@sha256:abc"', worker)
+        self.assertIn('secretName: "worker-pair"', worker)
+        self.assertIn('COMPUTE_SERVER_NAME, value: "caller.example"', worker)
+        self.assertIn("\n  replicas: 3\n", worker)
+        self.assertIn('secretName: "server-pair"', named(docs, "Deployment", "munarium-server"))
+
+    def test_the_smallest_amounts_render_and_less_is_refused(self):
+        smallest = ["--set-string", "compute.resources.requests.cpu=1000m",
+                    "--set", "compute.resources.limits.cpu=1",
+                    "--set", "compute.resources.limits.memory=768Mi",
+                    "--set", "compute.resources.requests.memory=768Mi",
+                    "--set", "compute.terminationGracePeriodSeconds=16"]
+        self.assertIn("memory: 768Mi", named(documents(*COMPUTE, *smallest), "Deployment", "munarium-compute"))
+        self.assertNotIn("cpu: \"2\"", named(documents(*COMPUTE, "--set", "compute.resources.limits.cpu=null"),
+                                             "Deployment", "munarium-compute"))
+        for args, message in (
+            (["--set-string", "compute.resources.requests.cpu=999m"], "requests.cpu (999m) must be at least 1"),
+            (["--set", "compute.resources.requests.cpu=0.5"], "requests.cpu (0.5) must be at least 1"),
+            (["--set", "compute.resources.requests.cpu=null", "--set", "compute.resources.limits.cpu=null"],
+             "requests.cpu (none) must be at least 1"),
+            (["--set-string", "compute.resources.limits.cpu=500m"], "limits.cpu (500m) must be at least 1"),
+            (["--set", "compute.resources.limits.memory=767Mi"], "limits.memory (767Mi) must be at least 768Mi"),
+            (["--set", "compute.resources.limits.memory=null"], "limits.memory (none) must be at least 768Mi"),
+            (["--set", "compute.resources.limits.memory=1G"], "write it in Mi or Gi"),
+            (["--set", "compute.terminationGracePeriodSeconds=15"], "must be above 15"),
+            (["--set", "compute.replicas=-1"], "compute.replicas"),
+            (["--set", "compute.image.repository="], "compute.image.repository is required"),
+        ):
+            out = render(*COMPUTE, *args)
+            self.assertNotEqual(out.returncode, 0, args)
+            self.assertIn(message, out.stderr, args)
 
 
 @unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")

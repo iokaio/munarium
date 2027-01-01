@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: Apache-2.0
+# Code Mode for the development stack: Server with the tool compiled in, and the
+# compute worker that runs the programs. Use it on top of docker-compose.yml:
+#
+#   export MUNARIUM_TOKEN_SECRET=$(openssl rand -hex 32)
+#   docker compose -f docker-compose.yml -f docker-compose.code-mode.yml up --build
+#
+# Without this file the stack has no worker and no compute setting. Every tenant
+# starts with Code Mode off; an operator turns it on in the console.
+#
+# compute-tls-init writes a certificate set of its own into the `compute-tls`
+# volume: the worker's pair and the pair with which Server identifies itself to
+# the worker. Each container mounts only its own pair and the CA.
+x-server-build: &server-build
+  context: .
+  args: { FEATURES: "vector-diskann code-mode" }
+
+x-compute-client: &compute-client
+  # MCP needs a key that verifies capability tokens.
+  MUNARIUM_TOKEN_SECRET: "${MUNARIUM_TOKEN_SECRET:?set it to a random value, for example with openssl rand -hex 32}"
+  MUNARIUM_MCP: enabled
+  MUNARIUM_MCP_TOOL_SETS: enabled
+  MUNARIUM_COMPUTE_URL: https://compute:50052
+  MUNARIUM_COMPUTE_CA_FILE: /compute-tls/ca.crt
+  MUNARIUM_COMPUTE_CERT_FILE: /compute-tls/tls.crt
+  MUNARIUM_COMPUTE_KEY_FILE: /compute-tls/tls.key
+
+x-compute-client-files: &compute-client-files
+  - { type: volume, source: compute-tls, target: /compute-tls/ca.crt, read_only: true, volume: { subpath: set/ca.crt } }
+  - { type: volume, source: compute-tls, target: /compute-tls/tls.crt, read_only: true, volume: { subpath: set/munarium-server.crt } }
+  - { type: volume, source: compute-tls, target: /compute-tls/tls.key, read_only: true, volume: { subpath: set/munarium-server.key } }
+
+services:
+  tls-init:
+    build: *server-build
+
+  compute-tls-init:
+    build: *server-build
+    command:
+      - tls-init
+      - --out
+      - /home/nonroot/set
+      - --name
+      - compute
+      - --client
+      - munarium-server
+      - --keep-existing
+    volumes: [compute-tls:/home/nonroot]
+
+  compute:
+    build: { context: ., dockerfile: compute/Dockerfile }
+    depends_on:
+      compute-tls-init:
+        condition: service_completed_successfully
+    environment:
+      COMPUTE_CA_FILE: /tls/ca.crt
+      COMPUTE_CERT_FILE: /tls/tls.crt
+      COMPUTE_KEY_FILE: /tls/tls.key
+      # The one caller the worker accepts: the name in Server's certificate.
+      COMPUTE_SERVER_NAME: munarium-server
+    volumes:
+      - { type: volume, source: compute-tls, target: /tls/ca.crt, read_only: true, volume: { subpath: set/ca.crt } }
+      - { type: volume, source: compute-tls, target: /tls/tls.crt, read_only: true, volume: { subpath: set/compute.crt } }
+      - { type: volume, source: compute-tls, target: /tls/tls.key, read_only: true, volume: { subpath: set/compute.key } }
+    # The limits of the Helm chart. Less than one processor for the two slots
+    # can turn a correct program into a timeout.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 2
+    pids_limit: 64
+    # A stopping worker finishes its runs, which takes up to 15 seconds.
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "/worker", "ready"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    # Only Server shares this network, and it has no way out.
+    networks: [compute]
+
+  munarium-server: &with-compute
+    build: *server-build
+    depends_on:
+      compute:
+        condition: service_healthy
+    volumes: *compute-client-files
+    environment: *compute-client
+    networks: [default, compute]
+
+  munarium-server-b: *with-compute
+
+networks:
+  # Only the worker and Server belong here. Whoever reaches the worker's port can
+  # fill it with connections, so attach nothing else to this network.
+  compute:
+    internal: true
+
+volumes:
+  compute-tls:

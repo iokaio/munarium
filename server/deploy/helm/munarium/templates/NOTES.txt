@@ -9,6 +9,14 @@ pods do not start until it exists.
 tls.enabled is false: Server serves plain HTTP (the explicit opt-out). Use it
 only behind a load balancer that terminates TLS.
 {{- end }}
+{{- if include "munarium.computeEnabled" . }}
+
+The compute worker for Code Mode is enabled. Its pods and the Server pods do
+not start until the Secrets "{{ dig "tls" "secretName" "munarium-compute-tls" .Values.compute }}" and
+"{{ dig "tls" "clientSecretName" "munarium-compute-client-tls" .Values.compute }}" exist (keys ca.crt, tls.crt and tls.key).
+Its NetworkPolicy only has an effect if the cluster's network plugin enforces
+network policies. Check that before you turn Code Mode on for a tenant.
+{{- end }}
 {{- if .Values.gateway.enabled }}
 {{- if include "munarium.gatewayTlsEnabled" . }}
 
