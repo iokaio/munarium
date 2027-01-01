@@ -1632,7 +1632,7 @@ as the table you will keep in your head (four tiers through v0.1.2; the
 | 2 | `-Postgres` | Docker (compose pg on :5433) | un-skips the pg-gated tests; conformance against `munarium-store-pg` | storage, SQL, migrations, retrieval-pg |
 | 3 | `-BlackBox` | a built server (no Docker) | live server on 18080/15051/19090; conformance over **both planes** for the parity check | wire behavior: handlers, DTOs, auth, transport contracts |
 | 4 | `-Platform` | Docker (compose pg) | pg-backed live server on 18081/19091; the five platform scenarios | uid contract, capability tokens, runbook v2, sessions, ingest, removal, reports |
-| 5 | `-Cluster` | Docker (compose pg) | TWO pg-backed servers on 18082/18083 sharing one database + tenant; the five N-replica scenarios | registry convergence, cross-instance idempotency, seq interleaving, the run advisory lock ([ops/clustering.md](../ops/clustering.md)) |
+| 5 | `-Cluster` | Docker (compose pg) | TWO pg-backed servers on 18082/18083 sharing one database + tenant; the five N-replica scenarios | registry convergence, cross-instance idempotency, seq interleaving, the lease of a run ([ops/clustering.md](../ops/clustering.md)) |
 | All | `-All` | all of the above | tiers 1–5 in order | before every push |
 
 ![The five-tier test ladder: offline unit tests plus in-process conformance by default, then -Postgres adds real storage, -BlackBox adds both wire planes, -Platform adds the pg-backed platform surface, and -Cluster runs two servers over one database. Gated satellites keyed by environment variables skip loudly rather than passing silently](images/ch3-test-ladder.svg)
@@ -6165,7 +6165,7 @@ worked, but it caught nothing because nothing forced it to run.
 same database (18082/18083, gRPC disabled, `MUNARIUM_REGISTRY_TTL_SECS=1`,
 `MUNARIUM_REPLICA_COUNT=2`), running the N-replica scenarios: registry
 convergence within the TTL, cross-instance idempotency, interleaved seq
-allocation, and the run advisory lock. The step's comment names its two
+allocation, and the lease of a run. The step's comment names its two
 mirrors (test.ps1 `-Cluster`, gates.ps1) per the mirror-drift rule — this
 tier was born mirrored in all three, so the platform step's history
 cannot repeat here.

@@ -565,13 +565,13 @@ impl CustomError {
     }
 }
 
-/// Sentinel prefix for the runbook execution lock (2026-08-17): op-layer
-/// code speaks KernelError only, so a lost `pg_try_advisory_lock` race
-/// surfaces as InvalidInput carrying this prefix, and the two transport
-/// converters below promote it to the `run-locked` slug at 409/ABORTED —
-/// the same promote-at-the-boundary pattern the token-lifecycle sentinels
-/// use (state.rs).
-pub const RUN_LOCKED_PREFIX: &str = "run-locked: ";
+/// Sentinel prefix for the lease of a run (2026-08-17): op-layer code speaks
+/// KernelError only, so a run that another Server executes surfaces as
+/// InvalidInput carrying this prefix, and the two transport converters below
+/// promote it to the `run-locked` slug at 409/ABORTED — the same
+/// promote-at-the-boundary pattern the token-lifecycle sentinels use
+/// (state.rs).
+pub const RUN_LOCKED_PREFIX: &str = munarium_store_pg::run_leases::LOCKED_PREFIX;
 
 pub const COMMAND_UNRESOLVED_PREFIX: &str = "command-unresolved: ";
 

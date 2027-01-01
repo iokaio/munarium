@@ -77,7 +77,7 @@ pub mod provider_rate;
 pub mod quota;
 pub mod report_windows;
 pub mod rollout;
-pub mod run_lock;
+pub mod run_leases;
 pub mod session;
 pub mod session_turns;
 pub mod source_retention;

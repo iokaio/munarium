@@ -21,8 +21,9 @@ use munarium_core::retrieval::{
     QueryEmbedder, QueryExpansionRule, SearchHit, SearchParams, SearchResult,
 };
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::run_leases::RunLease;
 use pgvector::Vector;
-use sqlx::Row;
+use sqlx::{Postgres, Row, Transaction};
 use std::collections::HashSet;
 
 /// PostgreSQL ignores words of 2,047 bytes or more. Preserve subsequent
@@ -1183,7 +1184,30 @@ impl PgRetrieval {
         collection_id: &str,
         index_id: &str,
     ) -> Result<()> {
+        let tx = self.pool.begin().await.map_err(storage_err)?;
+        self.activate_collection_index_in(tx, collection_id, index_id)
+            .await
+    }
+
+    /// The same for a run, which has to hold its lease until the commit.
+    pub async fn activate_collection_index_under(
+        &self,
+        lease: &RunLease,
+        collection_id: &str,
+        index_id: &str,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        lease.hold(&mut tx).await?;
+        self.activate_collection_index_in(tx, collection_id, index_id)
+            .await
+    }
+
+    async fn activate_collection_index_in(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        collection_id: &str,
+        index_id: &str,
+    ) -> Result<()> {
         self.lock_collection_activation(&mut tx, collection_id)
             .await?;
         self.prepare_collection_activation(&mut tx, collection_id, index_id)
@@ -1287,6 +1311,28 @@ impl PgRetrieval {
     /// Drop chunk data for inactive collection versions beyond the newest
     /// `keep` — manifests stay resolvable, storage is reclaimed.
     pub async fn retire_old_collection(&self, collection_id: &str, keep: u32) -> Result<u64> {
+        let tx = self.pool.begin().await.map_err(storage_err)?;
+        self.retire_old_collection_in(tx, collection_id, keep).await
+    }
+
+    /// The same for a run, which has to hold its lease until the commit.
+    pub async fn retire_old_collection_under(
+        &self,
+        lease: &RunLease,
+        collection_id: &str,
+        keep: u32,
+    ) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        lease.hold(&mut tx).await?;
+        self.retire_old_collection_in(tx, collection_id, keep).await
+    }
+
+    async fn retire_old_collection_in(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        collection_id: &str,
+        keep: u32,
+    ) -> Result<u64> {
         // The retiring versions' number-form rows go with their chunks.
         sqlx::query(
             r#"
@@ -1307,7 +1353,7 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(keep as i64)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
         // The retiring versions' lexeme statistics go with their chunks.
@@ -1330,7 +1376,7 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(keep as i64)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
         // A retired semantic index's companion vectors go with its chunks.
@@ -1353,7 +1399,7 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(keep as i64)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
         // Other semantic dimensions use the companion table from migration 0091.
@@ -1376,7 +1422,7 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(keep as i64)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
         let retired = sqlx::query(
@@ -1399,9 +1445,10 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(collection_id)
         .bind(keep as i64)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
         Ok(retired.rows_affected())
     }
 

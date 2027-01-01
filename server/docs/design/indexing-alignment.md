@@ -203,7 +203,7 @@ fleet block and verified repair protocol, including release fencing.
 [Damage status](implementation-ledger.md#phase-8--durable-artifact-damage-and-repair)
 
 **Coordinate and approve.** [Runbooks](../../src/munarium-server/src/runbooks_api.rs)
-execute ordered steps under a per-run advisory lock and preserve explicit
+execute ordered steps under a per-run lease and preserve explicit
 verification, approval and activation boundaries. Ordinary collection verification
 currently checks nonzero chunks and returns a lexical self-probe count; it is
 not a held-out retrieval-quality or exhaustive extraction-coverage test.

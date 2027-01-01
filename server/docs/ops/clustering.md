@@ -32,7 +32,7 @@ and `MUNARIUM_MAX_CONCURRENCY` on a bigger box.
 | Sessions, runbook runs/steps | plain tables |
 | Collection vocabularies (1.2) | tenant defaults, revisions and generation leases in PostgreSQL; workers use a five-minute lease and revision/source checks before publishing |
 | Publication governance (1.2.1) | append-only `collection_governance` snapshots; an advisory transaction lock serializes revision-checked writes; queries re-read governance and vocabulary revisions before returning |
-| Runbook execution | at most ONE instance executes a given run: `pg_try_advisory_lock(hashtext(tenant), hashtext(run_id))` held on a detached connection for the duration; the loser answers 409 `run-locked`. The holder sends a statement about every five seconds. After 30 seconds without one, PostgreSQL ends the session and another instance can take the run. A shorter `idle_session_timeout` of the database shortens both times |
+| Runbook execution | at most ONE instance executes a given run: a [lease](#diagnosing-a-crash-orphaned-run) on its `runbook_runs` row, renewed every five seconds. Every write for the run checks the lease in its own transaction. The loser answers 409 `run-locked` |
 | Document bytes | whatever `MUNARIUM_SOURCE_STORE` names — `pg`, `az`, `s3`, `gcs` are shared; `file` only on a shared mount (the server warns); `mem` is refused in cluster mode |
 | Interaction audit | every instance writes its own rows, stamped with its `instance_id`; the reports API and `/admin` dashboards aggregate across all of them |
 | Provider rpm and tpm limits | one row for each provider configuration in `provider_rate_windows`, counted in one statement before each call; see [provider limits](#provider-limits) |
@@ -171,13 +171,15 @@ failure for a routine drain, except that a drained final claim is failed with
 ## Pool math
 
 ```
-N_instances × (MUNARIUM_DB_MAX_CONNS + 1)  +  in-flight runbook executions
+N_instances × (MUNARIUM_DB_MAX_CONNS + 2)
     < postgres max_connections (CNPG default 100)
 ```
 
-Each instance keeps one connection outside the pool for its heartbeat, and
-each runbook execution holds ONE extra connection (the
-advisory-lock guard). `MUNARIUM_DB_MAX_CONNS` has a floor of 2: the append
+Each instance keeps one connection outside the pool for its heartbeat.
+Runbook executions take their connections from the pool. One more connection
+renews the [leases](#diagnosing-a-crash-orphaned-run) of all runs of a Server
+and is open only while it executes one. Servers before 1.7.0 held one more for
+each run. `MUNARIUM_DB_MAX_CONNS` has a floor of 2: the append
 path holds a pool connection for its `FOR UPDATE` transaction, and a pool
 of 1 deadlocks writers against any concurrent work. Two instances at the
 default 10 fit comfortably under 100.
@@ -282,44 +284,53 @@ fleet and database observations. That run needs a cluster.
 
 ## Diagnosing a crash-orphaned run
 
-If `GET /v1/runs/{run_id}` shows `state: "running"` with a stale
-`updated_at` and no instance logs progress, check whether the executor died.
-Normally the executor explicitly releases the advisory lock after its last
-checkpoint and before replying, including when it fails or pauses for approval.
-If unlock fails, the executor closes the detached connection and preserves
-the run result. In that case, or after a crash, PostgreSQL releases the lock
-when it detects the disconnect, or after 30 seconds without a statement (less
-if `idle_session_timeout` is shorter). This also covers an instance that
-vanished behind a proxy which keeps the connection open. Until then a second
-caller can still receive `run-locked`. A transaction that the lost instance
-left open can hold its rows for up to 60 seconds.
+The Server that executes a run holds a lease on it in the database and
+renews it every five seconds. The lease ends when the run does, or 30 seconds
+after the last renewal. What happens to a run depends on how its Server
+stopped:
 
-An instance can also lose the lock while it is alive, for example through a
-short network fault. The run then starts no step and writes no checkpoint until
-it has the lock again and finds its records as it left them. The result of a
-step that was running at that moment waits as well. If another instance has
-worked on the run meanwhile, the first one stops with `run-locked`, also if the
-other one has finished. It waits about 45 seconds for the lock. Then it stops
-with `run-locked` if another instance has it, or with a storage error.
+| Event | The run |
+|---|---|
+| The Server finishes, fails a step or reaches an approval | `done`, `failed` or `awaiting_approval`. The lease ends at once |
+| The Server stops, or the caller disconnects | stays `running`. After at most 30 seconds the lease ends, and the next Server to look continues the run |
+| The Server cannot reach the database for a short time | its work goes on, and the result of a finished step waits up to 45 seconds. It is recorded if no other Server has taken the run. Otherwise the request ends with `run-locked` and nothing is written |
+| A step is interrupted four times in a row | the step and the run are `failed`, and the step's `detail` says why |
 
-Nothing automatically resumes the run. A pending `awaiting_approval` step
-can be approved through the existing
-approval endpoint. There is no general public resume endpoint: starting the
-runbook again creates a **new run**, not a continuation of the old run. Inspect
-persisted step details and actual index state before deciding how to proceed;
-a cutover effect can already be active while its checkpoint still says running.
-Private executor re-entry is qualified in tests, not exposed as an operator API.
-A second executor arriving while one is still alive answers 409 `run-locked`.
-Approval state is checked under that lock; a retry after completion is rejected
-as no longer awaiting approval.
+Every Server looks for such runs every 15 seconds and continues one at a
+time, if it has a place for heavy work. It leaves a lease that has just ended
+for another 10 seconds, so that after an outage of the database the Server
+that has the run can go on. No request is needed. A transaction that a lost
+Server left open can hold its rows, and so the run, for up to 60 seconds. Completed steps
+are kept and the interrupted one is repeated. An interrupted step that needed
+approval goes back to `awaiting_approval`, because the approval was for the
+earlier attempt. Its effect can already be active, so check the collection's
+index before you approve again.
+
+A run that shows `running` for longer than two minutes after its Server
+stopped has no lease if an earlier version than 1.7.0 left it behind. Server
+does not continue those. Start the runbook again, which creates a new run.
+To see the leases, query PostgreSQL:
+
+```sql
+SELECT tenant_id, id, state, lease_owner, lease_until, interruptions
+  FROM runbook_runs WHERE state = 'running' ORDER BY lease_until NULLS FIRST;
+```
+
+Approving a step of a run that another Server executes answers 409
+`run-locked`. A retry after completion is rejected as no longer awaiting
+approval.
+
+During a rolling upgrade from 1.6, a Server of either version refuses a run
+that the other one is executing. Only Servers of 1.7.0 or later continue
+interrupted runs.
 
 Each new step checkpoint and, when the run has a `version_id`, its ledger
 transition commit in one PostgreSQL transaction. Failure before commit leaves
 neither new record; failure after commit leaves both. Runs without a version
-intentionally keep only the checkpoint. This does not make index effects and
-checkpoints atomic, provide exactly-once effects, or automatically resume work.
-Run-summary state is a separate write; inspect the step checkpoints when a
-summary remains running after a crash.
+intentionally keep only the checkpoint. The run's own state commits with the
+step. This does not make index effects and checkpoints atomic or provide
+exactly-once effects, so an interrupted step can take effect twice. Steps are
+written for that: a repeated build finds the same version.
 
 Historical runs may have a done checkpoint without its event. Done steps remain
 skipped and their details retained; no event is fabricated or backdated to fill

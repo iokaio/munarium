@@ -1041,7 +1041,7 @@ fn overloaded(admin: &super::AdminCtx, title: &str, run_id: &str, ordinal: usize
 /// (R7; shed with 503 and `Retry-After: 1` when there is none), then the
 /// run and step (tenant-scoped), the step's state and the plan's binding to
 /// this operator, tenant, action, target and revision. The approval itself
-/// rechecks the step's state under the run lock, so a duplicate or racing
+/// rechecks the step's state when it takes the lease of the run, so a duplicate or racing
 /// confirmation approves at most once.
 pub(super) async fn approve_confirm(
     State(state): State<Arc<AppState>>,

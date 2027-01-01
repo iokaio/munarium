@@ -1581,7 +1581,11 @@
         "runbook_ref": "text",
         "state": "text",
         "version_id": "text",
-        "created_at": "timestamptz"
+        "created_at": "timestamptz",
+        "lease_owner": "text",
+        "lease_token": "uuid",
+        "lease_until": "timestamptz",
+        "interruptions": "integer"
       },
       "content": "Run/version/runbook linkage and execution state; no independent corpus body.",
       "json_content": {},

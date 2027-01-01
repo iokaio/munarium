@@ -2,6 +2,7 @@
 //! Changes of the version a shape serves. Every path takes the same lock.
 use crate::{storage_err, PgRetrieval};
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::run_leases::RunLease;
 use sqlx::{Postgres, Transaction};
 
 impl PgRetrieval {
@@ -10,7 +11,28 @@ impl PgRetrieval {
     /// on a shape that a v2 collection also uses never deactivates the
     /// collection's index — the two active pointers are independent.
     pub async fn activate_index(&self, shape_ref: &str, index_id: &str) -> Result<()> {
+        let tx = self.pool.begin().await.map_err(storage_err)?;
+        self.activate_index_in(tx, shape_ref, index_id).await
+    }
+
+    /// The same for a run, which has to hold its lease until the commit.
+    pub async fn activate_index_under(
+        &self,
+        lease: &RunLease,
+        shape_ref: &str,
+        index_id: &str,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        lease.hold(&mut tx).await?;
+        self.activate_index_in(tx, shape_ref, index_id).await
+    }
+
+    async fn activate_index_in(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        shape_ref: &str,
+        index_id: &str,
+    ) -> Result<()> {
         self.lock_shape_activation(&mut tx, shape_ref).await?;
         self.set_active_shape_index(&mut tx, shape_ref, index_id)
             .await?;

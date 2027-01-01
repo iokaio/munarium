@@ -23,7 +23,7 @@ When REST sends `Retry-After`, typed gRPC services and the
 `ServerApiService` bridge include a `google.rpc.RetryInfo` detail in the
 same status as `ErrorInfo`. Its `retry_delay` is the same number of seconds.
 Load shedding gives one second. HTTP 429 gives 60 seconds except for the
-daily cap, which resets at UTC midnight. A held run lock (HTTP 409) gives
+daily cap, which resets at UTC midnight. A run that another instance executes (HTTP 409) gives
 no delay. Read details by type, in any order. Older Servers may omit the
 delay. A delay alone never authorizes a retry.
 
@@ -179,7 +179,7 @@ overload from other failures.
 | `statement-support-refused`<a id="problem-statement-support-refused"></a> | 424 | `FAILED_PRECONDITION` | The pinned runbook requires support for every statement. The answer contained weak, unsupported or unchecked statements. Inspect the [receipt](../guides/statement-support.md#read-the-receipt) before submitting another turn. |
 | `required-evidence-unavailable`<a id="problem-required-evidence-unavailable"></a> | 424 | `FAILED_PRECONDITION` (bridge `INTERNAL`) | a REQUIRED layer of the turn's research profile produced no evidence, so the turn refuses rather than answering from an incomplete hierarchy. The detail names the **layer** and its refusal code, never the layer's sources — a caller who cannot see a source must not learn it exists from the shape of a refusal. With an explicit `collection_availability` policy it is also returned when the answer requires a member collection that could not be searched: any unavailable member under `require`, no completed member under `report`, or a required layer missing a member (refusal code `collection_unavailable`). A collection named in that detail is one the session can see; hidden collections are never searched or named. |
 | `unknown-research-profile`<a id="problem-unknown-research-profile"></a> | 400 | `INVALID_ARGUMENT` | the turn named a `research_profile` the session's pinned runbook does not declare. Fails closed rather than falling back to the document path: silently answering a different question than the one asked is the worse failure. |
-| `run-locked`<a id="problem-run-locked"></a> | 409 | `ABORTED` | this runbook run is already executing on another instance (the cross-instance advisory lock, 2026-08-17). Poll `GET /v1/runs/{run_id}` and retry when it settles. |
+| `run-locked`<a id="problem-run-locked"></a> | 409 | `ABORTED` | this runbook run is already executing on another instance, which holds its [lease](../ops/clustering.md#diagnosing-a-crash-orphaned-run). The same answer ends a request whose instance lost that lease. Poll `GET /v1/runs/{run_id}` and retry when it settles. |
 | `not-found`<a id="problem-not-found"></a> | 404 | `NOT_FOUND` | extensions: `kind`, `id`. |
 | `invalid-input`<a id="problem-invalid-input"></a> | 400 | `INVALID_ARGUMENT` | malformed request outside schema concerns. [Document filters](rest.md#document-filters) also return this code for unknown keys, unsupported scope, empty or oversized lists, invalid paths, malformed [date ranges](rest.md#document-dates) or missing index metadata. |
 | `unauthenticated`<a id="problem-unauthenticated"></a> | 401 | `UNAUTHENTICATED` | missing/invalid bearer token. |

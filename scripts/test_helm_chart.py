@@ -1342,12 +1342,16 @@ class ScalingTests(unittest.TestCase):
         def notes(*args: str) -> str:
             return " ".join(Cluster(None).install(*args).split("\nNOTES:\n")[1].split())
 
-        self.assertIn("Up to 3 Server processes", notes())
-        self.assertIn("together 33, and", notes())
+        default = notes()
+        self.assertIn("Up to 3 Server processes", default)
+        self.assertIn("at most 36 connections together.", default)
+        self.assertIn("one connection for its heartbeat", default)
+        self.assertIn("One more connection renews all its leases and is open only while a run executes.", default)
+        self.assertNotIn("one more for each runbook execution", default)
         # Six serving pods and a quarter more in an update, one builder and one more.
         full = notes(*self.AUTO, "--set", "builder.enabled=true")
         self.assertIn("Up to 10 Server processes can run at the same time: 6 serving, 1 building and 3 more", full)
-        self.assertIn("together 110, and", full)
+        self.assertIn("at most 120 connections together.", full)
         bounded = notes("--set", "strategy.rollingUpdate.maxSurge=0")
         self.assertIn("Up to 2 Server processes", bounded)
 

@@ -153,7 +153,6 @@ mod report_page;
 mod reports_api;
 mod rest;
 mod rest_socket;
-mod runbook_lock;
 mod runbooks_api;
 mod scale_diagnostics;
 mod search_v12;
@@ -637,6 +636,8 @@ impl Listeners {
         // wrote the first one before it read what is required of this process.
         // A later failure is never fatal.
         replica_fleet::spawn_heartbeat(state);
+        runbooks_api::runs::start_renewals(state);
+        runbooks_api::runs::start_continuations(state);
 
         // Drain visibility: the moment a shutdown signal fires, both planes'
         // /readyz flip to 503 "draining" so load balancers stop routing here

@@ -52,11 +52,9 @@ stays in force. A longer one or none is replaced.
   only your own limit. They read documents inside their transaction.
 - A transaction that PostgreSQL ends saves nothing. The caller gets the
   `storage-error` of any database fault, and the log gives the reason.
-- The lock of a runbook run ends after 30 seconds without a statement,
-  the lock for migrations after 60 seconds. A live run sends a statement
-  about every five seconds, and waiting for a long migration does not
-  count. A shorter `idle_session_timeout` of your own applies instead,
-  and a run then sends its statements more often. Inside a migration
+- The lock for migrations ends after 60 seconds without a statement.
+  Waiting for a long migration does not count. A shorter
+  `idle_session_timeout` of your own applies instead. Inside a migration
   only the limit for transactions applies.
 - On Linux database servers, Server also asks PostgreSQL to check silent
   TCP connections after 60 seconds.
@@ -105,6 +103,17 @@ Allow for shorter interruptions too. For example, 0119 installs audit
 triggers and blocks writes to `interactions`, `console_actions`,
 `mcp_invocations` and `audit_trace_reads`. The migration took 24 ms with
 1,000,112 interactions. Reads of those tables can continue.
+
+## Expect interrupted runs to continue
+
+In 1.6 a run stayed `running` for good if its Server stopped or its caller
+disconnected. In 1.7 [another Server continues it](../ops/clustering.md#diagnosing-a-crash-orphaned-run)
+within about a minute, including calls to a model or embedding provider that
+its steps make. A step that needs approval is never repeated without a new
+approval. Runs that 1.6 left behind are not continued.
+
+Upgrading one Server after the other is safe. A Server of either version
+refuses a run that the other one is executing with 409 `run-locked`.
 
 ## Find a request in the audit trail
 

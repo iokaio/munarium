@@ -330,9 +330,9 @@ current `expected_revision`. [Console collection and token reviews](../guides/co
 
 Runbook checkpoints and required ledger transitions commit together when a run
 names a version; runs without a version have checkpoint-only history. Existing
-history gaps remain unknown. Approval retries validate state under the run lock.
-Restart does not resume a run automatically, and posting a new run does not
-resume an older run. See [run recovery](../ops/clustering.md#diagnosing-a-crash-orphaned-run)
+history gaps remain unknown. Approval retries validate state under the run's lease.
+Another Server continues a run whose Server stopped. Posting a new run does
+not resume an older run. See [run recovery](../ops/clustering.md#diagnosing-a-crash-orphaned-run)
 for effect/checkpoint ambiguity and rollout limits.
 
 `GET /admin/` serves the same overview as `GET /admin`. Proxy sign-in

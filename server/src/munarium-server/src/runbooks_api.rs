@@ -5,7 +5,6 @@
 //! event. Deliberately NOT a workflow engine (architecture.md §15.3).
 
 use crate::error::ApiError;
-use crate::runbook_lock::RunLock;
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
@@ -13,7 +12,10 @@ use axum::Json;
 use munarium_api_types as dto;
 use munarium_core::{KernelError, Result};
 use munarium_runbooks::{parse_runbook, RunbookDoc, StepSpec, StepState};
+use munarium_store_pg::run_leases::{self, Approval, RunLease};
 use std::sync::Arc;
+
+pub(crate) mod runs;
 
 #[cfg(test)]
 #[path = "runbook_crash_tests.rs"]
@@ -70,78 +72,93 @@ async fn load_runbook(state: &AppState, tenant: &str, name_or_ref: &str) -> Resu
         .0)
 }
 
-/// Checkpoint a step, with its ledger event when the run has a version. The
-/// result of a step that was running when the lock was lost waits here, and
-/// is discarded if another instance has worked on the run since.
+/// Record one step, and the run's state with it, under the run's lease. The
+/// result of a step that was running during a network fault waits here, and
+/// is discarded if another Server has taken the run since.
 async fn set_step(
     state: &AppState,
-    lock: &RunLock,
+    lease: &RunLease,
     ordinal: usize,
     name: &str,
     step_state: StepState,
     detail: Option<serde_json::Value>,
     version_id: Option<&str>,
 ) -> Result<()> {
-    let (tenant, run_id) = lock.run();
     let ordinal_i32 = i32::try_from(ordinal)
         .map_err(|_| KernelError::InvalidInput("step ordinal exceeds i32".into()))?;
-    loop {
-        lock.hold().await?;
-        // Lock order: run advisory lock, lineage head, checkpoint row.
-        // Never use the generic store here: it would commit the event separately.
-        let mut tx = if let Some(version_id) = version_id {
-            let store = state.pg_store_for(tenant).await?;
-            let mut claim = munarium_core::storage::NewClaim::fact(
-                &format!("runbook-run-{}", &run_id[..12.min(run_id.len())]),
-                &format!("step-{ordinal}-{name}-{}", step_state.as_str()),
-                step_state.as_str(),
-            );
-            claim.evidence = detail.clone();
-            store
-                .append_claims_uncommitted(version_id, vec![claim], None)
-                .await?
-                .0
-        } else {
-            pool(state)?
-                .begin()
-                .await
-                .map_err(|e| KernelError::Storage(e.to_string()))?
-        };
-        #[cfg(test)]
-        crate::crash_recovery::barrier(&format!("step_event:{}:{}", ordinal, step_state.as_str()));
-        let updated = sqlx::query(
-            "UPDATE runbook_steps s SET state = $4, detail = COALESCE($5, s.detail), updated_at = now()
-              FROM runbook_runs r
-              WHERE s.tenant_id = $1 AND s.run_id = $2 AND s.ordinal = $3 AND s.name = $6
-                AND r.tenant_id = s.tenant_id AND r.id = s.run_id
-                AND r.version_id IS NOT DISTINCT FROM $7::text",
-        )
-        .bind(tenant)
-        .bind(run_id)
-        .bind(ordinal_i32)
-        .bind(step_state.as_str())
-        .bind(&detail)
-        .bind(name)
-        .bind(version_id)
-        .execute(&mut *tx)
+    let (tenant, run_id) = (lease.tenant.as_str(), lease.run.as_str());
+    state.run_leases.ready(lease).await?;
+    // Lock order: lineage head, checkpoint row, run row.
+    // Never use the generic store here: it would commit the event separately.
+    let mut tx = if let Some(version_id) = version_id {
+        let store = state.pg_store_for(tenant).await?;
+        let mut claim = munarium_core::storage::NewClaim::fact(
+            &format!("runbook-run-{}", &run_id[..12.min(run_id.len())]),
+            &format!("step-{ordinal}-{name}-{}", step_state.as_str()),
+            step_state.as_str(),
+        );
+        claim.evidence = detail.clone();
+        store
+            .append_claims_uncommitted(version_id, vec![claim], None)
+            .await?
+            .0
+    } else {
+        pool(state)?
+            .begin()
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?
+    };
+    #[cfg(test)]
+    crate::crash_recovery::barrier(&format!("step_event:{}:{}", ordinal, step_state.as_str()));
+    if step_state == StepState::Running {
+        lease.no_earlier_version(&mut tx, ordinal_i32).await?;
+    }
+    let updated = sqlx::query(
+        "UPDATE runbook_steps s SET state = $4, detail = COALESCE($5, s.detail), updated_at = now()
+          FROM runbook_runs r
+          WHERE s.tenant_id = $1 AND s.run_id = $2 AND s.ordinal = $3 AND s.name = $6
+            AND r.tenant_id = s.tenant_id AND r.id = s.run_id
+            AND r.version_id IS NOT DISTINCT FROM $7::text",
+    )
+    .bind(tenant)
+    .bind(run_id)
+    .bind(ordinal_i32)
+    .bind(step_state.as_str())
+    .bind(&detail)
+    .bind(name)
+    .bind(version_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    if updated.rows_affected() != 1 {
+        // Explicit rollback also makes the failure observable immediately to
+        // another connection; no orphan claim or lineage-head advance survives.
+        tx.rollback()
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+        return Err(KernelError::InvalidInput(
+            "runbook checkpoint identity mismatch".into(),
+        ));
+    }
+    let run_state = match step_state {
+        StepState::Running => Some("running"),
+        StepState::AwaitingApproval => Some("awaiting_approval"),
+        StepState::Failed => Some("failed"),
+        StepState::Pending | StepState::Done => None,
+    };
+    let moved_on = matches!(step_state, StepState::Done | StepState::AwaitingApproval);
+    let recorded = async { lease.set_state(&mut *tx, run_state, moved_on).await };
+    if let Err(error) = recorded.await {
+        tx.rollback()
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+        return Err(error);
+    }
+    #[cfg(test)]
+    crate::crash_recovery::barrier(&format!("step_state:{}:{}", ordinal, step_state.as_str()));
+    tx.commit()
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
-        if updated.rows_affected() != 1 {
-            // Explicit rollback also makes the failure observable immediately to
-            // another connection; no orphan claim or lineage-head advance survives.
-            tx.rollback()
-                .await
-                .map_err(|e| KernelError::Storage(e.to_string()))?;
-            return Err(KernelError::InvalidInput(
-                "runbook checkpoint identity mismatch".into(),
-            ));
-        }
-        #[cfg(test)]
-        crate::crash_recovery::barrier(&format!("step_state:{}:{}", ordinal, step_state.as_str()));
-        if lock.commit(tx).await? {
-            break;
-        }
-    }
     #[cfg(test)]
     crate::crash_recovery::barrier(&format!("step_commit:{}:{}", ordinal, step_state.as_str()));
     state.metrics.inc(
@@ -149,27 +166,6 @@ async fn set_step(
         crate::metrics::labels(&[("state", step_state.as_str())]),
     );
     Ok(())
-}
-
-async fn set_run_state(state: &AppState, lock: &RunLock, run_state: &str) -> Result<()> {
-    let (tenant, run_id) = lock.run();
-    loop {
-        lock.hold().await?;
-        let mut tx = pool(state)?
-            .begin()
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-        sqlx::query("UPDATE runbook_runs SET state = $3 WHERE tenant_id = $1 AND id = $2")
-            .bind(tenant)
-            .bind(run_id)
-            .bind(run_state)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-        if lock.commit(tx).await? {
-            return Ok(());
-        }
-    }
 }
 
 async fn step_detail(
@@ -543,12 +539,12 @@ pub(crate) fn shape_build_recipe(
 /// one gate as human-approved this pass.
 async fn execute(
     state: &AppState,
-    lock: &RunLock,
+    lease: &RunLease,
     doc: &RunbookDoc,
     version_id: Option<&str>,
     approved_ordinal: Option<usize>,
 ) -> Result<String> {
-    let (tenant, run_id) = lock.run();
+    let (tenant, run_id) = (lease.tenant.as_str(), lease.run.as_str());
     let retrieval = state.retrieval_for(tenant)?;
     state.ensure_shapes_loaded(tenant).await?;
     let build_recipe =
@@ -588,7 +584,7 @@ async fn execute(
         {
             set_step(
                 state,
-                lock,
+                lease,
                 ordinal,
                 name,
                 StepState::AwaitingApproval,
@@ -596,7 +592,6 @@ async fn execute(
                 version_id,
             )
             .await?;
-            set_run_state(state, lock, "awaiting_approval").await?;
             return Ok("awaiting_approval".into());
         }
         if current == "awaiting_approval" && approved_ordinal != Some(ordinal) {
@@ -605,7 +600,7 @@ async fn execute(
 
         set_step(
             state,
-            lock,
+            lease,
             ordinal,
             name,
             StepState::Running,
@@ -674,7 +669,7 @@ async fn execute(
                             tracing::warn!(error = %e, collection = %col.name, "lexeme-frequency scan at cutover failed; it will populate lazily");
                         }
                         retrieval
-                            .activate_collection_index(&info.id, &built)
+                            .activate_collection_index_under(lease, &info.id, &built)
                             .await
                             .map(|_| serde_json::json!({ "activated": built }))
                     }
@@ -684,7 +679,7 @@ async fn execute(
             (StepSpec::RetireOld { keep_versions }, Some(col)) => {
                 match retrieval.collection_by_name(&col.name).await {
                     Ok(info) => retrieval
-                        .retire_old_collection(&info.id, *keep_versions)
+                        .retire_old_collection_under(lease, &info.id, *keep_versions)
                         .await
                         .map(|n| serde_json::json!({ "retired_chunk_rows": n })),
                     Err(e) => Err(e),
@@ -728,12 +723,12 @@ async fn execute(
                                 KernelError::InvalidInput("cutover needs a prior buildIndex".into())
                             })?;
                         retrieval
-                            .activate_index(shape, &built)
+                            .activate_index_under(lease, shape, &built)
                             .await
                             .map(|_| serde_json::json!({ "activated": built }))
                     }
                     StepSpec::RetireOld { keep_versions } => retrieval
-                        .retire_old(shape, *keep_versions)
+                        .retire_old_under(lease, shape, *keep_versions)
                         .await
                         .map(|n| serde_json::json!({ "retired_chunk_rows": n })),
                     // The runbook-scoped arm above matches this step on both v1
@@ -750,7 +745,7 @@ async fn execute(
                 crate::crash_recovery::barrier(&format!("step_effect:{ordinal}"));
                 set_step(
                     state,
-                    lock,
+                    lease,
                     ordinal,
                     name,
                     StepState::Done,
@@ -762,7 +757,7 @@ async fn execute(
             Err(e) => {
                 set_step(
                     state,
-                    lock,
+                    lease,
                     ordinal,
                     name,
                     StepState::Failed,
@@ -770,13 +765,17 @@ async fn execute(
                     version_id,
                 )
                 .await?;
-                set_run_state(state, lock, "failed").await?;
                 return Err(e);
             }
         }
     }
-    set_run_state(state, lock, "done").await?;
+    finish(state, lease).await?;
     Ok("done".into())
+}
+
+async fn finish(state: &AppState, lease: &RunLease) -> Result<()> {
+    state.run_leases.ready(lease).await?;
+    lease.set_state(pool(state)?, Some("done"), true).await
 }
 
 // ---------------------------------------------------------------------------
@@ -886,8 +885,9 @@ pub async fn op_run_runbook(
 ) -> Result<(String, String)> {
     let doc = load_runbook(state, tenant, name_or_ref).await?;
     let run_id = format!("run-{}", uuid_suffix());
-    // Run row + full step plan in ONE transaction: a mid-plan failure must
-    // not leave a 'running' run with a truncated step list.
+    // Run row, full step plan and lease in ONE transaction: a mid-plan
+    // failure must not leave a 'running' run with a truncated step list, and
+    // no run exists that nobody executes.
     let mut tx = pool(state)?
         .begin()
         .await
@@ -916,14 +916,15 @@ pub async fn op_run_runbook(
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
     }
+    let lease = run_leases::start(&mut tx, tenant, &run_id, &state.config.instance_id).await?;
     tx.commit()
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
-    // Wait for all checkpoints and the run summary, including failure paths.
-    let lock = RunLock::acquire(state, tenant, &run_id).await?;
-    let result = execute(state, &lock, &doc, version_id, None).await;
-    lock.release().await;
-    Ok((run_id, result?))
+    let state_now = runs::under(state, lease, |lease| async move {
+        execute(state, &lease, &doc, version_id, None).await
+    })
+    .await?;
+    Ok((run_id, state_now))
 }
 
 pub async fn op_get_run(
@@ -995,40 +996,37 @@ pub async fn op_approve_step(
         kind: "run",
         id: run_id.to_string(),
     })?;
-    // Validate approval state while holding the same lock as execution. A
-    // concurrent approval may have completed while this caller was arriving.
-    let lock = RunLock::acquire(state, tenant, run_id).await?;
-    let result = async {
-        let current: Option<(String,)> = sqlx::query_as(
-            "SELECT state FROM runbook_steps WHERE tenant_id = $1 AND run_id = $2 AND ordinal = $3",
-        )
-        .bind(tenant)
-        .bind(run_id)
-        .bind(stored_ordinal)
-        .fetch_optional(pool(state)?)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-        match current {
-            Some((s,)) if s == "awaiting_approval" => {}
-            Some((s,)) => {
+    // A missing step is reported before a missing runbook.
+    let doc = load_runbook(state, tenant, &runbook_ref).await;
+    // The lease is taken only while the step awaits approval. A concurrent
+    // approval may have completed while this caller was arriving.
+    let owner = &state.config.instance_id;
+    let lease =
+        match run_leases::take_approved(pool(state)?, tenant, run_id, stored_ordinal, owner).await?
+        {
+            Approval::Granted(lease) => lease,
+            Approval::Locked => {
                 return Err(KernelError::InvalidInput(format!(
-                    "step {ordinal} is '{s}', not awaiting_approval"
+                    "{}run '{run_id}' is already executing on another instance; poll GET /v1/runs/{run_id} and retry when it settles",
+                    crate::error::RUN_LOCKED_PREFIX
                 )))
             }
-            None => {
+            Approval::NotAwaiting(step) => {
+                return Err(KernelError::InvalidInput(format!(
+                    "step {ordinal} is '{step}', not awaiting_approval"
+                )))
+            }
+            Approval::NoStep => {
                 return Err(KernelError::NotFound {
                     kind: "step",
                     id: ordinal.to_string(),
                 })
             }
-        }
-        let doc = load_runbook(state, tenant, &runbook_ref).await?;
-        set_run_state(state, &lock, "running").await?;
-        execute(state, &lock, &doc, version_id.as_deref(), Some(ordinal)).await
-    }
-    .await;
-    lock.release().await;
-    result
+        };
+    runs::under(state, lease, |lease| async move {
+        execute(state, &lease, &doc?, version_id.as_deref(), Some(ordinal)).await
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -2213,14 +2211,18 @@ mod json_persistence_tests {
         let run = "fixture-run";
         sqlx::query("INSERT INTO runbook_runs (tenant_id,id,runbook_ref,state) VALUES ($1,$2,'fixture@1','running')")
             .bind(&tenant).bind(run).execute(pool(&state).unwrap()).await.unwrap();
-        let lock = RunLock::acquire(&state, &tenant, run).await.unwrap();
+        let mut tx = pool(&state).unwrap().begin().await.unwrap();
+        let lease = run_leases::start(&mut tx, &tenant, run, "test")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
         let mut values = crate::json_persistence_tests::values();
         for (ordinal, value) in values.iter().enumerate() {
             sqlx::query("INSERT INTO runbook_steps (tenant_id,run_id,ordinal,name,state) VALUES ($1,$2,$3,'fixture','pending')")
                 .bind(&tenant).bind(run).bind(ordinal as i32).execute(pool(&state).unwrap()).await.unwrap();
             set_step(
                 &state,
-                &lock,
+                &lease,
                 ordinal,
                 "fixture",
                 StepState::Done,
@@ -2235,7 +2237,6 @@ mod json_persistence_tests {
             .bind(crate::json_persistence_tests::PRE_FIX_JSON)
             .execute(pool(&state).unwrap()).await.unwrap();
         values.push(crate::json_persistence_tests::pre_fix_value());
-        lock.release().await;
         state.pg_pool().unwrap().close().await;
         drop(state);
         let reopened = crate::json_persistence_tests::state().await;

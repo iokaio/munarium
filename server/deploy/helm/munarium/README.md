@@ -303,8 +303,10 @@ autoscaler acts. Let such a tool ignore `spec.replicas` of the Deployment.
 - `behavior` and `metrics` are rendered verbatim (`autoscaling/v2`).
 
 **Database connections.** Each Server process has its own pool and one
-connection for its heartbeat. The notes after
-an install add up the serving pods at their maximum, the builders and the extra
+connection for its heartbeat. One more connection renews all its runbook leases
+and opens only while a run executes. With the default pool of 10, allow up to
+12 connections per process. The installation notes count the serving pods at
+their maximum, the builders and the extra
 pods of an update. PostgreSQL's `max_connections` must be higher than that sum
 ([pool math](../../../docs/ops/clustering.md#pool-math)).
 

@@ -121,8 +121,8 @@ pub struct Config {
     /// queueing into a latency collapse.
     pub max_concurrency: usize,
     /// sqlx pool size (per instance). Cluster math: N_instances ×
-    /// MUNARIUM_DB_MAX_CONNS + in-flight runbook advisory-lock connections
-    /// must stay under postgres max_connections.
+    /// (MUNARIUM_DB_MAX_CONNS + 1 for run leases) must stay under postgres
+    /// max_connections.
     pub db_max_conns: u32,
     /// Idempotency-record retention; the janitor deletes older rows.
     /// 0 disables the janitor (records kept forever).

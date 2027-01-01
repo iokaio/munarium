@@ -38,9 +38,10 @@ use munarium_core::docintel::DocumentIntelligence;
 use munarium_core::retrieval::*;
 use munarium_core::sources::{SourceKey, SourceStore};
 use munarium_core::{KernelError, Result};
+use munarium_store_pg::run_leases::RunLease;
 use pgvector::Vector;
 use sha2::Digest as _;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::sync::Arc;
 
 use index_build_metrics::{IndexBuildKind, IndexBuildObserver, IndexBuildPhase, IndexBuildTimer};
@@ -1216,6 +1217,28 @@ impl PgRetrieval {
     /// (manifests stay resolvable — provenance never breaks, storage does
     /// get reclaimed).
     pub async fn retire_old(&self, shape_ref: &str, keep: u32) -> Result<u64> {
+        let tx = self.pool.begin().await.map_err(storage_err)?;
+        self.retire_old_in(tx, shape_ref, keep).await
+    }
+
+    /// The same for a run, which has to hold its lease until the commit.
+    pub async fn retire_old_under(
+        &self,
+        lease: &RunLease,
+        shape_ref: &str,
+        keep: u32,
+    ) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        lease.hold(&mut tx).await?;
+        self.retire_old_in(tx, shape_ref, keep).await
+    }
+
+    async fn retire_old_in(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        shape_ref: &str,
+        keep: u32,
+    ) -> Result<u64> {
         let retired = sqlx::query(
             r#"
             DELETE FROM index_chunks
@@ -1230,9 +1253,10 @@ impl PgRetrieval {
         .bind(&self.tenant_id)
         .bind(shape_ref)
         .bind(keep as i64)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
+        tx.commit().await.map_err(storage_err)?;
         Ok(retired.rows_affected())
     }
 

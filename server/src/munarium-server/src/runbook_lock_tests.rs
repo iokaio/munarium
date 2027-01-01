@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Two instances and one run, while the connection of the first one fails.
+//! The waits of a second executor for an open write are in `runs/tests.rs`.
 use super::*;
 use crate::crash_recovery::{available, harness, state, state_at};
 use std::time::Duration;
@@ -12,13 +13,22 @@ use relay::Relay;
 const LIMIT: Duration = Duration::from_secs(60);
 const CUTOVER: usize = 3;
 
-async fn take(state: &AppState, tenant: &str, run: &str) -> Result<RunLock> {
-    RunLock::acquire(state, tenant, run).await
+/// The statement of the connection that renews leases.
+const RENEWAL: &str = "lease_token = ANY(";
+
+async fn take(state: &AppState, tenant: &str, run: &str) -> Option<RunLease> {
+    run_leases::take_over(pool(state).unwrap(), tenant, run, "second")
+        .await
+        .unwrap()
+        .map(|taken| taken.lease)
 }
 
-async fn carry_on(state: &AppState, lock: &RunLock, version: &str) -> Result<String> {
-    let doc = load_runbook(state, lock.run().0, "recovery@1").await?;
-    execute(state, lock, &doc, Some(version), Some(CUTOVER)).await
+async fn carry_on(state: &AppState, lease: RunLease, version: &str) -> Result<String> {
+    let doc = load_runbook(state, &lease.tenant, "recovery@1").await?;
+    runs::under(state, lease, |lease| async move {
+        execute(state, &lease, &doc, Some(version), Some(CUTOVER)).await
+    })
+    .await
 }
 
 /// The first instance is in the cutover, which waits for `block`.
@@ -32,7 +42,7 @@ struct Fixture {
     block: Option<sqlx::Transaction<'static, sqlx::Postgres>>,
 }
 
-async fn fixture(settings: &[&str]) -> Option<Fixture> {
+async fn fixture() -> Option<Fixture> {
     if !available() {
         return None;
     }
@@ -78,12 +88,10 @@ async fn fixture(settings: &[&str]) -> Option<Fixture> {
     .fetch_one(&mut *block)
     .await
     .unwrap();
-    let relay = Relay::start(
-        &harness::setting("MUNARIUM_TEST_DATABASE_URL"),
-        "pg_try_advisory_lock",
-    )
-    .await;
-    let state = state_at(&tenant, relay.url(settings)).await;
+    let relay = Relay::start(&harness::setting("MUNARIUM_TEST_DATABASE_URL"), RENEWAL).await;
+    let name = format!("application_name={tenant}");
+    let state = state_at(&tenant, relay.url(&[&name])).await;
+    runs::start_renewals(&state);
     let first = tokio::spawn({
         let (tenant, run) = (tenant.clone(), run.clone());
         async move { op_approve_step(&state, &tenant, &run, CUTOVER).await }
@@ -129,29 +137,51 @@ impl Fixture {
         self.block.take().unwrap().rollback().await.unwrap();
     }
 
-    async fn holder(&self) -> Option<i32> {
+    /// The lease as the database has it: is there one, and has it ended?
+    async fn lease(&self) -> Option<bool> {
         sqlx::query_scalar(
-            "SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=2
-                AND classid::bigint = hashtext($1)::bigint & 4294967295
-                AND objid::bigint = hashtext($2)::bigint & 4294967295",
+            "SELECT lease_until <= now() FROM runbook_runs WHERE tenant_id=$1 AND id=$2",
         )
         .bind(&self.tenant)
         .bind(&self.run)
-        .fetch_optional(pool(&self.second).unwrap())
+        .fetch_one(pool(&self.second).unwrap())
         .await
         .unwrap()
     }
 
-    async fn take_over(&self) -> RunLock {
+    /// The database clock passes the end of the lease.
+    async fn lease_ends(&self) {
+        sqlx::query(
+            "UPDATE runbook_runs SET lease_until = now() - interval '1 second' WHERE tenant_id=$1",
+        )
+        .bind(&self.tenant)
+        .execute(pool(&self.second).unwrap())
+        .await
+        .unwrap();
+    }
+
+    /// The first instance has finished the cutover, but cannot renew its
+    /// lease, so the result of the step waits.
+    async fn lose_the_lease(&mut self) {
+        let old = self.active_index().await;
+        self.relay.refuse(true);
+        self.relay.silence(true);
+        self.unblock().await;
+        until("the new index is active", || async {
+            self.active_index().await != old
+        })
+        .await;
+        self.lease_ends().await;
+    }
+
+    async fn take_over(&self) -> RunLease {
         let start = Instant::now();
         loop {
-            match take(&self.second, &self.tenant, &self.run).await {
-                Ok(lock) => return lock,
-                refused if is_locked(&refused) => {}
-                Err(error) => panic!("{error}"),
+            if let Some(lease) = take(&self.second, &self.tenant, &self.run).await {
+                return lease;
             }
             assert!(
-                start.elapsed() < LIMIT,
+                start.elapsed() < 2 * LIMIT,
                 "the run is still locked for an instance that vanished"
             );
             sleep(Duration::from_millis(200)).await;
@@ -198,47 +228,51 @@ impl Fixture {
             .unwrap();
             assert_eq!(done, 1, "step {}", step.ordinal);
         }
-        assert_eq!(self.holder().await, None);
+        assert_eq!(self.lease().await, None);
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_instance_takes_the_run_of_one_that_vanished() {
-    let Some(mut f) = fixture(&[]).await else {
+    let Some(mut f) = fixture().await else {
         return;
     };
     f.relay.silence(false);
     f.first.abort();
     assert!((&mut f.first).await.is_err());
-    assert!(is_locked(&take(&f.second, &f.tenant, &f.run).await));
+    assert!(take(&f.second, &f.tenant, &f.run).await.is_none());
     f.unblock().await;
-    let lock = f.take_over().await;
     // The cutover of the vanished instance keeps its rows until the limit
     // for idle transactions.
-    let result = timeout(2 * LIMIT, carry_on(&f.second, &lock, &f.version)).await;
+    let lease = f.take_over().await;
+    let result = timeout(LIMIT, carry_on(&f.second, lease, &f.version)).await;
     assert_eq!(result.unwrap().unwrap(), "done");
-    lock.release().await;
     f.assert_done_once().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_run_goes_on_after_it_has_its_lock_again() {
+async fn a_run_goes_on_after_it_has_its_lease_again() {
     for silent in [true, false] {
-        let Some(mut f) = fixture(&["idle_session_timeout=3s"]).await else {
+        let Some(mut f) = fixture().await else {
             return;
         };
-        let before = f.holder().await.unwrap();
         if silent {
             f.relay.silence(true);
         } else {
-            sqlx::query("SELECT pg_terminate_backend($1)")
-                .bind(before)
-                .execute(pool(&f.second).unwrap())
-                .await
-                .unwrap();
+            let ended: Vec<bool> = sqlx::query_scalar(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                  WHERE application_name=$1 AND position($2 IN query) > 0",
+            )
+            .bind(&f.tenant)
+            .bind(RENEWAL)
+            .fetch_all(pool(&f.second).unwrap())
+            .await
+            .unwrap();
+            assert_eq!(ended, [true]);
         }
-        until("the first instance has the lock again", || async {
-            f.holder().await.is_some_and(|now| now != before)
+        f.lease_ends().await;
+        until("the first instance has its lease again", || async {
+            f.lease().await == Some(false)
         })
         .await;
         f.unblock().await;
@@ -250,113 +284,38 @@ async fn a_run_goes_on_after_it_has_its_lock_again() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_writes_nothing_after_another_instance_took_it() {
-    for other in ["finished", "writing"] {
-        let Some(mut f) = fixture(&["idle_session_timeout=3s"]).await else {
+    for other_finished in [true, false] {
+        let Some(mut f) = fixture().await else {
             return;
         };
-        f.relay.refuse(true);
-        f.relay.silence(true);
-        let lock = f.take_over().await;
-        f.unblock().await;
-        let lock = if other == "finished" {
-            let result = carry_on(&f.second, &lock, &f.version).await;
+        f.lose_the_lease().await;
+        let lease = f.take_over().await;
+        if other_finished {
+            let result = carry_on(&f.second, lease, &f.version).await;
             assert_eq!(result.unwrap(), "done");
-            lock.release().await;
-            None
-        } else {
-            sqlx::query("UPDATE runbook_runs SET state=state WHERE tenant_id=$1")
-                .bind(&f.tenant)
-                .execute(pool(&f.second).unwrap())
-                .await
-                .unwrap();
-            Some(lock)
-        };
+        }
         let rows = f.rows().await;
         f.relay.refuse(false);
         let result = timeout(LIMIT, &mut f.first).await.unwrap().unwrap();
         assert!(is_locked(&result), "{result:?}");
         assert_eq!(f.rows().await, rows);
-        if let Some(lock) = lock {
-            lock.release().await;
-        }
     }
 }
 
-/// A second approval takes the lock, sees that the step is running and leaves.
+/// A second approval sees that the step is running and leaves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_goes_on_if_the_other_instance_only_looked() {
-    let Some(mut f) = fixture(&["idle_session_timeout=3s"]).await else {
+    let Some(mut f) = fixture().await else {
         return;
     };
-    let old = f.active_index().await;
-    f.relay.refuse(true);
-    f.relay.silence(true);
-    let lock = f.take_over().await;
-    f.unblock().await;
-    f.relay.refuse(false);
-    // The cutover has ended, so the first instance now waits for its lock.
-    until("the new index is active", || async {
-        f.active_index().await != old
-    })
-    .await;
-    sleep(Duration::from_secs(4)).await;
-    assert!(!f.first.is_finished());
-    lock.release().await;
+    f.lose_the_lease().await;
     let refused = op_approve_step(&f.second, &f.tenant, &f.run, CUTOVER).await;
     assert!(
-        matches!(refused, Err(KernelError::InvalidInput(_))),
+        matches!(&refused, Err(KernelError::InvalidInput(m)) if m.contains("is 'running'")),
         "{refused:?}"
     );
-    let result = timeout(LIMIT, &mut f.first).await.unwrap().unwrap();
-    assert_eq!(result.unwrap(), "done");
-    f.assert_done_once().await;
-}
-
-/// The lock is gone before the checkpoint of its last holder is committed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_next_instance_waits_for_a_slow_commit() {
-    let Some(mut f) = fixture(&[]).await else {
-        return;
-    };
-    f.first.abort();
-    f.unblock().await;
-    let mut slow = pool(&f.second).unwrap().begin().await.unwrap();
-    sqlx::query("UPDATE runbook_steps SET state='done' WHERE tenant_id=$1 AND ordinal=$2")
-        .bind(&f.tenant)
-        .bind(CUTOVER as i32)
-        .execute(&mut *slow)
-        .await
-        .unwrap();
-    munarium_store_pg::run_lock::rows(&mut slow, (&f.tenant, &f.run))
-        .await
-        .unwrap();
-    let waiting = tokio::spawn({
-        let (second, tenant, run) = (f.second.clone(), f.tenant.clone(), f.run.clone());
-        async move { op_approve_step(&second, &tenant, &run, CUTOVER).await }
-    });
-    sleep(Duration::from_secs(2)).await;
-    assert!(!waiting.is_finished());
-    slow.commit().await.unwrap();
-    let refused = timeout(LIMIT, waiting).await.unwrap().unwrap();
-    assert!(
-        matches!(&refused, Err(KernelError::InvalidInput(m)) if m.contains("is 'done'")),
-        "{refused:?}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_long_step_keeps_the_lock() {
-    let Some(mut f) = fixture(&["idle_session_timeout=2s"]).await else {
-        return;
-    };
-    let holder = f.holder().await;
-    for _ in 0..12 {
-        sleep(Duration::from_millis(500)).await;
-        let second = take(&f.second, &f.tenant, &f.run).await.map(|_| ());
-        assert!(is_locked(&second), "{second:?}");
-    }
-    assert_eq!(f.holder().await, holder);
-    f.unblock().await;
+    assert!(!f.first.is_finished());
+    f.relay.refuse(false);
     let result = timeout(LIMIT, &mut f.first).await.unwrap().unwrap();
     assert_eq!(result.unwrap(), "done");
     f.assert_done_once().await;

@@ -674,14 +674,13 @@ For database connection planning:
 
 ```text
 sum(pool limits of every API and worker process)
-  + concurrently executing runbook advisory-lock connections
+  + one for each process that executes runbooks, to renew their leases
   + monitoring, migration and administrative reserve
   < PostgreSQL connection capacity available to this deployment
 ```
 
 Four replicas at pool limit 20 already reserve potential demand for 80 pooled
-connections; this is not a complete budget for a database capped at 100. Each
-active runbook execution holds an additional detached advisory-lock connection.
+connections; this is not a complete budget for a database capped at 100.
 High idle count does not imply high useful throughput, and near-zero idle count
 does not by itself distinguish healthy utilization from pathological waiting.
 
@@ -701,9 +700,8 @@ The current cluster supports multiple instances with one PostgreSQL database;
 it does not supply automatic tenant/database sharding, read-replica routing,
 pgcat/PgBouncer configuration or a universal autoscaler. A connection pooler must
 be evaluated against the session-level advisory locks before deployment. Use only
-session pooling: with transaction pooling, the lock of a runbook run, the migration
-lock and the limits that Server sets when it connects do not stay with the
-connection that needs them. External
+session pooling: with transaction pooling, the migration lock and the limits that
+Server sets when it connects do not stay with the connection that needs them. External
 autoscaling should consider backlog, request latency, CPU/pool pressure, provider
 quotas and cold hydration, while maintaining the intended replica-count policy.
 Consult [Clustering](../ops/clustering.md) for shared-state and recovery contracts.

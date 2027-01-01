@@ -7,6 +7,12 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- A runbook run now continues on [another Server](docs/ops/clustering.md#diagnosing-a-crash-orphaned-run)
+  if its own stops, loses the database or the caller disconnects. Previously
+  the run stayed `running` for good. An interrupted step that needed approval
+  asks for it again. Runs no longer hold a database connection each beside
+  the pool. All runs of a Server share one. This adds migration 0138.
+
 - Creating a collection no longer stops searches. Previously it waited until
   the running searches of all collections in PostgreSQL had ended, and every
   later one, also of other tenants, waited for it. Existing collections need
@@ -153,12 +159,10 @@ for registry availability, digests and public signing instructions. The detailed
   replica goes silent for five seconds, even if its connection stays open.
 
 - **New limits for silent database connections.** PostgreSQL now ends a
-  transaction of Server after 60 seconds without a statement, and the lock
-  of a runbook run after 30 seconds. A Server that vanished behind a proxy
-  could keep both, so that its run stayed `run-locked`. A live run keeps its
-  lock while its connection works. After a short network fault it goes on only
-  if it gets the lock back and no other instance has worked on it. Before you
-  upgrade, check
+  transaction of Server after 60 seconds without a statement. A Server that
+  vanished behind a proxy could keep it. The right to execute a runbook run
+  ends after 30 seconds without a renewal. After a short network fault a live
+  run goes on only if no other instance has taken it. Before you upgrade, check
   [your own limits and connection poolers](docs/guides/server-1.7.md#check-database-limits-and-connection-poolers).
 
 - [Raw REST evidence uploads](docs/ops/admission.md#raw-evidence-uploads)

@@ -71,6 +71,7 @@ use munarium_core::retrieval::{
 };
 use munarium_core::Result;
 use munarium_retrieval_pg::PgRetrieval;
+use munarium_store_pg::run_leases::RunLease;
 
 /// The cross-collection merge — the engine-neutral pooled fusion, adapted.
 ///
@@ -817,6 +818,20 @@ impl Retrieval {
             .await
     }
 
+    /// The same for a run, which has to hold its lease until the commit.
+    pub async fn activate_collection_index_under(
+        &self,
+        lease: &RunLease,
+        collection_id: &str,
+        index_id: &str,
+    ) -> Result<()> {
+        self.guard_activation("collection", collection_id, index_id)
+            .await?;
+        self.pg
+            .activate_collection_index_under(lease, collection_id, index_id)
+            .await
+    }
+
     /// §7.3 logical activation, as a compare-and-swap: activate `index_id`
     /// only if the CURRENT active version is still `expected_active`.
     /// `Ok(false)` is the superseded-build outcome — the pointer moved under
@@ -979,6 +994,17 @@ impl Retrieval {
         self.pg.retire_old_collection(collection_id, keep).await
     }
 
+    pub async fn retire_old_collection_under(
+        &self,
+        lease: &RunLease,
+        collection_id: &str,
+        keep: u32,
+    ) -> Result<u64> {
+        self.pg
+            .retire_old_collection_under(lease, collection_id, keep)
+            .await
+    }
+
     // -- legacy shape-scoped path -------------------------------------------
     // Supported until legacy retirement is separately approved (§9.1).
 
@@ -1038,12 +1064,33 @@ impl Retrieval {
         self.pg.activate_index(shape_ref, index_id).await
     }
 
+    pub async fn activate_index_under(
+        &self,
+        lease: &RunLease,
+        shape_ref: &str,
+        index_id: &str,
+    ) -> Result<()> {
+        self.guard_activation("shape", shape_ref, index_id).await?;
+        self.pg
+            .activate_index_under(lease, shape_ref, index_id)
+            .await
+    }
+
     pub async fn verify_index(&self, index_id: &str) -> Result<serde_json::Value> {
         self.pg.verify_index(index_id).await
     }
 
     pub async fn retire_old(&self, shape_ref: &str, keep: u32) -> Result<u64> {
         self.pg.retire_old(shape_ref, keep).await
+    }
+
+    pub async fn retire_old_under(
+        &self,
+        lease: &RunLease,
+        shape_ref: &str,
+        keep: u32,
+    ) -> Result<u64> {
+        self.pg.retire_old_under(lease, shape_ref, keep).await
     }
 
     pub async fn source_count(&self, shape_ref: &str) -> Result<i64> {

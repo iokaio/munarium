@@ -10,7 +10,7 @@
 //!   2. a provider config UPDATED on A converges on B (yaml-hash rebuild)
 //!   3. an idempotent command replays across instances (table-backed keys)
 //!   4. seq allocation interleaves A/B on one lineage  (FOR UPDATE mutex)
-//!   5. concurrent approvals resolve to ONE executor   (run advisory lock)
+//!   5. concurrent approvals resolve to ONE executor   (run lease)
 //!
 //! Environment contract (test.ps1 -Cluster is the harness): both instances
 //! share one database AND one static rw token for a FRESH tenant; both run

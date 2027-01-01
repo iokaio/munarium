@@ -53,4 +53,6 @@ munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_tenant_turns 1:
 munarium-store-pg/src/jobs.rs fail_expired_final_claims index_build_jobs 2: ends abandoned jobs of all tenants by age
 munarium-store-pg/src/partitions.rs ensure_ledger_partitions ledger_events 1: the table needs new partitions for the highest number of any tenant
 munarium-store-pg/src/quota.rs outside quota_policies 1: a replica looks for quotas of tenants whose operator it does not know
+munarium-store-pg/src/run_leases.rs renew runbook_runs 1: renews only runs whose secret random token this Server holds, of any tenant
+munarium-store-pg/src/run_leases.rs take_interrupted runbook_runs 1: any Server continues the interrupted runs of all tenants, and each is taken by its tenant and id
 munarium-store-pg/src/source_retention.rs sweep source_retention 1: lists pending removals of all tenants, each one runs with its tenant

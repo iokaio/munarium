@@ -225,6 +225,7 @@ pub struct AppState {
     /// A pool of its own, so that neither side can use up the other.
     pub(crate) audit_memory: Arc<crate::body_budget::Budget>,
     pub(crate) cache_sizes: crate::memory_plan::CacheSizes,
+    pub(crate) run_leases: crate::runbooks_api::runs::RunLeases,
     /// Selected ranges staged for verified originals, across both listeners.
     pub download_disk: Arc<crate::body_budget::Budget>,
     /// Set by main's shutdown watcher the moment a stop signal fires; both
@@ -1195,6 +1196,7 @@ impl AppState {
         );
         ledger.start(&config, &workers);
         let documents = Documents::initialize(&config, stores, &workers)?;
+        let run_leases = crate::runbooks_api::runs::RunLeases::new(ledger.pg_pool());
         let defaults = match ledger.pg_pool() {
             Some(pool) => munarium_store_pg::document_defaults::load(pool).await?,
             None => munarium_store_pg::document_defaults::DocumentDefaults {
@@ -1317,6 +1319,7 @@ impl AppState {
             inference,
             statement_support,
             draining: Default::default(),
+            run_leases,
             console: sessions,
             console_audit: Default::default(),
             fleet,

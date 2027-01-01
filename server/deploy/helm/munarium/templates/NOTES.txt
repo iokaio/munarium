@@ -20,8 +20,10 @@ only behind a load balancer that terminates TLS.
 
 Up to {{ $all }} Server processes can run at the same time: {{ $serving }} serving, {{ $builders }} building
 and {{ $extra }} more during an update. Each opens up to MUNARIUM_DB_MAX_CONNS
-connections (10 unless you set it) and one for its heartbeat, together {{ mul $all 11 }},
-and one more for each runbook execution. PostgreSQL's max_connections must be higher than that.
+pool connections (10 by default) and one connection for its heartbeat.
+One more connection renews all its leases and is open only while a run executes.
+With the default pool size, these processes use at most {{ mul $all 12 }} connections together.
+PostgreSQL's max_connections must be higher than that.
 {{- if include "munarium.computeEnabled" . }}
 
 The compute worker for Code Mode is enabled. Its pods and the Server pods do
