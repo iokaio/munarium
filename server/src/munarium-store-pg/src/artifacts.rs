@@ -365,6 +365,16 @@ impl ArtifactCatalog {
         rows.into_iter().map(Self::to_artifact).collect()
     }
 
+    /// Whether this artifact holds some passages of an index and lists no other
+    /// part. It was sealed for a head, and only a head names a whole index.
+    pub async fn only_a_part(&self, artifact: &ArtifactRow) -> Result<bool> {
+        Ok(artifact.in_parts
+            && self
+                .parts(&artifact.index_version_id, &artifact.artifact_id)
+                .await?
+                .is_empty())
+    }
+
     /// The physical plan an artifact was built from.
     pub async fn artifact_plan(
         &self,
@@ -478,10 +488,17 @@ impl ArtifactCatalog {
         index_version_id: &str,
         artifact_id: &str,
     ) -> Result<()> {
-        let state: Option<String> = sqlx::query_scalar(
-            "SELECT state FROM index_artifacts
-              WHERE tenant_id = $1 AND index_version_id = $2 AND artifact_id = $3
-              FOR SHARE",
+        let row: Option<(String, bool)> = sqlx::query_as(
+            "SELECT a.state,
+                    COALESCE(a.artifact_plan #> '{envelope,feature_bits}' ? 'parts.v1', false)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM index_artifact_members m
+                         WHERE m.tenant_id = a.tenant_id
+                           AND m.index_version_id = a.index_version_id
+                           AND m.artifact_id = a.artifact_id)
+               FROM index_artifacts a
+              WHERE a.tenant_id = $1 AND a.index_version_id = $2 AND a.artifact_id = $3
+              FOR SHARE OF a",
         )
         .bind(&self.tenant_id)
         .bind(index_version_id)
@@ -489,7 +506,12 @@ impl ArtifactCatalog {
         .fetch_optional(&mut **tx)
         .await
         .map_err(storage_err)?;
-        match state.as_deref() {
+        if let Some((_, true)) = row {
+            return Err(KernelError::InvalidInput(format!(
+                "artifact {artifact_id} is one part of an index; bind the artifact that lists it"
+            )));
+        }
+        match row.as_ref().map(|(state, _)| state.as_str()) {
             None => Err(KernelError::NotFound {
                 kind: "artifact",
                 id: artifact_id.to_string(),

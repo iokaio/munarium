@@ -8,7 +8,9 @@ use munarium_datastore::{
 use munarium_retrieval::{
     backfill::backfill_one,
     executor::{ArtifactExecutor, L0Cache},
-    mirror::{LocalStoreFactory, MirrorContext, MirrorOutcome, MirrorTarget, VectorPolicy},
+    mirror::{
+        BuildPhase, LocalStoreFactory, MirrorContext, MirrorOutcome, MirrorTarget, VectorPolicy,
+    },
     serving::ServingPlane,
     Retrieval, RetrievalMode,
 };
@@ -262,4 +264,78 @@ async fn a_new_version_keeps_the_unchanged_part() {
     let found = f.search(&third, "orchid number7").await.unwrap();
     assert_eq!(found.len(), 11);
     assert!(!holds(&found, "number7"));
+}
+
+/// Content above the size of a part is sealed in several artifacts, the head
+/// last. An interrupted build leaves nothing that answers, and the next one
+/// keeps the parts that are ready.
+#[tokio::test]
+async fn a_large_version_is_sealed_in_several_parts() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("PostgreSQL URL unset, skipped");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("staging")).unwrap();
+    let mut f = fixture(&url, dir.path()).await;
+    for i in 0..12 {
+        let body = format!("orchid {}number{i}", "nebula travel ".repeat(i % 4));
+        f.put(&format!("n{i}"), &body).await;
+    }
+    let version = f.version().await;
+    f.copy(&version).await;
+    f.promote(&version).await;
+    let whole = f.search(&version, "orchid nebula number7").await.unwrap();
+    assert_eq!(whole.len(), 12);
+
+    f.ctx.part_passages = Some(5);
+    let claims = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    f.ctx.faults = Some(Arc::new(move |phase| {
+        let second = phase == BuildPhase::AfterClaim
+            && claims.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1;
+        match second {
+            true => Err(munarium_core::KernelError::Storage("stopped".into())),
+            false => Ok(()),
+        }
+    }));
+    let target = MirrorTarget::Collection {
+        collection_id: &f.collection,
+    };
+    let stopped = backfill_one(&f.ctx, &f.pg, target, &version).await;
+    assert!(stopped.unwrap_err().to_string().contains("stopped"));
+    let catalog = f.ctx.catalog.clone();
+    let staged = || catalog.binding(&version, BindingSlot::Staged);
+    assert!(staged().await.unwrap().is_none());
+    let sealed = catalog.artifacts_for_version(&version).await.unwrap();
+    let [first] = sealed.iter().filter(|a| a.in_parts).collect::<Vec<_>>()[..] else {
+        panic!("{sealed:?}");
+    };
+    let refused = catalog
+        .bind_new(
+            &version,
+            BindingSlot::Staged,
+            &first.artifact_id,
+            "test",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("one part"), "{refused}");
+
+    f.ctx.faults = None;
+    let built = f.copy(&version).await;
+    let MirrorOutcome::Published { chunks: 2, .. } = &built else {
+        panic!("{built:?}");
+    };
+    let head = f.promote(&version).await;
+    let parts = catalog.parts(&version, &head.artifact_id).await.unwrap();
+    assert_eq!(parts.len(), 2);
+    assert!(parts.iter().any(|p| p.artifact_id == first.artifact_id));
+    let found = f.search(&version, "orchid nebula number7").await.unwrap();
+    assert_eq!(format!("{found:?}"), format!("{whole:?}"));
+    let again = f.copy(&version).await;
+    assert!(
+        matches!(again, MirrorOutcome::AlreadyBuilt { .. }),
+        "{again:?}"
+    );
 }

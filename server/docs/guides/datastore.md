@@ -1259,10 +1259,21 @@ find other passages than in one artifact.
 
 A part is written again when more than 30 % of its passages no longer count,
 when it holds a document that was denied since, or when it is small beside the
-new content. The number of parts therefore stays small. The first version, a
-version with other analysis or embeddings, and a shape index without a
-collection always get one artifact. So does a version whose active predecessor
-has no promoted or staged artifact with a table of documents.
+new content. The number of parts therefore stays small. All documents are
+sealed again for the first version, for a version with other analysis or
+embeddings, and if the active version has no promoted or staged artifact with a
+table of documents. A shape index without a collection always gets one artifact.
+
+Content of more passages than one part may hold is sealed in several parts, one
+after another and the head last. The build then holds the text and vectors of
+one part at a time, not of the whole collection. A passage of 1,000 characters
+with 256 numbers takes about 2 KB, without the indexes that are made from it.
+Lower `MUNARIUM_DATASTORE_PART_PASSAGES` if a builder has little memory. A direct
+build still prepares the whole collection in memory first, unless
+[`MUNARIUM_DATASTORE_DIRECT_SPOOL`](#postgresql-direct-build-preparation) is
+`enabled`. If a build
+stops, no incomplete index is bound, and the next build of the same version
+keeps the parts that are ready.
 
 Server checks each part like any other artifact. If one part is missing,
 damaged or blocked, the whole index is refused.

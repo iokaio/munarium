@@ -36,7 +36,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 - A new version of a collection now builds only the documents that changed in
   the datastore. It keeps the artifacts of the active version for all others,
-  and search reads them as one index. Keep those artifacts in storage also
+  and search reads them as one index. A large index is sealed in several parts
+  of at most 500,000 passages, and a build holds the passages of one part at a
+  time. Keep those artifacts in storage also
   after their version was retired. `MUNARIUM_DATASTORE_PART_PASSAGES=off`
   restores one complete artifact for each version. Builds do so by themselves
   while an older Server is live. Read

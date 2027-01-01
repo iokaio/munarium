@@ -434,7 +434,8 @@ async fn acquire_attempt(
                 // A reused artifact is this build's result, so a blocked
                 // one is refused before it is bound or reported as built.
                 guard_blocked_publication(ctx, index_version_id, &existing.artifact_id).await?;
-                if let Some(fence) = &ctx.job_fence {
+                let alone = ctx.catalog.only_a_part(&existing).await?;
+                if let Some(fence) = ctx.job_fence.as_ref().filter(|_| !alone) {
                     bind_staged_fenced(ctx, index_version_id, &existing.artifact_id, fence).await?;
                     record_disposition(ctx, fence, index_version_id, "reused").await;
                 }
@@ -988,11 +989,7 @@ async fn mirror_body(
             sources.into_iter().map(facts).collect()
         });
     // The documents that this build seals, if other parts hold the rest.
-    let own: Option<Vec<String>> = division.map(|division| {
-        let all = documents.iter().flatten().map(|d| &d.source_id);
-        let own = all.filter(|id| !division.kept.contains(*id));
-        own.cloned().collect()
-    });
+    let own = division.map(|division| division.own.as_slice());
     let memory_writer = |documents: Option<Vec<DocumentFacts>>| {
         let mut writer = ShardWriter::new(dims);
         if let Some(division) = division {
@@ -1032,7 +1029,7 @@ async fn mirror_body(
             };
             let stats = match export_target {
                 MirrorTarget::Collection { collection_id } => {
-                    pg.export_documents(collection_id, index_version_id, own.as_deref(), add)
+                    pg.export_documents(collection_id, index_version_id, own, add)
                         .await
                 }
                 MirrorTarget::LegacyShape { .. } => {
@@ -1044,8 +1041,10 @@ async fn mirror_body(
         ChunkFeed::Prepared(chunks) => {
             let mut writer = memory_writer(documents)?;
             let count = division.map_or(chunks.len() as u64, |d| d.own_passages);
+            let own: Option<std::collections::HashSet<&str>> =
+                own.map(|own| own.iter().map(|d| d.source_id.as_str()).collect());
             for c in chunks {
-                if division.is_some_and(|d| d.kept.contains(&c.source_id)) {
+                if own.as_ref().is_some_and(|own| !own.contains(&*c.source_id)) {
                     continue;
                 }
                 writer
@@ -1601,6 +1600,19 @@ fn require_intent_target(
     Ok(())
 }
 
+/// A part that is sealed before its head never answers by itself, so it gets
+/// no binding. The head names it.
+async fn is_only_a_part(
+    ctx: &MirrorContext,
+    index_version_id: &str,
+    artifact_id: &str,
+) -> Result<bool> {
+    match ctx.catalog.artifact(index_version_id, artifact_id).await? {
+        Some(artifact) => ctx.catalog.only_a_part(&artifact).await,
+        None => Ok(false),
+    }
+}
+
 /// Step 11 for a queued build: bind `staged` only if the slot is empty AND
 /// the job claim is still current, both under the job row's lock.
 async fn bind_staged_fenced(
@@ -1609,6 +1621,9 @@ async fn bind_staged_fenced(
     artifact_id: &str,
     fence: &JobFence,
 ) -> Result<bool> {
+    if is_only_a_part(ctx, index_version_id, artifact_id).await? {
+        return Ok(false);
+    }
     match ctx
         .catalog
         .bind_new_if_empty_fenced(
@@ -1722,6 +1737,9 @@ async fn bind_staged_if_empty(
     index_version_id: &str,
     artifact_id: &str,
 ) -> Result<bool> {
+    if is_only_a_part(ctx, index_version_id, artifact_id).await? {
+        return Ok(false);
+    }
     match ctx
         .catalog
         .binding(index_version_id, BindingSlot::Staged)

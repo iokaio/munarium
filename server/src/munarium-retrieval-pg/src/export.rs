@@ -68,6 +68,17 @@ pub struct ExportStats {
     pub complete: bool,
 }
 
+/// The passages of one document in a version.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct DocumentSpan {
+    pub source_id: String,
+    pub passages: i64,
+    first: String,
+    /// The last chunk of this document and of all before it, in the order of
+    /// the database.
+    last: String,
+}
+
 /// How many rows one page pulls. Large enough that the round trips do not
 /// dominate, small enough that a page of full chunk text and 256-float vectors
 /// stays well inside a builder's budget.
@@ -93,12 +104,37 @@ impl PgRetrieval {
             .await
     }
 
-    /// [`Self::export_collection_chunks`] for the documents `only`.
+    /// The documents of a version that have passages, in the order of their
+    /// chunks.
+    pub async fn document_spans(
+        &self,
+        collection_id: &str,
+        index_version_id: &str,
+    ) -> Result<Vec<DocumentSpan>> {
+        sqlx::query_as(
+            "SELECT source_id, count(*) AS passages, min(chunk_id) AS first,
+                    max(max(chunk_id)) OVER (ORDER BY min(chunk_id)) AS last
+               FROM collection_chunks
+              WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3
+              GROUP BY source_id
+              ORDER BY min(chunk_id)",
+        )
+        .persistent(false)
+        .bind(&self.tenant_id)
+        .bind(collection_id)
+        .bind(index_version_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage_err)
+    }
+
+    /// [`Self::export_collection_chunks`] for the documents `only`, in the
+    /// order of [`Self::document_spans`].
     pub async fn export_documents<F>(
         &self,
         collection_id: &str,
         index_version_id: &str,
-        only: Option<&[String]>,
+        only: Option<&[DocumentSpan]>,
         mut on_chunk: F,
     ) -> Result<ExportStats>
     where
@@ -106,6 +142,10 @@ impl PgRetrieval {
     {
         self.assert_collection_version_readable(collection_id, index_version_id)
             .await?;
+        let sources: Option<Vec<&str>> =
+            only.map(|only| only.iter().map(|d| d.source_id.as_str()).collect());
+        let first = only.and_then(|only| only.first()).map(|d| &d.first);
+        let last = only.and_then(|only| only.last()).map(|d| &d.last);
         // A semantic index is searched by its learned vectors, so these go
         // into the artifact. Its hash vectors stay behind.
         let table = match self.semantic_identity(index_version_id).await? {
@@ -135,7 +175,8 @@ impl PgRetrieval {
                {vectors}
               WHERE c.tenant_id = $1 AND c.collection_id = $2
                 AND c.index_version_id = $3 AND c.chunk_id > $4
-                AND ($6::text[] IS NULL OR c.source_id = ANY($6))
+                AND ($6::text[] IS NULL
+                     OR (c.chunk_id >= $7 AND c.chunk_id <= $8 AND c.source_id = ANY($6)))
               ORDER BY c.chunk_id
               LIMIT $5"
         );
@@ -161,7 +202,9 @@ impl PgRetrieval {
                 .bind(index_version_id)
                 .bind(&after)
                 .bind(EXPORT_PAGE)
-                .bind(only)
+                .bind(&sources)
+                .bind(first)
+                .bind(last)
                 .fetch_all(&self.pool)
                 .await
                 .map_err(storage_err)?;

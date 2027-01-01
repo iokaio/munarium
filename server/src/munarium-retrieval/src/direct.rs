@@ -43,7 +43,7 @@ use crate::build_metrics::{IndexBuildKind, IndexBuildPhase, IndexBuildTimer};
 use crate::mirror::{
     direct_index_with_feed, direct_plan, ChunkFeed, MirrorContext, MirrorOutcome, MirrorTarget,
 };
-use crate::parts::{divide, existing_plan, Division};
+use crate::parts::{divide, existing_plan, sealed_part, Division};
 
 use munarium_retrieval_pg::direct::DirectSpoolLimits as PgSpoolLimits;
 pub use munarium_retrieval_pg::direct::{reclaim_direct_spools, DirectBuildGuard};
@@ -337,40 +337,50 @@ async fn build_direct_inner(
             .await?
         }
         (Preparation::Memory(build), _) => {
-            let chunks: Vec<_> = build.chunks.into_iter().map(artifact_chunk).collect();
-            let (plan, division) =
-                divided_plan(ctx, pg, collection_id, &index_version_id, &spec, &chunks).await?;
-            direct_index_with_feed(
+            let count = build.chunks.len() as u64;
+            let feed = match in_several_parts(ctx, count) {
+                true => ChunkFeed::Export(target),
+                false => {
+                    ChunkFeed::Prepared(build.chunks.into_iter().map(artifact_chunk).collect())
+                }
+            };
+            seal_collection(
                 ctx,
                 pg,
                 target,
                 &index_version_id,
                 &spec,
-                &plan,
-                ChunkFeed::Prepared(chunks),
-                Some(timer),
-                division.as_ref(),
+                count,
+                feed,
+                timer,
             )
             .await?
         }
         (Preparation::Spool(build, fence), None) => {
             let mut reader = pg.read_spooled_chunks(&build, collection_id, fence).await?;
-            let mut chunks = Vec::new();
+            let (mut chunks, mut count) = (Vec::new(), 0);
             while let Some(chunk) = reader.next_chunk().await? {
-                chunks.push(artifact_chunk(chunk));
+                count += 1;
+                // The parts are read one after another from PostgreSQL.
+                match in_several_parts(ctx, count) {
+                    true => chunks = Vec::new(),
+                    false => chunks.push(artifact_chunk(chunk)),
+                }
             }
-            let (plan, division) =
-                divided_plan(ctx, pg, collection_id, &index_version_id, &spec, &chunks).await?;
-            direct_index_with_feed(
+            drop(reader);
+            let feed = match in_several_parts(ctx, count) {
+                true => ChunkFeed::Export(target),
+                false => ChunkFeed::Prepared(chunks),
+            };
+            seal_collection(
                 ctx,
                 pg,
                 target,
                 &index_version_id,
                 &spec,
-                &plan,
-                ChunkFeed::Prepared(chunks),
-                Some(timer),
-                division.as_ref(),
+                count,
+                feed,
+                timer,
             )
             .await?
         }
@@ -413,27 +423,61 @@ async fn build_direct_inner(
     })
 }
 
-/// The plan of a direct build, and what it keeps of the active version's
-/// artifacts.
-async fn divided_plan(
+/// Whether an index of this size has more than one part in any case.
+fn in_several_parts(ctx: &MirrorContext, passages: u64) -> bool {
+    ctx.part_passages.is_some_and(|size| passages > size)
+}
+
+/// Seal a collection version in one artifact, or in the parts that it needs.
+/// `feed` gives the passages of the last artifact, or of all.
+#[allow(clippy::too_many_arguments)]
+async fn seal_collection(
     ctx: &MirrorContext,
     pg: &PgRetrieval,
-    collection_id: &str,
-    index_version_id: &str,
+    target: MirrorTarget<'_>,
+    version: &str,
     spec: &BuildSpec,
-    chunks: &[PreparedChunk],
-) -> Result<(ArtifactBuildPlan, Option<Division>)> {
-    if let Some(plan) = existing_plan(ctx, index_version_id).await? {
-        return Ok((plan, None));
-    }
-    let total = chunks.len() as u64;
-    let division = divide(ctx, pg, collection_id, index_version_id, spec, total).await?;
-    let own = division.as_ref().map_or(total, |d| d.own_passages);
-    let mut plan = direct_plan(true, own, &ctx.vector_policy);
-    if let Some(division) = &division {
+    passages: u64,
+    feed: ChunkFeed<'_>,
+    timer: &mut IndexBuildTimer<'_>,
+) -> Result<MirrorOutcome> {
+    let existing = existing_plan(ctx, version).await?;
+    let mut division = match existing {
+        Some(_) => None,
+        None => divide(ctx, pg, &spec.scope.id, version, spec, passages).await?,
+    };
+    let plan_of = |division: &Division| -> Result<ArtifactBuildPlan> {
+        let mut plan = direct_plan(true, division.own_passages, &ctx.vector_policy);
         division.record(&mut plan)?;
+        Ok(plan)
+    };
+    if let Some(whole) = &mut division {
+        while let Some(part) = whole.next_part() {
+            let (plan, from) = (plan_of(&part)?, ChunkFeed::Export(target));
+            let built = direct_index_with_feed(
+                ctx,
+                pg,
+                target,
+                version,
+                spec,
+                &plan,
+                from,
+                None,
+                Some(&part),
+            );
+            match sealed_part(built.await?) {
+                Ok(artifact_id) => whole.add_part(&part, version, &artifact_id),
+                Err(elsewhere) => return Ok(elsewhere),
+            }
+        }
     }
-    Ok((plan, division))
+    let plan = match (existing, &division) {
+        (Some(plan), _) => plan,
+        (None, Some(division)) => plan_of(division)?,
+        (None, None) => direct_plan(true, passages, &ctx.vector_policy),
+    };
+    let (timer, division) = (Some(timer), division.as_ref());
+    direct_index_with_feed(ctx, pg, target, version, spec, &plan, feed, timer, division).await
 }
 
 pub(crate) fn artifact_chunk(c: BuiltChunk) -> PreparedChunk {

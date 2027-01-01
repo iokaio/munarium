@@ -29,11 +29,11 @@ use munarium_store_pg::jobs::ProgressPhase;
 use munarium_store_pg::source_retention::DENIED_PREFIX;
 
 use crate::mirror::{
-    direct_plan, mirror_index_in, mirror_plan, reconstructed_spec, MirrorContext, MirrorOutcome,
-    MirrorTarget,
+    direct_plan, mirror_index, mirror_index_in, mirror_plan, reconstructed_spec, MirrorContext,
+    MirrorOutcome, MirrorTarget,
 };
 
-use crate::parts::{divide, existing_plan, Division};
+use crate::parts::{divide, existing_plan, sealed_part, Division};
 
 /// What one version's backfill did.
 #[derive(Debug, Clone, PartialEq)]
@@ -192,7 +192,7 @@ pub async fn backfill_one(
     target: MirrorTarget<'_>,
     index_version_id: &str,
 ) -> Result<MirrorOutcome> {
-    let mut facts = pg.version_facts(index_version_id).await?;
+    let facts = pg.version_facts(index_version_id).await?;
     match target {
         MirrorTarget::Collection { collection_id } => {
             pg.assert_collection_version_readable(collection_id, index_version_id)
@@ -256,8 +256,6 @@ pub async fn backfill_one(
             );
         }
     }
-    let (plan, division) =
-        divided_plan(ctx, pg, target, index_version_id, &spec, &mut facts).await?;
     // ClearView R6: a queued rebuild selects its one version; inside a
     // backfill the set is already recorded and this is a no-op.
     if let Some(fence) = &ctx.job_fence {
@@ -269,36 +267,55 @@ pub async fn backfill_one(
             return Err(fence.stale());
         }
     }
-    let division = division.as_ref();
-    mirror_index_in(ctx, pg, target, index_version_id, &spec, &plan, division).await
+    let existing = match target {
+        MirrorTarget::Collection { .. } => existing_plan(ctx, index_version_id).await?,
+        MirrorTarget::LegacyShape { .. } => None,
+    };
+    if let Some(plan) = existing {
+        return mirror_index(ctx, pg, target, index_version_id, &spec, &plan).await;
+    }
+    let mut division = match target {
+        MirrorTarget::Collection { collection_id } => {
+            divide(
+                ctx,
+                pg,
+                collection_id,
+                index_version_id,
+                &spec,
+                facts.chunks,
+            )
+            .await?
+        }
+        MirrorTarget::LegacyShape { .. } => None,
+    };
+    if let Some(whole) = &mut division {
+        while let Some(part) = whole.next_part() {
+            let built = seal_division(ctx, pg, target, index_version_id, &spec, &facts, &part);
+            match sealed_part(built.await?) {
+                Ok(artifact_id) => whole.add_part(&part, index_version_id, &artifact_id),
+                Err(elsewhere) => return Ok(elsewhere),
+            }
+        }
+        return seal_division(ctx, pg, target, index_version_id, &spec, &facts, whole).await;
+    }
+    let plan = copy_plan(ctx, index_version_id, &facts, facts.chunks).await?;
+    mirror_index(ctx, pg, target, index_version_id, &spec, &plan).await
 }
 
-/// The plan of a copy, and what it keeps of the active version's artifacts.
-/// `facts` then counts only the passages that the copy seals itself.
-async fn divided_plan(
+/// Seal the documents that `division` leaves to this artifact.
+async fn seal_division(
     ctx: &MirrorContext,
     pg: &PgRetrieval,
     target: MirrorTarget<'_>,
     index_version_id: &str,
     spec: &BuildSpec,
-    facts: &mut VersionFacts,
-) -> Result<(ArtifactBuildPlan, Option<Division>)> {
-    let MirrorTarget::Collection { collection_id } = target else {
-        return Ok((copy_plan(ctx, index_version_id, facts).await?, None));
-    };
-    if let Some(plan) = existing_plan(ctx, index_version_id).await? {
-        return Ok((plan, None));
-    }
-    let total = facts.chunks;
-    let division = divide(ctx, pg, collection_id, index_version_id, spec, total).await?;
-    if let Some(division) = &division {
-        facts.chunks = division.own_passages;
-    }
-    let mut plan = copy_plan(ctx, index_version_id, facts).await?;
-    if let Some(division) = &division {
-        division.record(&mut plan)?;
-    }
-    Ok((plan, division))
+    facts: &VersionFacts,
+    division: &Division,
+) -> Result<MirrorOutcome> {
+    let mut plan = copy_plan(ctx, index_version_id, facts, division.own_passages).await?;
+    division.record(&mut plan)?;
+    let division = Some(division);
+    mirror_index_in(ctx, pg, target, index_version_id, spec, &plan, division).await
 }
 
 /// The plan for a copy of a version that PostgreSQL holds.
@@ -310,6 +327,7 @@ async fn copy_plan(
     ctx: &MirrorContext,
     index_version_id: &str,
     facts: &VersionFacts,
+    passages: u64,
 ) -> Result<ArtifactBuildPlan> {
     let has_vectors = facts.embedded;
     let named = |mut plan: ArtifactBuildPlan| {
@@ -325,7 +343,7 @@ async fn copy_plan(
         plan
     };
     let exact = named(mirror_plan(has_vectors));
-    if !has_vectors || !ctx.vector_policy.wants_approximate(facts.chunks) {
+    if !has_vectors || !ctx.vector_policy.wants_approximate(passages) {
         return Ok(exact);
     }
     let exact_hash = exact
@@ -337,7 +355,7 @@ async fn copy_plan(
         .any(|a| a.artifact_plan_sha256 == exact_hash && a.state == ArtifactState::Verified);
     Ok(match kept {
         true => exact,
-        false => named(direct_plan(true, facts.chunks, &ctx.vector_policy)),
+        false => named(direct_plan(true, passages, &ctx.vector_policy)),
     })
 }
 
