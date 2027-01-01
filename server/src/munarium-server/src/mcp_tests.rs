@@ -6470,11 +6470,24 @@ async fn issue_ok(
 async fn research_tool_sets_preserve_1_6_listing_except_for_limits_and_search_filter() {
     use sha2::{Digest, Sha256};
 
+    /// Undo one intended change, which must occur exactly `count` times.
+    fn undo(bytes: &mut String, count: usize, current: &str, old: &str) {
+        assert_eq!(bytes.matches(current).count(), count, "{current}");
+        *bytes = bytes.replace(current, old);
+    }
+
     // The evidence page change raised only this maximum from 200 to 10,000.
     // Check the new value before comparing the original bytes with the 1.6 fixtures.
-    fn baseline_listing(reply: &Reply, scopes: &[&str]) -> String {
+    fn baseline_listing(reply: &Reply, scopes: &[&str], paid: bool) -> String {
         let mut bytes = std::str::from_utf8(&reply.bytes).unwrap().to_owned();
-        // This fixture offers search and receipt recovery only for ask.
+        // With paid tools, ask offers its full form. It has the same new filter
+        // and question length, and the collection limit rose from 16 to 64.
+        if paid && scopes.contains(&"query") {
+            undo(&mut bytes, 1, r#""maxItems":64"#, r#""maxItems":16"#);
+            undo(&mut bytes, 1, r#","filter"]"#, "]");
+            undo(&mut bytes, 1, r#""query","filter","#, r#""query","#);
+        }
+        // Without paid tools, this fixture offers search and only receipt recovery for ask.
         // The question limit also raised search.query from 8,000 to 32,000 bytes.
         // Verify the new limit and filter before comparing every old byte.
         if scopes.contains(&"query") {
@@ -6490,12 +6503,10 @@ async fn research_tool_sets_preserve_1_6_listing_except_for_limits_and_search_fi
             );
             let query = &search["inputSchema"]["properties"]["query"];
             assert_eq!(query["maxLength"], 32_000);
+            let (lengths, filters) = if paid { (3, 2) } else { (1, 1) };
             let current = r#""maxLength":32000"#;
-            assert_eq!(bytes.matches(current).count(), 1);
-            bytes = bytes.replacen(current, r#""maxLength":8000"#, 1);
-            let property = r#""filter":{"type":"object"},"#;
-            assert_eq!(bytes.matches(property).count(), 1);
-            bytes = bytes.replacen(property, "", 1);
+            undo(&mut bytes, lengths, current, r#""maxLength":8000"#);
+            undo(&mut bytes, filters, r#""filter":{"type":"object"},"#, "");
         }
         if !scopes.contains(&"evidence_read") {
             return bytes;
@@ -6508,53 +6519,72 @@ async fn research_tool_sets_preserve_1_6_listing_except_for_limits_and_search_fi
             .expect("get_evidence in the research listing");
         let limit = &evidence["inputSchema"]["properties"]["rows"]["properties"]["limit"];
         assert_eq!(limit["maximum"], 10_000);
-        let current = r#""maximum":10000"#;
-        assert_eq!(bytes.matches(current).count(), 1);
-        bytes.replacen(current, r#""maximum":200"#, 1)
+        undo(&mut bytes, 1, r#""maximum":10000"#, r#""maximum":200"#);
+        bytes
     }
 
-    let router = crate::rest::router(mem_state(enabled()).await);
+    let free = crate::rest::router(mem_state(enabled()).await);
+    let mut settings = enabled();
+    settings.paid_tools = true;
+    let paid_router = crate::rest::router(mem_state(settings).await);
     let advertised = format!(
         "\"name\":\"munarium-server\",\"version\":\"{}\"",
         env!("CARGO_PKG_VERSION")
     );
     // Keep the compatibility fixture valid when the Server version changes.
     let baseline = "\"name\":\"munarium-server\",\"version\":\"1.6.0\"";
-    for (scopes, modern_digest, legacy_digest) in [
+    for (paid, scopes, modern_digest, legacy_digest) in [
         (
+            false,
             &["mcp", "query"][..],
             "acfa429e3ef0ae1d1057f9d0b091f76624cbc6a725dda1b6e6f2a6630ad3c0ec",
             "71f9d3b92beab201836cf8f8ca1194fa843d4100bae258bf585277c6c3423f07",
         ),
         (
+            false,
             &["mcp", "evidence_read"][..],
             "ab5fb0ae06a644a4485f506a4498ed0e8113b9a3f97c1af554b6553f44594cb1",
             "ecc316a054fec79055ee71d1b4f0c2bbe876ccd095e1765cfc854898acfa501e",
         ),
         (
+            false,
             &["mcp", "query", "evidence_read"][..],
             "547accf5eab8809355beb9b3c082fceff83180e01c819af7c8a2485db83554dd",
             "0924115e692ff475c98e2651f3ea47039f7551b7c3edb547fab520e7af9f4305",
         ),
+        // Recorded from the published 1.6.0 image with MUNARIUM_MCP_PAID_TOOLS=enabled.
+        (
+            true,
+            &["mcp", "query"][..],
+            "ccb705e4486023be395fdeee3536ea3f4329dc40d89b042e0e5a82b966fedcb0",
+            "a9499861305b3a4ca1cdfa2c6c793fc273ab80bf3624b2d905d836cd4ff25adb",
+        ),
+        (
+            true,
+            &["mcp", "query", "evidence_read"][..],
+            "9c47a0284a32a37c22e6d1c97cb4d385e8149b0e5523a6613c1d700dd6147ada",
+            "2d7d1a4eef7c0e1e1ca363d604b668a5b21a36a6cf3e53b018c984f060c69731",
+        ),
     ] {
+        let router = if paid { &paid_router } else { &free };
         let bearer = token("tenant-m", "reader", 0, scopes, None);
-        let modern = rpc(&router, &bearer, "tools/list", json!({})).await;
+        let modern = rpc(router, &bearer, "tools/list", json!({})).await;
         assert_eq!(modern.status, 200);
-        let body = baseline_listing(&modern, scopes);
+        let body = baseline_listing(&modern, scopes, paid);
         assert!(body.contains(&advertised));
         let body = body.replacen(&advertised, baseline, 1);
         assert_eq!(
             hex::encode(Sha256::digest(body)),
             modern_digest,
-            "{scopes:?}"
+            "{scopes:?} {paid}"
         );
 
-        let legacy = legacy(&router, &bearer, "tools/list", json!({})).await;
+        let legacy = legacy(router, &bearer, "tools/list", json!({})).await;
         assert_eq!(legacy.status, 200);
         assert_eq!(
-            hex::encode(Sha256::digest(baseline_listing(&legacy, scopes))),
+            hex::encode(Sha256::digest(baseline_listing(&legacy, scopes, paid))),
             legacy_digest,
-            "{scopes:?}"
+            "{scopes:?} {paid}"
         );
     }
 }

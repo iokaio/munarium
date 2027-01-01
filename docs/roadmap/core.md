@@ -71,10 +71,10 @@ documented in the [MCP operator guide](../../server/docs/ops/mcp.md#tools).
 |---|---|---|---|---|
 | `list` | `query` | Read | Dedicated filtered read of collections or runbooks | 100 per page. Filters before counting and paging. Cursors are bound to the caller's authority. |
 | `search` | `query` | Read, keyed | `POST /v1.2/search` | One collection, `top_k` up to 50. |
-| `ask` | `query` | Generating, keyed | `POST /v1.2/query`, or open a session and `POST /v1/sessions/{id}/turns` | Up to 16 collections or one runbook. Needs `MUNARIUM_MCP_PAID_TOOLS=enabled` and a generation policy. |
+| `ask` | `query` | Generating, keyed | `POST /v1.2/query`, or open a session and `POST /v1/sessions/{id}/turns` | Up to 64 collections or one runbook. Needs `MUNARIUM_MCP_PAID_TOOLS=enabled` and a generation policy. |
 | `get_session` | `query` | Read | Bounded projection of `GET /v1/sessions/{id}` | One turn, or up to 10 turns per call. |
 | `close_session` | `query` | Write, keyed | `POST /v1/sessions/{id}/close` | The caller's own session only. |
-| `get_evidence` | `evidence_read` | Read | `GET /v1/evidence/{id}` and `/rows` | Up to 200 rows per page. Every read is audited. |
+| `get_evidence` | `evidence_read` | Read | `GET /v1/evidence/{id}` and `/rows` | Up to 10,000 rows per page. Every read is audited. |
 
 How the endpoint is authorized and governed, from the
 [operator guide](../../server/docs/ops/mcp.md) and the
@@ -469,8 +469,14 @@ exists.
 
 ### Compatibility
 
-- A 1.6 token with `mcp` and no set claim sees the same six tools with the
-  same schemas at the same URL.
+- A 1.6 token with `mcp` and no set claim sees the same six tools at the
+  same URL. A call that was valid in 1.6 stays valid. Three schemas accept
+  more than in 1.6, and the other three are unchanged:
+  - `search` and `ask` take an optional document `filter`, and 32,000
+    instead of 8,000 bytes of question text.
+  - `ask` takes up to 64 instead of 16 collections.
+  - `get_evidence` takes up to 10,000 instead of 200 as `rows.limit`. The
+    default stays 100.
 - Receipts are indexed by tool name, and no existing name changes.
 - Both Server protocol revisions stay. New sets are qualified on both.
 - With the new setting unset, no new route exists.
