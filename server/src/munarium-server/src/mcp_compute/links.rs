@@ -215,6 +215,21 @@ pub(super) struct Grant {
     pool: sqlx::PgPool,
 }
 
+pub(super) struct BindPermit {
+    live: tokio::sync::watch::Receiver<()>,
+    trust: Trust,
+    cutoff: Instant,
+}
+
+impl BindPermit {
+    // Check on emission, including when a grant was buffered before rotation.
+    pub(super) fn allows(&self) -> bool {
+        self.live.has_changed().is_ok()
+            && matches!(self.trust.has_changed(), Ok(false))
+            && Instant::now() < self.cutoff
+    }
+}
+
 impl Grant {
     pub(super) fn receive(mut self) -> Option<OfferData> {
         self.payload.take()
@@ -238,6 +253,7 @@ impl Drop for Grant {
 
 type OfferData = (
     Claim,
+    BindPermit,
     Channel,
     v2::Hello,
     v2::Welcome,
@@ -331,7 +347,14 @@ impl Session {
 }
 
 impl Link {
-    async fn run(&mut self, reg: Arc<Registry>, cleanups: &mut Cleanups) -> Result<(), ()> {
+    async fn run(
+        &mut self,
+        reg: Arc<Registry>,
+        cleanups: &mut Cleanups,
+        mut trust: Trust,
+        cutoff: Instant,
+    ) -> Result<(), ()> {
+        let live = tokio::sync::watch::Sender::new(());
         let me = reg.owner.boot;
         let worker = self.worker;
         let large = self
@@ -351,6 +374,8 @@ impl Link {
         let mut renew_pending = false;
         loop {
             tokio::select! {
+                _=trust.changed()=>return Ok(()),
+                _=tokio::time::sleep_until(cutoff)=>return Ok(()),
                 _=tokio::time::sleep_until(ping_by)=>return Err(()),
                 Ok(())=demand.changed()=>due=true,
                 _=tokio::time::sleep_until(demand_at), if due=>{
@@ -398,7 +423,7 @@ impl Link {
                                         cleanups.retain(|_,tx|!tx.is_closed());
                                         let (notify,done)=tokio::sync::oneshot::channel();
                                         cleanups.insert((ticket,claim.generation as u64),notify);
-                                        permit.send(Grant{pool:reg.pool.clone(),payload:Some((claim,self.channel.clone(),self.hello.clone(),
+                                        permit.send(Grant{pool:reg.pool.clone(),payload:Some((claim,BindPermit{live:live.subscribe(),trust:trust.clone(),cutoff},self.channel.clone(),self.hello.clone(),
                                             self.welcome.clone(),offer.offer.clone(),state.members.clone(),offer.expires,done))});
                                         continue;
                                     }
@@ -424,6 +449,7 @@ impl Link {
                             self.send(SendFrame::Pong(n))?;
                         }
                         Reply::Capacity(c)=>{
+                            if c.rotating {return Ok(());}
                             reg.samples.lock().map_err(|_|())?.insert(worker,(c,Instant::now()));
                             state.capacity=Some(c);
                         }
@@ -493,8 +519,7 @@ enum Job {
     Cleaned,
 }
 
-// Worker connections live for 60 seconds. Begin replacement before a
-// Bind needs its full 17/47 second reservation on the old connection.
+// Bound runs keep their original stream until Cleanup.
 type Retired = Arc<std::sync::Mutex<tokio::task::JoinSet<()>>>;
 type Cleanups = std::collections::HashMap<(u64, u64), tokio::sync::oneshot::Sender<()>>;
 
@@ -513,14 +538,19 @@ impl Link {
         config: super::Connection,
         addr: std::net::SocketAddr,
         reg: &Registry,
-    ) -> Result<(Self, Instant), ()> {
+        mut trust: Trust,
+    ) -> Result<(Self, Instant, Instant, Trust), ()> {
         #[cfg(test)]
         let test_age = config.rotation;
         let bytes = config.queue.reply_bytes();
-        let endpoint = tokio::task::spawn_blocking(move || config.dial(Some(addr)))
+        let current = *trust.borrow_and_update();
+        let (endpoint, stamp) = tokio::task::spawn_blocking(move || config.dial(Some(addr)))
             .await
             .map_err(|_| ())?
             .map_err(|_| ())?;
+        if Some(stamp) != current {
+            return Err(());
+        }
         let start = Instant::now();
         let channel = endpoint.connect().await.map_err(|_| ())?;
         let link = Self::open(reg, channel, bytes).await?;
@@ -529,10 +559,19 @@ impl Link {
             .profiles
             .iter()
             .any(|p| p.profile == munarium_compute_wire::LARGE);
-        let age = Duration::from_secs(if large { 10 } else { 40 });
+        let (lifetime, replace) = match link.welcome.connection_age_seconds {
+            600 => (600, 540),
+            0 | 60 => (60, if large { 10 } else { 40 }),
+            _ => return Err(()),
+        };
+        let cutoff = start + Duration::from_secs(lifetime - if large { 47 } else { 17 });
+        let age = Duration::from_secs(replace);
         #[cfg(test)]
         let age = test_age.unwrap_or(age);
-        Ok((link, start + age))
+        if !matches!(trust.has_changed(), Ok(false)) {
+            return Err(());
+        }
+        Ok((link, start + age, cutoff, trust))
     }
 
     // The worker retires the old control on Hello. Its bound transfers
@@ -543,8 +582,16 @@ impl Link {
             let Ok(Some(msg)) = self.rx.message().await else {
                 break;
             };
-            if let Some(Reply::Cleanup(c)) = msg.frame {
-                let _ = confirm(&mut cleanups, c);
+            match msg.frame {
+                Some(Reply::Cleanup(c)) => {
+                    let _ = confirm(&mut cleanups, c);
+                }
+                Some(Reply::Ping(n)) => {
+                    // Until the next Hello arrives the worker still checks
+                    // liveness. A missed Pong would also cut off Cleanup.
+                    let _ = self.send(SendFrame::Pong(n));
+                }
+                _ => {}
             }
         }
     }
@@ -554,15 +601,16 @@ impl Link {
         config: super::Connection,
         addr: std::net::SocketAddr,
         retired: Retired,
+        trust: Trust,
         resolved: tokio::sync::watch::Receiver<std::collections::BTreeSet<std::net::SocketAddr>>,
     ) {
         let connect = || {
             tokio::time::timeout(
                 Duration::from_secs(2),
-                Self::connect(config.clone(), addr, &reg),
+                Self::connect(config.clone(), addr, &reg, trust.clone()),
             )
         };
-        let Ok(Ok((mut link, mut rotate))) = connect().await else {
+        let Ok(Ok((mut link, mut rotate, mut cutoff, mut generation))) = connect().await else {
             return;
         };
 
@@ -572,11 +620,11 @@ impl Link {
         loop {
             let mut cleanups = Cleanups::new();
             let replacement = {
-                let active = link.run(reg.clone(), &mut cleanups);
+                let active = link.run(reg.clone(), &mut cleanups, generation, cutoff);
                 tokio::pin!(active);
                 loop {
                     tokio::select! {
-                        _ = &mut active => return,
+                        result = &mut active => if result.is_ok() {break None} else {return},
                         _ = tokio::time::sleep_until(rotate) => {}
                     }
                     if resolved.borrow().contains(&addr) {
@@ -585,9 +633,10 @@ impl Link {
                         let pending = connect();
                         tokio::pin!(pending);
                         tokio::select! {
-                            new = &mut pending => if let Ok(Ok(pair)) = new { break pair },
-                            _ = &mut active => match pending.await {
-                                Ok(Ok(pair)) => break pair,
+                            new = &mut pending => if let Ok(Ok(pair)) = new { break Some(pair) },
+                            result = &mut active => match pending.await {
+                                Ok(Ok(pair)) => break Some(pair),
+                                _ if result.is_ok() => break None,
                                 _ => return,
                             }
                         }
@@ -595,10 +644,6 @@ impl Link {
                     rotate = Instant::now() + Duration::from_millis(500);
                 }
             };
-            let Ok(next) = replacement.0.register(reg.clone(), Some(&registration)) else {
-                return;
-            };
-            registration = next;
             if let Ok(mut tasks) = retired.lock() {
                 while tasks.try_join_next().is_some() {}
                 if !cleanups.is_empty() {
@@ -607,9 +652,23 @@ impl Link {
                             tokio::time::timeout(Duration::from_secs(50), link.retire(cleanups))
                                 .await;
                     });
+                } else {
+                    drop(link);
                 }
             }
-            (link, rotate) = replacement;
+            let Some(replacement) = replacement else {
+                // Stop accepting work immediately. Keep bound runs on the
+                // retired channel and spread handshakes across the fleet.
+                drop(registration);
+                let jitter = (Uuid::new_v4().as_u128() % 10_000) as u64;
+                tokio::time::sleep(Duration::from_millis(jitter)).await;
+                return;
+            };
+            let Ok(next) = replacement.0.register(reg.clone(), Some(&registration)) else {
+                return;
+            };
+            registration = next;
+            (link, rotate, cutoff, generation) = replacement;
         }
     }
 }
@@ -625,7 +684,50 @@ fn coverage_size<'a>(
         .then(|| (addresses.len(), Instant::now()))
 }
 
+// Watch once per Server, independently of DNS and of the number of links.
+// A failed reload never advances the generation or logs certificate material.
+type Trust = tokio::sync::watch::Receiver<Option<[u8; 32]>>;
+
+async fn monitor(config: super::Connection, tx: tokio::sync::watch::Sender<Option<[u8; 32]>>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut failed = false;
+    loop {
+        tick.tick().await;
+        let settings = config.clone();
+        match tokio::task::spawn_blocking(move || settings.dial(None)).await {
+            Ok(Ok((_, stamp))) => {
+                failed = false;
+                tx.send_if_modified(|current| {
+                    if *current == Some(stamp) {
+                        return false;
+                    }
+                    *current = Some(stamp);
+                    true
+                });
+            }
+            _ if !failed => {
+                tracing::warn!("Code Mode TLS file reload failed, retaining current connections");
+                failed = true;
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(super) async fn discover(reg: Arc<Registry>, config: super::Connection) {
+    let (tx, mut trust) = tokio::sync::watch::channel(None);
+    tokio::select! {
+        _ = monitor(config.clone(), tx) => {},
+        _ = async {
+            if trust.changed().await.is_ok() {
+                resolve(reg, config, trust).await;
+            }
+        } => {},
+    }
+}
+
+async fn resolve(reg: Arc<Registry>, config: super::Connection, trust: Trust) {
     use std::collections::{BTreeMap, BTreeSet};
     let Ok(endpoint) = tonic::transport::Endpoint::from_shared(config.files[0].clone()) else {
         return;
@@ -675,6 +777,7 @@ pub(super) async fn discover(reg: Arc<Registry>, config: super::Connection) {
                     config.clone(),
                     addr,
                     retired.clone(),
+                    trust.clone(),
                     resolved.subscribe(),
                 ))
             });

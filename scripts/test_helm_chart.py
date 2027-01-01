@@ -579,6 +579,17 @@ class ComputeWorkerTests(unittest.TestCase):
         self.assertIn("backendRequest: 210s", route)
         self.assertEqual(route.count("backendRefs:"), 3)
 
+    def test_queue_sizes_both_ends_for_rotation_at_maximum_scale(self):
+        options = [*COMPUTE, "--set", "compute.queue.enabled=true,autoscaling.enabled=true",
+                   "--set", "autoscaling.maxReplicas=50,resources.requests.cpu=1"]
+        docs = documents(*options)
+        for name, prefix in (("munarium-server", "MUNARIUM_"), ("munarium-compute", "")):
+            self.assertIn(f'{prefix}COMPUTE_CONNECTIONS, value: "102"', named(docs, "Deployment", name))
+        # The derived connections also count against the worker memory limit.
+        out = render(*options, "--set", "strategy.rollingUpdate.maxSurge=25%,compute.resources.limits.memory=768Mi")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("more worker memory", out.stderr)
+
     def test_queue_refuses_invalid_identity_and_insufficient_room(self):
         for option, reason in (
             ("queue.name= ", "trimmed name"),

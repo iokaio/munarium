@@ -134,6 +134,8 @@ compute:
     # serving heartbeats from the prior console fleet and node history.
     environment: local
     name: default
+    # Floor for both endpoints. The chart reserves at least two connections
+    # per serving pod at maximum scale including rollout surge.
     connections: 16
     # Zero derives length from live Servers and MCP concurrency. Auto tenant
     # and token limits each take a quarter of their parent, at least one.

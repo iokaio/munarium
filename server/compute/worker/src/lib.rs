@@ -49,7 +49,7 @@ use tokio::{
     sync::{mpsc, Semaphore},
     time::{sleep_until, timeout_at, Instant},
 };
-use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::{wrappers::ReceiverStream, StreamExt};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tonic::{transport::Server, Request, Response, Status, Streaming};
 
@@ -299,7 +299,8 @@ pub async fn serve(
     };
     let incoming = credentials
         .incoming(listener, stop.clone(), metrics.clone())
-        .await?;
+        .await?
+        .map(|result| result.map(|(stream, _)| stream));
     let grpc = ComputeServer::new(service)
         .max_decoding_message_size(MAX_REQUEST_BYTES)
         .max_encoding_message_size(MAX_REPLY_BYTES);

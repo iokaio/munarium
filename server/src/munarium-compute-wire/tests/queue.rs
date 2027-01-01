@@ -66,6 +66,7 @@ fn welcome() -> Welcome {
             queue::profile(LARGE, 1_000_000_000, 256).unwrap(),
         ],
         nonce: hello().nonce,
+        connection_age_seconds: 0,
     }
 }
 

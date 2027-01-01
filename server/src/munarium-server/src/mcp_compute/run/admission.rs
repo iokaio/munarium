@@ -146,7 +146,7 @@ impl Run {
                 .await
                 .map_err(|_| busy("queue wait expired"))?
                 .ok_or_else(problem::unavailable)?;
-            let (claim, channel, hello, welcome, pull, members, expires, stream) =
+            let (claim, permit, channel, hello, welcome, pull, members, expires, stream) =
                 grant.receive().ok_or_else(problem::unavailable)?;
             let bind = v2::Bind {
                 worker: pull.worker.clone(),
@@ -160,10 +160,13 @@ impl Run {
             };
             bind.validate(&hello, &members, &pull)
                 .map_err(|_| problem::unavailable())?;
-            let transfer = timeout_at(end.min(expires), worker::Transfer::bind(channel, &bind))
-                .await
-                .ok()
-                .flatten();
+            let transfer = timeout_at(
+                end.min(expires),
+                worker::Transfer::bind(channel, &bind, permit),
+            )
+            .await
+            .ok()
+            .flatten();
             let mut admitted = None;
             if let Some(transfer) = transfer {
                 let mut db = reg.pool.begin().await.map_err(|_| storage())?;

@@ -368,7 +368,11 @@ pub(super) struct Transfer {
 }
 
 impl Transfer {
-    pub(super) async fn bind(channel: Channel, bind: &v2::Bind) -> Option<Self> {
+    pub(super) async fn bind(
+        channel: Channel,
+        bind: &v2::Bind,
+        permit: super::links::BindPermit,
+    ) -> Option<Self> {
         use v2::transfer_request::Frame;
         let (tx, rx) = mpsc::channel(1);
         // No sender escapes before Ready. Sharing the v1 payload types
@@ -376,16 +380,17 @@ impl Transfer {
         let first = v2::TransferRequest {
             frame: Some(Frame::Bind(bind.clone())),
         };
-        let requests =
-            tokio_stream::once(first).chain(ReceiverStream::new(rx).map(|r: v1::RunRequest| {
-                v2::TransferRequest {
+        let requests = tokio_stream::once(first)
+            .take_while(move |_| permit.allows())
+            .chain(
+                ReceiverStream::new(rx).map(|r: v1::RunRequest| v2::TransferRequest {
                     frame: r.frame.map(|f| match f {
                         v1::run_request::Frame::Open(o) => Frame::Open(o),
                         v1::run_request::Frame::Program(bytes) => Frame::Program(bytes),
                         v1::run_request::Frame::Table(bytes) => Frame::Table(bytes),
                     }),
-                }
-            }));
+                }),
+            );
         let sent = tokio::time::Instant::now();
         let mut replies = v2::queue_client::QueueClient::new(channel)
             .transfer(requests)

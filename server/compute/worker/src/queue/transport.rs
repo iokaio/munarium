@@ -20,14 +20,50 @@ use tonic::{
 use wire::queue_server::QueueServer;
 
 pub(super) struct Socket {
-    pub io: TlsStream<TcpStream>,
+    io: TlsStream<TcpStream>,
+    deadline: Option<Pin<Box<dyn std::future::Future<Output = ()> + Send + Sync>>>,
     pub connection: Connection,
     pub _permit: OwnedSemaphorePermit,
+}
+impl Socket {
+    pub(super) fn new(
+        io: TlsStream<TcpStream>,
+        connection: Connection,
+        permit: OwnedSemaphorePermit,
+    ) -> Self {
+        let mut rotation = connection.rotation.clone();
+        let end = connection.start + QUEUE_AGE;
+        // A control stream can outlive graceful HTTP/2 shutdown. Wake even an
+        // idle socket and abort transport at the earlier absolute deadline.
+        let deadline = Box::pin(async move {
+            let cutoff = tokio::select! {
+                _ = sleep_until(end) => return,
+                _ = rotation.changed() => *rotation.borrow(),
+            };
+            sleep_until(cutoff.unwrap_or(end).min(end)).await;
+        });
+        Self {
+            io,
+            connection,
+            deadline: Some(deadline),
+            _permit: permit,
+        }
+    }
+
+    fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+        if let Some(timer) = &mut self.deadline {
+            if timer.as_mut().poll(cx).is_pending() {
+                return Ok(());
+            }
+            self.deadline = None;
+        }
+        Err(io::ErrorKind::ConnectionAborted.into())
+    }
 }
 impl Connected for Socket {
     type ConnectInfo = Connection;
     fn connect_info(&self) -> Connection {
-        self.connection
+        self.connection.clone()
     }
 }
 impl AsyncRead for Socket {
@@ -36,6 +72,7 @@ impl AsyncRead for Socket {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        self.check(cx)?;
         Pin::new(&mut self.io).poll_read(cx, buf)
     }
 }
@@ -45,12 +82,15 @@ impl AsyncWrite for Socket {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        self.check(cx)?;
         Pin::new(&mut self.io).poll_write(cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.check(cx)?;
         Pin::new(&mut self.io).poll_flush(cx)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.check(cx)?;
         Pin::new(&mut self.io).poll_shutdown(cx)
     }
 }

@@ -325,6 +325,7 @@ impl Ledger {
             standard_millicores: self.settings.standard,
             large_millicores: self.settings.large,
             reserved_large: self.active.large,
+            rotating: false,
         }
     }
     fn room(&self, r: &Resources) -> Result<Snapshot> {

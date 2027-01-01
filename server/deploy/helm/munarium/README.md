@@ -526,12 +526,34 @@ must agree. For PostgreSQL originals, half the download disk budget must
 fit the largest table. Allow at least 64 MiB total for standard tables or
 512 MiB for large ones.
 
-**Sizing connections.** Set `compute.queue.connections` once for both
-`MUNARIUM_COMPUTE_CONNECTIONS` and `COMPUTE_CONNECTIONS`. Allow for every
-serving pod including rollout surge and for certificate rotation. A large
-run can need 47 seconds remaining on a 60 second connection. Budget up to
-five overlapping connections per Server. The default 16 covers three
-simultaneous Servers by this estimate. Allow 96 file descriptors plus one
+**Sizing connections.** The chart sets `MUNARIUM_COMPUTE_CONNECTIONS` and
+`COMPUTE_CONNECTIONS` to the larger of `compute.queue.connections` (default
+16) and twice the maximum number of serving pods including rollout surge.
+The maximum comes from `autoscaling.maxReplicas` when enabled and `replicas`
+otherwise. An empty strategy adds one pod. An explicit rolling update uses
+`maxSurge` (default 25%, rounded up). Recreate adds none. Builders do not
+connect. Leave more than 60 seconds between planned credential changes.
+Raise the floor if terminating pods can overlap further rollouts or if
+another change can occur while the previous connection is still draining.
+In that case one Server can need a third connection.
+
+Calculated per worker with the default queue strategy and connection floor,
+including room for one replacement connection per serving pod, the budgets are
+
+| Installation | Maximum serving pods | With surge | Connections | Extra parent memory |
+|---|---:|---:|---:|---:|
+| Large | 12 | 13 | 26 | 20 MiB |
+| Extra large | 50 | 51 | 102 | 172 MiB |
+
+Upgrade Server first. A new queue worker advertises 600 seconds and Server
+starts normal replacement after 540 seconds. A changed certificate chain or
+trust bundle stops new work on old connections and allows up to 60 seconds
+for existing calls to finish. Keep the higher floor of six connections per
+serving pod including surge while older workers offering large runs still
+use 60 second connections. Raise memory and descriptor limits before that
+transition. On rollback restore that floor and revert workers first.
+
+Allow 96 file descriptors plus one
 per connection above 16 and eight per run. Leave process and CPU headroom
 for the worker runtime.
 

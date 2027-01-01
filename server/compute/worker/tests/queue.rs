@@ -727,6 +727,42 @@ async fn queue_image() {
     }
 }
 
+#[cfg(feature = "test-engine")]
+#[tokio::test]
+async fn root_removal_stops_binds_and_closes_the_old_transport() {
+    let mut settings = CONFIG.to_vec();
+    settings.push(("COMPUTE_TEST_FAST_RELOAD", "1"));
+    settings.push(("COMPUTE_TEST_CONNECTION_MS", "1000"));
+    let mut f = Fixture::with(&settings).await;
+    let mut link = Link::new(&f, 1).await;
+    let Event::Welcome(w) = link.event().await else {
+        panic!("expected Welcome")
+    };
+    assert_eq!(w.connection_age_seconds, 600);
+    let ticket = link.pull().await;
+    link.head(&ticket, link.hello.owner.clone()).await;
+    while !matches!(link.event().await, Event::Head(h) if h.ticket == ticket.ticket) {}
+    let bind = link.binding(&ticket);
+
+    // Keep sending Pong. No replacement Hello or liveness timeout should
+    // be needed to close this authenticated HTTP/2 connection.
+    let root = common::Ca::new();
+    let start = tokio::time::Instant::now();
+    std::fs::write(f.dir.path().join("ca"), root.pem).unwrap();
+    while !matches!(link.event().await, Event::Capacity(c) if c.rotating) {}
+    refused(&mut link.client, &bind).await;
+    assert!(start.elapsed() < Duration::from_millis(ticket.lifetime_ms.into()));
+    tokio::time::timeout_at(start + Duration::from_millis(1400), async {
+        while let Some(frame) = link.rx.recv().await {
+            assert!(!matches!(frame, Event::Pull(_)));
+        }
+    })
+    .await
+    .expect("old control remained open without redial");
+    assert!(f.get("ready").await.starts_with("HTTP/1.1 200"));
+    f.stop().await;
+}
+
 #[tokio::test]
 async fn rotation_keeps_cleanup_on_original_control() {
     let mut f = Fixture::with(&CONFIG).await;

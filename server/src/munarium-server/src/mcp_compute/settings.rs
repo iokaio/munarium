@@ -71,10 +71,13 @@ impl Connection {
     /// Parse each new file set as one unit. A rotation in progress may
     /// temporarily refuse a call, never fall back to plaintext.
     pub(super) fn endpoint(&self) -> Result<Endpoint, String> {
-        self.dial(None)
+        self.dial(None).map(|(endpoint, _)| endpoint)
     }
 
-    pub(super) fn dial(&self, address: Option<std::net::SocketAddr>) -> Result<Endpoint, String> {
+    pub(super) fn dial(
+        &self,
+        address: Option<std::net::SocketAddr>,
+    ) -> Result<(Endpoint, [u8; 32]), String> {
         let [url, ca, cert, key] = &self.files;
         let endpoint =
             Endpoint::from_shared(url.clone()).map_err(|_| "invalid MUNARIUM_COMPUTE_URL")?;
@@ -89,12 +92,28 @@ impl Connection {
         }
         let read =
             |path: &str, k: &str| std::fs::read(path).map_err(|_| format!("cannot read {k}"));
+        use sha2::{Digest, Sha256};
+        let ca = read(ca, KEYS[1])?;
+        let cert = read(cert, KEYS[2])?;
+        let key = read(key, KEYS[3])?;
+        // Do not publish a new generation for an empty or broken CA bundle.
+        let mut roots = tokio_rustls::rustls::RootCertStore::empty();
+        for root in rustls_pemfile::certs(&mut ca.as_slice()) {
+            roots
+                .add(root.map_err(|_| "invalid compute CA")?)
+                .map_err(|_| "invalid compute CA")?;
+        }
+        if roots.is_empty() {
+            return Err("empty compute CA".into());
+        }
+        let mut digest = Sha256::new();
+        for field in [&ca, &cert, &key] {
+            digest.update(field.len().to_be_bytes());
+            digest.update(field);
+        }
         let tls = ClientTlsConfig::new()
-            .ca_certificate(Certificate::from_pem(read(ca, KEYS[1])?))
-            .identity(Identity::from_pem(
-                read(cert, KEYS[2])?,
-                read(key, KEYS[3])?,
-            ));
+            .ca_certificate(Certificate::from_pem(ca))
+            .identity(Identity::from_pem(cert, key));
         // Dial the individual DNS record but authenticate the configured
         // service name. No worker controls the next destination.
         let (endpoint, tls) = if let Some(addr) = address {
@@ -114,7 +133,7 @@ impl Connection {
             .connect_timeout(Duration::from_secs(2))
             .tls_config(tls)
             .map_err(|_| "invalid compute CA, client certificate or private key")?;
-        Ok(endpoint)
+        Ok((endpoint, digest.finalize().into()))
     }
 
     #[cfg(test)]

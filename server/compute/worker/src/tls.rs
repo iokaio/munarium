@@ -183,8 +183,26 @@ pub struct Credentials {
     pub key: PathBuf,
     pub client_name: String,
 }
+// A handshake and every stream it creates belong to one credential set.
+// A later reload can only shorten that generation's lifetime.
+pub(crate) type Rotation = tokio::sync::watch::Receiver<Option<Instant>>;
+
+struct Loaded {
+    acceptor: TlsAcceptor,
+    ca: Vec<u8>,
+    cert: Vec<u8>,
+}
+
+fn reload_interval() -> Duration {
+    #[cfg(feature = "test-engine")]
+    if std::env::var_os("COMPUTE_TEST_FAST_RELOAD").is_some() {
+        return Duration::from_millis(100);
+    }
+    Duration::from_secs(2)
+}
+
 impl Credentials {
-    async fn load(&self) -> Result<TlsAcceptor, Error> {
+    async fn load(&self) -> Result<Loaded, Error> {
         let (ca, cert, key) = tokio::try_join!(
             tokio::fs::read(&self.ca),
             tokio::fs::read(&self.cert),
@@ -212,7 +230,11 @@ impl Credentials {
             .with_client_cert_verifier(Arc::new(verifier))
             .with_single_cert(certs, key)?;
         config.alpn_protocols = vec![b"h2".to_vec()];
-        Ok(TlsAcceptor::from(Arc::new(config)))
+        Ok(Loaded {
+            acceptor: TlsAcceptor::from(Arc::new(config)),
+            ca,
+            cert,
+        })
     }
 
     pub(crate) async fn incoming(
@@ -220,13 +242,14 @@ impl Credentials {
         listener: TcpListener,
         shutdown: CancellationToken,
         metrics: Arc<Metrics>,
-    ) -> Result<ReceiverStream<io::Result<TlsStream<TcpStream>>>, Error> {
+    ) -> Result<ReceiverStream<io::Result<(TlsStream<TcpStream>, Rotation)>>, Error> {
         let mut tls = self.load().await?;
+        let mut rotation = tokio::sync::watch::Sender::new(None);
         let (tx, rx) = mpsc::channel(16);
         let unfinished = Unfinished::new();
         let mut id = 0;
         tokio::spawn(async move {
-            let mut reload = tokio::time::interval(Duration::from_secs(2));
+            let mut reload = tokio::time::interval(reload_interval());
             loop {
                 tokio::select! {
                     _=shutdown.cancelled()=>break,
@@ -234,7 +257,16 @@ impl Credentials {
                         // Replace only a complete set. The acceptor is immutable
                         // for an established connection, including an active run.
                         match self.load().await {
-                            Ok(next)=>{tls=next;metrics.tls(true)}
+                            Ok(next)=>{
+                                if next.ca != tls.ca || next.cert != tls.cert {
+                                    rotation.send_replace(Some(Instant::now() + super::connection_age()));
+                                    rotation = tokio::sync::watch::Sender::new(None);
+                                }
+                                // Refresh the session cache on every good reload, even
+                                // when existing sockets keep the same trust generation.
+                                tls = next;
+                                metrics.tls(true)
+                            }
                             Err(_)=>metrics.tls(false),
                         }
                     }
@@ -246,7 +278,8 @@ impl Credentials {
                         id+=1;
                         let Some(place)=unfinished.place(id).await else {break};
                         let _ = tcp.set_nodelay(true);
-                        let handshake=timeout(HANDSHAKE,tls.accept(tcp));
+                        let generation = rotation.subscribe();
+                        let handshake=timeout(HANDSHAKE,tls.acceptor.accept(tcp));
                         let tx=tx.clone();
                         tokio::spawn(async move{
                             // A handshake that finishes now wins over its removal.
@@ -258,7 +291,7 @@ impl Credentials {
                             // From here on nothing removes this connection.
                             drop(place);
                             if let Ok(Ok(stream))=stream {
-                                let _=tx.send(Ok(stream)).await;
+                                let _=tx.send(Ok((stream, generation))).await;
                             }
                         });
                     }

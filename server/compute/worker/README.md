@@ -12,9 +12,16 @@ also one that the same CA issued to another service.
 
 Replace the files together. The service reloads them every two seconds
 for new connections. An unreadable or mismatched pair makes the service
-unready while it retains the last usable configuration. Existing calls
-continue on their original connection. Overlap the old and new trust
-roots while changing CAs.
+unready and logs the readiness change. It retains the last usable files
+and keeps established connections. Overlap trust roots while changing CAs.
+
+A queue connection lasts at most 600 seconds. Server starts replacement
+at 540 seconds. When the worker loads a changed certificate chain or trust
+bundle, it refuses new Bind requests on the old connections immediately
+and reports rotation on Control. Bound runs keep their original channel
+for results and Cleanup. The worker closes those connections within
+60 seconds of detecting the change, even if no replacement arrives.
+Protocol 1 retains its 60 second lifetime.
 
 The unauthenticated operations listener defaults to `127.0.0.1:9091`.
 Keep `COMPUTE_OPS` on loopback. The commands `worker live` and
@@ -53,7 +60,7 @@ These limits do not replace a closed network:
 - A call that never sends Open holds one of 16 places for up to 5 seconds.
   Only the holder of Server's client certificate can make such a call.
 
-A connection closes after 60 seconds, when its calls have ended. The client
+A protocol 1 connection closes after 60 seconds, when its calls have ended. The client
 then opens a new one under the rules above.
 
 ## Queue service (protocol 2)
@@ -69,9 +76,10 @@ Set `COMPUTE_CONNECTIONS` to the number of established TLS connections
 the worker can hold, including overlap during rotation. The default is 16.
 For each additional connection reserve another descriptor and 2 MiB of
 parent memory. Startup requires at least 96 descriptors plus the extra
-connections and eight per run. A large run requires 47 seconds remaining on
-a 60 second connection. Allow up to five connections per Server during
-rotation. For three Servers the default covers that estimate. The Control
+connections and eight per run. A large run requires 47 seconds remaining.
+Allow two connections per serving Server including rollout surge. Upgrade
+Server first. Until a worker advertises the new lifetime, keep the larger
+budget for short connections. Revert workers first on rollback. The Control
 reply limit in bytes is the greater of 4,096 and 32 plus 18 times
 `COMPUTE_CONNECTIONS`. Use the same limit on Server. For each byte above
 4,096 the parent also reserves four bytes per queued reply on every

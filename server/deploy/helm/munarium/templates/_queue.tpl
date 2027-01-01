@@ -43,6 +43,14 @@ and the maximum size of a Membership reply. */}}
 {{- if or (lt $q.standardMillicores 500) (lt $q.largeMillicores (max 1000 $q.standardMillicores)) -}}
   {{- fail "compute.queue requires standardMillicores >= 500 and largeMillicores >= 1000 and >= standardMillicores" -}}
 {{- end -}}
+{{/* Match the serving Deployment. An empty strategy in queue mode
+adds one pod. Builders never open worker connections. */}}
+{{- $serving := include "munarium.maxReplicas" . | int -}}
+{{- $surge := 1 -}}
+{{- if .Values.strategy -}}
+  {{- $surge = include "munarium.surge" (list $serving .Values.strategy) | int -}}
+{{- end -}}
+{{- $_ := set $q "connections" (max $q.connections (mul 2 (add $serving $surge))) -}}
 {{- if gt (add 32 (mul 18 $q.connections)) 4294967295 -}}
   {{- fail "compute.queue.connections would exceed the Membership length field" -}}
 {{- end -}}

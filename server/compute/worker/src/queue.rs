@@ -3,10 +3,7 @@
 //! authenticated transfer can consume a ticket and run the child.
 mod state;
 mod transport;
-use super::{
-    connection_age, expired, failed, supervisor, unavailable, Credentials, Error, Metrics,
-    OPEN_WITHIN,
-};
+use super::{expired, failed, supervisor, unavailable, Credentials, Error, Metrics, OPEN_WITHIN};
 use crate::capacity::{Class, Ledger, Reservation};
 use munarium_compute_wire::{
     queue as protocol,
@@ -40,8 +37,12 @@ const PENDING: usize = 16;
 pub(crate) const BACKLOG: usize = 32;
 type ControlTx = mpsc::Sender<Result<wire::ControlReply, Status>>;
 type TransferTx = mpsc::Sender<Result<wire::TransferReply, Status>>;
-#[derive(Clone, Copy, Debug)]
+const QUEUE_AGE_SECONDS: u32 = 600;
+const QUEUE_AGE: Duration = Duration::from_secs(QUEUE_AGE_SECONDS as u64);
+
+#[derive(Clone, Debug)]
 struct Connection {
+    rotation: crate::tls::Rotation,
     id: u64,
     start: Instant,
 }
@@ -111,7 +112,7 @@ async fn first<T: Message + Default + 'static>(
     let conn = req
         .extensions()
         .get::<Connection>()
-        .copied()
+        .cloned()
         .ok_or_else(closed)?;
     let _guard = s
         .opening
@@ -149,12 +150,12 @@ impl wire::queue_server::Queue for QueueService {
         self.state
             .lock()
             .map_err(|_| closed())?
-            .join(self, conn, h, tx, retired.clone())
+            .join(self, conn.clone(), h, tx, retired.clone())
             .ok_or_else(|| Status::already_exists("duplicate control"))?;
         self.wake.notify_one();
         let service = self.clone();
         self.tasks.spawn(async move {
-            let end = conn.start + connection_age();
+            let end = conn.start + QUEUE_AGE;
             loop {
                 let frame = tokio::select! {
                     _=service.stop.cancelled()=>break,
@@ -400,6 +401,7 @@ pub(super) async fn serve(
         profiles,
         protocol_version: protocol::PROTOCOL_VERSION,
         nonce: Vec::new(),
+        connection_age_seconds: QUEUE_AGE_SECONDS,
     };
     let service = QueueService {
         control_bytes: ledger.control_bytes()?,
@@ -424,17 +426,17 @@ pub(super) async fn serve(
                 return None;
             };
             sequence = sequence.checked_add(1)?;
-            Some(result.map(|io| transport::Socket {
-                io,
-                connection: Connection {
+            Some(result.map(|(io, rotation)| {
+                let connection = Connection {
                     id: sequence,
                     start: Instant::now(),
-                },
-                _permit: permit,
+                    rotation,
+                };
+                transport::Socket::new(io, connection, permit)
             }))
         });
     let rpc = Server::builder()
-        .max_connection_age(connection_age())
+        .max_connection_age(QUEUE_AGE)
         .max_concurrent_streams(streams)
         .initial_connection_window_size(1 << 20)
         .initial_stream_window_size(65535)

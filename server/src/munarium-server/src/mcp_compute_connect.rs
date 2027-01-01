@@ -137,6 +137,7 @@ impl v2::queue_server::Queue for QueueProbe {
         let frame = |r| Ok(v2::ControlReply { frame: Some(r) });
         for r in [
             R::Welcome(v2::Welcome {
+                connection_age_seconds: 600,
                 protocol_version: 2,
                 nonce: h.nonce,
                 worker: worker.clone(),
@@ -270,6 +271,89 @@ async fn idle_control_can_end_before_replacement_welcome() {
                 Some(v2::transfer_request::Frame::Open(_))
             ));
         });
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn removed_worker_root_retires_a_live_queue_connection() {
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let (controls, mut streams) = probe_channel::channel(2);
+    let (binds, mut requests) = probe_channel::channel(1);
+    let fake = worker();
+    let pong = Arc::new(tokio::sync::Notify::new());
+    let mut endpoint = Listener::with_queue(
+        fake.clone(),
+        0,
+        false,
+        Some(QueueProbe {
+            pong: pong.clone(),
+            before_welcome: None,
+            controls,
+            binds,
+            ticket: Default::default(),
+        }),
+    )
+    .await;
+    endpoint.connection.queue.selected = true;
+    endpoint.connection.queue.wait_ms = 1500;
+    endpoint.connection.queue.token = 2;
+    let f = example_pool(&url, &fake, 4, |s| {
+        s.compute = Some(endpoint.connection.clone())
+    })
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(13), async {
+        let tx = streams.recv().await.unwrap();
+        let (_, first) = tokio::join!(f.run(), async {
+            let (b, mut rx, tx) = requests.recv().await.unwrap();
+            tx.send(Ok(ready(&b))).await.unwrap();
+            assert!(matches!(
+                rx.message().await.unwrap().unwrap().frame,
+                Some(v2::transfer_request::Frame::Open(_))
+            ));
+            // Break after Open. Its token place must survive until Cleanup.
+            b
+        });
+        let ca = endpoint.files.path().join("ca.pem");
+        // An incomplete file must not retire the authenticated stream.
+        std::fs::write(&ca, []).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(2150)).await;
+        tx.send(Ok(v2::ControlReply {
+            frame: Some(v2::control_reply::Frame::Ping(2)),
+        }))
+        .await
+        .unwrap();
+        pong.notified().await;
+        assert!(crate::mcp_compute::worker_version(&f.app).await.is_some());
+        std::fs::write(ca, RunPki::generate().ca_pem()).unwrap();
+        while crate::mcp_compute::worker_version(&f.app).await.is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        // The retiring connection still has its first Cleanup outstanding.
+        tx.send(Ok(v2::ControlReply {
+            frame: Some(v2::control_reply::Frame::Ping(2)),
+        }))
+        .await
+        .unwrap();
+        pong.notified().await;
+        let reply = f.run().await;
+        assert_eq!(problem_slug(&reply), "overloaded", "{reply}");
+        assert!(requests.try_recv().is_err());
+        assert!(fake.opened().is_empty());
+        tx.send(Ok(v2::ControlReply {
+            frame: Some(v2::control_reply::Frame::Cleanup(v2::Cleanup {
+                ticket: first.ticket,
+                generation: first.generation,
+            })),
+        }))
+        .await
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), tx.closed())
+            .await
+            .unwrap();
     })
     .await
     .unwrap();

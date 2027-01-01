@@ -46,7 +46,17 @@ struct Peer {
     _retire: tokio_util::sync::DropGuard,
 }
 impl Peer {
-    fn send(&mut self, reply: Reply) {
+    fn rotating(&self) -> bool {
+        self.conn.rotation.borrow().is_some()
+    }
+    fn send(&mut self, mut reply: Reply) {
+        if self.rotating() {
+            match &mut reply {
+                Reply::Capacity(c) => c.rotating = true,
+                Reply::Ping(_) | Reply::Welcome(_) | Reply::Withdraw(_) => {}
+                _ => return,
+            }
+        }
         let item = wire::ControlReply { frame: Some(reply) };
         if item.encoded_len() > self.control_bytes {
             tracing::error!("oversized Membership or Control reply");
@@ -57,6 +67,7 @@ impl Peer {
     }
     fn eligible(&self, now: Instant) -> bool {
         !self.closed
+            && !self.rotating()
             && !self.tx.is_closed()
             && self.pong.is_some_and(|t| now.duration_since(t) < FRESH)
     }
@@ -129,10 +140,11 @@ impl State {
         tx: ControlTx,
         retired: CancellationToken,
     ) -> Option<()> {
-        if self
-            .peers
-            .values()
-            .any(|p| p.conn.id == conn.id || p.hello.nonce == h.nonce)
+        if conn.rotation.borrow().is_some()
+            || self
+                .peers
+                .values()
+                .any(|p| p.conn.id == conn.id || p.hello.nonce == h.nonce)
         {
             return None;
         }
@@ -176,6 +188,9 @@ impl State {
             .peers
             .get_mut(id)
             .filter(|p| p.conn.id == conn && !p.closed)?;
+        if p.rotating() && !matches!(frame, Frame::Pong(_)) {
+            return Some(());
+        }
         match frame {
             Frame::Hello(_) => return None,
             Frame::Pong(n) => {
@@ -432,7 +447,7 @@ impl State {
             || !s.metrics.ready()
             || now >= t.expires
             || connection.start.elapsed() + Duration::from_secs(if large { 47 } else { 17 })
-                >= connection_age()
+                >= QUEUE_AGE
         {
             return Err(busy());
         }
@@ -441,7 +456,7 @@ impl State {
             .ledger
             .reserve(if large { Class::Large } else { Class::Standard })
             .map_err(|_| busy())?;
-        if Instant::now() >= t.expires {
+        if Instant::now() >= t.expires || connection.rotation.borrow().is_some() {
             self.ledger.release(permit).map_err(|_| busy())?;
             return Err(busy());
         }

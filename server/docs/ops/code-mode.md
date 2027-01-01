@@ -229,7 +229,7 @@ There is no fallback from a failed v2 connection.
 | Setting | Default and scope |
 |---|---|
 | `MUNARIUM_COMPUTE_QUEUE` | Unset. Set a name such as `default` within the deployment environment |
-| `MUNARIUM_COMPUTE_CONNECTIONS` | `16` per worker, including overlapping connections during updates and rotation. Allow up to six connections per Server on a worker offering large runs, or two for standard only, plus update overlap. |
+| `MUNARIUM_COMPUTE_CONNECTIONS` | `16` per worker, including overlapping connections during updates and rotation. Allow two per serving Server including rollout surge. Temporarily allow six per serving Server while older workers offer large runs. |
 | `MUNARIUM_COMPUTE_QUEUE_LENGTH` | `0` derives the queue length from live Servers times a quarter of each Server's MCP request pool, rounded down with at least one place per Server |
 | `MUNARIUM_COMPUTE_QUEUE_TENANT` | `0` gives each tenant a quarter of the queue, rounded down with at least one place |
 | `MUNARIUM_COMPUTE_TOKEN_RUNS` | `0` gives each token a quarter of its tenant's share, at least one, from enqueue through execution and cleanup |
@@ -260,6 +260,26 @@ three seconds. A load-balanced virtual IP can expose just one worker.
 The Control request maximum is 4096 bytes. Replies allow the greater of
 4096 and 32 plus 18 bytes per configured connection. The worker's budget
 limits simultaneous links to 16 by default. Leave room for rolling updates.
+
+Use the same connection budget on Server and worker. Count the maximum
+serving pods (the autoscaler maximum when enabled) plus rollout surge.
+With one surge pod, 12 Servers need 26 connections per worker and 50
+need 102. The latter adds 172 MiB over the 16-connection floor at 2 MiB
+per extra connection. Keep the higher temporary budget until older
+workers and their draining streams are gone.
+
+Upgrade Servers first. New queue workers advertise a 600-second lifetime.
+Server starts replacement at 540 seconds. An absent or zero lifetime and
+an explicit 60 select the older 60-second schedule. Server rejects all
+other values besides 600. Roll back workers first. Describe and legacy calls keep their
+existing limits.
+
+Both ends check their identity and trust roots every two seconds. A valid
+change stops new bindings on the affected streams. Redials spread over
+ten seconds. Bound runs can finish and report cleanup on the original
+stream, which closes within 60 seconds of detecting the change. A failed
+file reload is logged and leaves existing connections intact. Replace the
+files as a complete set and verify that the new connections succeed.
 
 For PostgreSQL originals, half of `MUNARIUM_DOWNLOAD_DISK_BYTES` must
 cover the largest enabled table. Set at least 64 MiB total for standard

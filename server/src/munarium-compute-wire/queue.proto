@@ -66,6 +66,7 @@ message Welcome {
   bytes worker_sha256 = 3;
   repeated Profile profiles = 4;
   bytes nonce = 5;
+  uint32 connection_age_seconds = 6;
 }
 message Capacity {
   uint64 usable_bytes = 1;
@@ -81,6 +82,7 @@ message Capacity {
   uint64 standard_millicores = 9;
   uint64 large_millicores = 10;
   uint64 reserved_large = 11;
+  bool rotating = 12;
 }
 // Send one identical ticket to every eligible owner. A sequence is positive
 // and increases for this worker boot. The worker enforces its local expiry.
