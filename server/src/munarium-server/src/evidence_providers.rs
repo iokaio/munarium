@@ -127,6 +127,8 @@ impl EvidenceProvider for FactProvider {
                 .iter()
                 .find(|s| s.starts_with("scope:"))
                 .map(|s| s.trim_start_matches("scope:").to_string()),
+            // One more shows whether there are others.
+            limit: layer.newest_facts.map(|n| n.saturating_add(1)),
             ..Default::default()
         };
         // A lineage that the MCP set policy hides answers like an unknown one.
@@ -138,7 +140,17 @@ impl EvidenceProvider for FactProvider {
             Err(e) => Err(e),
         };
         match claims {
-            Ok(Some(claims)) => Ok(EvidenceBlock::FactSlice { claims }),
+            Ok(Some(mut claims)) => {
+                let older = match layer.newest_facts {
+                    Some(newest) => claims.len().saturating_sub(newest),
+                    None => 0,
+                };
+                claims.drain(..older);
+                Ok(EvidenceBlock::FactSlice {
+                    claims,
+                    truncated: older > 0,
+                })
+            }
             Ok(None) | Err(KernelError::NotFound { .. }) => Ok(refuse(
                 REFUSAL_UNAVAILABLE,
                 "the pinned memory version is not readable",
@@ -1253,6 +1265,7 @@ mod tests {
             context_char_budget: None,
             preserve_complete_result: false,
             deadline_ms: None,
+            newest_facts: None,
         };
         let intent = QueryIntent {
             question: "q".into(),
@@ -1303,6 +1316,7 @@ mod tests {
                 context_char_budget: None,
                 preserve_complete_result: false,
                 deadline_ms: Some(60000),
+                newest_facts: None,
             };
             let intent = QueryIntent {
                 question: "q".into(),
@@ -1385,6 +1399,7 @@ mod tests {
             context_char_budget: None,
             preserve_complete_result: false,
             deadline_ms: None,
+            newest_facts: None,
         };
         let intent = QueryIntent {
             question: "q".into(),

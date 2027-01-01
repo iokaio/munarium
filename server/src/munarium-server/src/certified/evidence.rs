@@ -159,7 +159,7 @@ impl Pins {
             for (layer, block) in blocks {
                 match block {
                     EvidenceBlock::DocumentHits { hits } => expected += hits.len(),
-                    EvidenceBlock::FactSlice { claims } => {
+                    EvidenceBlock::FactSlice { claims, .. } => {
                         let sections = claims
                             .iter()
                             .map(|c| (c.claim_key(), &c.value))

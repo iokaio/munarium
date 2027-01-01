@@ -19,6 +19,11 @@ for registry availability, digests and public signing instructions. The detailed
   the version. The default `full` keeps the present reads. See
   [append checks on large versions](docs/api/rest.md#append-checks-on-large-versions).
 
+- A facts layer of a research profile can read only its newest facts, with the new
+  field `newestFacts`. A turn on a version with many facts is then faster. If facts
+  are left out, the layer has `truncated: true` in the response. See
+  [facts of a long version](docs/guides/evidence-hierarchy.md#facts-of-a-long-version).
+
 - Facts of a parent and a child version with the same sequence number now have a
   fixed order, by claim ID. Before, their order was not stable: a read with the
   same `as_of_seq` could give another order after a later append.

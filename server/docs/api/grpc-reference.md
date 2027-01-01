@@ -1469,6 +1469,7 @@ What one evidence layer produced.
 | 6 | supports_completeness | bool | Whether an answer may make a completeness claim on THIS layer. Document hits are always false: retrieval returns what it found, never a proof that nothing else exists. |
 | 7 | refusal_code | string |  |
 | 8 | elapsed_ms | uint64 |  |
+| 9 | truncated | bool | True if a facts layer left out older facts because of newestFacts. |
 
 ### message EvidenceHierarchyDecision
 

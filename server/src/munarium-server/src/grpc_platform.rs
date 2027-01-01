@@ -258,6 +258,7 @@ impl pb::session_service_server::SessionService for SessionSvc {
                         supports_completeness: l.supports_completeness,
                         refusal_code: l.refusal_code.unwrap_or_default(),
                         elapsed_ms: l.elapsed_ms,
+                        truncated: l.truncated,
                     })
                     .collect(),
                 completeness_available: h.completeness_available,

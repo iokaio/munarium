@@ -108,6 +108,7 @@ pub fn build_plan(profile: &ResearchProfileSpec, intent: QueryIntent) -> Evidenc
                 context_char_budget: l.context_char_budget,
                 preserve_complete_result: l.preserve_complete_result,
                 deadline_ms: l.deadline_ms,
+                newest_facts: l.newest_facts,
             })
             .collect(),
         context_char_budget: profile.context_char_budget,
@@ -612,12 +613,20 @@ where
             EvidenceBlock::Refusal(r) => Some(r.code.clone()),
             _ => None,
         };
+        let truncated = matches!(
+            block,
+            EvidenceBlock::FactSlice {
+                truncated: true,
+                ..
+            }
+        );
         on_event(dto::TurnProgressEvent::LayerComplete {
             layer: layer.name.clone(),
             block: block.kind_str().to_string(),
             supports_completeness: block.supports_completeness(),
             refusal_code: refusal_code.clone(),
             elapsed_ms,
+            truncated,
         });
         outcomes.push(LayerOutcome {
             layer: layer.name.clone(),
@@ -628,6 +637,7 @@ where
             supports_completeness: block.supports_completeness(),
             refusal_code,
             elapsed_ms,
+            truncated,
         });
         blocks.push((layer.name.clone(), block));
     }
@@ -749,7 +759,7 @@ pub fn compose(
         let count = match block {
             EvidenceBlock::DocumentHits { hits } => hits.len(),
             EvidenceBlock::CompleteTable(t) => t.rows.len(),
-            EvidenceBlock::FactSlice { claims } => claims.len(),
+            EvidenceBlock::FactSlice { claims, .. } => claims.len(),
             _ => 0,
         };
         let mut fit = String::new();
@@ -764,7 +774,14 @@ pub fn compose(
                     t.row_ids.truncate(keep);
                     t.truncated = true;
                 }
-                EvidenceBlock::FactSlice { claims } => claims.truncate(keep),
+                // A layer that asks for the newest facts keeps the newest.
+                EvidenceBlock::FactSlice { claims, truncated }
+                    if layer.is_some_and(|l| l.newest_facts.is_some()) =>
+                {
+                    claims.drain(..count - keep);
+                    *truncated = true;
+                }
+                EvidenceBlock::FactSlice { claims, .. } => claims.truncate(keep),
                 // A block without items has count 0, so this loop never runs
                 // for it; were that to change, stop and let the empty-fit
                 // path below drop the block rather than panic (P15/R32).
@@ -876,17 +893,21 @@ fn render_block(
                 "rows_excluded": c.rows_excluded, "exclusion_reason": c.exclusion_reason,
             }),
         ),
-        EvidenceBlock::FactSlice { claims } => {
+        EvidenceBlock::FactSlice { claims, truncated } => {
             let context = munarium_core::composer::ComposedContext {
                 sections: claims
                     .iter()
                     .map(|c| (c.claim_key(), c.value.clone()))
                     .collect(),
             };
-            context.model_evidence(json!({
+            let mut value = context.model_evidence(json!({
                 "version_id": layer.and_then(|l| crate::evidence_providers::fact_version(&l.sources)),
                 "as_of_seq": Value::Null,
-            }))
+            }));
+            if *truncated {
+                value["content"]["completeness"] = json!("TRUNCATED: only the newest facts");
+            }
+            value
         }
         EvidenceBlock::Refusal(r) => envelope(
             "source_refusal",
@@ -970,6 +991,7 @@ pub fn decision_to_dto(d: &EvidenceHierarchyDecision) -> dto::EvidenceHierarchyD
                 supports_completeness: l.supports_completeness,
                 refusal_code: l.refusal_code.clone(),
                 elapsed_ms: l.elapsed_ms,
+                truncated: l.truncated,
             })
             .collect(),
         completeness_available: d.completeness_available,
@@ -1007,6 +1029,7 @@ mod tests {
             context_char_budget: None,
             preserve_complete_result: preserve,
             deadline_ms: None,
+            newest_facts: None,
         }
     }
 
@@ -1472,6 +1495,66 @@ mod tests {
                 .len(),
             first_len
         );
+    }
+
+    /// Five facts, asked with and without `newest_facts`, then a small budget.
+    #[tokio::test]
+    async fn a_facts_layer_reads_the_newest_facts_and_says_what_it_left_out() {
+        use munarium_core::storage::{NewClaim, StorageBackend};
+        let store = std::sync::Arc::new(munarium_store_mem::MemStore::new());
+        let version = store.create_version(None, None).await.unwrap();
+        for n in 1..=5 {
+            let fact = NewClaim::fact("s", &format!("k{n}"), &format!("value-{n}"));
+            store.append_claim(&version, fact, None).await.unwrap();
+        }
+        let facts = crate::evidence_providers::FactProvider {
+            store,
+            tenant: "t".into(),
+        };
+        let run = async |newest: Option<usize>, budget: usize| {
+            let mut l = layer("ledger", false);
+            l.sources = vec![format!("facts:{version}")];
+            l.newest_facts = newest;
+            let p = plan_with(vec![l]);
+            let mut complete = None;
+            let out = execute_plan(
+                &p,
+                &[&facts],
+                |_| async { unreachable!() },
+                |event| {
+                    if let dto::TurnProgressEvent::LayerComplete { truncated, .. } = event {
+                        complete = Some(truncated);
+                    }
+                },
+            )
+            .await
+            .unwrap();
+            let layer = decision_to_dto(&out.decision).layers.remove(0);
+            assert_eq!(complete, Some(layer.truncated));
+            let json = serde_json::to_value(&layer).unwrap();
+            assert_eq!(json.get("truncated").is_some(), layer.truncated);
+            let context = compose(&p, &out.blocks, budget, &[]).context;
+            let shown: Vec<usize> = (1..=5)
+                .filter(|n| context.contains(&format!("value-{n}")))
+                .collect();
+            (
+                layer.truncated,
+                context.contains("TRUNCATED"),
+                shown,
+                context.len(),
+            )
+        };
+        let (answer, model, shown, all) = run(None, 10_000).await;
+        assert_eq!((answer, model, shown), (false, false, vec![1, 2, 3, 4, 5]));
+        let (answer, model, shown, _) = run(Some(5), 10_000).await;
+        assert_eq!((answer, model, shown), (false, false, vec![1, 2, 3, 4, 5]));
+        let (answer, model, shown, _) = run(Some(2), 10_000).await;
+        assert_eq!((answer, model, shown), (true, true, vec![4, 5]));
+        // Without the field the cut stays as it was: it keeps the oldest.
+        let (_, model, shown, _) = run(None, all - 1).await;
+        assert_eq!((model, shown), (false, vec![1, 2, 3, 4]));
+        let (_, model, shown, _) = run(Some(5), all - 1).await;
+        assert!(model && !shown.is_empty() && !shown.contains(&1) && shown.contains(&5));
     }
 }
 

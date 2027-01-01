@@ -228,7 +228,8 @@ they grow:
 
 - a fact read without `limit` and `scope_prefix`;
 - a context with `as_of_seq`, or for a version without stored digests;
-- the facts layer of a turn without a scope;
+- the facts layer of a turn without `newestFacts` and without a scope. See
+  [facts of a long version](../guides/evidence-hierarchy.md#facts-of-a-long-version);
 - every claim or event that you append, unless you change
   [how its checks read](#append-checks-on-large-versions);
 - platform records and activations.

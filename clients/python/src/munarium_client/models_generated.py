@@ -1397,6 +1397,7 @@ class LayerOutcomeDto(_Model):
     requirement: str
     role: str
     supports_completeness: bool
+    truncated: bool | None = None
 
 
 class LegalHoldRequest(_Model):
@@ -2433,6 +2434,7 @@ class TurnProgressEvent(_Model):
     supports_completeness: bool | None = None
     terms: list[str] | None = None
     tier: str | None = None
+    truncated: bool | None = None
     violations: UInt32 | None = None
     was_override: bool | None = None
 

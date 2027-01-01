@@ -2264,6 +2264,9 @@ pub struct LayerOutcomeDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal_code: Option<String>,
     pub elapsed_ms: u64,
+    /// True if a facts layer left out older facts because of `newestFacts`. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// Why the model saw what it saw. Deliberately about the DECISION,
@@ -2696,6 +2699,9 @@ pub enum TurnProgressEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refusal_code: Option<String>,
         elapsed_ms: u64,
+        /// True if a facts layer left out older facts because of `newestFacts`. Absent otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
     },
     /// Whether ANY layer can support a completeness claim, and how many
     /// cross-layer conflicts were preserved for disclosure.

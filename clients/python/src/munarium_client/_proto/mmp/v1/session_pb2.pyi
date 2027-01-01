@@ -308,7 +308,7 @@ class TurnCoverage(_message.Message):
     def __init__(self, policy: _Optional[str] = ..., complete: _Optional[bool] = ..., members: _Optional[_Iterable[_Union[CollectionOutcome, _Mapping]]] = ..., withheld_claims: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class LayerOutcome(_message.Message):
-    __slots__ = ("layer", "role", "requirement", "block", "evidence_id", "supports_completeness", "refusal_code", "elapsed_ms")
+    __slots__ = ("layer", "role", "requirement", "block", "evidence_id", "supports_completeness", "refusal_code", "elapsed_ms", "truncated")
     LAYER_FIELD_NUMBER: _ClassVar[int]
     ROLE_FIELD_NUMBER: _ClassVar[int]
     REQUIREMENT_FIELD_NUMBER: _ClassVar[int]
@@ -317,6 +317,7 @@ class LayerOutcome(_message.Message):
     SUPPORTS_COMPLETENESS_FIELD_NUMBER: _ClassVar[int]
     REFUSAL_CODE_FIELD_NUMBER: _ClassVar[int]
     ELAPSED_MS_FIELD_NUMBER: _ClassVar[int]
+    TRUNCATED_FIELD_NUMBER: _ClassVar[int]
     layer: str
     role: str
     requirement: str
@@ -325,7 +326,8 @@ class LayerOutcome(_message.Message):
     supports_completeness: bool
     refusal_code: str
     elapsed_ms: int
-    def __init__(self, layer: _Optional[str] = ..., role: _Optional[str] = ..., requirement: _Optional[str] = ..., block: _Optional[str] = ..., evidence_id: _Optional[str] = ..., supports_completeness: _Optional[bool] = ..., refusal_code: _Optional[str] = ..., elapsed_ms: _Optional[int] = ...) -> None: ...
+    truncated: bool
+    def __init__(self, layer: _Optional[str] = ..., role: _Optional[str] = ..., requirement: _Optional[str] = ..., block: _Optional[str] = ..., evidence_id: _Optional[str] = ..., supports_completeness: _Optional[bool] = ..., refusal_code: _Optional[str] = ..., elapsed_ms: _Optional[int] = ..., truncated: _Optional[bool] = ...) -> None: ...
 
 class EvidenceHierarchyDecision(_message.Message):
     __slots__ = ("profile", "intent_kind", "intent_explicit", "layers", "completeness_available", "disclosed_conflicts", "conflicts_policy")

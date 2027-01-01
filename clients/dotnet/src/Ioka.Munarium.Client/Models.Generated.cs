@@ -1714,6 +1714,7 @@ public sealed record LayerOutcomeDto
     [JsonPropertyName("requirement")] public required string Requirement { get; init; }
     [JsonPropertyName("role")] public required string Role { get; init; }
     [JsonPropertyName("supports_completeness")] public required bool SupportsCompleteness { get; init; }
+    [JsonPropertyName("truncated")] public bool? Truncated { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
@@ -2992,6 +2993,7 @@ public sealed record TurnProgressEvent
     [JsonPropertyName("supports_completeness")] public bool? SupportsCompleteness { get; init; }
     [JsonPropertyName("terms")] public List<string>? Terms { get; init; }
     [JsonPropertyName("tier")] public string? Tier { get; init; }
+    [JsonPropertyName("truncated")] public bool? Truncated { get; init; }
     [JsonPropertyName("violations")] public uint? Violations { get; init; }
     [JsonPropertyName("was_override")] public bool? WasOverride { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }

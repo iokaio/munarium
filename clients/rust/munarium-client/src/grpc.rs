@@ -1965,6 +1965,7 @@ fn turn_response_dto(resp: pb::TurnResponse) -> Result<dto::TurnResponse> {
                     supports_completeness: l.supports_completeness,
                     refusal_code: opt(l.refusal_code),
                     elapsed_ms: l.elapsed_ms,
+                    truncated: l.truncated,
                 })
                 .collect(),
             completeness_available: h.completeness_available,

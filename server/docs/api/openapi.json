@@ -15151,6 +15151,10 @@
           "supports_completeness": {
             "type": "boolean",
             "description": "Whether an answer may make a completeness claim on THIS layer.\nDocument hits are always false: retrieval returns what it found, never\na proof that nothing else exists."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True if a facts layer left out older facts because of `newestFacts`. Absent otherwise."
           }
         }
       },
@@ -20045,6 +20049,10 @@
               },
               "supports_completeness": {
                 "type": "boolean"
+              },
+              "truncated": {
+                "type": "boolean",
+                "description": "True if a facts layer left out older facts because of `newestFacts`. Absent otherwise."
               }
             }
           },

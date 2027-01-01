@@ -1639,7 +1639,8 @@ public final class OpenApiModels {
             @JsonProperty("refusal_code") String refusalCode,
             @JsonProperty("requirement") String requirement,
             @JsonProperty("role") String role,
-            @JsonProperty("supports_completeness") Boolean supportsCompleteness) {
+            @JsonProperty("supports_completeness") Boolean supportsCompleteness,
+            @JsonProperty("truncated") Boolean truncated) {
         public LayerOutcomeDto {
             checkUnsigned(elapsedMs);
         }
@@ -2926,6 +2927,7 @@ public final class OpenApiModels {
             @JsonProperty("supports_completeness") Boolean supportsCompleteness,
             @JsonProperty("terms") List<String> terms,
             @JsonProperty("tier") String tier,
+            @JsonProperty("truncated") Boolean truncated,
             @JsonProperty("violations") Long violations,
             @JsonProperty("was_override") Boolean wasOverride) {
         public TurnProgressEvent {

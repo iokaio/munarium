@@ -2175,6 +2175,8 @@ pub struct LayerOutcomeDto {
     pub requirement: String,
     pub role: String,
     pub supports_completeness: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }
@@ -3803,6 +3805,8 @@ pub struct TurnProgressEvent {
     pub terms: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub violations: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

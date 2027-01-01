@@ -158,6 +158,10 @@ pub struct ResearchLayerSpec {
     pub max_bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_ms: Option<u64>,
+    /// A facts layer reads only this many of the newest facts. Without it the
+    /// layer reads all facts of its version and scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_facts: Option<usize>,
 }
 
 /// An ordered hierarchy of evidence layers.
@@ -208,6 +212,11 @@ pub enum ResearchError {
     },
     /// Every layer is a fallback, so nothing ever runs first.
     AllFallback(String),
+    /// `newestFacts` is 0 or the layer reads no facts.
+    NewestFacts {
+        profile: String,
+        layer: String,
+    },
     MalformedName(String),
     /// A data view's `contract` is interpolated into the Matrix request
     /// PATH; anything but `name@version` could reroute the server's
@@ -250,6 +259,10 @@ impl std::fmt::Display for ResearchError {
             Self::AllFallback(n) => write!(
                 f,
                 "research profile '{n}' declares only fallback layers, so no layer ever runs"
+            ),
+            Self::NewestFacts { profile, layer } => write!(
+                f,
+                "profile '{profile}' layer '{layer}' sets newestFacts, which must be at least 1 and needs a source 'facts:<version_id>'"
             ),
             Self::MalformedName(n) => write!(
                 f,
@@ -373,6 +386,14 @@ pub fn validate_research(
                 }
             }
 
+            let reads_facts = l.sources.iter().any(|s| s.starts_with("facts:"));
+            if l.newest_facts == Some(0) || (l.newest_facts.is_some() && !reads_facts) {
+                return Err(ResearchError::NewestFacts {
+                    profile: p.name.clone(),
+                    layer: l.name.clone(),
+                });
+            }
+
             if l.preserve_complete_result {
                 let Some(max_bytes) = l.max_bytes else {
                     return Err(ResearchError::PreserveWithoutMaxBytes {
@@ -425,6 +446,7 @@ mod tests {
             preserve_complete_result: false,
             max_bytes: None,
             deadline_ms: None,
+            newest_facts: None,
         }
     }
 
@@ -467,6 +489,20 @@ mod tests {
             validate_research(&[p], &[view("revenue")], Some("diligence"), &cols(), None),
             Ok(())
         );
+    }
+
+    #[test]
+    fn newest_facts_needs_a_number_and_a_fact_source() {
+        for (source, newest, accepted) in [
+            ("facts:ver-1", 1, true),
+            ("facts:ver-1", 0, false),
+            ("contracts", 5, false),
+        ] {
+            let mut l = layer("l", &[source]);
+            l.newest_facts = Some(newest);
+            let checked = validate_research(&[profile("d", vec![l])], &[], None, &cols(), None);
+            assert_eq!(checked.is_ok(), accepted, "{source} {newest} {checked:?}");
+        }
     }
 
     #[test]

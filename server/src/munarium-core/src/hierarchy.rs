@@ -103,6 +103,9 @@ pub struct EvidenceLayer {
     /// Milliseconds this layer may take before it is abandoned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_ms: Option<u64>,
+    /// A facts layer reads only this many of the newest facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_facts: Option<usize>,
 }
 
 /// What a turn intends to find out — produced by the SERVER's model resolver
@@ -249,7 +252,12 @@ pub enum EvidenceBlock {
     /// An exact count with its coverage.
     Count(CountBlock),
     /// A pinned slice of the ledger's own facts.
-    FactSlice { claims: Vec<Claim> },
+    FactSlice {
+        claims: Vec<Claim>,
+        /// Older facts were left out because of `newest_facts`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
     /// The layer declined, and the reason is part of the answer.
     Refusal(EvidenceRefusal),
 }
@@ -280,7 +288,7 @@ impl EvidenceBlock {
             Self::DocumentHits { hits } => hits.is_empty(),
             Self::CompleteTable(t) => t.rows.is_empty(),
             Self::Count(_) => false,
-            Self::FactSlice { claims } => claims.is_empty(),
+            Self::FactSlice { claims, .. } => claims.is_empty(),
             Self::Refusal(_) => true,
         }
     }
@@ -324,6 +332,9 @@ pub struct LayerOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal_code: Option<String>,
     pub elapsed_ms: u64,
+    /// A facts layer left out older facts because of `newest_facts`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// What the hierarchy actually did, persisted per turn.
@@ -482,6 +493,7 @@ mod tests {
                     supports_completeness: false,
                     refusal_code: None,
                     elapsed_ms: 3,
+                    truncated: false,
                 },
                 LayerOutcome {
                     layer: "register".into(),
@@ -492,6 +504,7 @@ mod tests {
                     supports_completeness: false,
                     refusal_code: Some("source-unavailable".into()),
                     elapsed_ms: 40,
+                    truncated: false,
                 },
             ],
             completeness_available: false,
