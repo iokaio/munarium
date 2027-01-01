@@ -191,6 +191,7 @@ pub fn storage_generation_token(version: Option<&str>, e_tag: Option<&str>) -> O
 #[derive(Debug, Clone)]
 pub struct LocalFileStore {
     root: PathBuf,
+    #[cfg_attr(not(unix), expect(dead_code, reason = "only Unix maps files"))]
     mapped: bool,
 }
 
