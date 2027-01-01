@@ -824,7 +824,6 @@ fn interaction(tenant: &str) -> crate::interactions::InteractionRecord {
 
 #[tokio::test]
 async fn interaction_flush_counts_only_final_failures_for_selected_tenants() {
-    use crate::interactions::record;
     let Some((_db, cfg)) = crate::datastore_jobs::drain_tests::isolated_postgres().await else {
         return;
     };
@@ -834,18 +833,18 @@ async fn interaction_flush_counts_only_final_failures_for_selected_tenants() {
     assert!(state.metrics.export.0.set(cfg.destinations.clone()).is_ok());
     // One good row and two invalid rows in a single sealed batch. A
     // rejected statement must not charge the good row during isolation.
-    record(&state, interaction("selected"));
+    state.interactions_tx.record(interaction("selected"));
     for tenant in ["selected", "excluded"] {
         let mut bad = interaction(tenant);
         bad.uid.push('\0');
-        record(&state, bad);
+        state.interactions_tx.record(bad);
     }
-    state.interactions_tx.flush(&state.metrics).await;
+    state.interactions_tx.flush().await;
     let losses = &cfg.destinations[0].losses;
     assert_eq!(losses[1].load(Ordering::Relaxed), 1);
     assert_eq!(losses[0].load(Ordering::Relaxed), 0);
     for tenant in ["selected", "excluded"] {
-        record(&state, interaction(tenant));
+        state.interactions_tx.record(interaction(tenant));
     }
     assert_eq!(losses[0].load(Ordering::Relaxed), 1);
 }
@@ -863,11 +862,11 @@ async fn saturated_interaction_channel_reports_only_selected_tenants() {
     let sender = &state.interactions_tx;
     // The current-thread runtime cannot poll the writer before we yield.
     for _ in 0..sender.max_capacity() {
-        crate::interactions::record(&state, interaction("selected"));
+        state.interactions_tx.record(interaction("selected"));
     }
     assert_eq!(sender.capacity(), 0);
     for tenant in ["selected", "excluded"] {
-        crate::interactions::record(&state, interaction(tenant));
+        state.interactions_tx.record(interaction(tenant));
     }
     assert_eq!(
         state

@@ -785,7 +785,7 @@ struct CompletedInteraction<'a> {
 impl Drop for CompletedInteraction<'_> {
     fn drop(&mut self) {
         if let Some(record) = self.record.take() {
-            interactions::record(self.state, record);
+            self.state.interactions_tx.record(record);
         }
     }
 }
@@ -950,7 +950,7 @@ impl StreamCapture {
 impl Drop for StreamCapture {
     fn drop(&mut self) {
         if let Some(record) = self.finish() {
-            interactions::record(&self.state, record)
+            self.state.interactions_tx.record(record);
         }
     }
 }
@@ -1480,7 +1480,7 @@ impl GrpcStatusCapture {
 impl Drop for GrpcStatusCapture {
     fn drop(&mut self) {
         if let Some(row) = self.finish() {
-            interactions::record(&self.state, row)
+            self.state.interactions_tx.record(row);
         }
     }
 }
@@ -1710,7 +1710,7 @@ mod tests {
             .route(
                 "/v1/audit-check",
                 axum::routing::post(move || async move {
-                    handler.interactions_tx.flush(&handler.metrics).await;
+                    handler.interactions_tx.flush().await;
                     "effect"
                 }),
             )
@@ -1804,7 +1804,7 @@ mod tests {
         let read = tower::service_fn(move |_: axum::http::Request<tonic::body::BoxBody>| {
             let state = handler.clone();
             async move {
-                state.interactions_tx.flush(&state.metrics).await;
+                state.interactions_tx.flush().await;
                 Ok::<_, std::convert::Infallible>(axum::http::Response::new(
                     tonic::body::empty_body(),
                 ))

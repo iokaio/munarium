@@ -477,9 +477,9 @@ async fn grant_flush_matches_each_row_to_its_own_issuance() {
         ("b", "other", Some(jti)),
         ("c", uid, None),
     ] {
-        crate::interactions::record(
-            &f.second,
-            crate::interactions::InteractionRecord {
+        f.second
+            .interactions_tx
+            .record(crate::interactions::InteractionRecord {
                 tenant_id: f.tenant.clone(),
                 uid: user.into(),
                 session_id: None,
@@ -494,10 +494,9 @@ async fn grant_flush_matches_each_row_to_its_own_issuance() {
                 response: None,
                 status: Some(200),
                 latency_ms: 1,
-            },
-        );
+            });
     }
-    f.second.interactions_tx.flush(&f.second.metrics).await;
+    f.second.interactions_tx.flush().await;
     let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT request_id, application_id, grant_subject FROM interactions
          WHERE tenant_id=$1 AND request_id IN ('a','b','c') ORDER BY request_id",

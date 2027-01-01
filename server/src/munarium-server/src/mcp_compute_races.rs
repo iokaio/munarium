@@ -499,7 +499,7 @@ async fn failed_admission_creates_no_orphan_and_unwritable_completion_never_rele
     assert_eq!(problem_slug(&r), "mcp-audit-unavailable");
     assert!(r["structuredContent"].get("result").is_none());
     assert_eq!(counts().await, (1, 0));
-    f.app.interactions_tx.flush(&f.app.metrics).await;
+    f.app.interactions_tx.flush().await;
     let rows: (i64, i64) = sqlx::query_as(
         "SELECT count(*), count(i.invocation_id)
         FROM interactions a LEFT JOIN mcp_invocations i ON i.tenant_id=a.tenant_id

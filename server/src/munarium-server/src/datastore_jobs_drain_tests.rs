@@ -906,7 +906,7 @@ async fn interaction_flush_persists_a_full_queue_on_stop_and_listener_failure() 
         // The current-thread runtime cannot run the writer until we yield.
         let count = state.interactions_tx.max_capacity();
         for index in 0..count {
-            crate::interactions::record(&state, interaction(&tenant, index));
+            state.interactions_tx.record(interaction(&tenant, index));
         }
         assert_eq!(state.interactions_tx.capacity(), 0);
         let shutdown = stop_signal();
@@ -957,7 +957,7 @@ async fn interaction_flush_bounds_a_blocked_insert_and_counts_every_unconfirmed_
     }
     let tenant = uuid::Uuid::new_v4().to_string();
     let count = state.interactions_tx.max_capacity();
-    crate::interactions::record(&state, interaction(&tenant, count));
+    state.interactions_tx.record(interaction(&tenant, count));
     // Let the writer start. The in-flight row still occupies one place
     // while it waits for a connection.
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -969,7 +969,7 @@ async fn interaction_flush_bounds_a_blocked_insert_and_counts_every_unconfirmed_
     .await
     .unwrap();
     for index in 0..count {
-        crate::interactions::record(&state, interaction(&tenant, index));
+        state.interactions_tx.record(interaction(&tenant, index));
     }
     let shutdown = stop_signal();
     shutdown.request();
@@ -985,7 +985,9 @@ async fn interaction_flush_bounds_a_blocked_insert_and_counts_every_unconfirmed_
             .counter_sum("munarium_interactions_dropped_total", "")
     };
     assert_eq!(dropped(), count as u64 + 1);
-    crate::interactions::record(&state, interaction(&tenant, count + 1));
+    state
+        .interactions_tx
+        .record(interaction(&tenant, count + 1));
     assert_eq!(dropped(), count as u64 + 2);
     drop(held);
     state.interactions_tx.closed().await;
@@ -1013,7 +1015,7 @@ async fn interaction_flush_isolates_a_rejected_row() {
             // PostgreSQL text cannot represent an embedded NUL.
             row.uid.push('\0');
         }
-        crate::interactions::record(&state, row);
+        state.interactions_tx.record(row);
     }
     let shutdown = stop_signal();
     shutdown.request();
@@ -1058,7 +1060,7 @@ async fn interaction_flush_bounds_a_locked_table_after_listener_grace_expires() 
         .execute(&mut *lock)
         .await
         .unwrap();
-    crate::interactions::record(&state, interaction("locked", 0));
+    state.interactions_tx.record(interaction("locked", 0));
     tokio::time::timeout(Duration::from_secs(5), async {
         while !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM pg_locks WHERE relation = 'interactions'::regclass
@@ -1074,7 +1076,7 @@ async fn interaction_flush_bounds_a_locked_table_after_listener_grace_expires() 
     })
     .await
     .unwrap();
-    crate::interactions::record(&state, interaction("locked", 1));
+    state.interactions_tx.record(interaction("locked", 1));
     let shutdown = stop_signal();
     shutdown.request();
     let mut tasks = crate::Planes::new();

@@ -1330,7 +1330,7 @@ impl<'a> Record<'a> {
         match ticket {
             Some(ticket) => ticket.complete(row).await,
             None if self.state.pg_pool().is_none() => {
-                crate::interactions::record(self.state, row);
+                self.state.interactions_tx.record(row);
                 true
             }
             None => false,

@@ -110,6 +110,7 @@ pub(crate) const FLUSH_LIMIT: std::time::Duration = std::time::Duration::from_mi
 
 pub type InteractionSender = Arc<InteractionQueue>;
 
+/// Interaction capture of one process: its queue, its writer and its counters.
 pub struct InteractionQueue {
     refusals: Option<Arc<Refusals>>,
     // All handles share the only sender. Taking it closes admission even
@@ -119,6 +120,7 @@ pub struct InteractionQueue {
     online: Arc<AtomicBool>,
     lifetime: tokio::sync::watch::Sender<()>,
     writer: tokio::task::AbortHandle,
+    metrics: Arc<crate::metrics::Metrics>,
 }
 
 impl InteractionQueue {
@@ -165,7 +167,7 @@ impl InteractionQueue {
         self.lifetime.closed().await;
     }
 
-    pub(crate) async fn flush(&self, metrics: &crate::metrics::Metrics) {
+    pub(crate) async fn flush(&self) {
         if self.sender().take().is_none() {
             return;
         }
@@ -184,7 +186,7 @@ impl InteractionQueue {
         }
         let dropped = self.pending.load(Ordering::Relaxed);
         if dropped != 0 {
-            metrics.inc_by(
+            self.metrics.inc_by(
                 "munarium_interactions_dropped_total",
                 String::new(),
                 dropped,
@@ -196,24 +198,23 @@ impl InteractionQueue {
             );
         }
     }
-}
 
-/// Non-blocking enqueue; drops with a warning (and a counter — dashboards
-/// see saturation, log greps are not the only witness) when the writer is
-/// saturated.
-pub fn record(state: &crate::state::AppState, rec: InteractionRecord) {
-    #[cfg(test)]
-    TEST_TAP.lock().unwrap_or_else(|p| p.into_inner()).push((
-        rec.uid.clone(),
-        rec.method.clone(),
-        rec.route_template.clone(),
-    ));
-    if let Err((e, tenant)) = state.interactions_tx.publish(Pending::legacy(rec)) {
-        state.metrics.export.loss(&tenant, false);
-        state
-            .metrics
-            .inc("munarium_interactions_dropped_total", String::new());
-        tracing::warn!(event.name = crate::logging::AUDIT_DROP, error = %e, "interaction record dropped (writer saturated or closed)");
+    /// Non-blocking enqueue; drops with a warning (and a counter — dashboards
+    /// see saturation, log greps are not the only witness) when the writer is
+    /// saturated.
+    pub fn record(&self, rec: InteractionRecord) {
+        #[cfg(test)]
+        TEST_TAP.lock().unwrap_or_else(|p| p.into_inner()).push((
+            rec.uid.clone(),
+            rec.method.clone(),
+            rec.route_template.clone(),
+        ));
+        if let Err((e, tenant)) = self.publish(Pending::legacy(rec)) {
+            self.metrics.export.loss(&tenant, false);
+            self.metrics
+                .inc("munarium_interactions_dropped_total", String::new());
+            tracing::warn!(event.name = crate::logging::AUDIT_DROP, error = %e, "interaction record dropped (writer saturated or closed)");
+        }
     }
 }
 
@@ -289,6 +290,7 @@ pub fn spawn_writer(
     // The only receiver lives exactly as long as the writer, including
     // cancellation on startup failure and unexpected task exit.
     let (lifetime, guard) = tokio::sync::watch::channel(());
+    let counters = metrics.clone();
     let writer = workers.start(async move {
         let _guard = guard;
         let _space=space;
@@ -364,6 +366,7 @@ pub fn spawn_writer(
         pending,
         lifetime,
         writer,
+        metrics: counters,
     })
 }
 
@@ -498,7 +501,7 @@ async fn interaction_writer_batches_ready_rows_before_shutdown() {
         if n >= BATCH_ROWS {
             rec.response = Some(json!("x".repeat(BATCH_BYTES / 2)));
         }
-        record(&state, rec);
+        state.interactions_tx.record(rec);
     }
     let drained = || async {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -517,9 +520,9 @@ async fn interaction_writer_batches_ready_rows_before_shutdown() {
     assert_eq!(transactions, [BATCH_ROWS as i64, 1, 1]);
     let mut invalid = row(100);
     invalid.uid.push('\0');
-    record(&state, invalid);
+    state.interactions_tx.record(invalid);
     for n in 101..108 {
-        record(&state, row(n));
+        state.interactions_tx.record(row(n));
     }
     drained().await;
     assert_eq!(
@@ -545,7 +548,7 @@ async fn interaction_writer_batches_ready_rows_before_shutdown() {
     .await
     .unwrap();
     assert_eq!(groups, [1, 2, 4]);
-    state.interactions_tx.flush(&state.metrics).await;
+    state.interactions_tx.flush().await;
     assert_eq!(
         state
             .metrics

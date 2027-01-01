@@ -574,7 +574,7 @@ async fn telemetry_profile_user_attribution_stays_in_audit() {
     .unwrap();
     assert_eq!(unknown.headers()["grpc-status"], "12");
     drop(unknown);
-    state.interactions_tx.flush(&state.metrics).await;
+    state.interactions_tx.flush().await;
     assert_eq!(
         crate::interactions::TEST_TAP
             .lock()

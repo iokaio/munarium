@@ -950,7 +950,7 @@ async fn drain(state: &Arc<AppState>, tasks: Planes, shutdown: Shutdown) -> bool
     let listeners = async {
         let failed = supervision::supervise(tasks, shutdown, &state.draining, grace).await;
         if state.pg_pool().is_some() {
-            state.interactions_tx.flush(&state.metrics).await;
+            state.interactions_tx.flush().await;
         }
         failed
     };
