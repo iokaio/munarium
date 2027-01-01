@@ -217,7 +217,7 @@ require management.
 | Tool | Inputs and output |
 |---|---|
 | `audit_search` | Interaction metadata by optional `uid`, numeric `status`, `from` and `to`. Uses route templates and omits bodies. |
-| `usage_report` | Choose `report` of `usage`, `cost` or `budgets`. Usage groups by `group_by` of `uid` (default), `session`, `runbook` or `collection` and covers up to 500 groups. Cost reports token spend per provider and model. Both accept `from` and `to`. Budgets show today's provider limits and balances. |
+| `usage_report` | Choose `report` of `usage`, `cost` or `budgets`. Usage groups by `group_by` of `uid` (default), `session`, `runbook` or `collection` and covers up to 500 groups. Cost reports token spend per provider and model. Both accept `from` and `to`. Budgets show today's provider limits and balances. Use `group_by` only for usage. For budgets send only `report` and optional `limit` and `cursor`. |
 | `mcp_activity` | Admissions, client names when supplied, sets, outcomes and recovery links. Optional `uid`. |
 | `list_tokens` | Issuance IDs, subjects, scopes, sets and times. Optional `uid`. No token values or hashes. |
 | `trace_answer` | Required `session_id` and positive integer `ordinal`. See [answer trace](../api/rest.md#answer-trace). |
@@ -446,7 +446,7 @@ Use a new operation key when changing the filter.
 |---|---|---|
 | `list` | `query` | Set `kind` to `collections` or `runbooks`. Collections must be active and visible. Runbooks must be allowed by the token and have a visible collection. Runbook results show the latest available version and only visible collection names. Both kinds filter before ordering, counting and paging. Use `limit` up to 100 and reuse `next_cursor` with the same kind and authority. |
 | `search` | `query` | Keyed. Searches one collection through `POST /v1.2/search`. |
-| `ask` | `query` | Keyed, generating. Supply exactly one of `collections` or `runbook`. Collection calls take `question` and optional `effective_on`. Runbook calls take `query` and optional `top_k`, `complete` and `research_profile`. Without `session_id`, Server opens a session on the runbook and returns the first turn with its `session_id`. To continue, pass the session ID and its runbook name or pinned reference. Both runbook forms use `collection_availability: "require"`. |
+| `ask` | `query` | Keyed, generating. Send `operation_key` alone to recover. For a new call include `operation_key` and optionally `filter`. Supply exactly one of `collections` or `runbook`. Collection calls take `question` and optional `effective_on`. Runbook calls take `query` and optional `top_k`, `complete` and `research_profile`. Without `session_id`, Server opens a session on the runbook and returns the first turn with its `session_id`. To continue, pass the session ID and its runbook name or pinned reference. Both runbook forms use `collection_availability: "require"`. |
 | `get_session` | `query` | Read one turn by `ordinal`, or up to 10 turns after `after_ordinal`, with native field values. |
 | `close_session` | `query` | Keyed. Closing a closed session reports its state. |
 | `get_evidence` | `evidence_read` | Pass `evidence_id` for the manifest. Include `rows: {}` for the first [CSV row page](../api/rest.md#evidence-row-pages), or set `rows.limit` (1–10,000, default 100). Pass the numeric `next_cursor` as `rows.cursor` for the next page. A null cursor marks the end. |

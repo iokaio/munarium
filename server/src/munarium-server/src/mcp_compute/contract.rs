@@ -321,7 +321,8 @@ pub(super) fn declarations(
     out.push_str(
         r#"};
 /** Numbers and dates arrive as text. Convert explicitly, for example Number(row.amount).
- * A wide table can exhaust the work budget even within the row and byte limits.
+ * Read only the cells you need. Get names once from the first row or use Object.values(r)
+ * for whole rows. Processing every cell of a wide table can exhaust the work budget.
  * Manifest only. The worker verifies the bytes, header and row count at run time. */
 interface Rows extends Iterable<Row> {
   readonly length: number;

@@ -240,7 +240,7 @@ pub const CATALOG: &[ToolSpec] = &[
     ToolSpec {
         name: "compute_evidence",
         title: "Compute over sealed evidence",
-        description: r#"Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash."#,
+        description: r#"Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash. Work depends on the cells you read. Get column names once from the first row. Use `Object.values(r)` for whole rows. Copying rows with `{...r}`, `Object.entries` or `JSON.stringify` costs several times more."#,
         scopes: &[munarium_access::SCOPE_MCP, E, munarium_access::SCOPE_EVIDENCE_CODE],
         keyed: false,
         paid: false,
@@ -518,21 +518,37 @@ fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
         "required": required,
         "additionalProperties": false,
     });
-    if spec.name == "ask" && offer == Offer::Full {
-        schema["oneOf"] = json!([
-            {"maxProperties": 1},
-            {
-                "required": ["collections", "question"],
-                "propertyNames": {"enum": ["operation_key", "collections", "question", "effective_on", "filter"]}
-            },
-            {
-                "required": ["runbook", "query"],
-                "propertyNames": {"enum": ["operation_key", "runbook", "query", "filter", "session_id", "top_k", "complete", "research_profile"]}
+    if spec.name == "ask" {
+        let fields = &mut schema["properties"];
+        if offer == Offer::Full {
+            for (name, detail) in [
+                (
+                    "collections",
+                    "For a stateless answer, supply collections and question. Omit runbook and query.",
+                ),
+                ("question", "Required with collections only."),
+                ("effective_on", "Optional with collections only."),
+                (
+                    "runbook",
+                    "For a session turn, supply runbook and query. Omit collections and question.",
+                ),
+                ("query", "Required with runbook only."),
+                (
+                    "session_id",
+                    "With runbook and query, continue a session on that runbook. Omit to open a session.",
+                ),
+                ("filter", "Optional with either collections and question or runbook and query."),
+                ("top_k", "Optional with runbook only."),
+                ("complete", "Optional with runbook only."),
+                ("research_profile", "Optional with runbook only."),
+            ] {
+                fields[name]["description"] = json!(detail);
             }
-        ]);
-        schema["description"] = json!(
-            "Use collections and question for a stateless answer, or runbook and query for a session turn. Include session_id to continue a session on that runbook. Send operation_key alone to recover."
-        );
+        } else {
+            fields["operation_key"]["description"] = json!(
+                "Recovery only on this deployment. Send the original operation_key alone to read the receipt."
+            );
+        }
     } else if spec.keyed && offer == Offer::Full {
         let exec: Vec<&str> = execution_fields(spec.name)
             .into_iter()
@@ -549,11 +565,14 @@ fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
         );
     }
     if spec.name == "usage_report" {
-        schema["oneOf"] = json!([
-        {"properties":{"report":{"const":"usage"}}},
-        {"properties":{"report":{"const":"cost"}},"not":{"required":["group_by"]}},
-        {"properties":{"report":{"const":"budgets"}},"propertyNames":{"enum":["report","limit","cursor"]}}
-        ]);
+        let fields = &mut schema["properties"];
+        fields["report"]["description"] = json!(
+            "Choose usage, cost or budgets. For budgets supply only report and optional limit and cursor."
+        );
+        fields["group_by"]["description"] = json!("For usage only. Omit for cost and budgets.");
+        for field in ["from", "to"] {
+            fields[field]["description"] = json!("Optional for usage and cost. Omit for budgets.");
+        }
     }
     schema
 }
@@ -741,8 +760,14 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
                             }
                         }
                     }
-                    Some("cost") => reject_fields(a, &["group_by"])?,
-                    Some("budgets") => reject_fields(a, &["group_by", "from", "to"])?,
+                    Some("cost") => {
+                        reject_fields(a, &["group_by"], "usage_report with report cost")?
+                    }
+                    Some("budgets") => reject_fields(
+                        a,
+                        &["group_by", "from", "to"],
+                        "usage_report with report budgets",
+                    )?,
                     _ => return Err(bad("report must be usage, cost or budgets")),
                 }
             }
@@ -772,7 +797,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
             Action::Search
         }
         "ask" if a.contains_key("collections") == a.contains_key("runbook") => {
-            return Err(bad("pass exactly one of collections or runbook"));
+            return Err(bad("Supply collections and question or runbook and query. To recover, send operation_key alone."));
         }
         "ask" if a.contains_key("collections") => {
             reject_fields(
@@ -784,6 +809,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
                     "complete",
                     "research_profile",
                 ],
+                "ask with collections",
             )?;
             let question = question(a, "question")?;
             let list = a
@@ -809,7 +835,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
             Action::AskCollections
         }
         "ask" => {
-            reject_fields(a, &["question", "effective_on"])?;
+            reject_fields(a, &["question", "effective_on"], "ask with runbook")?;
             let runbook = get_str(a, "runbook", 256, true)?.unwrap_or_default();
             let id = get_str(a, "session_id", 256, false)?;
             let turn = question(a, "query")?;
@@ -894,9 +920,9 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
     })
 }
 
-fn reject_fields(args: &Args, fields: &[&str]) -> Result<(), CustomError> {
+fn reject_fields(args: &Args, fields: &[&str], form: &str) -> Result<(), CustomError> {
     if let Some(field) = fields.iter().find(|field| args.contains_key(**field)) {
-        return Err(bad(format!("'{field}' is not valid for this form of ask")));
+        return Err(bad(format!("Omit '{field}' for {form}.")));
     }
     Ok(())
 }
@@ -2759,3 +2785,7 @@ mod ask_limits {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_input_schema_tests.rs"]
+mod input_schema_tests;

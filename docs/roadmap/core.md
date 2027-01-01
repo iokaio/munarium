@@ -475,6 +475,7 @@ exists.
   - `search` and `ask` take an optional document `filter`, and 32,000
     instead of 8,000 bytes of question text.
   - `ask` takes up to 64 instead of 16 collections.
+  - `ask` uses a plain object so clients can forward it to providers that reject top-level alternatives. Server checks which fields go together.
   - `get_evidence` takes up to 10,000 instead of 200 as `rows.limit`. The
     default stays 100.
 - Receipts are indexed by tool name, and no existing name changes.

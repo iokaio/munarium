@@ -1964,7 +1964,7 @@ async fn code_mode_evidence_set_is_opt_in_and_scope_filtered() {
     let entry = &list.body["result"]["tools"][1];
     assert_eq!(
         entry["description"],
-        r#"Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash."#
+        r#"Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash. Work depends on the cells you read. Get column names once from the first row. Use `Object.values(r)` for whole rows. Copying rows with `{...r}`, `Object.entries` or `JSON.stringify` costs several times more."#
     );
     assert_eq!(
         entry["annotations"],
@@ -7118,26 +7118,120 @@ async fn issue_ok(
     (token, claims)
 }
 
+/// Undo one intended change, which must occur exactly `count` times.
+fn undo_listing_change(bytes: &mut String, count: usize, current: &str, old: &str) {
+    assert_eq!(bytes.matches(current).count(), count, "{current}");
+    *bytes = bytes.replace(current, old);
+}
+
+// Only the ask input schema changed shape. Verify every new description,
+// then reconstruct the old constraints without replacing other fields.
+fn restore_ask(reply: &Reply, paid: bool, bytes: &mut String) {
+    let ask = reply.body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "ask")
+        .unwrap();
+    let mut schema = ask["inputSchema"].clone();
+    assert_eq!(schema.as_object().unwrap().len(), 4);
+    let current = schema.to_string();
+    let fields = &mut schema["properties"];
+    if paid {
+        for (name, detail) in [
+            (
+                "collections",
+                "For a stateless answer, supply collections and question. Omit runbook and query.",
+            ),
+            ("question", "Required with collections only."),
+            ("effective_on", "Optional with collections only."),
+            (
+                "runbook",
+                "For a session turn, supply runbook and query. Omit collections and question.",
+            ),
+            ("query", "Required with runbook only."),
+            (
+                "session_id",
+                "With runbook and query, continue a session on that runbook. Omit to open a session.",
+            ),
+            ("filter", "Optional with either collections and question or runbook and query."),
+            ("top_k", "Optional with runbook only."),
+            ("complete", "Optional with runbook only."),
+            ("research_profile", "Optional with runbook only."),
+        ] {
+            let actual = fields[name].as_object_mut().unwrap().remove("description");
+            assert_eq!(actual, Some(json!(detail)), "{name}");
+        }
+        schema["oneOf"] = json!([
+            {"maxProperties": 1},
+            {
+                "required": ["collections", "question"],
+                "propertyNames": {"enum": ["operation_key", "collections", "question", "effective_on", "filter"]}
+            },
+            {
+                "required": ["runbook", "query"],
+                "propertyNames": {"enum": ["operation_key", "runbook", "query", "filter", "session_id", "top_k", "complete", "research_profile"]}
+            }
+        ]);
+        schema["description"] = json!(
+            "Use collections and question for a stateless answer, or runbook and query for a session turn. Include session_id to continue a session on that runbook. Send operation_key alone to recover."
+        );
+    } else {
+        assert_eq!(fields["operation_key"]["description"], "Recovery only on this deployment. Send the original operation_key alone to read the receipt.");
+        fields["operation_key"]["description"] = json!("Chosen and retained by the client BEFORE the call. Reuse it, alone, to recover an interrupted call; never extend it or mint a new one automatically.");
+        schema["description"] = json!(
+            "Recovery only on this deployment: operation_key alone reads the call's receipt."
+        );
+    }
+    undo_listing_change(bytes, 1, &current, &schema.to_string());
+}
+
+// Check the new guidance before restoring only the former report constraints.
+// All other bytes still participate in the no-policy digest.
+fn restore_usage_report(reply: &Reply, bytes: &mut String) {
+    let report = reply.body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "usage_report")
+        .unwrap();
+    let mut schema = report["inputSchema"].clone();
+    let current = schema.to_string();
+    assert!(schema.get("oneOf").is_none());
+    for (field, expected) in [
+        ("report", "Choose usage, cost or budgets. For budgets supply only report and optional limit and cursor."),
+        ("group_by", "For usage only. Omit for cost and budgets."),
+        ("from", "Optional for usage and cost. Omit for budgets."),
+        ("to", "Optional for usage and cost. Omit for budgets."),
+    ] {
+        let actual = schema["properties"][field].as_object_mut().unwrap().remove("description");
+        assert_eq!(actual, Some(json!(expected)), "{field}");
+    }
+    schema["oneOf"] = json!([
+        {"properties":{"report":{"const":"usage"}}},
+        {"properties":{"report":{"const":"cost"}},"not":{"required":["group_by"]}},
+        {"properties":{"report":{"const":"budgets"}},"propertyNames":{"enum":["report","limit","cursor"]}}
+    ]);
+    undo_listing_change(bytes, 1, &current, &schema.to_string());
+}
+
 #[tokio::test]
 async fn research_tool_sets_preserve_1_6_listing_except_for_limits_and_search_filter() {
     use sha2::{Digest, Sha256};
-
-    /// Undo one intended change, which must occur exactly `count` times.
-    fn undo(bytes: &mut String, count: usize, current: &str, old: &str) {
-        assert_eq!(bytes.matches(current).count(), count, "{current}");
-        *bytes = bytes.replace(current, old);
-    }
 
     // The evidence page change raised only this maximum from 200 to 10,000.
     // Check the new value before comparing the original bytes with the 1.6 fixtures.
     fn baseline_listing(reply: &Reply, scopes: &[&str], paid: bool) -> String {
         let mut bytes = std::str::from_utf8(&reply.bytes).unwrap().to_owned();
+        if scopes.contains(&"query") {
+            restore_ask(reply, paid, &mut bytes);
+        }
         // With paid tools, ask offers its full form. It has the same new filter
         // and question length, and the collection limit rose from 16 to 64.
         if paid && scopes.contains(&"query") {
-            undo(&mut bytes, 1, r#""maxItems":64"#, r#""maxItems":16"#);
-            undo(&mut bytes, 1, r#","filter"]"#, "]");
-            undo(&mut bytes, 1, r#""query","filter","#, r#""query","#);
+            undo_listing_change(&mut bytes, 1, r#""maxItems":64"#, r#""maxItems":16"#);
+            undo_listing_change(&mut bytes, 1, r#","filter"]"#, "]");
+            undo_listing_change(&mut bytes, 1, r#""query","filter","#, r#""query","#);
         }
         // Without paid tools, this fixture offers search and only receipt recovery for ask.
         // The question limit also raised search.query from 8,000 to 32,000 bytes.
@@ -7157,8 +7251,8 @@ async fn research_tool_sets_preserve_1_6_listing_except_for_limits_and_search_fi
             assert_eq!(query["maxLength"], 32_000);
             let (lengths, filters) = if paid { (3, 2) } else { (1, 1) };
             let current = r#""maxLength":32000"#;
-            undo(&mut bytes, lengths, current, r#""maxLength":8000"#);
-            undo(&mut bytes, filters, r#""filter":{"type":"object"},"#, "");
+            undo_listing_change(&mut bytes, lengths, current, r#""maxLength":8000"#);
+            undo_listing_change(&mut bytes, filters, r#""filter":{"type":"object"},"#, "");
         }
         if !scopes.contains(&"evidence_read") {
             return bytes;
@@ -7171,7 +7265,7 @@ async fn research_tool_sets_preserve_1_6_listing_except_for_limits_and_search_fi
             .expect("get_evidence in the research listing");
         let limit = &evidence["inputSchema"]["properties"]["rows"]["properties"]["limit"];
         assert_eq!(limit["maximum"], 10_000);
-        undo(&mut bytes, 1, r#""maximum":10000"#, r#""maximum":200"#);
+        undo_listing_change(&mut bytes, 1, r#""maximum":10000"#, r#""maximum":200"#);
         bytes
     }
 
@@ -10089,11 +10183,17 @@ async fn set_policy_no_file_listing_bytes() {
     for path in ["/mcp", "/mcp/desk", "/mcp/audit"] {
         let reply = rpc_on(&r, path, &bearer, "tools/list", json!({})).await;
         assert_eq!(reply.status, 200);
-        digests.push(hex::encode(Sha256::digest(&reply.bytes)));
+        let mut bytes = std::str::from_utf8(&reply.bytes).unwrap().to_owned();
+        if path == "/mcp/audit" {
+            restore_usage_report(&reply, &mut bytes);
+        } else {
+            restore_ask(&reply, false, &mut bytes);
+        }
+        digests.push(hex::encode(Sha256::digest(bytes)));
     }
     // Captured without collection policy after question.bytes rose to 32,000
-    // and mcp.collections to 64. Only search.query changes here because this
-    // token can recover ask receipts but cannot start an ask.
+    // and mcp.collections to 64. Only the recovery and report schema changes
+    // are undone here. All tool names, annotations and limits stay in scope.
     assert_eq!(
         digests,
         [

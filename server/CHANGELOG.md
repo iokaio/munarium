@@ -302,6 +302,13 @@ for registry availability, digests and public signing instructions. The detailed
 - Typed gRPC services and the Server API bridge now send `RetryInfo` whenever
   REST sends `Retry-After`. Existing status codes and reasons are unchanged.
 
+- In 1.6.0, the full MCP input schema for `ask` used top-level `oneOf`.
+  When a client forwards that catalog unchanged, a provider that rejects
+  top-level alternatives can refuse the entire request. The schemas for
+  `ask`, `usage_report` and `compute_evidence` now use plain objects.
+  Field descriptions explain which arguments go together. Server checks
+  the combinations before dispatch.
+
 - Collection inference, usage and cost reports now return [large token
   totals](docs/api/rest.md#large-token-totals) as decimal text alongside
   the required integer. The console shows the full total. A database
