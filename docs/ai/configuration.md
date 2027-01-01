@@ -70,6 +70,7 @@ Named provider configurations, including a local Ollama endpoint, are applied th
 |---|---|---|
 | `MUNARIUM_INFERENCE` | `disabled` | `enabled` lets the Server call an inference endpoint for enrolled collections. See [integrations.md](integrations.md) |
 | `MUNARIUM_MCP` | `disabled` | `enabled` registers `POST /mcp`. Requires authentication and `MUNARIUM_TOKEN_SECRET` |
+| `MUNARIUM_MCP_TOOL_SETS` | `disabled` | In Server 1.7 source, enable named sets alongside MCP. Builds with `code-mode` also need [worker settings](../../server/docs/ops/code-mode.md#worker-settings) and a tenant decision to compute over evidence. |
 | `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions over MCP |
 | `MUNARIUM_MATRIX_BASE_URL` | unset | The service-to-service address of a Matrix deployment. Needed only by runbooks that declare data views |
 | `MUNARIUM_MATRIX_ADMIN_URL` | unset | Legacy Matrix console address. Ignored because the former console link has been retired; use the Matrix pages in the Server console |

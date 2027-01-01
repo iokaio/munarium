@@ -379,6 +379,14 @@ Copy the built-in `research` set to customize it, or change its enabled state.
 Find saved decision IDs in the set's **History**. Find action outcomes in
 **Console actions**.
 
+In builds with [Code Mode](../ops/code-mode.md), the **Code Mode** panel
+shows the MCP and named route settings, the worker version and reachability,
+the tenant switch, who changed it and the built-in `evidence` set state.
+Review a switch change and confirm it with the displayed name and a decision
+ID. The switch covers every set for this tenant. Use **Switch history** to
+review changes in PostgreSQL. File mode shows the current file decision.
+The panel shows no programs, rows or results.
+
 Use **Credential preview** with a capability token issued for your tenant
 and select the MCP protocol version (`2026-07-28` default, or `2025-11-25`).
 The preview shows the complete `tools/list` JSON-RPC response (request
@@ -397,7 +405,7 @@ sets or issuing tokens with named grants.
 ### Capability tokens
 
 Open **Access and audit → Tokens → Issue a token**. Choose from `query`, `ingest`,
-`mcp`, `evidence`, `findings`, `vocabulary`, `review`, and `evidence_read`. Set the recipient,
+`mcp`, `evidence`, `findings`, `vocabulary`, `review`, `evidence_read` and `evidence_code`. Set the recipient,
 access level, compartments, lifetime, and optional runbook name allowlist.
 The optional **MCP tool sets** field accepts up to 16 distinct names separated
 by commas. Leave it blank for `research` only. A filled list is the complete

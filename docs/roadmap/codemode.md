@@ -5,15 +5,15 @@
 
 The tool is meant for tables too large for an agent to read a page at a time: **up to 100,000 rows by default, and up to 1,000,000 rows where an operator allows it**. It also serves a table of any size when the work is computing, selecting or checking, not reading: see [Uses beyond large tables](#uses-beyond-large-tables). It is **off by default**.
 
-**Code Mode is planned for [release 1.7.0](PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets).** The maintainer set that on 27 December 2026. The standard profile ships in 1.7.0, and the large profile follows in [1.7.3](PRIORITIES.md#release-173-large-tables-large-documents-and-a-supported-platform). The tool may be switched on only after its [release checks](#before-the-tool-can-be-released) pass. Existing interfaces were checked against Munarium `476786b` on 27 December 2026. Nothing here has been built or benchmarked, and every limit is a starting point for testing.
+**Code Mode is planned for [release 1.7.0](PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets).** The standard and large profiles target the same release. The numbered stages in the roadmap track the internal build order. The tool stays out of the release catalog until its [release checks](#before-the-tool-can-be-released) pass.
 
 ## How it works at a glance
 
-![Two panels compare reading a sealed table of 100,000 rows. Today, an agent makes 500 calls of 200 rows each, every row passes through the model, and Server reads the whole table again on each call. With Code Mode, the agent makes two calls: describe returns the columns and hash, and run sends a short function to a compute worker beside the table. Only the result returns to the model.](images/codemode-overview.png)
+![Two ways to work over a sealed table of 100,000 rows. At 200 rows per page, reading the whole table takes 500 calls. With Code Mode, describe returns the columns and hash. Run sends a short function to a compute worker. Only the result returns to the model.](images/codemode-overview.png)
 
 1. The agent calls `describe`. It gets the table's columns, hash and limits. No rows are read.
 2. The agent writes a short function and calls `run`.
-3. Server checks access. It then hands the table and the function to a separate worker that has no credentials and no network.
+3. Server checks access and sends the table and function over a private, mutually authenticated connection. The worker starts a fresh process with no credentials or network access.
 4. The worker runs the function once and returns one JSON value.
 5. Server checks the result, records the run and returns the result marked as `derived`.
 
@@ -38,8 +38,8 @@ Code Mode moves the computation to the data. The interaction follows [Cloudflare
 Large tables set the limits. They are not the only reason to compute beside the data. Three properties of this design hold for a table of any size:
 
 - **Only the result reaches the model.** The rows stay beside the data.
-- **The computation is exact and repeatable.** The same table and program give the same result digest, and the run is recorded.
-- **The program reads every row.** It cannot skip one, as a model reading pages can.
+- **A successful computation is repeatable.** Keep the same sealed bytes, program, limits and worker version to compare result digests. JavaScript `Number()` uses binary64 arithmetic. A sum can be wrong in the last digits.
+- **A program can visit every row in one call.** It can also skip rows or stop early. A table's row count says nothing about which rows the program used.
 
 These matter at default settings. A Matrix query seals at most 500 rows per query contract unless an administrator raises the limit (see [Limits](#limits)), so most sealed tables are small until then.
 
@@ -97,7 +97,7 @@ Placing Code Mode in 1.7.0 settles whether to build it. These checks still decid
 4. **The containment review passes** ([CM4](#work-units)).
 5. **Agents get right answers.** The accuracy evaluation ([CM7](#work-units)) passes with real clients.
 
-The UX13 measurement no longer decides whether to build the tool. It sets the default limits and supplies real questions for CM7. It also shows how many tables are too large for the standard profile, which is the case for the large profile in 1.7.3.
+The worker trial sets the limits for 1.7.0. UX13 supplies real questions for CM7 and shows how many tables exceed the standard profile, informing the limits for the large profile.
 
 **Reviewed features still come first.** A Matrix [`MetricView` or `DataView`](../../matrix/docs/guides/mode-b-query.md) already groups and totals data at the source. [Bounded evidence reads](application-apis.md#bounded-evidence-reads) could add typed filters and counts. Both are safer than running code. Use them where they answer the question.
 
@@ -152,24 +152,25 @@ sequenceDiagram
 
 `compute_evidence` has a required `mode` of `describe` or `run`.
 
-The tool is `compute_evidence`. The scope a credential needs to call it is `evidence_code`. The scope name tells whoever grants it that the credential may run agent-written code over evidence.
+The tool requires `mcp`, `evidence_read` and `evidence_code`. Granting `evidence_code` allows the credential to run agent-written code over evidence it can read.
 
 | Field | Mode | Rule |
 |---|---|---|
 | `mode` | both | `describe` or `run` |
 | `evidence_id` | both | 1–256 UTF-8 bytes |
-| `artifact_hash` | `run` only | `sha256:` and 64 lower-case hex digits, as returned by `describe` |
+| `artifact_hash` | `run` and subsequent `describe` pages | `sha256:` and 64 lower-case hex digits, as returned by the first `describe` |
+| `column_offset` | Subsequent `describe` pages only | Integer starting at zero. For another page of declarations, use `next_column_offset` and the `artifact_hash` from the previous page. |
 | `program` | `run` only | JavaScript source, up to the [program limit](#limits) |
 
-Refuse unknown fields, and refuse `run` fields in `describe` mode. The tool cannot select a route, a second table, a connector or another tool. Its annotations are `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false`. They are hints to the client and never authorize anything.
+The first `describe` takes only `mode` and `evidence_id`. A later page takes those fields plus `column_offset` and `artifact_hash`. A `run` takes only `mode`, `evidence_id`, `artifact_hash` and `program`. Refuse unknown fields. The tool cannot select a route, a second table, a connector or another tool. Its annotations are `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false`. They are hints to the client and never authorize anything.
 
 The tool description is fixed and contains no tenant data:
 
-> Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known.
+> Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash.
 
 ### Describe
 
-`describe` checks that the caller may read the evidence, then answers from the manifest alone. It does not read the table or use a compute slot.
+`describe` checks that the caller may read the evidence, then answers from the manifest alone. It does not read the table or use a compute slot. This example shortens the declarations and omits `limits.column_declaration_bytes`, which depends on the configured reply limit and the request.
 
 ```json
 {
@@ -178,12 +179,17 @@ The tool description is fixed and contains no tenant data:
   "evidence_id": "ev-1a2b3c4d5e6f478890abcdef12345678",
   "artifact_hash": "sha256:aafbc5cfa050a10f80bc3fd1ffafb96c475486ede71c4fd2c877b66b413bb2af",
   "computable": true,
+  "total_columns": 2,
   "rows": 4,
-  "coverage": { "truncated": false, "rows_excluded": 0, "masked_columns": [] },
-  "limits": { "rows": 100000, "table_bytes": 33554432, "program_bytes": 8192, "output_bytes": 32768 },
+  "coverage": { "truncated": false, "rows_excluded": 0, "denied_columns": [], "masked": false },
+  "limits": { "rows": 100000, "table_bytes": 33554432, "program_bytes": 8192, "output_bytes": 32768, "output_depth": 64 },
   "declarations": "type Row = { ... }"
 }
 ```
+
+`total_columns` counts the columns of the table. A wide table can take several pages of declarations. When `next_column_offset` is present, call `describe` again with that value as `column_offset`, using the same evidence ID and `artifact_hash`. Each page repeats coverage and limits. Stop when `next_column_offset` is absent. An offset at or beyond `total_columns` gives `invalid-input`.
+
+`limits.column_declaration_bytes` is the remaining page budget for both encoded copies of the declarations. Server reserves 8,192 bytes for the fixed response, the encoded coverage and at least 1,024 bytes for the JSON-RPC ID. A declaration is never split. If a single declaration including its comments cannot fit, both modes return `evidence-not-computable` with reason `column_name_too_long` and limit `column_declaration_bytes`.
 
 When a table cannot be computed over, `computable` is false and a `reason` says why, so the agent does not waste an attempt. `rows` is null when the manifest does not record a count. The worker then counts the rows itself and refuses a table over the limit.
 
@@ -258,9 +264,17 @@ Program rules:
 - `rows` is read-only. Each row is a read-only object with no inherited properties, so a column named `constructor` or `__proto__` is ordinary data.
 - The result must be valid JSON within the output limit. `undefined`, functions, symbols, cyclic values and numbers that are not finite are errors.
 
-**Rows are decoded as the program reads them.** The worker holds the table bytes once and builds each row on demand. A program that totals a million rows does not need a million row objects in memory. A program that keeps every row can still reach the memory limit, and gets a clear error.
+**The guest decodes rows on demand.** Before calling the function, the host in the per-run process validates the CSV and header, counts the records and places the bytes, record offsets, column names and program in guest memory. The guest decodes each requested record from that memory. Keeping many row objects can exceed the memory limit.
 
-![Inside one run of the worked example. On the left, the table's bytes are held once and their hash is verified. In the middle, one row at a time is decoded and passed to the agent's function, which keeps a running count for each dome. On the right, the function returns a single JSON value with west 2 and east 1, which is marked as derived and returned with the artifact, program and result hashes. Four meters along the bottom show the limits on fuel, memory, output size and time.](images/codemode-run.png)
+```mermaid
+flowchart LR
+    accTitle: Counting queued and ready rows by dome
+    accDescr: The host checks the sealed bytes and indexes all records. The guest decodes rows as the program requests them. The program counts three qualifying rows. Server checks access and commits the outcome before returning a derived value.
+    A["Host checks hash and counts four rows"] --> B["Guest decodes requested rows"]
+    B --> C["Program counts queued and ready rows"]
+    C --> D["Server checks access and records the run"]
+    D --> E["Derived result · west 2, east 1"]
+```
 
 ### Results
 
@@ -273,7 +287,7 @@ A successful run, shown as `structuredContent`:
   "derived": true,
   "result": { "east": 1, "west": 2 },
   "rows": 4,
-  "coverage": { "truncated": false, "rows_excluded": 0, "masked_columns": [] },
+  "coverage": { "truncated": false, "rows_excluded": 0, "denied_columns": [], "masked": false },
   "invocation_id": "mci-123456780abc71238abc123456789abc",
   "evidence_id": "ev-1a2b3c4d5e6f478890abcdef12345678",
   "artifact_hash": "sha256:aafbc5cfa050a10f80bc3fd1ffafb96c475486ede71c4fd2c877b66b413bb2af",
@@ -283,7 +297,7 @@ A successful run, shown as `structuredContent`:
 }
 ```
 
-The artifact, program and result digests are real values for the bytes in this document. The program digest covers the source with line feeds between lines and no trailing newline. The result digest covers canonical JSON with sorted keys and no whitespace. The invocation ID and worker digest are illustrative.
+`program_sha256` covers the UTF-8 bytes of the program exactly as received, including any whitespace. This example uses line feeds between lines and no trailing newline. `result_sha256` covers the result in [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) canonical JSON. The invocation ID and worker digest are illustrative.
 
 A failed program is a tool error inside HTTP 200:
 
@@ -340,14 +354,14 @@ Both MCP revisions use the existing [result and problem envelopes](../../server/
 
 ### What a result means
 
-- **Derived, not verified.** `derived: true` marks a value computed by a program nobody reviewed. Server vouches for which table was read, which program ran and that the run was contained. It does not vouch that the program answers the question.
-- **Honest about gaps.** `coverage` repeats what the manifest says about excluded rows and masked columns. A count over a table with excluded rows is a count of what was sealed. A cut-short table is refused.
-- **Repeatable.** The same table, program and worker version give the same result, so an authorized person can run it again and compare `result_sha256`.
+- **Derived.** Server records the table and program digests and the worker's report of the run. The worker enforces containment. Server does not independently verify containment or whether the program answers the question.
+- **Coverage.** The manifest supplies `rows_excluded`, `denied_columns` and `masked`. A missing count or redaction block gives `null` for the corresponding fields, meaning unknown. A cut-short table is refused.
+- **Repeatable.** An authorized person can repeat a successful computation with the same table bytes, program, worker version and limits and compare `result_sha256`. A deadline, cancellation or service failure can still interrupt a run.
 - **Not a governed figure.** Clients show a result as a computation over cited evidence. It cannot be used as a number in a [governed report](reporting.md#principles) or a [certified answer](learning.md#l5-certified-answers), where figures come from reviewed queries.
 
 ## Limits
 
-Two profiles, set by the operator. These join the shared limits in [Server limits](limits.md).
+The standard profile is the default. The large profile needs the streaming storage and load tests listed under [work units](#work-units). These limits apply alongside [Server limits](limits.md).
 
 | Limit | Standard (default) | Large (operator opts in) |
 |---|---|---|
@@ -364,7 +378,7 @@ Two profiles, set by the operator. These join the shared limits in [Server limit
 
 - **Work is measured in fuel, not seconds.** Fuel counts the instructions a program runs, so the same program stops at the same point on a fast or slow machine. The clock is a backstop. Reaching it is reported as `compute-timeout`.
 - **Refuse, do not queue.** A worker accepts a run only when it has a free slot. When every slot is busy, the caller gets `overloaded` at once and can retry.
-- **Attempts count, including failures.** From 1.7.2 they count against the per-tenant and per-credential [quotas](operations.md#rate-limits-and-quotas-per-tenant-and-application). Until then, one credential may have one run in progress at a time.
+- **Attempts count, including failures.** Once the quota stage is complete they count against the per-tenant and per-credential [quotas](operations.md#rate-limits-and-quotas-per-tenant-and-application). Until then, one credential may have one run in progress at a time.
 - **Matrix evidence is small by default.** A Matrix query seals at most [500 rows and 1 MiB per query contract, and 10,000 rows and 8 MiB per source](../../matrix/src/munarium-matrix-types/src/assets.rs), whichever is smaller, unless an administrator raises them. Large tables need those settings raised too, or another system that seals them.
 - **Large needs streaming.** Server reads a whole artifact into memory today. The large profile waits for the streaming storage in [SL3](limits.md#work-units).
 
@@ -381,16 +395,25 @@ Run programs in a **separate, optional compute worker**, never inside Server. A 
 | Process | A new process for every run, with a system-call allowlist and memory and time limits | A bug in Wasmtime reaching other runs |
 | Container | A separate service with no database or storage credentials, no outbound network, a read-only file system and no Linux capabilities | A full escape reaching Munarium's data |
 
-![The sandbox as four nested boxes. Munarium Server sits on the left and holds the credentials, database and evidence store. It sends one table and one program to the compute worker over a private connection and receives one JSON result or a failure. The worker container has no credentials and no outbound network. Inside it, a new process is started for every run. Inside the process, a new WebAssembly instance has fuel and memory limits. Inside that, a JavaScript interpreter has no clock, randomness or code loading. The agent's function runs at the center.](images/codemode-sandbox.png)
+```mermaid
+flowchart TD
+    accTitle: Where each run executes
+    accDescr: Server retains database and evidence store access. The worker authenticates Server with mutual TLS. Each run starts a new process with pipes and no file access. In that process a fresh WebAssembly instance runs the JavaScript interpreter without imports.
+    A["Server · access checks and evidence store"] <-->|Mutual TLS| B["Worker · connection identity"]
+    B <-->|Pipes| C["Fresh process · no credentials, files or network"]
+    C --> D["WebAssembly · memory and fuel limits"]
+    D --> E["Interpreter · no clock or randomness"]
+    E --> F["One function over one sealed table"]
+```
 
 **What the worker does:**
 
-- It receives one table and one program over an authenticated private connection. It parses both inside the per-run process, so no untrusted source or table is parsed in Server.
-- It verifies the table's hash, and withholds the result if the hash does not match.
-- The WebAssembly guest can only receive its input and return its output. Whether that means no imports or an empty system interface is an [open decision](#open-decisions).
-- A supervisor inside the worker stops, cleans up and records every run, even when the caller disconnects. Late output is discarded.
+- The service authenticates Server with mutual TLS. Its only credential is its connection identity. Each run gets a fresh child process with an empty environment and only pipes for communication. It cannot open a file or a connection. No file carries data between runs.
+- The child verifies both digests, checks the header and counts all records before calling the guest. A mismatch with the declared row count stops the run.
+- The WebAssembly module has no imports. It decodes rows from bytes placed in its memory before the call.
+- The supervisor terminates and reaps the child even on disconnect. It discards late output and withholds the result if cleanup fails.
 
-**Same input, same result.** Follow Wasmtime's [settings for deterministic runs](https://docs.wasmtime.dev/examples-deterministic-wasm-execution.html): fixed handling of NaN values, no relaxed vector instructions, memory allocated before the run starts, and fuel instead of timers.
+**Repeatability.** Compare runs on the same worker version, with the same input and limits. See [Wasmtime settings for deterministic runs](https://docs.wasmtime.dev/examples-deterministic-wasm-execution.html). Fuel bounds instruction count. A separate deadline limits elapsed time.
 
 **Platform.** The [Server image](../../server/Dockerfile) uses musl, which Wasmtime lists in its [lowest support tier](https://docs.wasmtime.dev/stability-tiers.html). Build the worker as its own glibc Linux image. Wasmtime lists 64-bit x86 in its highest tier and 64-bit Arm one below. Offer the tool only on a qualified platform.
 
@@ -398,10 +421,10 @@ Run programs in a **separate, optional compute worker**, never inside Server. A 
 
 ## Who controls it
 
-All of these must be true before a program runs:
+Both the installation and the tenant must allow Code Mode. These five controls apply to `describe` and `run`.
 
-1. The operator has enabled the MCP endpoint and installed the worker.
-2. The operator has turned on the `compute_evidence` tool on the [Tool sets page](core.md#mcp-tool-sets). The switch is off after an install or upgrade, and it blocks the tool in every set.
+1. The operator enables `MUNARIUM_MCP` and configures the worker on the installation.
+2. The tenant operator turns on `compute_evidence` on the [Tool sets page](core.md#mcp-tool-sets) or in the tool-set file. The switch starts off on installation and on the upgrade that introduces it. Later upgrades preserve the choice. Turning it off blocks the tool in every set for this tenant.
 3. A tool set containing the tool is enabled, and the credential may enter that set.
 4. The credential has three scopes: `mcp`, `evidence_read` and the new `evidence_code`. An upgrade never adds the new scope to an existing credential.
 5. The caller may read this evidence.
@@ -409,25 +432,25 @@ All of these must be true before a program runs:
 ```mermaid
 flowchart TD
     accTitle: Five controls before a program runs
-    accDescr: A call passes five checks in order. The operator must have enabled the MCP endpoint and installed the worker, and switched the tool on. A tool set with the tool must be enabled and open to the credential. The credential must hold three scopes. The caller must be allowed to read the evidence. Any failed check refuses the call before anything is read.
-    A(["An agent calls the compute_evidence tool"]) --> B{"Operator: MCP enabled and worker installed?"}
-    B -- Yes --> C{"Operator: tool switched on?"}
+    accDescr: Both modes require an enabled installation, the tenant switch, access to an enabled set containing the tool, three scopes and read access to the evidence. The listing uses the first four controls.
+    A(["An agent calls compute_evidence"]) --> B{"MCP enabled and worker configured?"}
+    B -- Yes --> C{"Tenant switch on?"}
     C -- Yes --> D{"Operator and token: tool set enabled and open to this credential?"}
     D -- Yes --> E{"Token: has the scopes mcp, evidence_read and evidence_code?"}
     E -- Yes --> F{"Access rules: may this caller read the evidence?"}
-    F -- Yes --> G(["The program may run"])
-    B -- No --> X(["Refused: nothing is read"])
+    F -- Yes --> G(["Access checks passed"])
+    B -- No --> X(["Refused"])
     C -- No --> X
     D -- No --> X
     E -- No --> X
     F -- No --> X
 ```
 
-Server checks at listing, at the call and again before the result is released. Turning the tool off takes effect at the next call.
+Listing checks controls 1 to 4. Only a call names the evidence needed for control 5. Server checks access again before release. Turning the tool off affects the next call and withholds a pending result if the release check sees the change. A configured worker can be unreachable. Its tool stays listed and a run returns `compute-unavailable`.
 
-**Proposed tool set.** A seventh built-in set, `evidence`, holds `get_evidence` and `compute_evidence` at `POST /mcp/evidence`. The `research` set on `POST /mcp` does not change. Operators can add the tool to their own sets within the seven-tool limit.
+**Tool set.** The built-in `evidence` set starts disabled. It holds `get_evidence` and `compute_evidence` at `POST /mcp/evidence`. The `research` set on `POST /mcp` stays unchanged and cannot contain `compute_evidence`. Operators can add the tool to their own sets within the seven-tool limit.
 
-**An exception is needed.** The [tool-set design](core.md#design) says a tool never takes a free-form query language. This one does. By placing Code Mode in 1.7.0, the maintainer accepted that it will be built. [CM1](#work-units) records the exception in writing before implementation, with the containment and the `derived` marking as its conditions (see the proposed [Code Mode decision record](../../server/docs/design/code-mode-decision.md)).
+**The exception.** The [tool-set design](core.md#design) excludes free-form query languages. The maintainer accepted a [specific exception](../../server/docs/design/code-mode-decision.md) for this tool, conditional on containment and the `derived` marking.
 
 ### What users and administrators should know
 
@@ -437,12 +460,12 @@ Server checks at listing, at the call and again before the result is released. T
 
 ## Implementing it in Server
 
-The flow below follows one `run` call. A dotted line shows the refusal for a failed step. Steps 1 to 5 fail before the table is read. Steps 9 and 10 withhold a result that already exists.
+The flow follows one `run`. A dotted line shows a failure or cancellation. After the invocation commits, every outcome goes through the completion step, including a decision to withhold the result.
 
 ```mermaid
 flowchart TD
     accTitle: What Server does with a run call
-    accDescr: Ten steps in order. Server checks the fields, the controls and the quota, commits the invocation record, checks the evidence and its manifest, and reserves a worker slot. It reads the table and sends it with the program. The worker verifies the hash and runs the program once. Server checks the result, rechecks access, commits the completion record and replies. Each step has a named refusal.
+    accDescr: Before admission, a failed check refuses the call directly. After the invocation commits, success, cancellation, refusal, failure and a withheld result all require a completion record. Only a recorded success can release data.
     S1["1 · Check the fields and sizes"] --> S2["2 · Check the controls and the quota"]
     S2 --> S3["3 · Commit the invocation record"]
     S3 --> S4["4 · Check access to the evidence, and its manifest"]
@@ -450,30 +473,35 @@ flowchart TD
     S5 --> S6["6 · Read the table and send it with the program"]
     S6 --> S7["7 · Worker: verify the hash, parse and run once"]
     S7 --> S8["8 · Check the result's size and form"]
-    S8 --> S9["9 · Recheck the credential and the evidence"]
-    S9 --> S10["10 · Commit the completion record"]
-    S10 --> OK(["Reply with the derived result"])
+    S8 --> S9["9 · Recheck access, revocation, switch and evidence"]
+    S9 --> S10["10 · Commit one completion for this outcome"]
+    S10 --> OK{"Release authorized?"}
+    OK -- Yes --> Y(["Return the derived result"])
+    OK -- No --> N(["No result"])
     S1 -.-> R1["invalid-input"]
     S2 -.-> R2["mcp-tool-unavailable, scope-missing or a quota refusal"]
     S3 -.-> R3["mcp-audit-unavailable"]
     S4 -.-> R4["An evidence denial, evidence-not-computable or evidence-incomplete"]
-    S5 -.-> R5["overloaded or compute-unavailable"]
+    S5 -.-> R5["rate-limited, overloaded or compute-unavailable"]
+    S6 -.-> R6["Read or transfer failure"]
     S7 -.-> R7["evidence-hash-mismatch, program-invalid, program-failed, program-limit or compute-timeout"]
     S8 -.-> R8["program-limit"]
-    S9 -.-> R9["Result withheld, with the denial that now applies"]
+    S9 -.-> R9["Result withheld"]
+    S4 & S5 & S6 & S7 & S8 & S9 -.-> C["Cancelled"]
+    R4 & R5 & R6 & R7 & R8 & R9 & C --> S10
     S10 -.-> R10["Result withheld, with mcp-audit-unavailable"]
 ```
 
 The work in Server:
 
-1. **Catalog and gate.** Add the tool to the MCP catalog and to the separate route allowlist. Check the fields and sizes before admission.
+1. **Catalog and gate.** Add `compute_evidence` to the catalog and `compute_describe` and `compute_run` to the dedicated operations list. Check the fields and sizes before admission.
 2. **Admit before reading.** Check the credential, the controls and the quota, then commit the `mcp_invocations` row. Any failure stops the request before evidence is read.
 3. **Check the manifest.** Refuse tables that are too large, not CSV, cut short or have duplicate column names, before reading them.
 4. **Send the table to the worker.** Reserve a worker slot, read the table with a byte limit and send it with the program. The worker uses the same strict row reader as UX11, so paging and computing always agree on what a row is.
-5. **Check the result.** Confirm the size and that it is valid JSON, and compute the digests. Recheck the credential, the evidence and its retention.
-6. **Record, then reply.** Commit one completion record with the artifact, program and result digests, worker version, resource use and outcome. Withhold the result if the record cannot be saved. Today's MCP outcome record is [best effort](../../server/src/munarium-server/src/mcp_store.rs), so this needs a new durable step. Also write an evidence access row of kind `compute`.
+5. **Check the result.** Check the size, canonical JSON and digests. Recheck the switch, credential, set and evidence. Code Mode looks up revocation at the call and before release regardless of `MUNARIUM_TOKEN_REVOCATION_CHECK`.
+6. **Record, then reply.** Each committed run invocation requires a completion, including refusals, failures, cancellations and withheld results. Record available digests, worker version, resource use and outcome. Only a released result has a result digest. If the commit fails, withhold the result. A crash can leave an invocation without a completion.
 
-**Stored programs.** Keep the program text in its own protected table, readable only by people who may read the evidence. It follows the evidence's retention, legal hold and erasure. The audit record holds only digests. Never log a program, a row or a credential.
+**Stored programs.** If the program was sent and the evidence is still committed at completion, Server keeps the program text in a separate protected table. Version 1.7.0 exposes no way to read it. Purging the evidence deletes its programs unless a legal hold delays deletion. Audit records identify content by digest. Never log a program, row, result or credential.
 
 **No operation key.** Every attempt is a new authorization. Server never retries a program on its own.
 
@@ -481,7 +509,7 @@ The work in Server:
 
 Sizes are first estimates.
 
-| Unit | Work | Size | Needs | Release |
+| Unit | Work | Size | Needs | Internal stage |
 |---|---|---|---|---|
 | CM1 | [Decision record](../../server/docs/design/code-mode-decision.md): free-form language exception, scope, tool set, result contract | S | None | 1.7.0 |
 | CM2 | Worker trial: interpreter, limits at both profiles, repeatable results, isolation in Kubernetes | M | CM1 | 1.7.0 |
@@ -494,12 +522,12 @@ Sizes are first estimates.
 
 CM5 can be developed while the containment review runs. The tool cannot be enabled in a release until CM4 and CM7 pass.
 
-The [release plan](PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets) gives the build order. Tenant quotas arrive in 1.7.2, after the tool. Until then, one credential may have one run in progress at a time.
+The [release plan](PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets) gives the build order. Tenant quotas follow the tool in the build order. Until then, one credential may have one run in progress at a time.
 
 ```mermaid
 flowchart LR
     accTitle: Order of the Code Mode work units
-    accDescr: The decision record comes first, then the worker trial and the compute worker. The containment review and the tool follow the worker. The tool also needs the paging fix and tool sets. The switch and the accuracy evaluation follow the tool. A release needs both the containment review and the evaluation. The large profile comes in 1.7.3 and also needs streaming storage.
+    accDescr: The decision record comes first, then the worker trial and the compute worker. The containment review and the tool follow the worker. The tool also needs the paging fix and tool sets. The switch and the accuracy evaluation follow the tool. A release needs both the containment review and the evaluation. The large profile also needs streaming storage.
     CM1["CM1: decision record"] --> CM2["CM2: worker trial"]
     CM2 --> CM3["CM3: compute worker"]
     CM3 --> CM4["CM4: containment review"]
@@ -511,7 +539,8 @@ flowchart LR
     CM6 --> CM7["CM7: accuracy and client qualification"]
     CM4 --> REL(["May be enabled in release 1.7.0"])
     CM7 --> REL
-    REL --> CM8["CM8: large profile, in 1.7.3"]
+    CM4 --> CM8["CM8: large profile"]
+    CM7 --> CM8
     SL3["SL3: streaming storage"] --> CM8
 ```
 
@@ -520,19 +549,19 @@ flowchart LR
 - **Example.** The program above returns `{"east":1,"west":2}` with the digests in this document, on both MCP revisions.
 - **Same rows everywhere.** Paging and computing agree on nulls, empty strings, blank values, line breaks inside quotes and columns that need escaping.
 - **Limits.** Each profile passes at its row and byte limit with a realistic program, and refuses one unit above. Peak memory and time are recorded.
-- **Repeatable.** The same inputs give the same `result_sha256` or the same `program-limit` error across runs, replicas and restarts.
+- **Repeatable.** The same sealed bytes, program, limits and worker version give the same `result_sha256` or deterministic `program-limit` across runs, replicas and restarts. Test deadlines, cancellation and infrastructure failures separately.
 - **Containment.** Endless loops, deep recursion, memory growth, very large output and hostile regular expressions all end cleanly. No program reaches the network, the file system or another run's data.
 - **Safe failure.** The result is withheld after a cancellation, a revoked credential, a hash mismatch, a lost completion record or a failed cleanup.
 - **Coverage.** A cut-short table is refused. Excluded rows and masked columns appear with the result.
-- **Controls.** With any of the five controls missing, the tool is not listed and a direct call is refused. The six-tool `research` set is unchanged.
+- **Controls.** Remove each control in turn. A missing control among the first four prevents listing and use. With only evidence access missing, the tool stays listed and both modes refuse the call. The six-tool `research` set is unchanged.
 - **Agent accuracy.** Run 30 to 50 plain-language questions over sample tables through real clients, including questions the table cannot answer. Compare with agents that page through the same rows. Record correct answers, attempts, tokens, and wrong answers presented as right. Include small tables as well as large ones, and at least one question for each of the [uses the design already supports](#uses-the-design-already-supports).
 
 A disclosure, an escape, an unrepeatable result, a missed revocation or a missing completion record blocks release. Run the [real-client qualification](../../server/docs/ops/mcp-client-qualification.md) on both revisions.
 
 ## Open decisions
 
-1. **Interpreter.** Which QuickJS-family engine, and whether to build it with no imports or use a standard build with an empty system interface. **Recommendation:** no imports, if the trial shows it can be maintained.
-2. **Stored programs.** How long to keep them. **Recommendation:** no longer than the evidence they read.
+1. **Interpreter.** The guest uses a QuickJS-family interpreter compiled to WebAssembly with no imports. The worker trial and containment review must verify the chosen build.
+2. **Stored programs.** Purge follows the evidence, including its legal hold. See [D2](../../server/docs/design/code-mode-decision.md#from-the-roadmap).
 3. **Allowed values.** Whether sealed manifests should list a column's allowed values, so agents need not discover them. This changes the Matrix contract.
 4. **Numbers.** Whether a later profile should deliver numeric columns as numbers. JavaScript cannot hold every large integer or decimal exactly, so this needs care. Exact arithmetic on money depends on the answer.
 5. **A fuller `describe`.** Whether `describe` also returns each column's unit, scale, additivity and key, and the table's freshness and completeness, and whether it becomes the first call for any sealed evidence. See [Small extensions](#small-extensions).

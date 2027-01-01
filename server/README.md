@@ -192,7 +192,9 @@ instructions and available versions.
 
 ## Configuration (env vars)
 
-The [generated settings reference](docs/reference/settings.md) lists each Server setting and its runtime default.
+The [generated settings reference](docs/reference/settings.md) lists the standard Server settings and runtime defaults.
+For builds with `code-mode`, see the [worker settings reference](docs/ops/code-mode.md#worker-settings)
+for the four additional connection settings and minimum MCP reply size.
 
 See [transport security](docs/guides/transport-security.md) for
 TLS deployment and [the 1.6 upgrade guide](docs/guides/server-1.6.md)

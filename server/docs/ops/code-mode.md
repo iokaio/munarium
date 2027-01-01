@@ -1,0 +1,291 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Operate Code Mode
+
+Use `compute_evidence` to run one synchronous JavaScript arrow function over
+one sealed CSV table. A client first calls `describe` for the manifest, column
+declarations, limits and artifact hash. It then calls `run` with the evidence
+ID, that hash and the program. See the [worked example](../../../docs/roadmap/codemode.md#one-worked-example).
+
+**Availability in Server 1.7.0.** The Cargo feature `code-mode` is off by
+default. The tool stays out of release builds until the independent containment
+review and the accuracy evaluation pass. Check that the Server build includes
+the tool before configuring a worker. Installations and tenants both start
+with Code Mode off. This guide covers the standard profile.
+
+## Read the declarations
+
+The catalog description is fixed across tenants.
+
+> Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash.
+
+For the first `describe`, send only `mode` and `evidence_id`.
+`total_columns` counts all columns. A wide table can return several pages
+of complete column declarations. Each page includes coverage and limits.
+
+When `next_column_offset` is present, keep the same `evidence_id` and
+`artifact_hash` and send its value as the nonnegative integer `column_offset`
+in the next `describe`. Each page is bound to the hash. Stop when the reply
+omits `next_column_offset`. If the hash differs, discard the partial list
+and start again. For `run`, send `mode`, `evidence_id`, `artifact_hash` and
+`program`. Paging changes only what the client sees in `describe`. The
+program can still read the entire sealed table.
+
+An offset at or beyond `total_columns` gives `invalid-input`. Read
+`limits.column_declaration_bytes` for the page budget. From the configured
+MCP result limit, Server subtracts 8,192 bytes for the fixed response,
+the encoded coverage and the encoded JSON-RPC ID (at least 1,024 bytes).
+Both the escaped text and `structuredContent` copies count against the
+remaining budget. Server never splits a declaration. If one declaration
+including its comments cannot fit on a page of its own, both modes return
+`evidence-not-computable` with reason `column_name_too_long` and limit
+`column_declaration_bytes`.
+
+## What a result means
+
+A successful result is marked `derived: true`. It identifies the sealed
+artifact, program, worker and result by digest. Server checks the caller's
+access and records the worker's report. The worker verifies the input and
+counts all records. A program can skip rows, misread units or return an
+incorrect answer. JavaScript `Number()` can round large integers and decimal
+fractions. Repeat a successful computation with the same bytes, program,
+worker version and limits to compare result digests.
+
+A client can supply the wrong evidence ID. It can also return rows verbatim
+within the output limit. Grant Code Mode only to a caller allowed to see
+those rows. Treat output as untrusted data. Keep it out of governed figures.
+Check `coverage` for excluded rows, denied columns and masking. A null field
+means the manifest did not say. A truncated table is refused.
+
+## Install the worker
+
+1. Upgrade **every** Server replica that accepts MCP requests. Apply the
+   Server migrations on PostgreSQL. Keep the tenant switch off during the
+   rollout. An older catalog omits the tool from stored operator sets and
+   cannot serve the new built-in set. Older replicas may reject a file with
+   new names or fields at startup.
+2. Deploy the matching Linux compute worker on the private service network.
+   Pin its image by digest. Use a platform qualified for the release, with
+   process and memory limits and an enforced network policy. Linux must
+   provide procfs with `/proc/thread-self/children`, `close_range` and
+   seccomp. Check that the kernel enables `CONFIG_PROC_CHILDREN`. Only Server
+   should reach the worker. Deny outbound connections from the worker.
+   Give it no storage, database, API or caller credentials.
+3. Configure mutual TLS. Give each side its own certificate and private key
+   plus the trusted CA certificate. The worker's DNS name must match the
+   Server URL used to reach it. The Server certificate must carry the client
+   DNS name expected by the worker. Keep keys in mounted secret files.
+4. Configure every Server replica as below and restart it. Open
+   **Access and audit → Tool sets** on each replica. Confirm that Code Mode
+   shows the expected worker version and that the worker is reachable.
+   The version identifies the executable including the guest. It differs
+   from the container image digest.
+
+On the worker, set `COMPUTE_CA_FILE` to the PEM trust bundle for
+Server's client certificate. Set `COMPUTE_CERT_FILE` to the worker
+certificate chain and `COMPUTE_KEY_FILE` to its private key.
+`COMPUTE_SERVER_NAME` is required. Set it to the exact DNS name in
+Server's client certificate. The worker rejects a wildcard alone and a
+different name even if the same CA signed both certificates. `COMPUTE_BIND`
+defaults to `0.0.0.0:50052`. Restrict access to the private network.
+Keep the unauthenticated `COMPUTE_OPS` listener on loopback (default
+`127.0.0.1:9091`). Use `worker live` and `worker ready` to check it.
+A busy worker can still be ready.
+
+Replace each certificate and key together. Overlap the old and new trust
+roots during CA rotation. Server reads its files for each new connection.
+The worker reloads its files every two seconds for new connections.
+An invalid replacement marks it unready. Check readiness after rotation.
+Existing calls keep their original connections. Replacing the files at
+the same paths requires no restart.
+
+Set a 1 GiB worker container memory limit to cover the supervisor, both
+32 MiB uploads and two children with 256 MiB each for writable private
+data. Each child has an 8 MiB stack limit and core dumps disabled.
+The worker samples the Linux high-water mark (`VmHWM`) during execution.
+Request at least 0.5 CPU per slot, or one CPU for two slots. A slow CPU
+can cause `compute-timeout`. No partial result is returned. On shutdown,
+allow more than 15 seconds for the worker to drain admitted requests and
+finish cleanup before forcing termination.
+
+## Worker settings
+
+Configure all four worker settings together. Leave all four unset to run
+without a worker. Partial configuration prevents startup. An unreachable
+worker can leave Server running and the tool listed. A listing checks
+configuration and never waits for a worker probe.
+
+| Setting | Value on Server |
+|---|---|
+| `MUNARIUM_COMPUTE_URL` | Private HTTPS origin, for example `https://compute:50052` |
+| `MUNARIUM_COMPUTE_CA_FILE` | File containing the CA certificate trusted for the worker |
+| `MUNARIUM_COMPUTE_CERT_FILE` | Server client certificate file |
+| `MUNARIUM_COMPUTE_KEY_FILE` | Server client private key file |
+
+Set `MUNARIUM_MCP=enabled` and `MUNARIUM_MCP_TOOL_SETS=enabled`.
+Follow the [MCP authentication and gateway instructions](mcp.md#enabling-it).
+With a worker configured, `MUNARIUM_MCP_RESULT_MAX_BYTES` must be at least
+106496 bytes. This setting limits the whole reply. Coverage and other
+metadata must fit too. See the [Server settings reference](../reference/settings.md)
+for the ordinary MCP defaults.
+
+## Enable one tenant
+
+Open **Access and audit → Tool sets** as a management operator for the
+tenant. The Code Mode panel shows the installation settings, worker,
+tenant switch, last operator and the state of the built-in `evidence` set.
+On an installation with PostgreSQL and no tool-set file, follow these steps.
+
+1. Enable `evidence`. Review the change, give a decision ID and type the
+   name shown to confirm. The route is `POST /mcp/evidence`. It contains
+   `get_evidence` and `compute_evidence`. You can also put `compute_evidence`
+   in an operator set of up to seven tools. The `research` set at `POST /mcp`
+   keeps its six tools and cannot include `compute_evidence`.
+2. Review turning Code Mode on, enter a decision ID and confirm the displayed
+   switch name. The decision applies to every enabled set containing the tool
+   in this tenant. Review the current state again if another operator changed
+   it first. **Switch history** shows changes and decision IDs. The upgrade
+   introducing the switch leaves it off. Subsequent upgrades keep your choice.
+3. Issue a capability token naming the desired set in `mcp_sets`. Include
+   `research` explicitly if the token also needs the default route. A token
+   with no set claim can enter only `research`. Upgrades do not add grants.
+4. Check **Credential preview** for that token at the selected URL. The
+   preview uses the listing on this replica. It shows tool schemas and
+   refusals. It neither runs a program nor reads evidence rows.
+
+| Grant | What it permits |
+|---|---|
+| `mcp_sets: ["evidence"]` | Entry to the enabled `evidence` set |
+| `mcp` | Use of MCP with an appropriate set grant |
+| `evidence_read` | Reading authorized evidence with `get_evidence` |
+| `evidence_code` | Both modes of `compute_evidence`, together with `mcp` and `evidence_read` |
+| `evidence` | Sealing evidence and reading it on native routes. This scope alone opens neither `get_evidence` nor `compute_evidence` over MCP. |
+
+Application and delegated grant tokens cannot use Code Mode because they cannot carry the required named tool set claim.
+
+Both modes require the installation, switch, set grant and scopes. These
+also govern listing. A call adds the fifth control, access to the specific
+evidence. Always check the actual credential and tenant. Code Mode checks
+revocation on entry and before release even if the deployment has disabled
+the ordinary revocation check.
+
+### File-managed tenants
+
+When `MUNARIUM_MCP_TOOL_SETS_FILE` is set, the file is authoritative and
+the console is read-only. Server keeps no file change history. Keep the operator and decision ID with each
+change and retain the file's revision history in your configuration system.
+For example, this document enables the set for reading and leaves compute off.
+
+```json
+{
+  "version": 1,
+  "sets": [
+    { "tenant": "observatory", "name": "evidence", "enabled": true }
+  ],
+  "compute_evidence": [
+    {
+      "tenant": "observatory",
+      "enabled": false,
+      "changed_by": "operations",
+      "decision_id": "review-42"
+    }
+  ]
+}
+```
+
+Replace the file atomically at the configured path on each replica. Use one
+switch entry per tenant. Set `enabled` to `true` only after the rollout.
+Server reads the switch again on listings, calls and before release. The
+console's file digest and set membership reflect startup. A restart picks up the new digest, even after a switch-only update.
+Changing any set for a tenant stops compute for that tenant until the replica
+restarts with the changed membership. An unreadable or invalid file or
+an absent switch also keeps compute off. File
+updates have no transaction lock. A change after the last read takes effect
+on the next call to a replica that sees the updated file.
+
+## Limits and records
+
+| Standard profile | Limit |
+|---|---|
+| Input | One complete `canon@1` CSV table, 100,000 rows, 32 MiB |
+| Columns | Unique names, up to 65,536 columns, opening message up to 1 MiB |
+| Program | 8 KiB of UTF-8 |
+| Result | 32 KiB of canonical JSON, nesting depth up to 64, error text up to 1 KiB |
+| Memory | 128 MiB guest, 256 MiB per child for writable private data |
+| Time | 10 seconds for the child including startup. The request ends at the earlier of 15 seconds and `MUNARIUM_MCP_CALL_DEADLINE_SECS` |
+| Concurrency | Two slots per worker replica, one active run per token across Server replicas |
+
+Server must send the opening message (`Open`) within 5 seconds. The
+worker holds no slot while waiting for it. Before accepting any program
+or table bytes, the worker checks the declared sizes.
+
+| Field in `Open` | Maximum | Problem if exceeded | Limit name |
+|---|---:|---|---|
+| `table_bytes` | 33,554,432 | `evidence-not-computable` | `table_bytes` |
+| `expected_rows` | 100,000 | `evidence-not-computable` | `rows` |
+| `program_bytes` | 8,192 | `program-limit` | `program_bytes` |
+| `output_bytes` | 32,768 | `program-limit` | `output` |
+
+A `program-limit` error can therefore occur before execution. For these
+refusals the worker reports no fuel, memory or row count.
+
+The guest has an instruction budget based on table size. Even within the
+row and byte limits, scanning every cell can exhaust the budget. The work
+depends on the data, the columns read and the program.
+
+A fresh child process handles one run. It has no file access or network.
+It places the validated bytes and row offsets in guest memory before execution. Cells are
+text or null. An unquoted empty field is null and a quoted empty field is
+empty text. The guest decodes records as the program requests them.
+
+Every admitted run writes a new invocation, even when the client repeats
+the same program. The read-only and idempotent hints describe its effect
+on evidence. Server never retries the program on its own. Each committed
+run invocation requires one completion, even on cancellation, refusal,
+failure or a withheld result. A crash can leave an invocation without a
+completion. Server withholds the result if it cannot commit completion.
+Only a released result has a result digest.
+
+If the program was sent and the evidence is still committed at completion,
+Server stores program text separately from audit metadata. The program
+digest covers the exact UTF-8 source bytes received. Version 1.7.0 exposes
+no program viewer. Protect database backups as you protect the evidence.
+Purging evidence deletes the associated programs. A legal hold delays
+deletion until the hold is lifted. Expiry alone does not purge evidence.
+With the retention sweep off, arrange an operator purge when needed.
+The invocation and completion records remain subject to the
+[retention inventory](retention-inventory.md). Never log programs, rows,
+results or credentials.
+
+## Turn it off
+
+Turn the tenant switch off and confirm the decision. The next call in
+every set checks the new state. Server rechecks the switch, set, credential
+and evidence before releasing a result. In PostgreSQL a release that
+already holds a shared lock on the switch row finishes its transaction
+before a turn-off can commit. Leave the set enabled to keep `get_evidence`.
+Disabling only `evidence` leaves other enabled operator sets available.
+To remove the worker, turn off all tenant switches, remove the four
+settings on every Server replica, restart Server and then stop the worker.
+
+Before rolling back, disable the switch and remove the `compute_evidence`
+file member, the `evidence` set entry and references to the tool from any
+operator sets in the file. Follow the [tool set rollback order](mcp.md#roll-out-and-roll-back-tool-sets)
+before moving traffic to older replicas. Builds without the tool report
+its name as `unlisted` when exporting earlier MCP invocation records.
+
+## Troubleshooting
+
+| Symptom or problem type | What to check |
+|---|---|
+| No Code Mode panel | Check the build and release gates. |
+| `mcp-set-not-granted`, `mcp-set-unavailable` or HTTP 404 | Check the route, both MCP settings, the token's set grant, set status and replica versions. |
+| `scope-missing` or only `get_evidence` appears | Check all three scopes, the switch and worker settings in Credential preview and Tool sets. |
+| `mcp-tool-unavailable` | Check the switch, file state, worker configuration and set membership. With `MUNARIUM_MCP_EXECUTION=recovery-only`, `run` is disabled and `describe` remains available. |
+| `compute-unavailable` | Check worker health, name, CA, certificate pair and protocol compatibility. |
+| `rate-limited` or `overloaded` | Wait up to 17 seconds for the active run or its cleanup. A renewed token counts separately. The worker has no queue, so try again when a slot is free. |
+| Evidence access refused | Check the tenant, evidence permissions and credential status. A listing proves no access to a particular artifact. |
+| `evidence-not-computable` or `evidence-incomplete` | Inspect `describe`, the declaration and the CSV header and count. Use a complete supported table. Parquet is unsupported. |
+| `evidence-hash-mismatch` | Repeat `describe` to check the submitted hash. If stored bytes disagree with the manifest, stop using the artifact and investigate storage integrity. |
+| `invalid-input`, `program-invalid` or `program-failed` | Correct the fields or source. Line and column refer to the supplied program and start at one. |
+| `program-limit` or `compute-timeout` | Check the named limit, reduce work or output, and review worker load. A repeat is a new recorded run. |
+| `mcp-audit-unavailable` or missing completion | Check PostgreSQL, migration state and the invocation ID. Investigate the missing record before resubmitting. |

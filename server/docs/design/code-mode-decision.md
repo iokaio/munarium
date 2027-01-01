@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Code Mode: the exception for agent-written code
 
-**Status: accepted by the maintainer, 27 December 2026.** The maintainer accepted the exception and, with it, the recommendation for each [open item](#what-stays-open) the maintainer decides. Items that wait for evidence, or name another decider, stay open. This is the decision record that the [Code Mode page](../../../docs/roadmap/codemode.md#work-units) calls CM1 and the [release plan](../../../docs/roadmap/PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets) calls 1.7.0-B1. No Code Mode code could be written before it was accepted. The maintainer had already placed Code Mode in release 1.7.0 on the same day. The text below is kept as proposed.
+**Status: accepted by the maintainer, 27 December 2026.** The maintainer accepted the exception and the recommendations for the [open items](#what-stays-open) the maintainer decides. Items that wait for evidence, or name another decider, stay open. This is the decision record that the [Code Mode page](../../../docs/roadmap/codemode.md#work-units) calls CM1 and the [release plan](../../../docs/roadmap/PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets) calls 1.7.0-B1. On 1 January 2027 the maintainer moved the large profile into the same release as the standard profile. The implementation notes and examples were also updated.
 
 Statements about the current code were checked at revision `68271eb`. Limits, program rules and the sandbox design stay on the [Code Mode page](../../../docs/roadmap/codemode.md). This record owns the exception, the scope, the tool set and the result contract.
 
@@ -44,23 +44,23 @@ It may not reach another table, tool, connector, session or earlier run. It may 
 
 ### Five controls
 
-The tool is off after an install. An upgrade that introduces it leaves it off and adds no scope to an existing credential. All five controls must hold, for `describe` as well as `run`:
+The installation must enable MCP and configure a worker. Each tenant controls a separate switch across all its sets. The switch starts off on installation and on the upgrade that introduces it. Later upgrades keep the operator's choice. An upgrade never adds scopes to a credential. All five controls apply to both `describe` and `run`.
 
 | # | Control | Who holds it | In the code today |
 |---:|---|---|---|
 | 1 | The MCP endpoint is enabled and a compute worker is configured | Operator | `MUNARIUM_MCP` exists and is [off by default](../../src/munarium-server/src/mcp.rs). The worker setting is new (1.7.0-B3) |
-| 2 | The `compute_evidence` switch is on. Off, it blocks the tool in every set | Operator | New (1.7.0-A6) |
-| 3 | A tool set containing the tool is enabled, and the credential may enter it | Operator and token issuer | New. Today there is one route, `/mcp`, and no set claim (1.7.0-A2) |
+| 2 | The tenant's `compute_evidence` switch is on. Turning it off blocks the tool in all that tenant's sets | Tenant operator | Stored with the tool sets, checked on each call and at release |
+| 3 | A tool set containing the tool is enabled, and the credential may enter it | Operator and token issuer | The set claim must name the set. Without a claim the credential can enter only `research` |
 | 4 | The credential has the scopes `mcp`, `evidence_read` and `evidence_code` | Token issuer | The first two exist. `evidence_code` is new, and issuance [refuses unknown scopes](../../src/munarium-access/src/lib.rs) |
 | 5 | The caller may read this evidence: tenant, access level, compartments and retention | Access rules | Exists for `get_evidence` in [`resolve_readable`](../../src/munarium-server/src/evidence_api.rs) |
 
-Controls 1 to 4 decide whether the tool is listed. Control 5 depends on the evidence ID, which a listing does not have, so it can only refuse a call. The roadmap's acceptance test, which expects the tool to be unlisted when any control is missing, can therefore cover only the first four. Server checks all five at the call, and checks the switch, the credential and the evidence again before it releases a result. A worker that is configured but unreachable does not remove the tool from the listing. The call returns `compute-unavailable`.
+Controls 1 to 4 decide whether the tool is listed. A listing has no evidence ID. Control 5 can therefore refuse only a call. Server checks all five at the call and rechecks the switch, set, credential and evidence before release. A configured but unreachable worker leaves the tool listed. A run returns `compute-unavailable`.
 
 Like every MCP tool, `compute_evidence` needs PostgreSQL. On the memory store, Server [refuses every tool call](../ops/mcp.md#enabling-it).
 
-### Out of scope for 1.7.0
+### Outside the standard profile
 
-- Tables over 100,000 rows or 32 MiB. The large profile is planned for 1.7.3.
+- Tables over 100,000 rows or 32 MiB. The large profile has separate limits in the same release.
 - Parquet evidence, and more than one table in a program.
 - Computing over rows the caller cannot read.
 - A REST or gRPC route, and any helper in a client library. The tool is available over MCP only.
@@ -69,11 +69,11 @@ Like every MCP tool, `compute_evidence` needs PostgreSQL. On the memory store, S
 
 ## The tool set
 
-- **A seventh built-in set, `evidence`,** holds `get_evidence` and `compute_evidence` at `POST /mcp/evidence`. That is two tools of the seven allowed.
-- **The six built-in sets do not change.** `research` stays at `POST /mcp` with its six tools, including `get_evidence`. A token without a set claim may enter `research` only, so it cannot reach the new tool.
+- **The built-in `evidence` set** holds `get_evidence` and `compute_evidence` at `POST /mcp/evidence`. It starts disabled. Enabling this set and turning on the tenant switch are separate decisions.
+- **Existing sets do not change.** `research` stays at `POST /mcp` with its six tools, including `get_evidence`. It cannot contain `compute_evidence`. A token without a set claim may enter `research` only.
 - **Operator-defined sets** may include `compute_evidence`. The switch and the scopes still apply there.
 - **The new scope is `evidence_code`.** It grants nothing by itself and nothing on a native route. No static token and no existing scope implies it.
-- **A listing follows the token.** On `/mcp/evidence`, a token with `mcp` and `evidence_read` sees `get_evidence` only.
+- **A listing follows the token.** With access to the enabled `evidence` set, a token with only `mcp` and `evidence_read` sees `get_evidence`.
 
 The set shares its name with the existing `evidence` scope, which allows a service to seal evidence. A reader of this set needs `evidence_read`, not `evidence`. The operator guide must say so.
 
@@ -98,19 +98,22 @@ An absent `rows_excluded` is returned as `null`, never as `0`: it means unknown,
 
 `describe` returns no `derived` marking, because it computes nothing. It reads the manifest, never the table, and says whether the table can be computed over. A row count that differs from the manifest can only be found by `run`.
 
-Before it replies to a `run`, Server commits a completion record with the three digests, the worker version, the resources used and the outcome. If it cannot, it withholds the result. Today the MCP outcome is [recorded without that guarantee](../../src/munarium-server/src/mcp_store.rs), so 1.7.0-A5 needs a new step and a migration that only adds.
+After Server commits a `run` invocation, every exit requires one completion record, including refusal, failure, cancellation and a decision to withhold the result. It records the outcome and available digests, worker version and resource use. Only a released result has a result digest. Server withholds the result if it cannot commit the completion. A crash can leave an invocation without a completion. The ordinary [MCP outcome](../../src/munarium-server/src/mcp_store.rs) alone cannot guarantee this ordering.
 
-Two more records belong to a run. The evidence access log gets a row of kind `compute`, where `describe` writes `manifest`. That column is [free text](../../src/munarium-store-pg/migrations/0023_evidence.sql), so the new kind needs no migration. The program's text goes into its own protected table (see [D2](#from-the-roadmap) and [D27](#results-and-records-before-170-a5)). The audit record holds only digests, and Server never logs a program or a row.
+The evidence access log uses `compute` for a run and `manifest` for a description. The [access kind](../../src/munarium-store-pg/migrations/0023_evidence.sql) is free text. If Server sent the program and the evidence is still committed at completion, it stores the program text in a separate protected table (see [D2](#from-the-roadmap) and [D27](#results-and-records-before-170-a5)). The audit record identifies content by digest. Never log a program, row, result or credential.
 
-`compute_evidence` takes no operation key. Every `run` is authorized again, and Server never retries a program on its own.
+`compute_evidence` takes no operation key. Server authorizes every `run` again and never retries it on its own. Like `get_evidence`, the tool has `idempotentHint: true`. Every admitted run still creates a new record.
 
 A failure is an MCP tool error with a problem type and never carries a partial result. Text from the program can contain row values, so the message counts as output and is limited to 1 KiB.
 
-**A caller may conclude** that this program ran once over exactly these sealed bytes, that the caller was allowed to read them, and that the same table, program and worker version will give the same result.
+**A successful result** identifies the sealed bytes, the program and the worker version. Server checked the caller's access and recorded the worker's report. The worker enforces containment. Its host counts the records and places the CSV bytes and record offsets in guest memory before execution. The guest decodes rows on demand. A fresh process with pipes for input and output runs each program. It cannot open files and no file passes data between runs.
+
+Successful runs with identical bytes, program, limits and worker version give the same result digest. Cancellation, deadlines and service failures can interrupt a run.
 
 **A caller may not conclude** that:
 
 - the program answers the question, or that anyone reviewed it;
+- the program used every row or its arithmetic was exact (JavaScript `Number()` can round decimal fractions and large integers, changing a sum's last digits);
 - the user approved the program or the choice of table;
 - the value describes the live source, or rows that were excluded or masked before sealing;
 - row order means anything, unless the manifest identifies rows by position;
@@ -135,7 +138,7 @@ D1 to D4 are the roadmap's own [open decisions](../../../docs/roadmap/codemode.m
 
 | # | What is unsettled | Who decides | Recommendation |
 |---|---|---|---|
-| D5 | The roadmap says the UX13 measurement sets the default limits. UX13 ships in the same release, so no deployment will have measured anything by then. The fuel amounts are not stated at all | Maintainer, on the trial's evidence | The worker trial (1.7.0-B2) sets the 1.7.0 limits and both fuel amounts. UX13 informs 1.7.3 |
+| D5 | The roadmap says the UX13 measurement sets the default limits. UX13 ships in the same release, so no deployment will have measured anything by then. The fuel amounts are not stated at all | Maintainer, on the trial's evidence | The worker trial (1.7.0-B2) sets the 1.7.0 limits and both fuel amounts. UX13 informs the large profile |
 | D6 | The worker has "no credentials", but its connection is authenticated. The method is not stated | Maintainer, before 1.7.0-B3 | "No credentials" means none for the database, storage, Server's API or the caller. The worker holds only the identity for its own connection. Use mutual TLS, so that Server verifies the worker and the worker accepts only Server |
 | D7 | What the `worker` digest covers. An image digest differs by architecture, and a process cannot easily read its own | Implementer of 1.7.0-B3 | SHA-256 of the worker executable, with the interpreter built into it. It changes with any code that can change a result |
 | D8 | Which processor architectures are offered. The Server image is built for [AMD64 and ARM64](../../Dockerfile) | Maintainer, on the trial's evidence | Only those on which the trial and the containment review ran |
@@ -146,20 +149,20 @@ D1 to D4 are the roadmap's own [open decisions](../../../docs/roadmap/codemode.m
 |---|---|---|---|
 | D9 | The set claim and new scopes are [shared wire semantics](../../../docs/roadmap/core.md#enabling-a-set). They need a shared record and a contract export before any code that uses them. The Code Mode page does not say this for `evidence_code` | Maintainer | Add `evidence_code` to the shared record that 1.7.0-A2 already needs, so token issuance changes once |
 | D10 | A tool has [one operation scope](../../src/munarium-server/src/mcp_tools.rs) in the compiled table. This one needs two | Implementer of 1.7.0-A2 | Let a tool name several scopes. Require all of them on the listing and on the call |
-| D11 | The roadmap withholds a result after a revocation. Server [looks up revocation](../../src/munarium-server/src/state.rs) only when `MUNARIUM_TOKEN_REVOCATION_CHECK` is `true`. The default is `false`, and the plan changes it in 1.7.1 | Maintainer | Always look it up for `compute_evidence`, at the call and before release, whatever the setting |
+| D11 | How the installation's [revocation setting](../reference/settings.md), `MUNARIUM_TOKEN_REVOCATION_CHECK`, affects Code Mode. The setting now defaults to `true` | Maintainer | Code Mode has its own revocation lookup at the call and before release. Perform both lookups whatever the setting. |
 | D12 | The roadmap rechecks the evidence's retention. Today a table past its `expires_at` [stays readable](../../src/munarium-server/src/evidence_api.rs) until it is purged | Maintainer | Apply the same rule as `get_evidence`, so one table never has two access rules. Changing that rule is a separate decision |
-| D13 | "One run in progress per credential" until 1.7.2. Today's MCP limit counts calls in one process, and no refusal is named | Maintainer | Count by token ID across all replicas, in PostgreSQL, with a lease that ends with the request limit. Refuse a second run with `rate-limited`. A renewed token counts separately |
+| D13 | "One run in progress per credential" until tenant quotas arrive. Today's MCP limit counts calls in one process, and no refusal is named | Maintainer | Count by token ID across all replicas, in PostgreSQL, with a lease that ends with the request limit. Refuse a second run with `rate-limited`. A renewed token counts separately |
 | D14 | `MUNARIUM_MCP_EXECUTION=recovery-only` stops new keyed work. `compute_evidence` has no operation key, so it would keep running | Maintainer | Refuse `run` with `mcp-tool-unavailable`. `describe` still works |
 | D15 | Whether a later upgrade turns the switch off again | Maintainer | No. An upgrade keeps the operator's choice |
 | D16 | Where the switch is kept. MCP settings are [read once at startup](../../src/munarium-server/src/mcp.rs), but the switch must take effect at the next call. Tool sets may also be loaded from a file | Implementer of 1.7.0-A6 | With the tool sets: in PostgreSQL, or in the same file when one is used. Off when absent |
 | D17 | An operator could add the tool to `research`, which every `mcp` token may enter. That removes the token's part of control 3 | Maintainer | Refuse to save `compute_evidence` in `research` |
-| D18 | The roadmap adds the tool to the route allowlist, but names no native route. That list holds [native routes only](../../src/munarium-server/src/mcp_tools.rs) | Implementer of 1.7.0-A5 | Dispatch it as a dedicated operation, as `list` and `get_session` are. Keep a second list of dedicated operations, checked by a test, so that adding one still takes two deliberate edits |
+| D18 | The native route allowlist holds [native routes only](../../src/munarium-server/src/mcp_tools.rs). Code Mode has no native route | Implementer of 1.7.0-A5 | Dispatch `compute_describe` and `compute_run` as dedicated operations. Check their separate allowlist in a test, so adding one still takes two deliberate edits |
 
 ### Results and records: before 1.7.0-A5
 
 | # | What is unsettled | Who decides | Recommendation |
 |---|---|---|---|
-| D19 | `coverage.masked_columns` has no source. The [manifest](../../src/munarium-core/src/evidence.rs) has `denied_columns`, a list, and `masked`, true or false. For table evidence, Matrix [always writes `masked: false`](../../../matrix/src/munarium-matrix-workers/src/evidence.rs) and [states no count of excluded rows](../../../matrix/src/munarium-matrix-workers/src/query.rs) | Maintainer | Return `denied_columns` and `masked` in place of `masked_columns`, and `null` for an absent `rows_excluded`. Tell callers that `null` means unknown. Filling these fields is Matrix work, outside 1.7.0 |
+| D19 | The [manifest](../../src/munarium-core/src/evidence.rs) has `denied_columns`, a list, and `masked`, true or false. For table evidence, Matrix [writes `masked: false`](../../../matrix/src/munarium-matrix-workers/src/evidence.rs) and [states no count of excluded rows](../../../matrix/src/munarium-matrix-workers/src/query.rs) | Maintainer | Return `denied_columns` and `masked`. Use `null` for both if the redaction block is absent and for an absent `rows_excluded`. A null means unknown. Filling these fields is Matrix work, outside 1.7.0 |
 | D20 | Which tables qualify. A manifest is a `table`, a `count` or a set of `observations`, all three can be CSV, and [manifest validation](../../src/munarium-core/src/evidence.rs) checks duplicate column IDs, not duplicate column names, so already-sealed tables can carry duplicate names | Maintainer | `table` only, with unique column names. Check both in `describe` and `run` and refuse with `evidence-not-computable`. A later record can widen the kind |
 | D21 | The canonical form behind `result_sha256`. "Sorted keys and no whitespace" does not fix the key order or the form of numbers | Maintainer | [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785). The [existing Server code](../../src/munarium-datastore/src/canonical.rs) for it refuses floating-point numbers, so it needs an extension |
 | D22 | Status codes and retry guidance for the new problems. The roadmap gives one status | Maintainer | The table [below](#proposed-problem-types) |

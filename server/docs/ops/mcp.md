@@ -129,6 +129,12 @@ granted set that is unavailable returns 404 `mcp-set-unavailable`. If Server
 cannot read the configured state, it returns 500 `storage-error`. A call for
 a tool outside the set returns the same JSON-RPC `-32602` as an unknown tool.
 
+In 1.7.0 builds with the `code-mode` feature, the built-in `evidence` set
+starts disabled. It serves `get_evidence` and `compute_evidence` at
+`POST /mcp/evidence`. The tenant switch for computation starts off and
+applies to every set that contains the tool. See [Operate Code Mode](code-mode.md)
+for worker settings, scope grants and rollout.
+
 ### Collection policy
 
 Set `MUNARIUM_MCP_SET_POLICY` to the path of a trusted JSON file on every
@@ -319,7 +325,11 @@ scale report for mismatched files before routing agents to named sets.
 
 Unknown fields and repeated names within a tenant are refused. A built-in
 entry carries only `tenant`, `name` and `enabled`. A missing entry for
-`research`, `audit` or `operator` keeps that built-in enabled. A custom set carries a positive integer `version` and one
+`research`, `audit` or `operator` keeps that built-in enabled. In a Code Mode
+build, missing `evidence` and `compute_evidence` entries leave the set and
+switch off. The [file switch](code-mode.md#file-managed-tenants) is read
+again at each call. Other set configuration and the digest reflect startup.
+A custom set carries a positive integer `version` and one
 to seven distinct catalog tools. Increase the version whenever you change the
 list. Listings use catalog order. The names `research`, `memory`, `analyst`,
 `curation`, `audit`, `operator` and `evidence`, and the `munarium-` prefix,
@@ -373,13 +383,15 @@ authority. A missing, invalid or expired token gets 401 with
 `X-Munarium-Uid` header, when sent, must equal the token subject.
 
 `mcp` admits only discovery and a scope-filtered `tools/list`. Every tool also
-needs its operation scope, on the listing and on a direct call:
+needs every required operation scope for both listing and direct calls.
+The following grants apply within enabled sets the token may enter.
 
 | Scopes | Listed and callable |
 |---|---|
 | `mcp` only | nothing (discovery works, the list is empty) |
 | `mcp`, `query` | `list`, `search`, `ask`, `get_session`, `close_session` |
 | `mcp`, `evidence_read` | `get_evidence` |
+| `mcp`, `evidence_read`, `evidence_code` | `compute_evidence` when [Code Mode](code-mode.md) is enabled and the set contains it |
 | `query` only | no MCP entry; native routes as before |
 
 The native handler then applies its own tenant, clearance, compartment,
@@ -419,7 +431,8 @@ renewal never replays an interrupted tool call.
 `/admin/mcp`, review then typed confirmation) or through
 `POST /v1/access-tokens/{jti}/revoke`. Revocation stops the next MCP request
 by default. Only HS256 tokens can remain valid until expiry when
-`MUNARIUM_TOKEN_REVOCATION_CHECK=false`.
+`MUNARIUM_TOKEN_REVOCATION_CHECK=false`. Code Mode checks revocation
+independently on entry and before release.
 
 ## Tools
 
@@ -437,6 +450,7 @@ Use a new operation key when changing the filter.
 | `get_session` | `query` | Read one turn by `ordinal`, or up to 10 turns after `after_ordinal`, with native field values. |
 | `close_session` | `query` | Keyed. Closing a closed session reports its state. |
 | `get_evidence` | `evidence_read` | Pass `evidence_id` for the manifest. Include `rows: {}` for the first [CSV row page](../api/rest.md#evidence-row-pages), or set `rows.limit` (1–10,000, default 100). Pass the numeric `next_cursor` as `rows.cursor` for the next page. A null cursor marks the end. |
+| `compute_evidence` | `evidence_read`, `evidence_code` | Optional [Code Mode](code-mode.md). In `describe` mode supply `evidence_id` for declarations and a hash. In `run` mode also supply `artifact_hash` and `program`. The result is marked `derived`. |
 
 `ask` accepts up to 32,000 UTF-8 bytes of question text and, for collection
 queries, up to 64 collections. The broker still limits the names in each

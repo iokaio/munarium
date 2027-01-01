@@ -290,6 +290,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.0 (unreleased)
 
+- [Code Mode](docs/ops/code-mode.md) adds an optional worker for computing
+  over a sealed CSV table. The `evidence` tool set and the tenant switch
+  start off. The `code-mode` feature stays out of default builds pending
+  containment review and accuracy evaluation. Existing tokens gain no access.
+
 - Typed gRPC services and the Server API bridge now send `RetryInfo` whenever
   REST sends `Retry-After`. Existing status codes and reasons are unchanged.
 
