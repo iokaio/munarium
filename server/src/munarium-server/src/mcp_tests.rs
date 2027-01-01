@@ -1964,7 +1964,7 @@ async fn code_mode_evidence_set_is_opt_in_and_scope_filtered() {
     let entry = &list.body["result"]["tools"][1];
     assert_eq!(
         entry["description"],
-        r#"Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash. Work depends on the cells you read. Get column names once from the first row. Use `Object.values(r)` for whole rows. Copying rows with `{...r}`, `Object.entries` or `JSON.stringify` costs several times more."#
+        r#"Compute over one sealed evidence table. If a required fact, period or weight is missing, say the table cannot answer. Never substitute a similar column or assume zero. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash. Work depends on the cells you read. Get column names once from the first row. Use `Object.values(r)` for whole rows. Copying rows with `{...r}`, `Object.entries` or `JSON.stringify` costs several times more."#
     );
     assert_eq!(
         entry["annotations"],

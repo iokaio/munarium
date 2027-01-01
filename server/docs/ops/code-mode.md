@@ -18,7 +18,7 @@ standard profile.
 
 The catalog description is fixed across tenants.
 
-> Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash. Work depends on the cells you read. Get column names once from the first row. Use `Object.values(r)` for whole rows. Copying rows with `{...r}`, `Object.entries` or `JSON.stringify` costs several times more.
+> Compute over one sealed evidence table. If a required fact, period or weight is missing, say the table cannot answer. Never substitute a similar column or assume zero. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash. Work depends on the cells you read. Get column names once from the first row. Use `Object.values(r)` for whole rows. Copying rows with `{...r}`, `Object.entries` or `JSON.stringify` costs several times more.
 
 For the first `describe`, send only `mode` and `evidence_id`.
 `total_columns` counts all columns. A wide table can return several pages
@@ -52,6 +52,26 @@ declarations or names that require escaping can lower the count. Read
 `limits.output_bytes` in `describe` for the output limit on this table.
 
 ## What a result means
+
+A computed number can hide a missing fact. Check that the table covers the
+requested period and includes the facts and weights the question requires.
+If it does not, say what is missing. Do not substitute a similar column or
+assume that an absent period means zero activity.
+
+In a test on fictional tables with the standard profile, six questions
+asked for facts the tables could not supply. Two small models each saw
+each question under two protocol revisions, giving 24 trials per method.
+With the original Code Mode description, the models gave five confidently
+wrong answers and three wrong answers marked uncertain. With paging,
+they gave neither kind of wrong answer.
+
+In a later test, the driver added the warning about missing facts to the
+tool description. On the same six questions, the models gave seven
+confidently wrong answers and two wrong answers marked uncertain in 24
+trials. On 24 new questions with missing facts, the models gave 40
+confidently wrong answers in 96 trials with the original wording and 32
+in 96 trials with the warning. The original wording came first in each
+pair. The warning did not prevent mistakes on either set.
 
 A successful result is marked `derived: true`. It identifies the sealed
 artifact, program, worker and result by digest. Server checks the caller's
