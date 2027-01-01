@@ -196,6 +196,9 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 },
                 maximum: match id {
                     VocabularyGroups | VocabularyPhrases if legacy_vocabulary => value,
+                    BuildMemory if spool.is_some() => {
+                        Some(id.max().min(state.memory.build_limit()))
+                    }
                     CurationText => Some(state.curation.record_bytes as u64),
                     ControlReserve => Some((state.admission.rest.config.ceiling - 1) as u64),
                     HeavyRequests => Some(state.admission.rest.config.ordinary() as u64),

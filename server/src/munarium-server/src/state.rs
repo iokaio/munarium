@@ -1174,6 +1174,11 @@ impl AppState {
         );
         let retrieval =
             Retrieval::initialize(datastore_capabilities, stores, &config, &workers, &metrics);
+        if let Some(spool) = retrieval.builder.and_then(|builder| builder.direct_spool) {
+            memory
+                .validate_build(spool.bounds().1 as u64)
+                .map_err(KernelError::InvalidInput)?;
+        }
         let state = Arc::new(Self {
             grant_policies: grant_policies
                 .map(std::sync::OnceLock::from)
@@ -1897,6 +1902,9 @@ pub(crate) fn log_outbound_policy(policy: &munarium_providers::outbound::Outboun
         tracing::warn!(setting = outbound::OUTBOUND_TLS_ENV, "{message}");
     }
 }
+
+#[cfg(test)]
+pub(crate) use munarium_retrieval_pg::direct::DirectSpoolLimits;
 
 /// A bare PostgreSQL retrieval handle for tests that measure the backend
 /// directly. Constructed here because this module is the one place Server may

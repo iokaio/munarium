@@ -193,7 +193,7 @@ async fn a_draining_builder_claims_nothing_and_an_idle_one_wakes_to_drain() {
     let held = enqueue(&jobs, tenant, "iv-drain-held").await;
     state.draining.store(true, Ordering::Release);
     let handle = spawn_builder_with(&state, pool.clone(), SETTINGS);
-    tokio::time::timeout(Duration::from_secs(5), handle)
+    tokio::time::timeout(Duration::from_secs(5), handle.task)
         .await
         .expect("a draining builder returns")
         .unwrap();
@@ -223,7 +223,7 @@ async fn a_draining_builder_claims_nothing_and_an_idle_one_wakes_to_drain() {
     // The loop is now idle in a one-minute poll; the drain wakes it.
     tokio::time::sleep(Duration::from_millis(300)).await;
     state.draining.store(true, Ordering::Release);
-    tokio::time::timeout(Duration::from_secs(3), handle)
+    tokio::time::timeout(Duration::from_secs(3), handle.task)
         .await
         .expect("an idle builder leaves its poll sleep when draining")
         .unwrap();
@@ -470,10 +470,17 @@ async fn shutdown_waits_for_the_builder_within_the_grace_period() {
 
     let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = finished.clone();
-    state.workers.register_builder(tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        flag.store(true, Ordering::Release);
-    }));
+    let delayed = |delay, flag: Arc<std::sync::atomic::AtomicBool>| {
+        crate::lifecycle::Builder::spawn(move |stopped| async move {
+            tokio::select! {
+                _ = stopped => {}
+                _ = tokio::time::sleep(delay) => flag.store(true, Ordering::Release),
+            }
+        })
+    };
+    state
+        .workers
+        .register_builder(delayed(Duration::from_millis(200), flag));
     assert!(has_builder(&state));
     assert!(drain_builder(&state, Duration::from_secs(5)).await);
     assert!(finished.load(Ordering::Acquire), "shutdown did not wait");
@@ -481,10 +488,9 @@ async fn shutdown_waits_for_the_builder_within_the_grace_period() {
 
     let stuck = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = stuck.clone();
-    state.workers.register_builder(tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-        flag.store(true, Ordering::Release);
-    }));
+    state
+        .workers
+        .register_builder(delayed(Duration::from_secs(3600), flag));
     let started = tokio::time::Instant::now();
     assert!(!drain_builder(&state, Duration::from_millis(200)).await);
     assert!(started.elapsed() < Duration::from_secs(5));
@@ -1077,4 +1083,673 @@ async fn interaction_flush_bounds_a_locked_table_after_listener_grace_expires() 
         2
     );
     lock.rollback().await.unwrap();
+}
+
+/// Each replica owns its queue and budget. Keep B inside the claiming
+/// transaction after admission so we can observe the reservation while
+/// stopping A. No sleep determines when a claim is inspected.
+#[tokio::test]
+async fn replica_stop_withdraws_only_its_own_build_wait() {
+    stop_one_builder(false).await;
+}
+
+#[tokio::test]
+async fn replica_drain_withdraws_only_its_own_build_wait() {
+    stop_one_builder(true).await;
+}
+
+async fn stop_one_builder(drain: bool) {
+    let Ok(base) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+        return;
+    };
+    const TENANT: &str = "build-replicas";
+    const BYTES: usize = 16 << 20;
+    async fn waiting(
+        base: &str,
+        node: &str,
+    ) -> (
+        ScratchDatabase,
+        Arc<AppState>,
+        BuildJobs,
+        String,
+        crate::body_budget::Reservation,
+    ) {
+        let db = ScratchDatabase::create(base).await;
+        let mut cfg = config(StoreKind::Postgres, Some(db.url.clone()));
+        cfg.instance_id = node.into();
+        let state = AppState::new(cfg).await.unwrap();
+        let pool = state.pg_pool().cloned().unwrap();
+        let jobs = BuildJobs::new(pool.clone());
+        let hold = state.memory.reserve(state.memory.limit as usize).unwrap();
+        let EnqueueOutcome::Enqueued(id) = jobs
+            .enqueue(
+                TENANT,
+                JobKind::Direct,
+                JobTarget::Scope {
+                    scope_kind: "collection",
+                    scope_id: "missing",
+                },
+                serde_json::json!({}),
+                "replica-test",
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected a new direct job")
+        };
+        let settings = BuilderSettings {
+            direct_spool: Some(DirectSpoolLimits::new(2, BYTES, 1 << 25).unwrap()),
+            ..SETTINGS
+        };
+        state
+            .workers
+            .register_builder(spawn_builder_with(&state, pool, settings));
+        let key = JobId::parse(&id).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let p = jobs.progress(TENANT, &key).await.unwrap().unwrap();
+                assert_eq!((p.job.state.as_str(), p.job.attempts), ("pending", 0));
+                if p.phase.as_deref() == Some("waiting_memory") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("builder never waited");
+        (db, state, jobs, id, hold)
+    }
+
+    let (_db_a, a, jobs_a, id_a, hold_a) = waiting(&base, "replica-a").await;
+    let (_db_b, b, jobs_b, id_b, hold_b) = waiting(&base, "replica-b").await;
+    let mut lock = b.pg_pool().unwrap().begin().await.unwrap();
+    sqlx::query("LOCK TABLE index_build_job_runs IN SHARE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    drop(hold_b);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while b.memory.build_bytes.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("A blocked B's independent ticket");
+    assert_eq!(a.memory.build_bytes.load(Ordering::Relaxed), 0);
+    assert_eq!(b.memory.current.load(Ordering::Relaxed), BYTES as u64);
+
+    if drain {
+        assert!(drain_builder(&a, Duration::from_secs(3)).await);
+    } else {
+        // The immediate stop used on failed startup cannot rely on a drain.
+        a.workers.shutdown();
+    }
+    assert!(!has_builder(&a));
+    let key = JobId::parse(&id_a).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let p = jobs_a.progress(TENANT, &key).await.unwrap().unwrap();
+            assert_eq!((p.job.state.as_str(), p.job.attempts), ("pending", 0));
+            if p.phase.is_none() && p.last_advance_at.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("stale waiting_memory after replica stop");
+    drop(hold_a);
+    drop(a.memory.reserve(a.memory.limit as usize).unwrap());
+    assert_eq!(b.memory.build_bytes.load(Ordering::Relaxed), BYTES as u64);
+    assert!(has_builder(&b));
+    lock.rollback().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while job_state(&jobs_b, TENANT, &id_b).await.0 != "failed" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("B never finished its missing collection job");
+    assert_eq!(job_state(&jobs_b, TENANT, &id_b).await.1, 1);
+    assert!(drain_builder(&b, Duration::from_secs(3)).await);
+    assert_eq!(b.memory.current.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        job_state(&jobs_a, TENANT, &id_a).await,
+        ("pending".into(), 0)
+    );
+}
+
+#[tokio::test]
+async fn a_direct_job_waits_for_memory_without_spending_a_claim() {
+    let Ok(base) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+        return;
+    };
+    let db = ScratchDatabase::create(&base).await;
+    let tenant = "tenant-build-memory";
+    let state = AppState::new(config(StoreKind::Postgres, Some(db.url.clone())))
+        .await
+        .unwrap();
+    let pool = state.pg_pool().cloned().unwrap();
+    let jobs = BuildJobs::new(pool.clone());
+    let EnqueueOutcome::Enqueued(id) = jobs
+        .enqueue(
+            tenant,
+            JobKind::Direct,
+            JobTarget::Scope {
+                scope_kind: "collection",
+                scope_id: "no-such-collection",
+            },
+            serde_json::json!({}),
+            "memory-test",
+            None,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("a new job")
+    };
+    let hold = state.memory.reserve(state.memory.limit as usize).unwrap();
+    let settings = BuilderSettings {
+        direct_spool: Some(DirectSpoolLimits::new(2, 1 << 24, 1 << 25).unwrap()),
+        poll_ms: 250,
+        policy: ClaimPolicy::TenantFair,
+        ..SETTINGS
+    };
+    let handle = spawn_builder_with(&state, pool.clone(), settings);
+    let key = JobId::parse(&id).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let progress = jobs.progress(tenant, &key).await.unwrap().unwrap();
+        assert_eq!(progress.job.attempts, 0);
+        assert_eq!(progress.job.state, "pending");
+        if progress.phase.as_deref() == Some("waiting_memory") {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no wait reason");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // A different job becomes the tenant's next candidate. The builder
+    // must withdraw the old wait before starting a new one.
+    let other = enqueue(&jobs, tenant, "older-rebuild").await;
+    sqlx::query("UPDATE index_build_jobs SET created_at = now() - interval '1 hour' WHERE tenant_id = $1 AND job_id = $2")
+        .bind(tenant).bind(&other).execute(&pool).await.unwrap();
+    loop {
+        let (other_state, _) = job_state(&jobs, tenant, &other).await;
+        if other_state == "failed"
+            && state
+                .metrics
+                .counter_sum("munarium_direct_build_memory_waits_total", "")
+                >= 2
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "second wait did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let cleared_on_switch: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM index_build_job_events
+          WHERE tenant_id = $1 AND job_id = $2 AND kind = 'progress'
+            AND to_state = 'pending' AND job_generation = 0 AND progress_phase IS NULL)",
+    )
+    .bind(tenant)
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    state.draining.store(true, Ordering::Release);
+    tokio::time::timeout(Duration::from_secs(3), handle.task)
+        .await
+        .unwrap()
+        .unwrap();
+    let progress = jobs.progress(tenant, &key).await.unwrap().unwrap();
+    assert_eq!(
+        (progress.job.state.as_str(), progress.job.attempts),
+        ("pending", 0)
+    );
+    assert_eq!((cleared_on_switch, progress.phase), (true, None));
+    assert!(progress.last_advance_at.is_none());
+    drop(hold);
+    drop(state.memory.reserve(state.memory.limit as usize).unwrap());
+    state.draining.store(false, Ordering::Release);
+    let handle = spawn_builder_with(&state, pool.clone(), settings);
+    // A missing collection now fails through the normal execution path.
+    loop {
+        let (status, attempts) = job_state(&jobs, tenant, &id).await;
+        if status == "failed" {
+            assert_eq!(attempts, 1);
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no claim after release"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    state.draining.store(true, Ordering::Release);
+    tokio::time::timeout(Duration::from_secs(3), handle.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.memory.current.load(Ordering::Relaxed), 0);
+    drop(state);
+    pool.close().await;
+}
+
+/// Use a fresh process per setting. Other tests read the environment too.
+#[tokio::test]
+async fn direct_builder_startup_checks_the_process_share() {
+    let Ok(base) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+        return;
+    };
+    const HALF: u64 = 8 << 20;
+    const CHILD: &str = "DIRECT_BUILDER_TEST_BYTES";
+    let Ok(input) = std::env::var(CHILD) else {
+        let staging = tempfile::tempdir().unwrap();
+        for bytes in [HALF - 1, HALF, HALF + 1] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "datastore_jobs::drain_tests::direct_builder_startup_checks_the_process_share",
+                    "--nocapture",
+                ])
+                .env(CHILD, bytes.to_string())
+                .env("MUNARIUM_DATASTORE_BUILDER", "enabled")
+                .env("MUNARIUM_DATASTORE_STAGING_ROOT", staging.path())
+                .env("MUNARIUM_DATASTORE_DIRECT_SPOOL", "enabled")
+                .env(
+                    "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES",
+                    bytes.to_string(),
+                )
+                .env("MUNARIUM_REQUEST_MEMORY_BYTES", (2 * HALF + 1).to_string())
+                .status()
+                .unwrap();
+            assert!(status.success(), "preparation bytes {bytes}");
+        }
+        return;
+    };
+    let db = ScratchDatabase::create(&base).await;
+    let start = AppState::new(config(StoreKind::Postgres, Some(db.url.clone()))).await;
+    if input.parse::<u64>().unwrap() > HALF {
+        let Err(KernelError::InvalidInput(message)) = start else {
+            panic!("expected startup refusal");
+        };
+        assert!(message.contains("MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES=8388609"));
+        assert!(message.contains("MUNARIUM_REQUEST_MEMORY_BYTES=16777217"));
+        println!("invalid input: {message}");
+    } else {
+        let state = start.unwrap();
+        assert!(has_builder(&state));
+        assert_eq!(state.spool_limits().unwrap().1.to_string(), input);
+        println!("builder started with {input} preparation bytes");
+        assert!(drain_builder(&state, Duration::from_secs(3)).await);
+        state.pg_pool().unwrap().close().await;
+    }
+}
+
+/// Run one arm per fresh test process so the OS high-water mark belongs
+/// to just that arm. Both arms build the same generated, uncached corpus.
+#[tokio::test]
+#[ignore = "manual direct build comparison on a disposable PostgreSQL database"]
+async fn compare_direct_preparation_limits() {
+    let slots: usize = std::env::var("DIRECT_TEST_SLOTS").unwrap().parse().unwrap();
+    assert!(matches!(slots, 2 | 8));
+    direct_trial(Trial::Compare(slots)).await;
+}
+
+#[tokio::test]
+async fn seal_space_shortfall_is_visible_in_the_failed_job_and_metrics() {
+    if std::env::var("MUNARIUM_TEST_DATABASE_URL").is_err() {
+        eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+        return;
+    }
+    direct_trial(Trial::Short).await;
+}
+
+#[tokio::test]
+async fn spool_modes_converge_on_the_same_direct_version() {
+    if std::env::var("MUNARIUM_TEST_DATABASE_URL").is_err() {
+        eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+        return;
+    }
+    direct_trial(Trial::Replay).await;
+}
+
+enum Trial {
+    Compare(usize),
+    Short,
+    Replay,
+}
+
+async fn direct_trial(trial: Trial) {
+    use munarium_retrieval::mirror::{LocalStoreFactory, MirrorContext, VectorPolicy};
+    let db = ScratchDatabase::create(&std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap()).await;
+    let tenant = "direct-comparison";
+    let state = AppState::new(config(StoreKind::Postgres, Some(db.url.clone())))
+        .await
+        .unwrap();
+    let pool = state.pg_pool().cloned().unwrap();
+    let retrieval = state.retrieval_for(tenant).unwrap();
+    let col = retrieval
+        .ensure_collection("trial", "para", 0, &[], None)
+        .await
+        .unwrap();
+    let short = matches!(trial, Trial::Short);
+    let (slots, count) = match trial {
+        Trial::Compare(slots) => (slots, 64),
+        Trial::Short => (2, 1),
+        Trial::Replay => (2, 3),
+    };
+    let mut bytes = 0;
+    for i in 0..count {
+        let text = format!("Station {i} recorded the morning tide by the old quay. The harbour office archived the reading.\n\n").repeat(1024);
+        bytes += text.len();
+        let (source, _, _) = retrieval
+            .put_source(
+                "",
+                "text/plain",
+                &format!("trial/{i}.txt"),
+                None,
+                text.as_bytes(),
+            )
+            .await
+            .unwrap();
+        retrieval.bind_source(&col.id, &source, None).await.unwrap();
+    }
+    let jobs = BuildJobs::new(pool.clone());
+    jobs.enqueue(
+        tenant,
+        JobKind::Direct,
+        JobTarget::Scope {
+            scope_kind: "collection",
+            scope_id: &col.id,
+        },
+        serde_json::json!({"max_chars": 2000}),
+        "trial",
+        None,
+    )
+    .await
+    .unwrap();
+    let artifacts = tempfile::tempdir().unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let node = "local-trial";
+    let spool = if short {
+        DirectSpoolLimits::new(2, 1 << 20, 1 << 24)
+            .unwrap()
+            .with_seal_bytes(u64::MAX)
+            .unwrap()
+    } else {
+        DirectSpoolLimits::new(slots, slots * (128 << 20), 8 << 30).unwrap()
+    };
+    let start = std::time::Instant::now();
+    let mut reservation = None;
+    let job = jobs
+        .claim_next_with_memory(node, 600, MAX_JOB_ATTEMPTS, ClaimPolicy::Fifo, |_, _| {
+            reservation = state
+                .memory
+                .queue_build(spool.bounds().1 as u64)
+                .try_reserve();
+            reservation.is_some()
+        })
+        .await
+        .unwrap()
+        .expect("set MUNARIUM_REQUEST_MEMORY_BYTES to at least 2147483648");
+    let guard = Arc::new(DirectAttempt {
+        _reservation: reservation.unwrap(),
+        metrics: state.metrics.clone(),
+        short: false.into(),
+    });
+    let ctx = MirrorContext {
+        catalog: munarium_store_pg::artifacts::ArtifactCatalog::new(pool.clone(), tenant),
+        attempts: munarium_store_pg::attempts::BuildAttempts::new(pool.clone(), tenant),
+        stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
+        node_id: node.into(),
+        staging_root: staging.path().to_owned(),
+        artifact_prefix: "v1".into(),
+        tenant_path_hash: "t0000".into(),
+        faults: None,
+        observer: None,
+        vector_policy: VectorPolicy {
+            approx_threshold: None,
+        },
+        job_fence: Some(JobFence::of_claim(&job, node)),
+        job_signal: Some(JobSignal::new()),
+        publication_damage: None,
+    };
+    let result =
+        execute_direct_job(&state, &job, &col.id, &ctx, Some((spool, guard.clone()))).await;
+    let elapsed = start.elapsed();
+    let reported = guard.short.load(Ordering::Acquire);
+    drop(guard);
+    assert_eq!(state.memory.current.load(Ordering::Relaxed), 0);
+    assert_eq!(reported, short);
+    if short {
+        assert!(result.is_err());
+        settle_attempt(
+            &jobs,
+            &job,
+            ctx.job_fence.as_ref().unwrap(),
+            ctx.job_signal.as_ref().unwrap(),
+            result,
+            reported,
+        )
+        .await
+        .unwrap();
+        let failed = jobs.get(tenant, &job.job_id).await.unwrap().unwrap();
+        assert_eq!(failed.state, "failed");
+        assert_eq!(failed.error_code.as_deref(), Some("staging_space"));
+        assert_eq!(
+            state
+                .metrics
+                .counter_sum("munarium_direct_build_space_stops_total", ""),
+            1
+        );
+    } else {
+        let result = result.unwrap();
+        assert_eq!(result["committed"], true);
+        // Replay the same snapshot after its initial commit. Every mode
+        // must converge on the existing version without a second commit.
+        if matches!(trial, Trial::Replay) {
+            let id = result["index_version_id"].as_str().unwrap();
+            assert!(id.starts_with("idx2-"));
+            for mode in [None, Some("off"), Some("enabled")] {
+                let limits = crate::config::direct_spool_from_lookup(|key| {
+                    match key {
+                        "MUNARIUM_DATASTORE_DIRECT_SPOOL" => mode,
+                        "MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES" => Some("16777216"),
+                        _ => None,
+                    }
+                    .map(String::from)
+                    .ok_or(std::env::VarError::NotPresent)
+                })
+                .unwrap();
+                assert_eq!(limits.is_some(), mode == Some("enabled"));
+                let attempt = limits.map(|limits| {
+                    let held = state
+                        .memory
+                        .queue_build(limits.bounds().1 as u64)
+                        .try_reserve()
+                        .unwrap();
+                    (
+                        limits,
+                        Arc::new(DirectAttempt {
+                            _reservation: held,
+                            metrics: state.metrics.clone(),
+                            short: false.into(),
+                        }),
+                    )
+                });
+                let replay = execute_direct_job(&state, &job, &col.id, &ctx, attempt)
+                    .await
+                    .unwrap();
+                assert_eq!(replay["index_version_id"], id);
+                assert_eq!(replay["committed"], false);
+                assert_eq!(state.memory.current.load(Ordering::Relaxed), 0);
+                println!("spool={} id={id} committed=false", mode.unwrap_or("unset"));
+            }
+        }
+        println!(
+            "slots={slots} input_bytes={bytes} build_ms={} result={result}",
+            elapsed.as_millis()
+        );
+    }
+    drop(state);
+    pool.close().await;
+}
+
+/// Exercise the real spool and process reservation together. The checkpoint
+/// runs with one completed source, a live spool and the second source ready.
+#[tokio::test]
+async fn stopped_preparation_returns_the_reservation_and_the_spool() {
+    use crate::state::DirectSpoolLimits as PgLimits;
+    let Ok(base) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+        return;
+    };
+    let db = ScratchDatabase::create(&base).await;
+    let tenant = "build-reservation";
+    let state = AppState::new(config(StoreKind::Postgres, Some(db.url.clone())))
+        .await
+        .unwrap();
+    let pool = state.pg_pool().cloned().unwrap();
+    let jobs = BuildJobs::new(pool.clone());
+    let retrieval = state.retrieval_for(tenant).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let root = staging.path().join("direct-spool-v1");
+    const BYTES: usize = 4 << 20;
+    for case in ["cancel", "lost", "fail", "panic"] {
+        let col = retrieval
+            .ensure_collection(case, "para", 0, &[], None)
+            .await
+            .unwrap();
+        for i in 0..2 {
+            let (source, _, _) = retrieval
+                .put_source(
+                    "",
+                    "text/plain",
+                    &format!("{case}-{i}.txt"),
+                    None,
+                    b"The quay.",
+                )
+                .await
+                .unwrap();
+            retrieval.bind_source(&col.id, &source, None).await.unwrap();
+        }
+        jobs.enqueue(
+            tenant,
+            JobKind::Direct,
+            JobTarget::Scope {
+                scope_kind: "collection",
+                scope_id: &col.id,
+            },
+            serde_json::json!({}),
+            "test",
+            None,
+        )
+        .await
+        .unwrap();
+        let job = jobs
+            .claim_next("builder", 600, MAX_JOB_ATTEMPTS, ClaimPolicy::Fifo)
+            .await
+            .unwrap()
+            .unwrap();
+        let fence = JobFence::of_claim(&job, "builder");
+        let guard = Arc::new(DirectAttempt {
+            _reservation: state
+                .memory
+                .queue_build(BYTES as u64)
+                .try_reserve()
+                .unwrap(),
+            metrics: state.metrics.clone(),
+            short: false.into(),
+        });
+        let pg = retrieval.reference().clone().with_direct_guard(guard);
+        let stop = munarium_extract::Cancellation::new();
+        let dir = staging.path().to_owned();
+        let queue = jobs.clone();
+        let memory = state.memory.clone();
+        let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let second = reached.clone();
+        let run = tokio::spawn(async move {
+            let result = pg
+                .extract_collection_spooled(
+                    &col.id,
+                    400,
+                    dir.clone(),
+                    PgLimits::new(1, BYTES, 1 << 20).unwrap(),
+                    &fence,
+                    &stop,
+                    |done, _| {
+                        let queue = &queue;
+                        let stop = &stop;
+                        let fence = &fence;
+                        let memory = &memory;
+                        let second = &second;
+                        let dir = &dir;
+                        async move {
+                            if done != 1 {
+                                return Ok(());
+                            }
+                            assert_eq!(memory.build_bytes.load(Ordering::Relaxed), BYTES as u64);
+                            assert!(std::fs::read_dir(dir.join("direct-spool-v1"))
+                                .unwrap()
+                                .any(|e| e.unwrap().path().join("chunks").is_file()));
+                            second.store(true, Ordering::Release);
+                            match case {
+                                "cancel" => {
+                                    assert!(queue.cancel(tenant, &fence.job_id).await?);
+                                    stop.cancel();
+                                }
+                                "lost" => {
+                                    assert!(queue.release_fenced(fence).await?);
+                                    let replacement = queue
+                                        .claim_next(
+                                            "other",
+                                            600,
+                                            MAX_JOB_ATTEMPTS,
+                                            ClaimPolicy::Fifo,
+                                        )
+                                        .await?
+                                        .unwrap();
+                                    assert_eq!(replacement.attempts, 2);
+                                    assert!(!queue.is_current(fence).await?);
+                                    return Err(fence.stale());
+                                }
+                                "fail" => {
+                                    return Err(KernelError::Storage("test write failure".into()))
+                                }
+                                "panic" => panic!("test interruption"),
+                                _ => unreachable!(),
+                            }
+                            Ok(())
+                        }
+                    },
+                )
+                .await;
+            result.map(|_| ())
+        })
+        .await;
+        assert!(reached.load(Ordering::Acquire));
+        if case == "panic" {
+            assert!(run.unwrap_err().is_panic());
+        } else {
+            assert!(run.unwrap().is_err(), "{case}");
+        }
+        assert_eq!(state.memory.current.load(Ordering::Relaxed), 0, "{case}");
+        assert!(
+            std::fs::read_dir(&root)
+                .unwrap()
+                .all(|e| !e.unwrap().path().is_dir()),
+            "{case}"
+        );
+        jobs.cancel(tenant, &job.job_id).await.unwrap();
+    }
+    drop(state);
+    pool.close().await;
 }

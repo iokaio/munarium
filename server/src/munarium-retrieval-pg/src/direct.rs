@@ -123,6 +123,7 @@ pub struct DirectSpoolLimits {
     parallel_sources: usize,
     preparation_bytes: usize,
     spool_bytes: u64,
+    seal_bytes: u64,
 }
 
 impl DirectSpoolLimits {
@@ -151,6 +152,7 @@ impl DirectSpoolLimits {
             parallel_sources,
             preparation_bytes,
             spool_bytes,
+            seal_bytes: 0,
         })
     }
 
@@ -161,6 +163,12 @@ impl DirectSpoolLimits {
             self.preparation_bytes,
             self.spool_bytes,
         )
+    }
+
+    /// Include temporary sealing space in the same volume check.
+    pub fn with_seal_budget(mut self, bytes: u64) -> Self {
+        self.seal_bytes = bytes;
+        self
     }
 
     fn slot_bytes(self) -> usize {
@@ -199,6 +207,16 @@ impl SpooledBuild {
         }
         Ok(())
     }
+}
+
+mod space;
+
+/// A queued attempt's process reservation. Source tasks and blocking work
+/// keep their own references so a cancelled future cannot return bytes
+/// that are still in use. Only the builder interprets admission outcomes.
+pub trait DirectBuildGuard: Send + Sync {
+    fn insufficient_space(&self);
+    fn unavailable_space(&self);
 }
 
 const SPOOL_DIR: &str = "direct-spool-v1";
@@ -297,7 +315,7 @@ pub async fn reclaim_direct_spools(staging_root: PathBuf) -> Result<usize> {
 }
 
 fn remove_spool_dir(dir: &Path) -> io::Result<bool> {
-    for name in [CHUNKS_FILE, OWNER_LOCK] {
+    for name in [CHUNKS_FILE, space::QUOTA, OWNER_LOCK] {
         match fs::remove_file(dir.join(name)) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -316,6 +334,7 @@ fn spool_task(e: tokio::task::JoinError) -> KernelError {
 }
 
 struct DirectSpool {
+    _guard: Option<std::sync::Arc<dyn DirectBuildGuard>>,
     dir: PathBuf,
     owner: Option<File>,
     bytes: u64,
@@ -323,11 +342,22 @@ struct DirectSpool {
 }
 
 impl DirectSpool {
-    fn create(staging_root: &Path, limits: DirectSpoolLimits) -> Result<Self> {
+    fn create(
+        staging_root: &Path,
+        limits: DirectSpoolLimits,
+        guard: Option<std::sync::Arc<dyn DirectBuildGuard>>,
+    ) -> Result<Self> {
         let (root, _guard) = spool_root_lock(staging_root)?;
+        space::check(
+            &root,
+            limits,
+            |path| fs4::available_space(path),
+            guard.as_deref(),
+        )?;
         let dir = root.join(uuid::Uuid::new_v4().simple().to_string());
         fs::create_dir(&dir).map_err(spool_io)?;
         let mut spool = Self {
+            _guard: guard,
             dir,
             owner: None,
             bytes: 0,
@@ -341,6 +371,7 @@ impl DirectSpool {
             .map_err(spool_io)?;
         owner.lock().map_err(spool_io)?;
         spool.owner = Some(owner);
+        space::record(&spool.dir, limits).map_err(spool_io)?;
         File::create_new(spool.dir.join(CHUNKS_FILE)).map_err(spool_io)?;
         Ok(spool)
     }
@@ -399,9 +430,7 @@ impl DirectSpool {
                         )
                     ))
                 })?;
-            writer.write_all(&length.to_le_bytes()).map_err(spool_io)?;
-            writer.write_all(&digest).map_err(spool_io)?;
-            writer.write_all(&record.bytes).map_err(spool_io)?;
+            write_frame(&mut writer, length, &digest, &record.bytes)?;
             ordinal += 1;
             if let Some(metrics) = metrics {
                 metrics.foreground(IndexBuildPhase::Prepare);
@@ -437,6 +466,12 @@ impl DirectSpool {
             .map_err(spool_io)?;
         Ok(self)
     }
+}
+
+fn write_frame(writer: &mut impl Write, length: u32, digest: &[u8], bytes: &[u8]) -> Result<()> {
+    writer.write_all(&length.to_le_bytes()).map_err(spool_io)?;
+    writer.write_all(digest).map_err(spool_io)?;
+    writer.write_all(bytes).map_err(spool_io)
 }
 
 fn check_preparation_stop(stop: &crate::Cancellation, fence: &JobFence) -> Result<()> {
@@ -896,8 +931,9 @@ impl PgRetrieval {
         timer.intended_sources(source_count);
         check_preparation_stop(stop, fence)?;
         timer.phase(IndexBuildPhase::Stage);
+        let guard = self.direct_guard.clone();
         let mut spool =
-            tokio::task::spawn_blocking(move || DirectSpool::create(&staging_root, limits))
+            tokio::task::spawn_blocking(move || DirectSpool::create(&staging_root, limits, guard))
                 .await
                 .map_err(spool_task)??;
         // A dropped build cancels its own spooling task or isolated child
@@ -1741,6 +1777,29 @@ impl PgRetrieval {
 mod tests {
     use super::*;
     use crate::chunk_text;
+
+    #[test]
+    fn volume_filling_after_admission_still_reports_a_storage_error() {
+        struct FullAfterHeader(bool);
+        impl Write for FullAfterHeader {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.0 {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                self.0 = true;
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut disk = FullAfterHeader(false);
+        assert!(matches!(
+            write_frame(&mut disk, 1, &[0; 32], b"x"),
+            Err(KernelError::Storage(_))
+        ));
+        assert!(disk.0);
+    }
 
     #[test]
     fn direct_spool_limits_accept_only_the_documented_boundaries() {

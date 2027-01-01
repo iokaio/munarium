@@ -14,11 +14,35 @@ use std::future::Future;
 use std::sync::Mutex;
 use tokio::task::JoinSet;
 
+/// Interrupt work immediately but let the task retire any pre-claim
+/// progress it published. Each replica has its own stop channel.
+pub(crate) struct Builder {
+    pub(crate) task: tokio::task::JoinHandle<()>,
+    stop: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Builder {
+    pub(crate) fn spawn<F>(run: impl FnOnce(tokio::sync::oneshot::Receiver<()>) -> F) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        Self {
+            task: tokio::spawn(run(stopped)),
+            stop,
+        }
+    }
+
+    pub(crate) fn interrupt(self) {
+        let _ = self.stop.send(());
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Workers {
     tasks: Mutex<JoinSet<()>>,
     // Taken for a graceful stop. On failed startup this is still ours.
-    builder: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    builder: Mutex<Option<Builder>>,
 }
 
 impl Workers {
@@ -32,7 +56,7 @@ impl Workers {
             .spawn(worker)
     }
 
-    pub(crate) fn register_builder(&self, handle: tokio::task::JoinHandle<()>) {
+    pub(crate) fn register_builder(&self, handle: Builder) {
         *self.builder.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     }
 
@@ -43,7 +67,7 @@ impl Workers {
             .is_some()
     }
 
-    pub(crate) fn take_builder(&self) -> Option<tokio::task::JoinHandle<()>> {
+    pub(crate) fn take_builder(&self) -> Option<Builder> {
         self.builder
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -52,7 +76,7 @@ impl Workers {
 
     pub(crate) fn shutdown(&self) {
         if let Some(handle) = self.take_builder() {
-            handle.abort();
+            handle.interrupt();
         }
         self.tasks
             .lock()

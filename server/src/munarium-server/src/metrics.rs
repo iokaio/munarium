@@ -43,6 +43,10 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     ("munarium_download_disk_bytes", "gauge", "Bytes currently reserved for staging original downloads."),
     ("munarium_download_disk_peak_bytes", "gauge", "Highest simultaneous download disk reservation in bytes since process start."),
     ("munarium_download_disk_refusals_total", "counter", "Download disk reservations refused since process start."),
+    ("munarium_direct_build_memory_bytes", "gauge", "Preparation bytes held by spooled direct builds."),
+    ("munarium_direct_build_memory_waits_total", "counter", "Direct build waits for process memory before claiming."),
+    ("munarium_direct_build_space_stops_total", "counter", "Direct builds stopped for insufficient staging space."),
+    ("munarium_direct_build_space_unknown_total", "counter", "Direct builds continuing after a failed free space reading."),
     ("munarium_request_memory_bytes", "gauge", "Bytes currently reserved in the process large buffer pool."),
     ("munarium_request_memory_peak_bytes", "gauge", "Highest simultaneous reservation in bytes since process start."),
     ("munarium_request_memory_refusals_total", "counter", "Large buffer reservations refused since process start."),
@@ -708,6 +712,10 @@ pub fn render_with(
         (
             "munarium_download_disk_refusals_total",
             &state.download_disk.refusals,
+        ),
+        (
+            "munarium_direct_build_memory_bytes",
+            &state.memory.build_bytes,
         ),
         ("munarium_request_memory_bytes", &state.memory.current),
         ("munarium_request_memory_peak_bytes", &state.memory.peak),

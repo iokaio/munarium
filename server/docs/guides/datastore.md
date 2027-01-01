@@ -201,6 +201,55 @@ builder from starting.
 | `MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES` | `268435456` (256 MiB) | Byte budget per attempt, divided evenly across source slots. Each slot reserves half for the source and its extraction copy, and half for retained extracted text and metadata. Spool frames and encoded chunk batches are capped at one slot. Allow at least 4096 bytes per slot and at most 1 GiB total |
 | `MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES` | `8589934592` (8 GiB) | Maximum spool bytes per attempt, including record framing. Must be positive |
 
+**Size the process first.** A builder loop runs one job at a time. Before
+claiming a spooled direct job, it reserves the entire preparation budget
+from the [process pool](../ops/admission.md#memory-for-large-requests-and-replies).
+All such attempts together can use at most half the pool, rounded down.
+Server refuses startup if one attempt cannot fit. If other work holds the
+bytes, the job waits without consuming a claim or a tenant scheduling turn.
+Another replica can still take it. The next waiting build has priority over
+new large requests for its share as earlier buffers are released.
+
+For example, on a builder with 8 GiB of memory, if the rest of the process
+and operating system fit in 6 GiB, allocate 2 GiB to the pool. The following
+settings allow eight sources, each with the same 128 MiB slot as the default
+pair. A source can occupy 32 MiB plus its extraction copy. The other 64 MiB
+covers retained text and metadata. Allow extra memory outside the pool for
+the source inventory, extractor working sets, cache and database buffers,
+overlapping frames, and sealing. On Linux, budget separately for
+[isolated PDF extraction](document-intelligence.md#isolated-pdf-extraction).
+The default allows up to two workers outside the preparation reservation,
+each with a 512 MiB address space limit.
+The ordinary seal collects all chunks.
+Measure peak memory with your own extractors and documents before rollout.
+
+```sh
+MUNARIUM_DATASTORE_BUILDER=enabled
+MUNARIUM_DATASTORE_DIRECT_SPOOL=enabled
+MUNARIUM_REQUEST_MEMORY_BYTES=2147483648
+MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES=8
+MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES=1073741824
+MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES=68719476736
+MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES=17179869184
+MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD=off
+```
+
+This example needs at least 80 GiB free before extraction (64 GiB for
+the spool and 16 GiB for the bounded seal), plus headroom for other writes.
+On Linux and Windows the builder checks caller-available space under the
+spool root lock. For each live attempt sharing that root it adds the unwritten
+spool allowance and the full seal allowance, since seal files can be replaced.
+On a shared volume, drain older builders before upgrading. A live spool with
+no quota record prevents admission until its owner finishes. An unlocked
+leftover has no future writes and its existing bytes already reduce free space.
+
+A shortfall fails the job with [`staging_space`](../api/errors.md#job-failure-staging_space)
+before the first source read or document intelligence call. The log gives
+the required and available bytes. Free space can still change after this
+check. If the reading fails, the builder warns once per process and continues.
+A later write failure still reports `storage_error`. See the
+[build counters](../observability.md#direct-build-capacity) on each replica.
+
 Use protected, non-serving staging storage that supports exclusive file locks.
 The builder creates a private `direct-spool-v1` directory under
 `MUNARIUM_DATASTORE_STAGING_ROOT`. On Linux the directory uses mode `0700`.
@@ -811,6 +860,14 @@ characters, an ASCII letter or digit followed by letters, digits, `.`, `_`, `:` 
 value is 400 `invalid-input`; the v1.4 job routes are unchanged.
 
 #### Progress and event history
+
+Before a claim, a pending direct job can show `waiting_memory` on
+`GET /v1/index-build-jobs/{job_id}/progress` and the job detail page.
+It records a builder waiting for preparation memory. A claim or cancellation
+clears the marker. A builder also withdraws its wait when draining or switching
+jobs. If the process stops abruptly or loses its database connection, the
+last reported phase can persist until the next claim or cancellation.
+A lapsed claim retains its last recorded progress until reclaimed.
 
 A queued build records its progress on the job row at the same safe boundaries
 it checks for cancellation (ClearView R9): `phase` (`extracting`, `versions`,

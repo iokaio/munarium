@@ -279,6 +279,30 @@ where
     }
 }
 
+#[tokio::test]
+async fn too_little_staging_space_stops_before_a_source_read() {
+    let Some(mut f) = Fixture::new().await else {
+        return;
+    };
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let called = reads.clone();
+    f.pg = f.with_before_read(move |_| {
+        called.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        async { Ok(()) }
+    });
+    // No supported volume can have this many bytes available to the builder.
+    let result = f
+        .prepare(DirectSpoolLimits::new(2, 1 << 20, u64::MAX).unwrap())
+        .await;
+    let stopped =
+        matches!(&result, Err(KernelError::Storage(error)) if error.contains("staging space"));
+    drop(result);
+    f.assert_no_publication().await;
+    f.finish().await;
+    assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(stopped);
+}
+
 struct OrderedExtractor {
     plain: ExtractorRegistry,
     first_bytes: Vec<u8>,
@@ -859,6 +883,7 @@ async fn startup_reclaims_an_orphan_and_retains_the_live_attempt() {
         .join(uuid::Uuid::new_v4().simple().to_string());
     std::fs::create_dir(&orphan).unwrap();
     std::fs::write(orphan.join("owner.lock"), []).unwrap();
+    std::fs::write(orphan.join("quota"), [255; 16]).unwrap();
     std::fs::write(orphan.join("chunks"), b"fictional orphan data").unwrap();
     let neighbor = f.root.join("other-staging");
     std::fs::write(&neighbor, b"keep").unwrap();

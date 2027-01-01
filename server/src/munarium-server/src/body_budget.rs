@@ -26,7 +26,8 @@ pub struct Budget {
     pub source: &'static str,
     // Keep the exact total even beyond the range of the exported gauges.
     // No guard crosses an await or a buffer allocation.
-    total: Mutex<u128>,
+    usage: Mutex<Usage>,
+    pub build_bytes: AtomicU64,
     pub current: AtomicU64,
     pub peak: AtomicU64,
     pub refusals: AtomicU64,
@@ -85,7 +86,8 @@ impl Budget {
             limit,
             default,
             source,
-            total: Mutex::new(0),
+            usage: Mutex::default(),
+            build_bytes: 0.into(),
             current: 0.into(),
             peak: 0.into(),
             refusals: 0.into(),
@@ -104,6 +106,7 @@ impl Budget {
         let mut r = Reservation {
             pool: self.clone(),
             held: 0,
+            build: 0,
         };
         r.grow_reply(size);
         r
@@ -127,9 +130,88 @@ impl Budget {
         let mut r = Reservation {
             pool: self.clone(),
             held: 0,
+            build: 0,
         };
         r.grow_to(size)?;
         Ok(r)
+    }
+}
+
+#[derive(Debug, Default)]
+struct Usage {
+    bytes: u128,
+    builds: u64,
+    queue: std::collections::VecDeque<Arc<u64>>,
+}
+
+impl Budget {
+    /// Leave at least half the pool to requests, even with multiple builders.
+    pub fn build_limit(&self) -> u64 {
+        self.limit / 2
+    }
+
+    pub fn validate_build(&self, bytes: u64) -> Result<(), String> {
+        if bytes > self.build_limit() {
+            return Err(format!(
+                "MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES={bytes} exceeds the build share of {} bytes (half of MUNARIUM_REQUEST_MEMORY_BYTES={})",
+                self.build_limit(), self.limit
+            ));
+        }
+        Ok(())
+    }
+
+    fn usage(&self) -> std::sync::MutexGuard<'_, Usage> {
+        self.usage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn queue_build(self: &Arc<Self>, bytes: u64) -> BuildTicket {
+        let bytes = Arc::new(bytes);
+        self.usage().queue.push_back(bytes.clone());
+        BuildTicket {
+            pool: self.clone(),
+            bytes,
+        }
+    }
+}
+
+/// One ticket per builder looking at a queued direct job. No claim or SQL
+/// transaction stays open between tries. Dropping a waiter withdraws it.
+pub(crate) struct BuildTicket {
+    pool: Arc<Budget>,
+    bytes: Arc<u64>,
+}
+
+impl BuildTicket {
+    pub fn try_reserve(&self) -> Option<Reservation> {
+        let mut usage = self.pool.usage();
+        let bytes = *self.bytes;
+        if !Arc::ptr_eq(usage.queue.front()?, &self.bytes)
+            || bytes > self.pool.build_limit() - usage.builds
+            || usage.bytes + u128::from(bytes) > u128::from(self.pool.limit)
+        {
+            return None;
+        }
+        usage.queue.pop_front();
+        usage.builds += bytes;
+        usage.bytes += u128::from(bytes);
+        self.pool.build_bytes.store(usage.builds, Relaxed);
+        self.pool.publish(usage.bytes);
+        Some(Reservation {
+            pool: self.pool.clone(),
+            held: bytes,
+            build: bytes,
+        })
+    }
+}
+
+impl Drop for BuildTicket {
+    fn drop(&mut self) {
+        self.pool
+            .usage()
+            .queue
+            .retain(|entry| !Arc::ptr_eq(entry, &self.bytes));
     }
 }
 
@@ -137,6 +219,7 @@ impl Budget {
 pub struct Reservation {
     pool: Arc<Budget>,
     held: u64,
+    build: u64,
 }
 
 impl Reservation {
@@ -148,23 +231,26 @@ impl Reservation {
             return Ok(());
         }
         let extra = size as u64 - self.held;
-        let mut total = self
-            .pool
-            .total
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let next = total.saturating_add(u128::from(extra));
-        if next > u128::from(self.pool.limit) {
+        let mut usage = self.pool.usage();
+        let next = usage.bytes.saturating_add(u128::from(extra));
+        // Let the first waiter make progress as old requests finish.
+        // Even a full build queue cannot fence off the request share.
+        let pending = usage
+            .queue
+            .front()
+            .map_or(0, |bytes| **bytes)
+            .min(self.pool.build_limit() - usage.builds);
+        if next > u128::from(self.pool.limit - pending) {
             // Writers of the refusal counter also hold this short lock.
             let n = self.pool.refusals.load(Relaxed).saturating_add(1);
             self.pool.refusals.store(n, Relaxed);
-            drop(total);
+            drop(usage);
             return Err(CustomError::at_capacity(
                 self.pool.resource,
                 self.pool.limit as usize,
             ));
         }
-        *total = next;
+        usage.bytes = next;
         self.held = size as u64;
         self.pool.publish(next);
         Ok(())
@@ -176,27 +262,23 @@ impl Reservation {
             return;
         }
         let extra = size as u64 - self.held;
-        let mut total = self
-            .pool
-            .total
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *total = total.saturating_add(u128::from(extra));
+        let mut usage = self.pool.usage();
+        usage.bytes = usage.bytes.saturating_add(u128::from(extra));
         self.held = size as u64;
-        self.pool.publish(*total);
+        self.pool.publish(usage.bytes);
     }
 }
 
 impl Drop for Reservation {
     fn drop(&mut self) {
         if self.held != 0 {
-            let mut total = self
-                .pool
-                .total
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *total = total.saturating_sub(u128::from(self.held));
-            self.pool.publish(*total);
+            let mut usage = self.pool.usage();
+            usage.bytes -= u128::from(self.held);
+            if self.build != 0 {
+                usage.builds -= self.build;
+                self.pool.build_bytes.store(usage.builds, Relaxed);
+            }
+            self.pool.publish(usage.bytes);
         }
     }
 }
@@ -393,4 +475,68 @@ pub async fn remote(
         bytes: data.into(),
         _reservation: reservation,
     }))
+}
+
+#[cfg(test)]
+mod build_tests {
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn build_limit_preserves_the_request_share_even_for_small_attempts() {
+        let pool = Budget::new(None, Some("16777217")).unwrap();
+        for size in [8 * MIB - 1, 8 * MIB] {
+            pool.validate_build(size).unwrap();
+        }
+        let message = pool.validate_build(8 * MIB + 1).unwrap_err();
+        assert!(message.contains("8388609") && message.contains("16777217"));
+        let a = pool.queue_build(4096).try_reserve().unwrap();
+        let b = pool.queue_build(8 * MIB);
+        assert_eq!(pool.current.load(Relaxed), 4096);
+        assert!(b.try_reserve().is_none());
+        let request = pool.reserve(8 * MIB as usize + 1).unwrap();
+        drop(a);
+        let guard = b.try_reserve().unwrap();
+        assert_eq!(pool.current.load(Relaxed), pool.limit);
+        assert_eq!(pool.build_bytes.load(Relaxed), 8 * MIB);
+        drop((guard, request));
+        assert_eq!(pool.current.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn a_waiting_attempt_gets_the_next_free_bytes_under_steady_requests() {
+        let pool = Budget::new(None, Some("16777216")).unwrap();
+        let first = pool.reserve(10 << 20).unwrap();
+        let waiter = pool.queue_build(8 * MIB);
+        assert!(waiter.try_reserve().is_none());
+        let next = pool.queue_build(4096);
+        assert!(next.try_reserve().is_none());
+        drop(first);
+        let request = pool.reserve(8 << 20).unwrap();
+        for _ in 0..32 {
+            assert!(pool.reserve(3 << 20).is_err());
+            drop(pool.reserve(SMALL).unwrap());
+        }
+        let build = waiter.try_reserve().unwrap();
+        let reply = pool.reply(4 << 20);
+        assert_eq!(pool.current.load(Relaxed), 20 * MIB);
+        drop((build, request, reply));
+        drop(next);
+        drop(pool.reserve(16 << 20).unwrap());
+    }
+
+    #[test]
+    fn unwinding_or_dropping_a_waiter_releases_the_pool() {
+        let pool = Budget::new(None, None).unwrap();
+        let stop = std::panic::catch_unwind(|| {
+            let _held = pool.queue_build(pool.build_limit()).try_reserve().unwrap();
+            let _waiting = pool.queue_build(4096);
+            panic!("test builder stopped");
+        });
+        assert!(stop.is_err());
+        assert_eq!(pool.build_bytes.load(Relaxed), 0);
+        drop(pool.reserve(pool.limit as usize).unwrap());
+        assert_eq!(pool.current.load(Relaxed), 0);
+    }
 }

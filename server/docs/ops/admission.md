@@ -83,6 +83,19 @@ The floor allows a 256 MiB native ingest to hold the decoded files,
 about 342 MiB of base64 and a 256 MiB file copy, or to decode the wire and
 owned messages together. A streaming upload can hold two 256 MiB message
 buffers and a 256 MiB accumulator. The individual route limits still apply.
+The native ingest example needs about 854 MiB, so it cannot fit alongside
+a 256 MiB build reservation in a 1 GiB pool.
+
+A [spooled direct build](../guides/datastore.md#postgresql-direct-build-preparation)
+reserves its configured preparation bytes in this pool before claiming work.
+Builds can hold half the pool at most. Requests can use the entire pool when
+no build needs it. A waiting builder gets first use of its share as buffers
+are released. A new large request that would take those bytes receives
+`overloaded`. Completed replies still count even when they exceed the limit.
+A waiting job stays pending without taking a lease. Draining withdraws the
+waiter. The reservation ends when the last worker releases it, including
+blocking extraction or spool writes that finish after cancellation.
+Disabling the spool leaves request admission unchanged.
 
 For an [inline seal](../api/rest.md#upgrading-request-limits) with an
 N-byte JSON body above 2 MiB, REST reserves N for the body, N for parsed

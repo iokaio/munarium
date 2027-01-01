@@ -221,9 +221,9 @@ limits! {
     CacheText, "extraction.text_bytes", "bytes", SharedResource, Fixed, 0, 16_777_216, Some(16_777_216), "Text per extraction cache entry";
     CacheCoordinates, "extraction.coordinate_bytes", "bytes", SharedResource, Fixed, 0, 1_048_576, Some(1_048_576), "Coordinates per extraction cache entry";
     DocIntel, "document_intelligence.bytes", "bytes", Spending, Deployment, 0, 104857600, None, "Document sent for paid extraction";
-    BuildMemory, "build.preparation_bytes", "bytes", SharedResource, Deployment, 4_096, 268435456, Some(1_073_741_824), "Direct build preparation space, at least 4096 bytes per parallel source";
+    BuildMemory, "build.preparation_bytes", "bytes", SharedResource, Deployment, 4_096, 268435456, Some(1_073_741_824), "Direct preparation bytes per attempt. Builds share half the process memory pool and wait before claiming when full";
     BuildSources, "build.parallel_sources", "documents", SharedResource, Deployment, 1, 2, Some(32), "Direct build sources prepared at once";
-    BuildDisk, "build.spool_bytes", "bytes", SharedResource, Deployment, 1, 8589934592, None, "Direct build temporary disk";
+    BuildDisk, "build.spool_bytes", "bytes", SharedResource, Deployment, 1, 8589934592, None, "Direct spool bytes per attempt. Insufficient staging space for spool, seal and running attempts stops the build before extraction";
     VocabularyGroups, "vocabulary.groups", "groups", Acceptance, Fixed, 0, 5_000, Some(5_000), "Groups per collection";
     VocabularyPhrases, "vocabulary.phrases", "phrases", Acceptance, Fixed, 2, 50, Some(50), "Equivalent phrases per group";
     VocabularyBytes, "vocabulary.bytes", "bytes", Acceptance, Fixed, 0, 16_777_216, Some(16_777_216), "UTF-8 phrase text per collection";

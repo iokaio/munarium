@@ -89,7 +89,7 @@ settings! {
         METADATA_FILTER_MAX_VALUES: UnsignedInteger, munarium_limits::Limit::FilterValues.default_text(), Value, "Maximum entries per metadata filter list.";
         METADATA_FILTER_MAX_VALUE_BYTES: Bytes, munarium_limits::Limit::FilterValueBytes.default_text(), Value, "Maximum UTF-8 bytes per metadata filter value.";
         DOWNLOAD_DISK_BYTES: Bytes, munarium_limits::Limit::DownloadDisk.default_text(), Value, "Process-wide temporary disk budget for original downloads. Counts the selected range until the staging file closes.";
-        REQUEST_MEMORY_BYTES: Bytes, "half the container memory limit, minimum 1 GiB", Value, "Large buffers shared by REST and gRPC. Defaults to 1 GiB without a container limit.";
+        REQUEST_MEMORY_BYTES: Bytes, "half the container memory limit, minimum 1 GiB", Value, "Process pool for large requests, replies and spooled direct builds. Builds may use up to half. Defaults to 1 GiB without a container limit.";
         MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PlaneRequests.default_text(), Value, "Total in-flight request slots per Server plane.";
         CONTROL_RESERVE: UnsignedInteger, munarium_limits::Limit::ControlReserve.default_text(), Value, "Request slots reserved within each plane for designated control operations.";
         HEAVY_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::HeavyRequests.default_text(), Value, "Maximum in-flight heavy requests within each plane's ordinary slots.";
@@ -167,9 +167,9 @@ settings! {
         RETRIEVAL_MODE: Choice, "postgres", Value, "Selects PostgreSQL, mirror, shadow or Datastore retrieval.";
         DATASTORE_DIRECT_SPOOL: Choice, "off", Value, "Enables a bounded staging spool for direct Datastore builds.";
         DATASTORE_DIRECT_SPOOL_SOURCES: UnsignedInteger, munarium_limits::Limit::BuildSources.default_text(), Value, "Maximum source preparations in flight in the direct build spool.";
-        DATASTORE_DIRECT_PREPARATION_BYTES: Bytes, munarium_limits::Limit::BuildMemory.default_text(), Value, "Maximum preparation bytes in flight for direct builds.";
-        DATASTORE_DIRECT_SPOOL_BYTES: Bytes, munarium_limits::Limit::BuildDisk.default_text(), Value, "Maximum staged bytes in the direct build spool.";
-        DATASTORE_DIRECT_SEAL_BYTES: Bytes, UNSET, Value, "Optional memory bound for the direct-build sealing phase.";
+        DATASTORE_DIRECT_PREPARATION_BYTES: Bytes, munarium_limits::Limit::BuildMemory.default_text(), Value, "Bytes reserved per spooled direct attempt before claiming. Must fit in half the process pool.";
+        DATASTORE_DIRECT_SPOOL_BYTES: Bytes, munarium_limits::Limit::BuildDisk.default_text(), Value, "Spool bytes per attempt. Checked against available staging space with the seal and outstanding attempts before extraction.";
+        DATASTORE_DIRECT_SEAL_BYTES: Bytes, UNSET, Value, "Optional staging disk budget for bounded direct sealing, in addition to the preparation spool.";
         DATASTORE_BUILDER: Choice, "disabled", Value, "Enables the durable Datastore build-job worker.";
         DATASTORE_BUILDER_POLL_MS: Milliseconds, "5000", Value, "Interval for polling the durable build queue.";
         DATASTORE_JOB_SCHEDULING: Choice, "fifo", Value, "Scheduling policy for Datastore build jobs.";

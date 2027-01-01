@@ -356,6 +356,7 @@ pub struct PgRetrieval {
     /// Optional escalation for documents local extraction cannot read.
     /// None is the default and a complete configuration.
     pub(crate) doc_intel: Option<Arc<dyn DocumentIntelligence>>,
+    direct_guard: Option<Arc<dyn direct::DirectBuildGuard>>,
     pub(crate) index_build_observer: Option<Arc<dyn IndexBuildObserver>>,
     exact_max_chars: Option<usize>,
     extraction_reuse: bool,
@@ -380,6 +381,7 @@ impl PgRetrieval {
             sources,
             extractors: Arc::new(munarium_extract::ExtractorRegistry::new()),
             doc_intel: None,
+            direct_guard: None,
             index_build_observer: None,
             exact_max_chars: None,
             extraction_reuse: false,
@@ -399,6 +401,12 @@ impl PgRetrieval {
     /// concurrency cap is per process rather than per handle.
     pub fn with_extractors(mut self, extractors: Arc<munarium_extract::ExtractorRegistry>) -> Self {
         self.extractors = extractors;
+        self
+    }
+
+    /// Keep one process reservation for this attempt and all its workers.
+    pub fn with_direct_guard(mut self, guard: Arc<dyn direct::DirectBuildGuard>) -> Self {
+        self.direct_guard = Some(guard);
         self
     }
 
@@ -588,7 +596,9 @@ impl PgRetrieval {
         let media = media_type.to_string();
         let path = path.to_string();
         let owned = bytes.to_vec();
+        let guard = self.direct_guard.clone();
         let local = match tokio::task::spawn_blocking(move || {
+            let _guard = guard;
             if exact {
                 extractors.extract_located(&media, &path, &owned, &cancel)
             } else {

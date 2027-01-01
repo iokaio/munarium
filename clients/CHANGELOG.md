@@ -6,6 +6,11 @@
   over REST and gRPC. A new request can reuse the filters while changing
   the page size and continuation.
 
+- On updated servers, a pending direct build can report `waiting_memory` in
+  job progress. A failed build can return the
+  [`staging_space` code](../server/docs/api/errors.md#job-failure-staging_space)
+  when staging space is insufficient before extraction.
+
 - Rust, Python, .NET and Java expose [multi-collection answers](../server/docs/guides/multi-collection.md)
   over REST and gRPC when a runbook version opts in.
 - List review items, read history and record review actions through the

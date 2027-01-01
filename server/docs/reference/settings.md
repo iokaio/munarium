@@ -96,7 +96,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_METADATA_FILTER_MAX_VALUES` | unsigned integer | 16 | no | yes | Maximum entries per metadata filter list. |
 | `MUNARIUM_METADATA_FILTER_MAX_VALUE_BYTES` | bytes | 1024 | no | yes | Maximum UTF-8 bytes per metadata filter value. |
 | `MUNARIUM_DOWNLOAD_DISK_BYTES` | bytes | 137438953472 | no | yes | Process-wide temporary disk budget for original downloads. Counts the selected range until the staging file closes. |
-| `MUNARIUM_REQUEST_MEMORY_BYTES` | bytes | half the container memory limit, minimum 1 GiB | no | yes | Large buffers shared by REST and gRPC. Defaults to 1 GiB without a container limit. |
+| `MUNARIUM_REQUEST_MEMORY_BYTES` | bytes | half the container memory limit, minimum 1 GiB | no | yes | Process pool for large requests, replies and spooled direct builds. Builds may use up to half. Defaults to 1 GiB without a container limit. |
 | `MUNARIUM_MAX_CONCURRENCY` | unsigned integer | 512 | no | yes | Total in-flight request slots per Server plane. |
 | `MUNARIUM_CONTROL_RESERVE` | unsigned integer | 0 | no | yes | Request slots reserved within each plane for designated control operations. |
 | `MUNARIUM_HEAVY_CONCURRENCY` | unsigned integer | 0 | no | yes | Maximum in-flight heavy requests within each plane's ordinary slots. |
@@ -192,9 +192,9 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_RETRIEVAL_MODE` | choice | postgres | no | yes | Selects PostgreSQL, mirror, shadow or Datastore retrieval. |
 | `MUNARIUM_DATASTORE_DIRECT_SPOOL` | choice | off | no | yes | Enables a bounded staging spool for direct Datastore builds. |
 | `MUNARIUM_DATASTORE_DIRECT_SPOOL_SOURCES` | unsigned integer | 2 | no | yes | Maximum source preparations in flight in the direct build spool. |
-| `MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES` | bytes | 268435456 | no | yes | Maximum preparation bytes in flight for direct builds. |
-| `MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES` | bytes | 8589934592 | no | yes | Maximum staged bytes in the direct build spool. |
-| `MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES` | bytes | unset | no | yes | Optional memory bound for the direct-build sealing phase. |
+| `MUNARIUM_DATASTORE_DIRECT_PREPARATION_BYTES` | bytes | 268435456 | no | yes | Bytes reserved per spooled direct attempt before claiming. Must fit in half the process pool. |
+| `MUNARIUM_DATASTORE_DIRECT_SPOOL_BYTES` | bytes | 8589934592 | no | yes | Spool bytes per attempt. Checked against available staging space with the seal and outstanding attempts before extraction. |
+| `MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES` | bytes | unset | no | yes | Optional staging disk budget for bounded direct sealing, in addition to the preparation spool. |
 | `MUNARIUM_DATASTORE_BUILDER` | choice | disabled | no | yes | Enables the durable Datastore build-job worker. |
 | `MUNARIUM_DATASTORE_BUILDER_POLL_MS` | milliseconds | 5000 | no | yes | Interval for polling the durable build queue. |
 | `MUNARIUM_DATASTORE_JOB_SCHEDULING` | choice | fifo | no | yes | Scheduling policy for Datastore build jobs. |

@@ -2529,6 +2529,7 @@ name = "munarium-retrieval-pg"
 version = "1.6.0"
 dependencies = [
  "async-trait",
+ "fs4",
  "hex",
  "munarium-core",
  "munarium-extract",

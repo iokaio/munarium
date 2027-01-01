@@ -161,6 +161,10 @@ the larger allowance.
 
 ### Index builds
 
+The [1.7.2 builder settings](../../server/docs/guides/datastore.md#postgresql-direct-build-preparation)
+keep the current direct build defaults on upgrade. The proposed values
+below require an explicit operator choice because they consume shared resources.
+
 | Limit | 1.6 today | Proposed default | Proposed ceiling | Needed first |
 |---|---|---|---|---|
 | Direct build: memory for preparing sources | 256 MiB, up to 1 GiB | 1 GiB | 16 GiB | Memory budget |
@@ -301,7 +305,8 @@ SL3 and SL7. A limit's new ceiling ships only after its SL8 test passes.
 
 The [release plan](PRIORITIES.md) places SL1, SL2, SL5 and SL6 in release
 1.7.1, SL7 in release 1.7.2, and SL3, SL4 and SL8 in release 1.7.3. Releases 1.7.1
-and 1.7.2 therefore ship the new defaults. Values above them open in 1.7.3, when
+and 1.7.2 therefore ship the new defaults, except for the three shared
+[direct build limits](#index-builds). Values above the proposed defaults open in 1.7.3, when
 the SL8 load test has passed. Tenant quotas arrive in release 1.7.2 and then supply the tenant values
 in the limits table.
 

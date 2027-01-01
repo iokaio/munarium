@@ -128,6 +128,18 @@ staging. The peak covers the time since startup. Each refusal increments
 `munarium_download_disk_refusals_total` and the `download.disk_bytes` series of
 `munarium_limit_refusals_total`.
 
+#### Direct build capacity
+
+The process pool includes `munarium_direct_build_memory_bytes`, the bytes
+reserved for spooled direct builds. The limits page at
+`/admin/settings?product=limits` also shows these replica totals since startup.
+
+| Counter | What it counts |
+|---|---|
+| `munarium_direct_build_memory_waits_total` | Times the builder began waiting for memory before taking a claim |
+| `munarium_direct_build_space_stops_total` | Builds stopped before extraction for insufficient staging space |
+| `munarium_direct_build_space_unknown_total` | Builds that continued because available space could not be read |
+
 ### 2.2 Correlated requests and structured logs
 
 The server instruments REST and gRPC requests with tracing spans and can emit

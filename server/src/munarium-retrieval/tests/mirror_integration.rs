@@ -2219,18 +2219,23 @@ async fn a_direct_build_lands_both_indexes_under_an_idx2_identity() {
         node_id: ctx.node_id.clone(),
         generation: 1,
     });
-    let limits =
-        munarium_retrieval::direct::DirectSpoolLimits::new(2, 1024 * 1024, 1024 * 1024).unwrap();
-    let spooled = retrieval
-        .build_collection_direct_with_limits(&ctx, &h.collection_id, 400, 7, Some(limits))
-        .await
-        .unwrap();
-    assert_eq!(spooled.index_version_id, outcome.index_version_id);
-    assert!(!spooled.committed);
-    match spooled.artifact {
-        MirrorOutcome::AlreadyBuilt { artifact_id: a }
-        | MirrorOutcome::Converged { artifact_id: a } => assert_eq!(a, artifact_id),
-        other => panic!("spooled rebuild must converge, got {other:?}"),
+    // Hold the fixture's small disk quota constant. Changing the preparation
+    // window and byte reservation must not enter the canonical spec.
+    for (sources, bytes) in [(2, 1024 * 1024), (2, 256 << 20), (8, 1 << 30)] {
+        let limits =
+            munarium_retrieval::direct::DirectSpoolLimits::new(sources, bytes, 1024 * 1024)
+                .unwrap();
+        let spooled = retrieval
+            .build_collection_direct_with_limits(&ctx, &h.collection_id, 400, 7, Some(limits))
+            .await
+            .unwrap();
+        assert_eq!(spooled.index_version_id, outcome.index_version_id);
+        assert!(!spooled.committed);
+        match spooled.artifact {
+            MirrorOutcome::AlreadyBuilt { artifact_id: a }
+            | MirrorOutcome::Converged { artifact_id: a } => assert_eq!(a, artifact_id),
+            other => panic!("spooled rebuild must converge, got {other:?}"),
+        }
     }
     assert!(munarium_store_pg::jobs::BuildJobs::new(h.pg.pool().clone())
         .cancel(&h.tenant, &job_id)

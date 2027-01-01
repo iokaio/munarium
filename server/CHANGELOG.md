@@ -16,6 +16,14 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.2 (unreleased)
 
+- **Direct build defaults stay unchanged (D28-22 item 1).** [Spooled direct builds](docs/guides/datastore.md#postgresql-direct-build-preparation)
+  still use two sources, 256 MiB of preparation memory and 8 GiB of spool
+  space by default. The [roadmap proposal](../docs/roadmap/limits.md#index-builds)
+  of eight sources, 1 GiB and 64 GiB stays opt-in to preserve shared resource
+  limits on upgrade. Builds wait for memory before claiming work and check
+  staging space before extraction. Set the process pool to at least twice
+  the preparation budget before upgrading a builder with spooling enabled.
+
 - **Upgrade impact.** Migration 0116 builds four indexes and blocks writes to
   the affected tables while it builds them, taking about one second per
   million rows per index on the test machine.

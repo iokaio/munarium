@@ -43,8 +43,8 @@ use crate::mirror::{
     direct_index_with_feed, direct_plan, ChunkFeed, MirrorContext, MirrorOutcome, MirrorTarget,
 };
 
-pub use munarium_retrieval_pg::direct::reclaim_direct_spools;
 use munarium_retrieval_pg::direct::DirectSpoolLimits as PgSpoolLimits;
+pub use munarium_retrieval_pg::direct::{reclaim_direct_spools, DirectBuildGuard};
 
 /// Execution limits for the queued direct build's two sinks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +88,12 @@ enum Preparation<'a> {
 }
 
 impl crate::Retrieval {
+    /// Bind preparation and its blocking workers to the builder's reservation.
+    pub fn with_direct_guard(mut self, guard: std::sync::Arc<dyn DirectBuildGuard>) -> Self {
+        self.pg = self.pg.with_direct_guard(guard);
+        self
+    }
+
     /// The queued direct build with optional PostgreSQL preparation bounds.
     pub async fn build_collection_direct_with_limits(
         &self,
@@ -212,7 +218,7 @@ async fn build_direct_inner(
                 collection_id,
                 max_chars,
                 ctx.staging_root.clone(),
-                limits.pg,
+                limits.pg.with_seal_budget(limits.seal_bytes.unwrap_or(0)),
                 fence,
                 &stop,
                 checkpoint,

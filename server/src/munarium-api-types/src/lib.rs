@@ -3381,9 +3381,9 @@ pub struct IndexBuildJobProgressDto {
     /// The claim generation the progress belongs to (`attempts`). A new
     /// claim starts with no progress.
     pub generation: i32,
-    /// `extracting` | `versions` | `sealing` | `publishing` | `uploading`.
-    /// Absent before the holder reaches its first boundary, and for a job
-    /// run by a builder that records no progress.
+    /// `waiting_memory` while pending, then `extracting`, `versions`,
+    /// `sealing`, `publishing` or `uploading` during a claim. Absent if
+    /// no phase has been recorded since the last claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     /// Sources for a direct build, versions for a backfill; never decreases

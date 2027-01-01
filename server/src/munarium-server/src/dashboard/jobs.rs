@@ -413,7 +413,9 @@ pub(super) fn progress_section(p: &JobProgress) -> String {
         Some(t) => esc(t),
         None => muted("no advance recorded"),
     };
-    let note = if job.attempts > 0 && p.phase.is_none() && p.last_advance_at.is_none() {
+    let note = if job.state == "pending" && p.phase.as_deref() == Some("waiting_memory") {
+        "<p>Waiting for direct build preparation memory. No claim has been taken.</p>"
+    } else if job.attempts > 0 && p.phase.is_none() && p.last_advance_at.is_none() {
         r#"<p class="muted">No progress is recorded for this claim. A claim starts with none; a v1.4 builder never records any.</p>"#
     } else {
         ""

@@ -9,7 +9,7 @@ pub(crate) fn direct_spool_from_env() -> munarium_core::Result<Option<DirectSpoo
     direct_spool_from_lookup(|key| std::env::var(key))
 }
 
-fn direct_spool_from_lookup(
+pub(crate) fn direct_spool_from_lookup(
     lookup: impl Fn(&str) -> Result<String, std::env::VarError>,
 ) -> munarium_core::Result<Option<DirectSpoolLimits>> {
     use munarium_core::KernelError;

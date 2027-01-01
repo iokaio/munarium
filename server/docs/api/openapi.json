@@ -13121,7 +13121,7 @@
               "string",
               "null"
             ],
-            "description": "`extracting` | `versions` | `sealing` | `publishing` | `uploading`.\nAbsent before the holder reaches its first boundary, and for a job\nrun by a builder that records no progress."
+            "description": "`waiting_memory` while pending, then `extracting`, `versions`,\n`sealing`, `publishing` or `uploading` during a claim. Absent if\nno phase has been recorded since the last claim."
           },
           "state": {
             "type": "string"

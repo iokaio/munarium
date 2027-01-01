@@ -367,6 +367,12 @@ means no fallback. A null maximum leaves the bound to the parser or platform.
 MCP concurrency defaults to zero, selecting half the ordinary slots, at least one.
 
 `request.memory_bytes` reports the [shared buffer budget](../ops/admission.md#memory-for-large-requests-and-replies).
+For an enabled builder, the maximum for `build.preparation_bytes` is the
+smaller of 1 GiB and half that pool. A pending job can report
+`waiting_memory` on its [progress read](../guides/datastore.md#progress-and-event-history).
+The staging check uses `build.spool_bytes` plus any seal budget and outstanding
+space for running attempts.
+
 `request.small_bytes` is the public sign-in limit. For requests with bodies,
 credential and route checks precede size and capacity checks. A rejected
 credential can therefore give 401 or 403 even for an oversized upload or a
