@@ -646,6 +646,15 @@ impl Listeners {
                 .workers
                 .start(vocabulary_api::worker(Arc::downgrade(state), pool.clone()));
             audit_export::spawn_cleanup(&state.workers, pool);
+            let direct = settings::direct_database_url()
+                .map(|url| {
+                    url.parse()
+                        .map_err(|_| "invalid MUNARIUM_DATABASE_DIRECT_URL")
+                })
+                .transpose()?;
+            state
+                .workers
+                .start(check_claim_values(pool.clone(), direct));
         }
         if let Some(export) = export {
             export.start(state)?;
@@ -844,6 +853,48 @@ impl Listeners {
         } else {
             tracing::warn!(%addr, "ops port unavailable; continuing without it");
         }
+    }
+}
+
+/// Lets reads of a part of the facts be fast, once for each database. It looks
+/// again every ten minutes, and logs only what has changed.
+async fn check_claim_values(pool: sqlx::PgPool, direct: Option<sqlx::postgres::PgConnectOptions>) {
+    use munarium_store_pg::claim_values::{prepare, Check};
+    const GUIDE: &str = "server/docs/guides/server-1.7.md#check-that-stored-claims-can-be-read";
+    let mut before = None;
+    loop {
+        let found = prepare(&pool, direct.as_ref())
+            .await
+            .map_err(|error| error.to_string());
+        let done = found == Ok(Check::Done);
+        metrics::CLAIMS_CHECKED.store(done, std::sync::atomic::Ordering::Relaxed);
+        let wait = if found == Ok(Check::Elsewhere) {
+            30
+        } else {
+            600
+        };
+        if before.as_ref() != Some(&found) {
+            match &found {
+                Ok(Check::Done) => tracing::info!(
+                    "stored claims are checked; fact reads with a limit or a scope read only their part"
+                ),
+                Ok(Check::Elsewhere) => {}
+                Ok(Check::Replaced) => tracing::warn!(
+                    "a newer Server has changed the values of claims; fact reads of this Server read the whole version"
+                ),
+                Ok(Check::NotAllowed) => tracing::warn!(
+                    guide = GUIDE,
+                    "the database role may not change the table claims; its owner must add the constraint claims_readable_1, until then fact reads read the whole version"
+                ),
+                Err(error) => tracing::warn!(
+                    %error,
+                    guide = GUIDE,
+                    "stored claims are not checked; fact reads read the whole version"
+                ),
+            }
+            before = Some(found);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
     }
 }
 

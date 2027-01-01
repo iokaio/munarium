@@ -148,6 +148,54 @@ remain at INFO. Look for the same trace ID in Lens diagnostics.
 The memory store discards interaction records. Its debug log keeps the
 request ID, so you can correlate events, but it cannot identify the user.
 
+## Check that stored claims can be read
+
+After the first start, one Server adds the constraint `claims_readable_1` to the
+table `claims` and checks the stored rows with it. Reads and writes go on
+meanwhile. The check of a million claims took about a second in a test. From then
+on PostgreSQL refuses a claim with a type, status, provenance, origin or evidence
+that Server cannot read, and [fact reads with a limit or a
+scope](../api/rest.md#time-of-a-fact-read) no longer read the whole version. The
+log has `stored claims are checked`, and the metric `munarium_claims_checked` is 1.
+
+Until then nothing changes except that these reads stay slow. Server tries again
+every ten minutes. A warning in the log gives the reason:
+
+- `the database role may not change the table claims`: the role of Server does not
+  own the table, for example because you run migrations under another role. Run the
+  statements below as the owner. Server accepts the result within ten minutes.
+- `violated by some row`: a stored claim has a value that Server does not know.
+  Reads and appends of its version already fail.
+- `lock timeout`: a long transaction kept Server from adding the constraint.
+
+```sql
+ALTER TABLE claims ADD CONSTRAINT claims_readable_1 CHECK ((
+    seq >= 0
+    AND claim_type IN ('fact', 'update', 'correction')
+    AND status IN ('accepted', 'disputed')
+    AND provenance IN ('witnessed', 'backfilled', 'repaired', 'emergent', 'coverage_repair')
+    AND (origin IS NULL OR (
+        jsonb_typeof(origin) = 'object'
+        AND jsonb_typeof(origin -> 'kind') = 'string'
+        AND jsonb_typeof(origin -> 'source_id') = 'string'
+        AND jsonb_typeof(origin -> 'mapping_version') = 'string'
+        AND jsonb_typeof(origin -> 'row_key') = 'string'
+        AND coalesce(jsonb_typeof(origin -> 'event_position'), 'null') IN ('string', 'null')
+        AND coalesce(jsonb_typeof(origin -> 'observed_at'), 'null') IN ('string', 'null')
+        AND coalesce(jsonb_typeof(origin -> 'evidence_id'), 'null') IN ('string', 'null')
+        AND NOT origin @? 'strict $.**{127 to last} ? (@.type() == "array" || @.type() == "object")'
+        AND NOT origin @? 'strict $.** ? (@ >= 1.7976931348623156225e308 || @ <= -1.7976931348623156225e308)'))
+    AND (evidence IS NULL OR (
+        NOT evidence @? 'strict $.**{127 to last} ? (@.type() == "array" || @.type() == "object")'
+        AND NOT evidence @? 'strict $.** ? (@ >= 1.7976931348623156225e308 || @ <= -1.7976931348623156225e308)'))
+    ) IS TRUE) NOT VALID;
+ALTER TABLE claims VALIDATE CONSTRAINT claims_readable_1;
+```
+
+Do not change the text: Server compares it. A later version that can read more
+values replaces the constraint in a migration before it writes one. During such a
+rolling upgrade, older Servers go back to slow reads.
+
 ## Going back to 1.6
 
 Once migration 0104 has been applied, a fresh 1.6 process refuses to

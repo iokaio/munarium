@@ -7,6 +7,17 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- Fact reads with `limit` or `scope_prefix` no longer read every claim of the
+  version, so their time no longer grows with it, except for a scope with few
+  facts. See [Time of a fact read](docs/api/rest.md#time-of-a-fact-read). After
+  the first start, Server adds a constraint to the table `claims` and
+  [checks the stored claims](docs/guides/server-1.7.md#check-that-stored-claims-can-be-read)
+  in the background. PostgreSQL then refuses a claim that Server cannot read.
+
+- Facts of a parent and a child version with the same sequence number now have a
+  fixed order, by claim ID. Before, their order was not stable: a read with the
+  same `as_of_seq` could give another order after a later append.
+
 - A REST, gRPC, MCP or console request whose body stops arriving is now refused
   after 60 seconds with 400 `invalid-input` (gRPC `INVALID_ARGUMENT`), which
   names `request.idle_seconds`. Previously it kept its memory, and outside the

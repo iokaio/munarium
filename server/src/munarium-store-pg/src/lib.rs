@@ -18,10 +18,8 @@
 //! production posture (db-per-tenant per cell) swaps the pool router above
 //! this type, not the queries.
 //!
-//! Hardening TODOs: push slice resolution down into SQL
-//! (lineage CTE + pinned anti-join) once `cargo sqlx prepare` offline data is
-//! wired; today reads fetch the lineage's rows and resolve in Rust, which is
-//! correct at demo scale and provably agrees with the reference semantics.
+//! Facts are resolved in SQL for a read with a scope or a limit and in Rust for
+//! a read of all facts (`visible_claims`). Both give the same result.
 
 // Production code returns typed errors instead of panicking; tests are exempt.
 // The policy, its two exemptions and the per-site record are in
@@ -39,6 +37,7 @@
 )]
 
 use async_trait::async_trait;
+use claim_values::{known, CLAIM_TYPES, PROVENANCES, STATUSES};
 use munarium_core::ledger::{resolve_slice, FactQuery};
 use munarium_core::promises::status_as_of;
 use munarium_core::storage::{NewClaim, StorageBackend};
@@ -52,7 +51,11 @@ pub const DEFAULT_TENANT: &str = "tenant-default";
 #[cfg(test)]
 mod crash_recovery;
 #[cfg(test)]
+mod fact_reads;
+#[cfg(test)]
 mod integer_boundaries;
+#[cfg(test)]
+mod own_database;
 #[cfg(test)]
 mod tenant_rows;
 
@@ -64,6 +67,7 @@ pub mod audit_refusals;
 pub mod budget;
 pub mod bulk;
 pub mod capacity;
+pub mod claim_values;
 pub mod compute;
 pub mod console_approvals;
 pub mod console_sign_in;
@@ -490,18 +494,6 @@ impl PgStore {
         Ok(chain)
     }
 
-    async fn chain_claims(&self, chain: &[String]) -> Result<Vec<Claim>> {
-        let rows = sqlx::query(
-            "SELECT * FROM claims WHERE tenant_id = $1 AND version_id = ANY($2) ORDER BY seq",
-        )
-        .bind(&self.tenant_id)
-        .bind(chain)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        rows.iter().map(row_to_claim).collect()
-    }
-
     /// Chain head = MAX(seq) across every seq-stamped store, computed inside
     /// the given transaction (so it is stable under the lineage_heads lock).
     async fn chain_head_tx(
@@ -661,34 +653,110 @@ struct Locked {
     last: Seq,
 }
 
+/// The facts of a checked chain that `q` asks for.
+///
+/// A read with a scope or a limit uses `part_of_claims` if it can. A read of all
+/// facts is faster with the rule applied here, and its time grows with the
+/// lineage.
+///
+/// The numbers of one version differ, but a parent and its child can have the
+/// same number. Such claims are in the order of their IDs in both forms.
+pub(crate) async fn visible_claims(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    chain: &[String],
+    q: &FactQuery,
+) -> Result<Vec<Claim>> {
+    // PostgreSQL refuses a text parameter with NUL. No stored scope has one.
+    let in_sql = match &q.scope_prefix {
+        Some(prefix) => !prefix.contains('\0'),
+        None => q.limit.is_some(),
+    };
+    if in_sql {
+        if let Some(claims) = part_of_claims(db, tenant, chain, q).await? {
+            return Ok(claims);
+        }
+    }
+    let rows = sqlx::query(
+        "SELECT * FROM claims WHERE tenant_id = $1 AND version_id = ANY($2)
+          ORDER BY seq, id",
+    )
+    .bind(tenant)
+    .bind(chain)
+    .fetch_all(db)
+    .await
+    .map_err(storage_err)?;
+    let claims = rows.iter().map(row_to_claim).collect::<Result<_>>()?;
+    Ok(resolve_slice(claims, q))
+}
+
+/// The rule of `resolve_slice` in SQL. It reads each version from its newest
+/// claim backwards until that version has given `limit` facts, so its time does
+/// not grow with the lineage unless few facts are in the scope.
+///
+/// `None` while the database has not checked that every claim can be read. The
+/// same statement asks for that, so it holds for the claims that it sees.
+async fn part_of_claims(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    chain: &[String],
+    q: &FactQuery,
+) -> Result<Option<Vec<Claim>>> {
+    let statuses: Vec<&str> = match q.statuses.as_slice() {
+        [] => vec![status_str(ClaimStatus::Accepted)],
+        given => given.iter().map(|s| status_str(*s)).collect(),
+    };
+    let rows = sqlx::query(
+        "SELECT checked.ready, c.* FROM (
+             SELECT EXISTS (SELECT FROM pg_constraint
+                             WHERE conrelid = 'claims'::regclass
+                               AND conname = 'claims_readable_1' AND convalidated
+                               AND pg_get_constraintdef(oid) = $7) AS ready
+             ) AS checked
+           LEFT JOIN LATERAL (
+             SELECT c.* FROM unnest($2::text[]) AS v(id) CROSS JOIN LATERAL (
+                 SELECT * FROM claims c
+                  WHERE c.tenant_id = $1 AND c.version_id = v.id AND c.seq <= $3
+                    AND c.status = ANY($4)
+                    AND ($5::text IS NULL OR c.scope_path = $5
+                         OR starts_with(c.scope_path, $5 || '.'))
+                    AND NOT EXISTS (
+                        SELECT FROM claims s
+                         WHERE s.tenant_id = $1 AND s.supersedes_id = c.id
+                           AND s.version_id = ANY($2) AND s.seq <= $3)
+                  ORDER BY c.seq DESC LIMIT $6) c
+              WHERE checked.ready
+              ORDER BY c.seq DESC, c.id DESC LIMIT $6) c ON true
+          ORDER BY c.seq, c.id",
+    )
+    .bind(tenant)
+    .bind(chain)
+    .bind(pg_pin(q.as_of_seq).unwrap_or(i64::MAX))
+    .bind(statuses)
+    .bind(&q.scope_prefix)
+    .bind(q.limit.map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
+    .bind(claim_values::DEFINITION.as_str())
+    .fetch_all(db)
+    .await
+    .map_err(storage_err)?;
+    // One row without a claim stands for no fact.
+    let ready = rows.first().is_some_and(|row| row.get("ready"));
+    let claims = rows
+        .iter()
+        .filter(|row| row.get::<Option<&str>, _>("id").is_some());
+    Ok(match ready {
+        true => Some(claims.map(row_to_claim).collect::<Result<_>>()?),
+        false => None,
+    })
+}
+
+/// The values that this accepts are those of `claim_values`. Read there what
+/// another value needs.
 fn row_to_claim(row: &sqlx::postgres::PgRow) -> Result<Claim> {
-    // Vocabulary drift fails CLOSED, as `severity_from_text` and
-    // `row_to_artifact` already do: a value this code does not know is a
-    // newer writer or a corrupt row, and reading it as the most permissive
-    // member of the enum (`Fact`, `Accepted`, `Witnessed`) would quietly
-    // promote a disputed or corrected claim.
-    let unknown = |column: &str, value: &str| {
-        KernelError::Storage(format!("unknown {column} '{value}' in the database"))
-    };
-    let claim_type = match row.get::<String, _>("claim_type").as_str() {
-        "fact" => ClaimType::Fact,
-        "update" => ClaimType::Update,
-        "correction" => ClaimType::Correction,
-        other => return Err(unknown("claim_type", other)),
-    };
-    let status = match row.get::<String, _>("status").as_str() {
-        "accepted" => ClaimStatus::Accepted,
-        "disputed" => ClaimStatus::Disputed,
-        other => return Err(unknown("status", other)),
-    };
-    let provenance = match row.get::<String, _>("provenance").as_str() {
-        "witnessed" => Provenance::Witnessed,
-        "backfilled" => Provenance::Backfilled,
-        "repaired" => Provenance::Repaired,
-        "emergent" => Provenance::Emergent,
-        "coverage_repair" => Provenance::CoverageRepair,
-        other => return Err(unknown("provenance", other)),
-    };
+    let text = |column: &str| row.get::<&str, _>(column);
+    let claim_type = known(&CLAIM_TYPES, "claim_type", text("claim_type"))?;
+    let status = known(&STATUSES, "status", text("status"))?;
+    let provenance = known(&PROVENANCES, "provenance", text("provenance"))?;
     Ok(Claim {
         id: row.get("id"),
         version_id: row.get("version_id"),
@@ -944,8 +1012,8 @@ impl StorageBackend for PgStore {
 
     async fn slice_facts(&self, version_id: &str, q: &FactQuery) -> Result<Vec<Claim>> {
         let chain = self.lineage(version_id).await?;
-        let claims = self.chain_claims(&chain).await?;
-        Ok(resolve_slice(claims, q))
+        let mut db = self.pool.acquire().await.map_err(storage_err)?;
+        visible_claims(&mut db, &self.tenant_id, &chain, q).await
     }
 
     async fn get_claim(&self, claim_id: &str) -> Result<Option<Claim>> {

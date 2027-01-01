@@ -211,6 +211,31 @@ Collection queries use `effective_on` to select business-effective publications;
 this is separate from a ledger sequence pin. See the
 [collection query contract](../guides/collection-vocabularies.md#collection-queries-and-publication-governance-121).
 
+## Time of a fact read
+
+`GET /v1/versions/{id}/facts` with `limit` reads only the newest facts, so its
+time does not grow with the number of claims in the version and its parents.
+Set `limit` when you need the latest facts only. With `scope_prefix`, Server
+passes over the claims of other scopes. A scope with many recent facts is as
+fast. A scope with few facts, or a wrong one, takes a walk over all claims.
+
+Both need one check of all stored claims after the upgrade to 1.7. Server makes it
+[by itself](../guides/server-1.7.md#check-that-stored-claims-can-be-read) in the
+background. Until it is done, they take the time of a full read.
+
+These still read every claim of the version and its parents, and take longer as
+they grow:
+
+- a fact read without `limit` and `scope_prefix`;
+- a context with `as_of_seq`, or for a version without stored digests;
+- the facts layer of a turn without a scope;
+- every claim or event that you append, because its checks use all facts;
+- platform records and activations.
+
+Example with 50 facts from 100,000 claims on one idle PostgreSQL: the newest 50
+took 1 to 2 ms, a scope without any fact 41 ms. The transfer of all claims alone
+took about 270 ms. Measure with your own data.
+
 ## Document filters
 
 To search Markdown files under `notes/` in the collection `manuals`, send this

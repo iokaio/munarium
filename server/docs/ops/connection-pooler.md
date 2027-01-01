@@ -44,7 +44,9 @@ while Servers are connected.
 
 Server needs the second address because migrations hold a lock of their
 session. It opens that connection at start, runs pending migrations and closes
-it. The commands `recovery-epoch`, `document-defaults`, `artifact-damage`,
+it. It opens it once more while it
+[checks the stored claims](../guides/server-1.7.md#check-that-stored-claims-can-be-read).
+The commands `recovery-epoch`, `document-defaults`, `artifact-damage`,
 `console-fleet`, `replicas` and `platform-enroll` use it as well. If the address is
 missing, Server usually stops at start and names the setting. It does not
 notice if PgBouncer has `extra_float_digits` in `ignore_startup_parameters`,

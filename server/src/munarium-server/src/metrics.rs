@@ -20,7 +20,7 @@
 //! task. `render(state)` assembles the whole exposition.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -28,6 +28,9 @@ use munarium_retrieval::build_metrics::{
     ExtractionCacheReason, IndexBuildKind, IndexBuildMetrics, IndexBuildObserver,
     IndexBuildOutcome, IndexBuildPhase, SourceOutcomes,
 };
+
+/// The last answer of `check_claim_values`.
+pub(crate) static CLAIMS_CHECKED: AtomicBool = AtomicBool::new(false);
 
 /// Histogram buckets in seconds. Fixed for every duration metric: request
 /// latencies and provider calls share a range from sub-10ms to the 30s
@@ -43,6 +46,7 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     ("munarium_db_pool_requests_total", "counter", "Explicit database checkouts attempted."),
     ("munarium_db_pool_waits_total", "counter", "Explicit checkouts pending at pool saturation."),
     ("munarium_db_pool_wait_seconds_total", "counter", "Elapsed seconds pending on saturated explicit checkouts."),
+    ("munarium_claims_checked", "gauge", "1 while every stored claim is known to be readable, so that fact reads with a limit or a scope read only their part."),
     ("munarium_admission_requests_total", "counter", "Permit requests at the evidence and inference queues."),
     ("munarium_admission_waits_total", "counter", "Permit requests that had to wait."),
     ("munarium_admission_wait_seconds_total", "counter", "Elapsed seconds waiting for evidence or inference admission."),
@@ -689,6 +693,11 @@ pub fn render_with(
     }
 
     if let Some(pool) = state.pg_pool() {
+        help_type_once(&mut out, "munarium_claims_checked", &mut emitted);
+        out.push_str(&format!(
+            "munarium_claims_checked {}\n",
+            u8::from(CLAIMS_CHECKED.load(Ordering::Relaxed))
+        ));
         help_type_once(&mut out, "munarium_db_pool_connections", &mut emitted);
         out.push_str(&format!("munarium_db_pool_connections {}\n", pool.size()));
         help_type_once(&mut out, "munarium_db_pool_idle", &mut emitted);
