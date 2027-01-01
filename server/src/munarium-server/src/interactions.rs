@@ -7,8 +7,10 @@
 //! The memory store logs and discards records.
 
 mod durable;
+mod refusals;
 pub(crate) use durable::{writer_space, Ticket};
 use durable::{Phase, Write as Pending};
+pub(crate) use refusals::Refusals;
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -92,6 +94,7 @@ pub(crate) const FLUSH_LIMIT: std::time::Duration = std::time::Duration::from_mi
 pub type InteractionSender = Arc<InteractionQueue>;
 
 pub struct InteractionQueue {
+    refusals: Option<Arc<Refusals>>,
     // All handles share the only sender. Taking it closes admission even
     // when the writer is stuck acquiring a database connection.
     sender: Mutex<Option<mpsc::UnboundedSender<Pending>>>,
@@ -149,10 +152,17 @@ impl InteractionQueue {
         if self.sender().take().is_none() {
             return;
         }
-        if tokio::time::timeout(FLUSH_LIMIT, self.closed())
-            .await
-            .is_err()
-        {
+        let flush = async {
+            let counters = async {
+                if let Some(writer) = &self.refusals {
+                    if writer.save(true).await.is_err() {
+                        tracing::warn!("audit refusal counts unconfirmed at shutdown");
+                    }
+                }
+            };
+            tokio::join!(self.closed(), counters);
+        };
+        if tokio::time::timeout(FLUSH_LIMIT, flush).await.is_err() {
             self.writer.abort();
         }
         let dropped = self.pending.load(Ordering::Relaxed);
@@ -252,6 +262,7 @@ pub fn spawn_writer(
     metrics: std::sync::Arc<crate::metrics::Metrics>,
     instance_id: String,
     space: Option<crate::body_budget::Reservation>,
+    refusals: Option<Arc<Refusals>>,
 ) -> InteractionSender {
     let (tx, mut rx) = mpsc::unbounded_channel::<Pending>();
     let online = Arc::new(AtomicBool::new(true));
@@ -323,6 +334,7 @@ pub fn spawn_writer(
         }
     });
     Arc::new(InteractionQueue {
+        refusals,
         online,
         sender: Mutex::new(Some(tx)),
         pending,

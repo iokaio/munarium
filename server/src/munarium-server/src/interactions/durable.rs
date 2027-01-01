@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An operation keeps the same identity across admission, completion and replay.
+use super::refusals::{allowance, Reason};
 use super::{InteractionRecord, InteractionSender, BATCH_BYTES};
 use crate::body_budget::{Budget, Reservation};
 use crate::error::CustomError;
@@ -74,10 +75,12 @@ fn record_bytes(cap: usize) -> usize {
 
 pub(crate) fn writer_space(pool: &Arc<Budget>, cap: usize) -> Result<Reservation, String> {
     let largest = record_bytes(cap);
-    let encoded = BATCH_BYTES.max(largest);
+    let encoded = BATCH_BYTES
+        .max(largest)
+        .saturating_add(allowance(pool.limit));
     let needed = encoded.saturating_add(largest);
     let message = || {
-        format!("MUNARIUM_AUDIT_MEMORY_BYTES needs at least {needed} bytes for a statement and one interaction")
+        format!("MUNARIUM_AUDIT_MEMORY_BYTES needs at least {needed} bytes for refusal counters, a statement and one interaction")
     };
     if needed as u64 > pool.limit {
         return Err(message());
@@ -129,6 +132,12 @@ impl Ticket {
         effect: bool,
     ) -> Result<Self, CustomError> {
         let queue = state.interactions_tx.clone();
+        let counts = queue.refusals.as_ref().cloned();
+        let refuse = |reason| {
+            if let Some(counts) = &counts {
+                counts.count(&row.tenant_id, reason);
+            }
+        };
         let bytes = record_bytes(state.config.interaction_body_max)
             .saturating_add(row.bind_bytes(&state.config.instance_id))
             .saturating_add(row.tenant_id.len());
@@ -140,22 +149,33 @@ impl Ticket {
                 .options()
                 .get_acquire_timeout(),
             stamp: Stamp::new(),
-            charge: Arc::new(state.audit_memory.reserve_exact(bytes)?),
+            charge: Arc::new(
+                state
+                    .audit_memory
+                    .reserve_exact(bytes)
+                    .inspect_err(|_| refuse(Reason::Memory))?,
+            ),
         };
         if !ticket.queue.accepting() {
+            refuse(Reason::Writer);
             return Err(unavailable());
         }
         if effect {
             ticket.stamp.admitted_as = Some(row.tenant_id.clone());
             let mut opening = Opening {
                 ticket: &ticket,
-                ack: ticket.submit(row.clone(), Phase::Admission)?,
+                ack: ticket
+                    .submit(row.clone(), Phase::Admission)
+                    .inspect_err(|_| refuse(Reason::Writer))?,
                 row: Some(row),
             };
             if !matches!(
                 tokio::time::timeout(ticket.timeout, &mut opening.ack).await,
                 Ok(Ok(true))
             ) {
+                if let (Some(counts), Some(tenant)) = (&counts, &ticket.stamp.admitted_as) {
+                    counts.count(tenant, Reason::Writer);
+                }
                 return Err(unavailable());
             }
             opening.row = None;

@@ -2327,8 +2327,20 @@ pub(super) async fn audit(
         }
         Err(e) => (store_note(&e), String::new()),
     };
+    let coverage = match state.pg_pool() {
+        None => String::new(),
+        Some(pool) => match munarium_store_pg::audit_refusals::uncertainty(pool).await {
+            Ok(Some((start, end))) => format!(
+                r#"<p class="notice">Audit refusal counts may be incomplete from {} to {}.</p>"#,
+                start.to_rfc3339(),
+                end.to_rfc3339()
+            ),
+            Ok(None) => String::new(),
+            Err(_) => "<p>Audit refusal count coverage is unavailable.</p>".into(),
+        },
+    };
     let body = format!(
-        r#"{adjusted}<div class="legend">{form}</div><div class="card">{table}{older}</div>
+        r#"{adjusted}{coverage}<div class="legend">{form}</div><div class="card">{table}{older}</div>
 <div class="notice">Every /v1 request is one row (uid-attributed; bodies capped and never shown here — <code>GET /v1/reports/audit?bodies=true</code> has them). Dashboard reads are not captured. One <code>x-munarium-request-id</code> ties a failing response, its log span, and its row together.</div>"#
     );
     render(&admin, "audit", "Audit trail", &body)

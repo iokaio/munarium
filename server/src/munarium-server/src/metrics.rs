@@ -169,6 +169,11 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "Interaction records waiting in the bounded writer channel.",
     ),
     (
+        "munarium_audit_refusals_total",
+        "counter",
+        "Requests refused before dispatch by audit memory or writer availability, by reason.",
+    ),
+    (
         "munarium_interactions_dropped_total",
         "counter",
         "Interaction records rejected by the writer queue or unconfirmed at shutdown.",
@@ -1635,6 +1640,7 @@ mod tests {
         for name in [
             "munarium_http_requests_total",
             "munarium_http_request_duration_seconds",
+            "munarium_audit_refusals_total",
             "munarium_interactions_dropped_total",
             "munarium_interactions_insert_failures_total",
             "munarium_provider_calls_total",

@@ -1208,12 +1208,26 @@ impl AppState {
             .map(|_| crate::interactions::writer_space(&audit_memory, config.interaction_body_max))
             .transpose()
             .map_err(KernelError::InvalidInput)?;
+        let refusals = match ledger.pg_pool() {
+            Some(pool) => Some(
+                crate::interactions::Refusals::start(
+                    &workers,
+                    pool,
+                    metrics.clone(),
+                    audit_memory.limit,
+                )
+                .await
+                .map_err(|_| KernelError::Storage("audit writer registration failed".into()))?,
+            ),
+            None => None,
+        };
         let interactions_tx = crate::interactions::spawn_writer(
             &workers,
             ledger.pg_pool().cloned(),
             metrics.clone(),
             config.instance_id.clone(),
             writer_space,
+            refusals,
         );
         let cache_sizes = crate::memory_plan::CacheSizes::from_env(memory.limit)
             .map_err(KernelError::InvalidInput)?;

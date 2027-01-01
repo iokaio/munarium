@@ -60,6 +60,7 @@ pub mod application_workloads;
 pub mod artifact_damage;
 pub mod artifacts;
 pub mod attempts;
+pub mod audit_refusals;
 pub mod budget;
 pub mod bulk;
 pub mod compute;
