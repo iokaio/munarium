@@ -28,7 +28,6 @@ datastore_serving.rs 3
 evidence_reads.rs 3
 governance_api.rs 5
 inference.rs 12
-inference_report.rs 1
 ingest_api.rs 18
 interactions.rs 1
 mcp_generation.rs 8
@@ -46,7 +45,7 @@ quotas/minute.rs 3
 recovery_epoch.rs 3
 replica_fleet.rs 9
 report_page.rs 2
-reports_api.rs 22
+reports_api.rs 21
 runbooks_api.rs 28
 scale_diagnostics.rs 1
 sessions_api.rs 9

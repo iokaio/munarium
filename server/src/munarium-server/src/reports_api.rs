@@ -1869,7 +1869,16 @@ pub async fn op_evidence_report(
     tenant: &str,
     window: &str,
 ) -> Result<dto::EvidenceReportResponse> {
-    evidence_page(state, tenant, window, &PageQuery::default()).await
+    Ok(evidence_window(state, tenant, window, None).await?.0)
+}
+
+pub(crate) async fn evidence_window(
+    state: &AppState,
+    tenant: &str,
+    window: &str,
+    to: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<(dto::EvidenceReportResponse, chrono::DateTime<chrono::Utc>)> {
+    evidence_page(state, tenant, window, &PageQuery::default(), to).await
 }
 
 async fn evidence_page(
@@ -1877,8 +1886,9 @@ async fn evidence_page(
     tenant: &str,
     window: &str,
     query: &PageQuery,
-) -> Result<dto::EvidenceReportResponse> {
-    let page = query.bind(
+    to: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<(dto::EvidenceReportResponse, chrono::DateTime<chrono::Utc>)> {
+    let mut page = query.bind(
         tenant,
         "evidence",
         "profile_layer",
@@ -1887,16 +1897,14 @@ async fn evidence_page(
         None,
     )?;
     let (window_secs, _) = parse_window(window)?;
-    let rows: Vec<(Option<serde_json::Value>,)> = sqlx::query_as(
-        "SELECT hierarchy FROM session_turns
-          WHERE tenant_id = $1 AND created_at >= $3::timestamptz - make_interval(secs => $2) AND created_at <= $3",
-    )
-    .bind(tenant)
-    .bind(window_secs as f64)
-    .bind(page.at)
-    .fetch_all(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
+    let end = page.after.is_some().then_some(page.at).or(to);
+    let rows =
+        munarium_store_pg::report_windows::evidence_rows(pool(state)?, tenant, window_secs, end)
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+    if let Some((at, _)) = rows.first() {
+        page.at = end.unwrap_or(*at);
+    }
 
     let mut hierarchy_turns = 0i64;
     let mut legacy_turns = 0i64;
@@ -1905,7 +1913,7 @@ async fn evidence_page(
     type Acc = (i64, i64, i64, Vec<String>, Vec<i64>);
     let mut by_layer: std::collections::BTreeMap<(String, String), Acc> = Default::default();
 
-    for (raw,) in rows {
+    for (_, raw) in rows {
         let Some(value) = raw else {
             legacy_turns += 1;
             continue;
@@ -1969,14 +1977,17 @@ async fn evidence_page(
     let next_cursor = page.project(&mut layers, |r: &dto::EvidenceLayerStatsDto| {
         (r.profile.clone(), r.layer.clone())
     })?;
-    Ok(dto::EvidenceReportResponse {
-        next_cursor,
-        window: window.to_string(),
-        hierarchy_turns,
-        legacy_turns,
-        completeness_available,
-        layers,
-    })
+    Ok((
+        dto::EvidenceReportResponse {
+            next_cursor,
+            window: window.to_string(),
+            hierarchy_turns,
+            legacy_turns,
+            completeness_available,
+            layers,
+        },
+        page.at,
+    ))
 }
 
 /// Nearest-rank percentile. Empty is 0 — no observations is not a latency.
@@ -2001,7 +2012,9 @@ pub async fn evidence_report(
     ctx.require_mgmt()?;
     let window = q.window.as_deref().unwrap_or("24h");
     Ok(Json(
-        evidence_page(&state, &ctx.tenant_id, window, &query).await?,
+        evidence_page(&state, &ctx.tenant_id, window, &query, None)
+            .await?
+            .0,
     ))
 }
 

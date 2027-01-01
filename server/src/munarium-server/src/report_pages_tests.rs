@@ -547,3 +547,56 @@ async fn ranked_visibility_spans_xid_wrap_and_old_rows() {
         );
     }
 }
+
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+async fn pg_evidence_default_end_uses_database_time_and_survives_paging() {
+    let (_db, state, tenant) = crate::inference::report::tests::skewed_clock().await;
+    let pool = state.pg_pool().unwrap();
+    sqlx::query("INSERT INTO runbooks(tenant_id,runbook_ref,yaml) SELECT $1,'book@'||n,$2 FROM generate_series(1,3) n")
+        .bind(tenant).bind(include_str!("../../../runbooks/pipelines/diligence-hierarchy.yaml")).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO sessions (tenant_id,id,uid,runbook_ref,access_level) VALUES ($1,'s','user-1','book@1',0)").bind(tenant).execute(pool).await.unwrap();
+    let created: chrono::DateTime<chrono::Utc>=sqlx::query_scalar("INSERT INTO session_turns(tenant_id,session_id,ordinal,uid,query,collections_searched,hits,envelope,hierarchy,created_at)
+        SELECT $1,'s',n,'user-1','fiction','{books}','[]','[]',jsonb_build_object('profile','research','intent_explicit',true,'completeness_available',false,
+        'conflicts_policy','disclose','layers',jsonb_build_array(jsonb_build_object('layer','layer-'||n,'role','supporting','requirement','required','block','document_hits','supports_completeness',false,'elapsed_ms',5))),now()-interval '1 second' FROM generate_series(1,3) n RETURNING created_at")
+        .bind(tenant).fetch_one(pool).await.unwrap();
+
+    assert!(created > chrono::Utc::now());
+    let first = get(&state, "evidence?limit=2", "operator", 200).await;
+    assert_eq!(first["hierarchy_turns"], 3);
+    assert_eq!(first["layers"].as_array().unwrap().len(), 2);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let access = munarium_access::AccessCtx::unrestricted("operator", tenant);
+    let mut args = serde_json::json!({"kind":"evidence","window":"1h","limit":2});
+    let operator = crate::mcp_operator::read(&state, &access, "report", args.as_object().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(operator["summary"]["hierarchy_turns"], 3);
+    args["cursor"] = operator["next_cursor"].clone();
+    assert!(args["cursor"].is_string());
+
+    // Move only the fixture clock. A new first page should no longer see
+    // these turns, while the cursor must keep its original upper bound.
+    sqlx::query("RESET search_path")
+        .execute(pool)
+        .await
+        .unwrap();
+    let second = get(
+        &state,
+        &format!("evidence?limit=1&cursor={cursor}"),
+        "operator",
+        200,
+    )
+    .await;
+    assert_eq!(second["hierarchy_turns"], 3);
+    assert_eq!(second["layers"][0]["layer"], "layer-3");
+    assert!(second["next_cursor"].is_null());
+    let more = crate::mcp_operator::read(&state, &access, "report", args.as_object().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(more["summary"], operator["summary"]);
+    assert_eq!(more["items"].as_array().unwrap().len(), 1);
+    assert!(more["next_cursor"].is_null());
+    let fresh = get(&state, "evidence?limit=2", "operator", 200).await;
+    assert_eq!(fresh["hierarchy_turns"], 0);
+}

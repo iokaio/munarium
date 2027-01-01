@@ -3,11 +3,7 @@
 //! of fields. Never serialize a management DTO, database error or source label.
 use crate::{
     error::ApiError,
-    inference::{
-        self,
-        report::{op_inference_report, InferenceReportQuery},
-        LoadedConfig, StatusState,
-    },
+    inference::{self, report::inference_window, LoadedConfig, StatusState},
     mcp_tools::{decode_cursor, encode_cursor, DEFAULT_PAGE},
     reports_api,
     state::AppState,
@@ -90,16 +86,31 @@ pub(crate) async fn read(
             .collect();
         return Ok(json!({"state":"observed","items":items,"next_cursor":next}));
     }
-    let start = match after {
-        Some((offset, s)) if s.is_empty() => offset.parse::<usize>().map_err(|_| invalid())?,
-        Some(_) => return Err(invalid().into()),
-        None => 0,
+    // Older report cursors carry only the offset. For inference and
+    // evidence, keep the first page's end in the spare cursor field.
+    let (start, at) = match after {
+        Some((offset, value)) => {
+            let at = if value.is_empty() {
+                None
+            } else if matches!(kind, "inference" | "evidence") {
+                Some(value.parse::<DateTime<Utc>>().map_err(|_| invalid())?)
+            } else {
+                return Err(invalid().into());
+            };
+            (offset.parse::<usize>().map_err(|_| invalid())?, at)
+        }
+        None => (0, None),
     };
-    let Ok(Ok((summary, rows))) = timeout(BUDGET, report(state, tenant, kind, window)).await else {
+    let Ok(Ok((summary, rows, end_at))) =
+        timeout(BUDGET, report(state, tenant, kind, window, at)).await
+    else {
         return Ok(unknown());
     };
     let end = start.saturating_add(limit).min(rows.len());
-    let next = (end < rows.len()).then(|| encode_cursor(&fp, &(end.to_string(), String::new())));
+    let next = (end < rows.len()).then(|| {
+        let at = end_at.map(|at| at.to_rfc3339()).unwrap_or_default();
+        encode_cursor(&fp, &(end.to_string(), at))
+    });
     Ok(
         json!({"state":"observed","window":window,"summary":summary,"items":&rows[start.min(end)..end],"next_cursor":next}),
     )
@@ -294,7 +305,8 @@ async fn report(
     tenant: &str,
     kind: &str,
     window: &str,
-) -> munarium_core::Result<(Value, Vec<Value>)> {
+    at: Option<DateTime<Utc>>,
+) -> munarium_core::Result<(Value, Vec<Value>, Option<DateTime<Utc>>)> {
     match kind {
         "traffic" => {
             let report = reports_api::op_timeseries(state, tenant, window, None).await?;
@@ -309,7 +321,7 @@ async fn report(
                     })
                 })
                 .collect();
-            Ok((json!({"bucket_seconds":report.bucket_seconds}), rows))
+            Ok((json!({"bucket_seconds":report.bucket_seconds}), rows, None))
         }
         "endpoints" => {
             let report = reports_api::op_endpoints(state, tenant, window, 100).await?;
@@ -324,16 +336,11 @@ async fn report(
                     })
                 })
                 .collect();
-            Ok((json!({"top":100}), rows))
+            Ok((json!({"top":100}), rows, None))
         }
         "inference" => {
-            let to = Utc::now();
             let (seconds, _) = reports_api::parse_window(window)?;
-            let query = InferenceReportQuery {
-                from: Some(to - chrono::Duration::seconds(seconds)),
-                to: Some(to),
-            };
-            let report = op_inference_report(state, tenant, query).await?;
+            let report = inference_window(state, tenant, seconds, at).await?;
             let rows = report
                 .endpoints
                 .into_iter()
@@ -345,10 +352,14 @@ async fn report(
                     })
                 })
                 .collect();
-            Ok((json!({"from":report.from,"to":report.to}), rows))
+            Ok((
+                json!({"from":report.from,"to":report.to}),
+                rows,
+                Some(report.to),
+            ))
         }
         "evidence" => {
-            let report = reports_api::op_evidence_report(state, tenant, window).await?;
+            let (report, end_at) = reports_api::evidence_window(state, tenant, window, at).await?;
             let rows = report
                 .layers
                 .into_iter()
@@ -363,6 +374,7 @@ async fn report(
                 json!({"hierarchy_turns":report.hierarchy_turns,"legacy_turns":report.legacy_turns,
                 "completeness_available":report.completeness_available}),
                 rows,
+                Some(end_at),
             ))
         }
         _ => Err(KernelError::InvalidInput("unknown report kind".into())),

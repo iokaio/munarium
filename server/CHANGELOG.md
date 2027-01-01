@@ -29,6 +29,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.2 (unreleased)
 
+- Inference and evidence reports take their default end from the PostgreSQL
+  clock. A Server clock behind the database no longer hides the newest entries.
+
 - Searching Server logs by user ID no longer works. Use `request_id`
   to find the [audit record](docs/guides/server-1.7.md#find-a-request-in-the-audit-trail),
   which still includes the user ID. Query expansion logs report a count
