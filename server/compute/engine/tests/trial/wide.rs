@@ -2,7 +2,7 @@
 //! Tables with many columns. Cells are read when a program asks for them, so
 //! work and memory must follow the cells in use, and every way to read a cell
 //! must give the value that is in the table.
-use engine::{Column, Input, MAX_ROWS, MAX_TABLE_BYTES};
+use engine::{Column, Input, Profile};
 use serde_json::{json, Value};
 use std::fmt::Write;
 
@@ -215,7 +215,7 @@ pub fn reserve(name: &str) -> u64 {
     }
 }
 
-pub fn setup(name: &str, input: &mut Input) -> Value {
+pub fn setup(name: &str, profile: &Profile, input: &mut Input) -> Value {
     let mut parts = name.split(' ').skip(1);
     let task = parts.next().unwrap();
     let place = parts.next().unwrap();
@@ -234,7 +234,7 @@ pub fn setup(name: &str, input: &mut Input) -> Value {
         _ => {}
     }
     let mut names: Vec<_> = (0..width).map(|i| format!("c{i}")).collect();
-    let max = MAX_TABLE_BYTES as usize;
+    let max = profile.table_bytes as usize;
     let mut data = Vec::with_capacity(max);
     if !matches!(
         task,
@@ -250,8 +250,11 @@ pub fn setup(name: &str, input: &mut Input) -> Value {
         let columns = json!(names);
         let mut row = [cell, ","].concat().repeat(width).into_bytes();
         *row.last_mut().unwrap() = b'\n';
-        let n = ((max - data.len()) / row.len()).min(MAX_ROWS as usize);
-        data.extend(row.repeat(n));
+        let n = ((max - data.len()) / row.len()).min(profile.rows as usize);
+        // A second copy would not fit beside the memory of a large program.
+        for _ in 0..n {
+            data.extend_from_slice(&row);
+        }
         set_columns(names, input);
         input.table = data;
         input.expected_rows = Some(n as u64);
@@ -276,7 +279,7 @@ pub fn setup(name: &str, input: &mut Input) -> Value {
     data.push(b'\n');
     set_columns(names, input);
     let size = width + 4;
-    let n = ((max - data.len()) / size).min(MAX_ROWS as usize);
+    let n = ((max - data.len()) / size).min(profile.rows as usize);
     let (mut sums, mut groups, mut distinct) = ([0; 2], [0; 2], [false; 10]);
     let (mut values, mut others) = (Vec::new(), 0);
     for i in 0..n {

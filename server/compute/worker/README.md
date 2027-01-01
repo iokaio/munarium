@@ -69,6 +69,9 @@ before anything runs. The answer names the limit:
 | `program_bytes` | 8,192 | `program-limit`, limit `program_bytes` |
 | `output_bytes` | 32,768 | `program-limit`, limit `output` |
 
+With [large tables](#large-tables) the first two numbers are those of the
+profile in Open.
+
 `program-limit` therefore does not always mean that a program ran. A refusal
 carries no fuel, memory or row count.
 
@@ -107,6 +110,53 @@ disabled. Linux must provide procfs, `close_range` and seccomp. The worker
 refuses to start when `/proc/thread-self/children` is missing, that is, on a
 kernel built without `CONFIG_PROC_CHILDREN`.
 
+## Large tables
+
+`COMPUTE_LARGE=enabled` adds a second profile, `large`. It is off by default,
+and any value other than `enabled` or `disabled` stops the start. The worker
+offers the profile in Describe. Without the setting it refuses an Open that
+names it and runs nothing.
+
+| | Standard | Large |
+|---|---:|---:|
+| Rows | 100,000 | 1,000,000 |
+| `table_bytes` | 33,554,432 | 268,435,456 |
+| Memory of the guest | 128 MiB | 512 MiB |
+| `RLIMIT_DATA` and resident peak of the child | 256 MiB | 1 GiB |
+| Time for the child, including startup | 10 seconds | 30 seconds |
+| Time for the request | 15 seconds | 45 seconds |
+| Slots taken | one of two | both |
+
+The child starts with the name of its profile and prepares that guest, memory
+and time before it reads any input. It ends if Open names another profile. A
+large run takes both slots in one step, so it starts only when nothing else
+runs, and a run that comes during it is refused.
+
+Give the container at least 1536 MiB of memory. That covers the child, the table
+that the parent holds and a margin. The worker reads the limit of its control
+group and does not start below this amount, because the kernel would otherwise
+end the whole worker during a run. Where no control group shows a limit, as
+outside a container, it starts with a warning. Allow more than 45 seconds before
+forcing termination.
+
+On 1 January 2027 a worker container of 1536 MiB and one processor ran large
+tables one after the other for ten minutes. The processor was a Threadripper PRO
+5975WX under Docker on Windows. Server and PostgreSQL ran beside the worker, and
+each run read the same table of 256 MiB and 1,000,000 rows from PostgreSQL. All
+49 runs ended as expected:
+
+| Program | Runs | Whole request, seconds (median, longest) |
+|---|---:|---:|
+| Group by one column | 10 | 8.0, 8.9 |
+| Group, sort and count distinct values | 10 | 10.0, 10.4 |
+| Endless loop, ends at the work limit | 10 | 13.9, 16.3 |
+| Fills its memory, ends at the memory limit | 10 | 5.0, 5.1 |
+| Slowest mix, ends at the work limit | 9 | 26.3, 27.4 |
+
+The child reached 788 MiB. The container reached 1,037 MiB in samples taken every
+few seconds. The memory of Server rose by at most 7 MiB during a run. Server was
+a test build.
+
 ## Container image
 
 `server/compute/Dockerfile` builds the worker for Linux on glibc. Build it from
@@ -139,7 +189,9 @@ The second command starts the image with these restrictions and amounts on a
 network without a way out. It runs the worked example, a program that reaches
 the work limit, one that reaches the memory limit, two tables of the largest
 size at the same time and a table of 300 columns and 100,000 rows, while probes
-run in the container. It then stops the container and expects a clean exit.
+run in the container. It then stops the container and expects a clean exit. It
+then does the same with large tables: 1536 MiB, one table of the largest size, a
+second caller that is refused, and a container of 1535 MiB that must not start.
 
 AMD64 is tested. ARM64 is not offered yet: the Dockerfile accepts it, but no
 ARM64 image has been built or run.

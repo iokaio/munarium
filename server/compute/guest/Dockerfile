@@ -10,15 +10,18 @@ FROM ghcr.io/webassembly/wasi-sdk:wasi-sdk-35@sha256:0a1e96c278f235f8c93ec53da49
 WORKDIR /src
 COPY --from=source /src .
 ENV SOURCE_DATE_EPOCH=0
-RUN /opt/wasi-sdk/bin/clang -std=gnu11 -O3 -DNDEBUG -D_GNU_SOURCE \
+# One guest for each setting. They differ only in their fixed memory.
+RUN mkdir /raw && for guest in guest:134217728 guest-large:536870912; do \
+    bytes=${guest#*:}; \
+    /opt/wasi-sdk/bin/clang -std=gnu11 -O3 -DNDEBUG -D_GNU_SOURCE \
     -mexec-model=reactor -mno-simd128 -mno-bulk-memory -mno-bulk-memory-opt \
-    -Wl,--strip-all,--initial-memory=134217728,--max-memory=134217728,-z,stack-size=2097152 \
-    guest.c dtoa.c libregexp.c libunicode.c -o /guest.wasm
+    -Wl,--strip-all,--initial-memory=$bytes,--max-memory=$bytes,-z,stack-size=2097152 \
+    guest.c dtoa.c libregexp.c libunicode.c -o /raw/${guest%:*}.wasm || exit 1; done
 
 FROM source AS localize
-COPY --from=compiler /guest.wasm /tmp/raw.wasm
+COPY --from=compiler /raw /raw
 COPY localize.py .
 RUN python localize.py
 
 FROM scratch
-COPY --from=localize /guest.wasm /
+COPY --from=localize /out /

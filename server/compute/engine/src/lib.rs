@@ -14,6 +14,40 @@ pub const SANDBOX_BYTES: u64 = 128 * 1024 * 1024;
 pub const PROCESS_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_DEADLINE_MS: u64 = 10_000;
 
+/// The limits that differ between the two settings. All others are common.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Profile {
+    pub name: &'static str,
+    pub rows: u64,
+    pub table_bytes: u64,
+    /// Fixed when the guest is built.
+    pub sandbox_bytes: u64,
+    pub process_bytes: u64,
+    pub deadline_ms: u64,
+}
+pub static STANDARD: Profile = Profile {
+    name: munarium_compute_wire::STANDARD,
+    rows: MAX_ROWS,
+    table_bytes: MAX_TABLE_BYTES,
+    sandbox_bytes: SANDBOX_BYTES,
+    process_bytes: PROCESS_BYTES,
+    deadline_ms: MAX_DEADLINE_MS,
+};
+pub static LARGE: Profile = Profile {
+    name: munarium_compute_wire::LARGE,
+    rows: 1_000_000,
+    table_bytes: 256 * 1024 * 1024,
+    sandbox_bytes: 512 * 1024 * 1024,
+    process_bytes: 1024 * 1024 * 1024,
+    deadline_ms: 30_000,
+};
+
+impl Profile {
+    pub fn named(name: &str) -> Option<&'static Self> {
+        [&STANDARD, &LARGE].into_iter().find(|p| p.name == name)
+    }
+}
+
 // Calibrated for the standard profile. See the engine trial.
 pub const BASE_FUEL: u64 = 1_000_000_000;
 pub const FUEL_PER_BYTE: u64 = 256;
@@ -90,7 +124,7 @@ pub struct Column {
     pub nullable: bool,
 }
 
-/// The caller may shorten these limits. The standard profile sets hard ceilings.
+/// The caller may shorten these limits. The profile sets hard ceilings.
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub output_bytes: u32,
@@ -153,9 +187,10 @@ fn unavailable() -> Failure {
 /// Load the compiled guest before restricting executable mappings, then
 /// install Linux process restrictions before reading the request. Exit on
 /// failure. Other platforms and unprepared children cannot run programs.
+/// The child then runs under the limits of this profile and no others.
 #[cfg(target_os = "linux")]
-pub fn prepare_process() -> Result<(), Failure> {
-    runtime::prepare()
+pub fn prepare_process(profile: &'static Profile) -> Result<(), Failure> {
+    runtime::prepare(profile)
 }
 
 #[cfg(target_os = "linux")]
@@ -171,7 +206,7 @@ pub fn run(input: Input) -> Outcome {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn prepare_process() -> Result<(), Failure> {
+pub fn prepare_process(_profile: &'static Profile) -> Result<(), Failure> {
     Err(unavailable())
 }
 

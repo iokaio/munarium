@@ -14,7 +14,7 @@ use hyper_util::rt::TokioIo;
 use std::{
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -45,6 +45,7 @@ pub struct FakeWorker {
     slots: Arc<Semaphore>,
     bytes: Arc<AtomicU64>,
     cancellations: Arc<AtomicU64>,
+    opened: Arc<Mutex<Vec<(String, u64)>>>,
 }
 
 impl Default for FakeWorker {
@@ -66,7 +67,17 @@ impl Default for FakeWorker {
             slots: Arc::new(Semaphore::new(2)),
             bytes: Arc::default(),
             cancellations: Arc::default(),
+            opened: Arc::default(),
         }
+    }
+}
+
+impl FakeWorker {
+    /// As with the large setting in the worker.
+    pub fn with_large() -> Self {
+        let mut worker = Self::default();
+        worker.description.profiles.push(large_limits(1, 1));
+        worker
     }
 }
 
@@ -98,6 +109,10 @@ impl FakeWorker {
     }
     pub fn table_bytes(&self) -> u64 {
         self.bytes.load(Ordering::Relaxed)
+    }
+    /// The profile and the remaining milliseconds of each request so far.
+    pub fn opened(&self) -> Vec<(String, u64)> {
+        self.opened.lock().map(|v| v.clone()).unwrap_or_default()
     }
     pub fn cancelled(&self) -> u64 {
         self.cancellations.load(Ordering::Relaxed)
@@ -200,15 +215,28 @@ impl Compute for FakeWorker {
         let Some(run_request::Frame::Open(o)) = input.message().await?.and_then(|r| r.frame) else {
             return Err(Status::invalid_argument("expected Open"));
         };
+        if let Ok(mut opened) = self.opened.lock() {
+            opened.push((o.profile.clone(), o.deadline_ms));
+        }
         if self.disconnect == Some(Disconnect::Open) {
             return Err(Status::unavailable("test disconnect"));
         }
         let (tx, rx) = mpsc::channel(2);
+        let offered = |o: &Open| {
+            let mut profiles = self.description.profiles.iter();
+            profiles.any(|l| l.profile == o.profile)
+        };
         let admission = validate_open(&o).and_then(|budget| {
+            if !offered(&o) {
+                return Err(incompatible());
+            }
             if let Some(f) = self.refusal.clone() {
                 return Err(f);
             }
-            let slot = self.slots.clone().try_acquire_owned().map_err(|_| {
+            // A large run is the only one.
+            let permits = if o.profile == LARGE { 2 } else { 1 };
+            let slots = self.slots.clone().try_acquire_many_owned(permits);
+            let slot = slots.map_err(|_| {
                 Failure::new(FailureKind::Overloaded, "busy", "All slots are busy.")
             })?;
             Ok((budget, slot, Upload::new(o.clone())?))

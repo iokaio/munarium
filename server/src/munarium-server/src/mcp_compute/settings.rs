@@ -7,6 +7,8 @@ use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 #[derive(Clone)]
 pub(crate) struct Connection {
     pub(super) files: [String; 4],
+    /// The operator allows tables above the standard limits.
+    pub(super) large: bool,
     #[cfg(test)]
     pub(crate) test_channel: Option<tonic::transport::Channel>,
 }
@@ -23,12 +25,19 @@ const KEYS: [&str; 4] = [
     "MUNARIUM_COMPUTE_KEY_FILE",
 ];
 
+const LARGE: &str = "MUNARIUM_COMPUTE_LARGE";
+
 impl Connection {
     pub(crate) fn from_lookup(
         get: impl Fn(&str) -> Option<String>,
     ) -> Result<Option<Self>, String> {
+        let large = match get(LARGE).as_deref() {
+            None | Some("disabled") => false,
+            Some("enabled") => true,
+            Some(_) => return Err(format!("{LARGE} must be enabled or disabled")),
+        };
         let settings = KEYS.map(get);
-        if settings.iter().all(Option::is_none) {
+        if settings.iter().all(Option::is_none) && !large {
             return Ok(None);
         }
         let missing: Vec<_> = KEYS
@@ -44,6 +53,7 @@ impl Connection {
         };
         let connection = Self {
             files: [url, ca, cert, key],
+            large,
             #[cfg(test)]
             test_channel: None,
         };
@@ -85,7 +95,15 @@ impl Connection {
     pub(crate) fn fixture(channel: tonic::transport::Channel) -> Self {
         Self {
             files: Default::default(),
+            large: false,
             test_channel: Some(channel),
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn with_large(self) -> Self {
+        Self {
+            large: true,
+            ..self
         }
     }
 }
@@ -123,6 +141,17 @@ mod tests {
             McpSettings::from_lookup(|k| KEYS.contains(&k).then(|| "http://localhost".into()))
                 .unwrap_err();
         assert!(err.contains("HTTPS"));
+    }
+    #[test]
+    fn large_setting_is_off_by_default_and_needs_a_worker() {
+        let with = |large: &'static str| {
+            McpSettings::from_lookup(move |k| (k == LARGE).then(|| large.into())).map(|s| s.compute)
+        };
+        assert!(with("disabled").unwrap().is_none());
+        assert!(with("enabled").unwrap_err().contains(KEYS[0]));
+        for wrong in ["true", "Enabled"] {
+            assert!(with(wrong).unwrap_err().contains(LARGE), "{wrong:?}");
+        }
     }
     #[tokio::test]
     async fn describe_uses_mutual_tls_and_reloads_credentials_for_each_connection() {

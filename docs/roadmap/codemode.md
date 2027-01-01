@@ -382,7 +382,7 @@ The standard profile is the default. The large profile needs the streaming stora
 - **Refuse, do not queue.** A worker accepts a run only when it has a free slot. When every slot is busy, the caller gets `overloaded` at once and can retry.
 - **Attempts count, including failures.** Once the quota stage is complete they count against the per-tenant and per-credential [quotas](operations.md#rate-limits-and-quotas-per-tenant-and-application). Until then, one credential may have one run in progress at a time.
 - **Matrix evidence is small by default.** A Matrix query seals at most [500 rows and 1 MiB per query contract, and 10,000 rows and 8 MiB per source](../../matrix/src/munarium-matrix-types/src/assets.rs), whichever is smaller, unless an administrator raises them. Large tables need those settings raised too, or another system that seals them.
-- **Large needs streaming.** Server reads a whole artifact into memory today. The large profile waits for the streaming storage in [SL3](limits.md#work-units).
+- **Large needs streaming.** Server passes a table on to the worker in parts and does not hold it in memory. The large profile is off by default. It stays closed until its own containment check, its load test and the accuracy evaluation have passed.
 
 **Parquet.** Server stores Parquet evidence but does not decode it. Version 1 returns `evidence-not-computable`. A later version could decode it inside the worker, which would add a second complex parser to the sandbox and needs its own review.
 

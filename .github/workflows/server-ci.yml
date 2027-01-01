@@ -398,6 +398,12 @@ jobs:
         run: |
           cargo test --locked --release -p engine -p worker | tee "$RUNNER_TEMP/embedded.log"
           grep -q '^test two_full_tables \.\.\. ok$' "$RUNNER_TEMP/embedded.log"
+      # One case at a time in a child of at most 1 GiB. "full reads" stays out:
+      # on a fast processor it already needs 22 of its 30 seconds.
+      - name: engine cases for large tables
+        run: |
+          cargo test --locked --release -p engine -p worker --test trial -- large "full reads" | tee "$RUNNER_TEMP/large.log"
+          test "$(grep -c '^large .* exit status: 0 pass ' "$RUNNER_TEMP/large.log")" = 30
       - name: private protocol tests with its test worker
         working-directory: server
         run: |
@@ -425,6 +431,12 @@ jobs:
         run: >-
           MUNARIUM_TOKEN_SECRET=only-for-config
           docker compose -f docker-compose.yml -f docker-compose.code-mode.yml config --quiet
+      - name: Compose file for large tables
+        working-directory: server
+        run: >-
+          MUNARIUM_TOKEN_SECRET=only-for-config
+          docker compose -f docker-compose.yml -f docker-compose.code-mode.yml
+          -f docker-compose.code-mode-large.yml config --quiet
 
   cargo-deny:
     permissions:

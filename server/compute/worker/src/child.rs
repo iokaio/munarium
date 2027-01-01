@@ -7,9 +7,10 @@ use munarium_compute_wire::{
 use prost::Message;
 use std::io::{self, Read, Write};
 
-pub fn run() -> io::Result<()> {
+pub fn run(profile: &str) -> io::Result<()> {
+    let profile = engine::Profile::named(profile).ok_or(io::ErrorKind::InvalidInput)?;
     #[cfg(not(feature = "test-engine"))]
-    engine::prepare_process().map_err(|_| io::ErrorKind::Unsupported)?;
+    engine::prepare_process(profile).map_err(|_| io::ErrorKind::Unsupported)?;
     let mut stdin = io::stdin().lock();
     let mut length = [0; 4];
     stdin.read_exact(&mut length)?;
@@ -20,7 +21,9 @@ pub fn run() -> io::Result<()> {
     let mut header = vec![0; n];
     stdin.read_exact(&mut header)?;
     let open = Open::decode(&header[..]).map_err(|_| io::ErrorKind::InvalidData)?;
-    if open.table_bytes > engine::MAX_TABLE_BYTES
+    // This process was prepared for one profile and runs no other.
+    if open.profile != profile.name
+        || open.table_bytes > profile.table_bytes
         || open.program_bytes > u64::from(engine::MAX_PROGRAM_BYTES)
         || open.output_bytes > u64::from(engine::MAX_OUTPUT_BYTES)
         || open.columns.len() > engine::MAX_COLUMNS as usize
@@ -64,13 +67,13 @@ pub fn run() -> io::Result<()> {
         expected_rows: open.expected_rows,
         limits: engine::Limits {
             output_bytes: open.output_bytes as u32,
-            deadline_ms: open.deadline_ms.min(engine::MAX_DEADLINE_MS),
+            deadline_ms: open.deadline_ms.min(profile.deadline_ms),
         },
     };
     #[cfg(not(feature = "test-engine"))]
     let answer = engine::run(input);
     #[cfg(feature = "test-engine")]
-    let answer = stand_in(input);
+    let answer = stand_in(input, profile);
     respond(Done {
         outcome: Some(match answer.result {
             Ok(json) => Outcome::CanonicalJson(json),
@@ -125,7 +128,7 @@ fn convert(e: engine::Failure) -> Failure {
 
 // Compiled only into the debug test executable. Never interpret the input.
 #[cfg(feature = "test-engine")]
-fn stand_in(i: engine::Input) -> engine::Outcome {
+fn stand_in(i: engine::Input, profile: &engine::Profile) -> engine::Outcome {
     use std::{thread::sleep, time::Duration};
     let json = match i.program.as_str() {
         "block" => {
@@ -159,7 +162,7 @@ fn stand_in(i: engine::Input) -> engine::Outcome {
         "limits" => {
             let mut fixed = true;
             for (resource, bytes) in [
-                (libc::RLIMIT_DATA, engine::PROCESS_BYTES),
+                (libc::RLIMIT_DATA, profile.process_bytes),
                 (libc::RLIMIT_CORE, 0),
                 (libc::RLIMIT_STACK, 8 << 20),
             ] {
@@ -177,7 +180,7 @@ fn stand_in(i: engine::Input) -> engine::Outcome {
             fixed.to_string().into_bytes()
         }
         "memory" => {
-            let v = vec![7u8; engine::PROCESS_BYTES as usize - (20 << 20)];
+            let v = vec![7u8; profile.process_bytes as usize - (20 << 20)];
             let mut extra = Vec::<u8>::new();
             let denied = extra.try_reserve_exact(32 << 20).is_err();
             sleep(Duration::from_millis(300));

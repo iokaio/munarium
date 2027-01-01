@@ -136,6 +136,9 @@ const _: () = assert!(POSTGRES_SOURCE_LIMIT == 256 * 1024 * 1024);
 
 /// A private sink for original bytes. Nothing it receives may be released
 /// until the complete read, digest check and authorization checks succeed.
+/// The one exception is the compute worker. It gets earlier windows while the
+/// read goes on, checks length and digest itself before it starts a program,
+/// and never gets the last window of a table that failed these checks here.
 #[async_trait]
 pub trait SourceReceiver: Send {
     async fn receive(&mut self, offset: u64, bytes: Vec<u8>) -> Result<()>;

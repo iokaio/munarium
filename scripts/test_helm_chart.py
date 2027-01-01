@@ -447,6 +447,9 @@ def without_temporary_disk(rendered: str) -> str:
 
 
 COMPUTE = ["--set", "compute.enabled=true", "--set", "compute.image.repository=example.invalid/compute"]
+LARGE = [*COMPUTE, "--set", "compute.large=true",
+         "--set", "compute.resources.limits.memory=1536Mi",
+         "--set", "compute.terminationGracePeriodSeconds=46"]
 COMPUTE_ENV = [
     '- { name: MUNARIUM_COMPUTE_URL, value: "https://munarium-compute:50052" }',
     "- { name: MUNARIUM_COMPUTE_CA_FILE, value: /etc/munarium/compute/ca.crt }",
@@ -588,6 +591,32 @@ class ComputeWorkerTests(unittest.TestCase):
             self.assertNotEqual(out.returncode, 0, args)
             self.assertIn(message, out.stderr, args)
 
+    def test_large_tables_set_both_sides_and_need_more_memory_and_time(self):
+        docs = documents(*LARGE, *BUILDER)
+        worker = named(docs, "Deployment", "munarium-compute")
+        self.assertEqual(env_lines(worker)[-1], "- { name: COMPUTE_LARGE, value: enabled }")
+        self.assertIn("memory: 1536Mi", worker)
+        self.assertIn("terminationGracePeriodSeconds: 46", worker)
+        serving = named(docs, "Deployment", "munarium-server")
+        self.assertEqual(env_lines(serving)[-5:],
+                         [*COMPUTE_ENV, "- { name: MUNARIUM_COMPUTE_LARGE, value: enabled }"])
+        self.assertNotIn("LARGE", named(docs, "Deployment", "munarium-builder"))
+        standard = render(*COMPUTE)
+        self.assertEqual(standard.returncode, 0, standard.stderr)
+        self.assertNotIn("LARGE", standard.stdout)
+        for off in ("false", "null"):
+            self.assertEqual(render(*COMPUTE, "--set", f"compute.large={off}").stdout, standard.stdout)
+        for args, message in (
+            (["--set", "compute.resources.limits.memory=1535Mi"],
+             "limits.memory (1535Mi) must be at least 1536Mi with compute.large"),
+            (["--set", "compute.resources.limits.memory=null"], "limits.memory (none) must be at least 768Mi"),
+            (["--set", "compute.terminationGracePeriodSeconds=45"], "must be above 45 with compute.large"),
+            (["--set-string", "compute.large=yes"], 'compute.large must be true or false; got "yes"'),
+        ):
+            out = render(*LARGE, *args)
+            self.assertNotEqual(out.returncode, 0, args)
+            self.assertIn(message, out.stderr, args)
+
 
 POD_RESTRICTED = [
     "        runAsNonRoot: true",
@@ -668,8 +697,8 @@ class RestrictedPodTests(unittest.TestCase):
     """Every pod that the chart creates itself. CloudNativePG and the gateway's
     controller create the pods for `Cluster` and `Gateway`."""
 
-    def workloads(self) -> list[str]:
-        docs = documents(*BUILDER, *COMPUTE, "--set", "metrics.scrapeAnnotations=true")
+    def workloads(self, compute: list[str] = COMPUTE) -> list[str]:
+        docs = documents(*BUILDER, *compute, "--set", "metrics.scrapeAnnotations=true")
         return [d for d in docs if "\n      containers:\n" in d]
 
     def test_every_pod_has_the_settings_that_restricted_asks_for(self):
@@ -683,6 +712,11 @@ class RestrictedPodTests(unittest.TestCase):
         for name, doc in zip(names, sorted(found, key=lambda d: re.search(r"^  name: (.+)$", d, re.MULTILINE)[1])):
             with self.subTest(workload=name):
                 self.assertEqual(restricted_gaps(doc), [])
+        large = self.workloads(LARGE)
+        self.assertEqual(len(large), len(found))
+        self.assertEqual(sum("_LARGE, value: enabled" in doc for doc in large), 2)
+        for doc in large:
+            self.assertEqual(restricted_gaps(doc), [])
 
     def test_each_missing_or_forbidden_setting_is_found(self):
         for doc in self.workloads():

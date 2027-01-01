@@ -12,6 +12,19 @@ for registry availability, digests and public signing instructions. The detailed
   replicas before using parts. The existing single request still accepts up
   to 100,000 entries and returns the full list of filenames still needed.
 
+- [Code Mode](docs/ops/code-mode.md) passes a table on to the compute worker
+  while it reads it. Server no longer holds the whole table in memory, which
+  took twice the size of the table. With sources in PostgreSQL such a read
+  takes part in the allowance for original downloads.
+
+- [Large tables for Code Mode](docs/ops/code-mode.md#large-tables), up to
+  1,000,000 rows and 256 MiB, can be allowed with `COMPUTE_LARGE` on the worker
+  and `MUNARIUM_COMPUTE_LARGE` on Server. Both are off by default. The setting
+  stays off until its own containment check, its load test and the accuracy
+  evaluation have passed. Limits and results of other tables do not change.
+
+- A Code Mode result with an unpaired surrogate now names that cause.
+
 - PostgreSQL now releases the original download queue when a waiting
   replica goes silent for five seconds, even if its connection stays open.
 

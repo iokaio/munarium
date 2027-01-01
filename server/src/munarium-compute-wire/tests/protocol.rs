@@ -77,7 +77,7 @@ fn admission() {
         ),
         (
             Open {
-                profile: "large".into(),
+                profile: "huge".into(),
                 ..o.clone()
             },
             ComputeUnavailable,
@@ -113,6 +113,45 @@ fn admission() {
     validate_open(&o).unwrap();
     o.columns[0].name.push('x');
     assert!(validate_open(&o).is_err());
+}
+
+#[test]
+fn large_profile() {
+    let at = Open {
+        profile: LARGE.into(),
+        deadline_ms: u64::MAX,
+        table_bytes: 268435456,
+        program_bytes: 8192,
+        expected_rows: Some(1000000),
+        ..open()
+    };
+    assert_eq!(validate_open(&at).unwrap().as_millis(), 45000);
+    let (mut bytes, mut rows, mut program) = (at.clone(), at.clone(), at.clone());
+    bytes.table_bytes += 1;
+    rows.expected_rows = Some(1000001);
+    program.program_bytes += 1;
+    for (bad, limit) in [
+        (bytes, "table_bytes"),
+        (rows, "rows"),
+        (program, "program_bytes"),
+    ] {
+        assert_eq!(validate_open(&bad).unwrap_err().limit, limit);
+    }
+    // A reply is checked against the profile of its own request.
+    let done = Done {
+        worker_sha256: vec![1; 32],
+        rows_read: 1000000,
+        outcome: Some(done::Outcome::CanonicalJson(b"1".to_vec())),
+        ..Default::default()
+    };
+    for (profile, valid) in [(LARGE, true), (STANDARD, false), ("huge", false)] {
+        let o = Open {
+            profile: profile.into(),
+            expected_rows: None,
+            ..at.clone()
+        };
+        assert_eq!(validate_done(&o, &done).is_ok(), valid, "{profile}");
+    }
 }
 
 #[test]

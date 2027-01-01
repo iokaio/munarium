@@ -243,6 +243,27 @@ succeeds when it runs none. `cargo-deny` checks the worker's own lock file with
 the rules of `server/deny.toml`. Negative controls reject removing or weakening
 each part. ARM64 is not covered; a job on an ARM64 runner is a later step.
 
+For [large tables](../ops/code-mode.md#large-tables) the job `compute` also runs
+30 of the 31 large engine cases, one table of the largest size through the worker
+and through its image, and `docker compose config` with
+`docker-compose.code-mode-large.yml`. The cases run one at a time, each in a child
+of at most 1 GiB. On 1 January 2027 they took 108 seconds in a container with four
+processors of a Threadripper PRO 5975WX. Together with the other engine and worker
+tests they stayed below 2.5 GiB. A hosted runner for a public repository has four
+processors and 16 GB, and the job may take 60 minutes. The job had not yet run on
+a hosted runner at that time.
+
+Known gap: the large case `full reads` is not in CI. It must reach the work limit
+before the time limit of 30 seconds, and it took 21.8 seconds on the processor
+named above. A hosted runner may be slower, so the case could fail there without a
+fault in the engine. Run all 31 cases by hand on Linux with at least one free
+processor when the engine, its limits or Wasmtime change:
+
+```sh
+cd server/compute
+cargo test --locked --release -p engine --test trial -- large
+```
+
 On Linux, run the parts of the `compute` job with the commands in the
 [workflow](../../../.github/workflows/server-ci.yml). The image check needs Docker.
 

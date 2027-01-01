@@ -84,7 +84,16 @@ impl Fixture {
         Self::with_cleanup_delay(0).await
     }
     pub async fn with_cleanup_delay(delay: u64) -> Self {
-        let mut f = Self::spawn(&[("COMPUTE_TEST_CLEANUP_MS", &delay.to_string())]);
+        Self::with(&[("COMPUTE_TEST_CLEANUP_MS", &delay.to_string())]).await
+    }
+    /// A worker whose operator turned on the large setting. Run these tests
+    /// with at least 2 GiB, because the worker refuses a smaller container.
+    #[allow(dead_code)] // The test with the real engine needs a release build.
+    pub async fn large() -> Self {
+        Self::with(&[("COMPUTE_LARGE", "enabled")]).await
+    }
+    async fn with(extra: &[(&str, &str)]) -> Self {
+        let mut f = Self::spawn(extra);
         timeout(GUARD, async {
             // An accepted connection does not show that the worker serves. The
             // kernel completes it while the worker still hashes its own
@@ -272,6 +281,15 @@ pub fn padded(program: &[u8], bytes: usize, rows: usize) -> (Open, Vec<u8>) {
     o.expected_rows = Some(rows as u64);
     o.table_bytes = bytes as u64;
     o.artifact_sha256 = Sha256::digest(&table).to_vec();
+    (o, table)
+}
+/// The same for the large setting.
+#[cfg(not(feature = "test-engine"))]
+#[allow(dead_code)] // See above.
+pub fn large(program: &[u8], bytes: usize, rows: usize) -> (Open, Vec<u8>) {
+    let (mut o, table) = padded(program, bytes, rows);
+    o.profile = munarium_compute_wire::LARGE.into();
+    o.deadline_ms = 45_000;
     (o, table)
 }
 

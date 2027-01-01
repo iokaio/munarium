@@ -12,6 +12,7 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod trial {
     mod isolation;
+    mod large;
     mod limits;
     mod wide;
     use engine::*;
@@ -25,6 +26,7 @@ mod trial {
         let mut cases = serde_json::from_str(include_str!("cases.json")).unwrap();
         limits::extend(&mut cases);
         wide::extend(&mut cases);
+        large::extend(&mut cases);
         cases
     }
 
@@ -57,29 +59,38 @@ mod trial {
                 .is_some_and(|a| a.iter().any(|v| v == actual))
     }
 
+    /// The large setting has its own cases, which use the same fixtures.
+    fn setting(name: &str) -> (&'static Profile, &str) {
+        match name.strip_prefix("large ") {
+            Some(rest) => (&LARGE, rest),
+            None => (&STANDARD, name),
+        }
+    }
+
     fn child(index: usize) -> bool {
         let start = Instant::now();
-        if prepare_process().is_err() {
+        let case = &cases()[index];
+        let (profile, name) = setting(case["name"].as_str().unwrap());
+        if prepare_process(profile).is_err() {
             println!("process preparation failed");
             return false;
         }
-        if index == 0 {
-            isolation::check();
+        let example = name == "worked example";
+        if example {
+            isolation::check(profile);
             // The parent inspects all threads before the first input is read.
             println!("ready");
             std::io::stdout().flush().unwrap();
             std::io::stdin().read_exact(&mut [0]).unwrap();
         }
-        let case = &cases()[index];
-        let name = case["name"].as_str().unwrap();
         let mut input = request(case);
         let want = if name.starts_with("columns ") {
-            &wide::setup(name, &mut input)
+            &wide::setup(name, profile, &mut input)
         } else {
             &case["want"]
         };
-        limits::adjust(name, &mut input);
-        if index == 0 {
+        limits::adjust(name, profile, &mut input);
+        if example {
             assert_eq!(
                 format!("{:x}", Sha256::digest(input.program.as_bytes())),
                 "60cd22e058d3d4824fea2f9608807111ccd8b2bc2a315f8e8bc7794bd05e1f42"
@@ -98,11 +109,11 @@ mod trial {
             "bulk fill" | "bulk copy" => out.fuel_used >= 60_000_000,
             _ => true,
         };
-        assert_eq!(SANDBOX_BYTES, out.peak_memory_bytes);
+        assert_eq!(profile.sandbox_bytes, out.peak_memory_bytes);
         let (pass, kind) = match out.result {
             Ok(bytes) => {
                 let good = want["ok"].as_str().is_some_and(|s| bytes == s.as_bytes());
-                if index == 0 {
+                if example {
                     assert_eq!(
                         format!("{:x}", Sha256::digest(&bytes)),
                         "9ac0f744d6c1fa30f0f12cf395a0c9dd6be5ef4f2c0b6ab4b6189e689fccd336"
@@ -170,7 +181,15 @@ mod trial {
         let mut tested = 0;
         for (i, c) in cases().iter().enumerate() {
             let name = c["name"].as_str().unwrap();
-            if args.get(1).is_some_and(|s| !name.contains(s)) {
+            // The cases of the large setting need a larger container. They run
+            // only if the filter begins with its name. A second argument
+            // leaves cases out.
+            let filter = args.get(1).map_or("", String::as_str);
+            let (profile, case) = setting(name);
+            if !name.contains(filter)
+                || (*profile == LARGE) != filter.starts_with("large")
+                || args.get(2).is_some_and(|skip| name.contains(skip))
+            {
                 continue;
             }
             tested += 1;
@@ -183,7 +202,7 @@ mod trial {
                 .unwrap();
             let mut line = String::new();
             let mut output = BufReader::new(process.stdout.take().unwrap());
-            if i == 0 {
+            if case == "worked example" {
                 output.read_line(&mut line).unwrap();
                 if line == "ready\n" {
                     isolation::check_threads(process.id());
@@ -209,7 +228,8 @@ mod trial {
             let _ = process.stdin.take().unwrap().write_all(&[1]);
             let status = process.wait().unwrap();
             println!("{name} {status} {} peak={peak}", line.trim());
-            if !status.success() || !(SANDBOX_BYTES..=PROCESS_BYTES).contains(&peak) {
+            if !status.success() || !(profile.sandbox_bytes..=profile.process_bytes).contains(&peak)
+            {
                 failed += 1;
             }
         }

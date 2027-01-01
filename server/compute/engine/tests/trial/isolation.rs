@@ -9,7 +9,7 @@ fn denied(code: i32) {
     assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EPERM));
 }
 
-pub fn check() {
+pub fn check(profile: &engine::Profile) {
     assert!(std::env::vars_os().next().is_none());
     // No actual worker credentials are present. EPERM, even for a nonexistent
     // path, distinguishes filtering from filesystem permissions or ENOENT.
@@ -58,7 +58,7 @@ pub fn check() {
         ] {
             let uncounted = libc::mmap(
                 std::ptr::null_mut(),
-                engine::PROCESS_BYTES as usize,
+                profile.process_bytes as usize,
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_ANONYMOUS | flags,
                 -1,
@@ -69,7 +69,7 @@ pub fn check() {
         }
         let allocation = libc::mmap(
             std::ptr::null_mut(),
-            engine::PROCESS_BYTES as usize,
+            profile.process_bytes as usize,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_ANONYMOUS | libc::MAP_PRIVATE,
             -1,
@@ -85,7 +85,7 @@ pub fn check() {
 
 /// Fail in native code after preparation, in the way that the name says.
 pub fn fail(kind: &str) {
-    assert!(engine::prepare_process().is_ok());
+    assert!(engine::prepare_process(&engine::STANDARD).is_ok());
     // SAFETY: none. Both end a process that holds nothing.
     unsafe {
         match kind {

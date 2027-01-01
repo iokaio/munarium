@@ -2,7 +2,9 @@
 use serde_json::{json, Value};
 
 /// Both revisions publish one schema for structuredContent, including errors.
-pub(crate) fn output_schema() -> Value {
+/// `settings` decides the largest number of rows.
+pub(crate) fn output_schema(settings: &crate::mcp::McpSettings) -> Value {
+    let (rows, _) = super::contract::most(settings.compute.as_ref().is_some_and(|c| c.large));
     let digest = json!({"type":"string","pattern":"^sha256:[0-9a-f]{64}$"});
     let coverage = json!({
         "type":"object","additionalProperties":false,
@@ -28,7 +30,7 @@ pub(crate) fn output_schema() -> Value {
     common["mode"] = json!({"const":"run"});
     common["derived"] = json!({"const":true});
     common["result"] = json!({});
-    common["rows"] = json!({"type":"integer","minimum":0,"maximum":super::contract::ROWS});
+    common["rows"] = json!({"type":"integer","minimum":0,"maximum":rows});
     common["coverage"]["properties"]["truncated"] = json!({"const":false});
     common["worker"] = digest.clone();
     common["program_sha256"] = digest.clone();

@@ -214,6 +214,83 @@ A value that a row keeps takes eight bytes and its text. Keeping every cell of
 100,000 rows of 300 columns exhausts the memory. Keep the values that are needed,
 or keep the rows and read a few columns.
 
+## Large tables
+
+The large setting uses the same guest code, work formula and system calls with
+other amounts. An operator has to turn it on. See the
+[worker's guide](../worker/README.md#large-tables).
+
+| Resource | Limit |
+| --- | ---: |
+| CSV bytes | 268,435,456 |
+| Data records | 1,000,000 |
+| Linear memory | 512 MiB |
+| Child memory | 1 GiB |
+| Deadline including preparation | 30 seconds |
+| Fuel at maximum size | 69,719,476,736 |
+
+WebAssembly fixes the size of its memory in the module, so the build makes a
+second one, `guest-large.wasm`, from the same compiled guest. It also occupies
+1,025,089 bytes, SHA-256
+`33fce3315b2ed7538210f3ad3c4c672448166026005d615ede1ed137527cdd2f`.
+The standard module keeps its bytes.
+
+The [large cases](tests/trial/large.rs) run only if the filter begins with
+`large`, because they need a container of 1 GiB:
+
+```sh
+run_trial 1g 16 1 /trial/trial large
+```
+
+All 31 cases passed with one logical processor of the same model as in the
+results above, while another container compiled. A full table took 2.7 seconds
+to group and 3.4 seconds to analyze, with 15 and 25 percent of the work limit.
+Resident memory reached 792 MiB, because the table exists twice while it is
+copied into the guest.
+
+The slowest mix for its work needed 21.8 of the 30 seconds to reach the work
+limit. On half a processor it ended after 30.1 seconds as compute-timeout.
+One processor is therefore the least amount for this setting.
+
+<details>
+<summary>All large cases at one processor</summary>
+
+| Case | Outcome | Fuel | Time (ms) | Peak RSS (KiB) |
+| --- | --- | ---: | ---: | ---: |
+| worked example | success  | 4694705 | 567 | 536496 |
+| full group | success  | 10492874979 | 2742 | 806680 |
+| full group 100 | success  | 10485075404 | 2808 | 806640 |
+| full analysis | success  | 17091613334 | 3387 | 806756 |
+| full analysis 100 | success  | 17061365504 | 3453 | 806644 |
+| full keep once | success  | 6016794612 | 2003 | 806600 |
+| full convert once | success  | 22004721874 | 3847 | 806680 |
+| full loop | ProgramLimit work | 69719476736 | 9475 | 806968 |
+| full sort | ProgramLimit work | 69719476736 | 10098 | 806576 |
+| full strings | ProgramLimit work | 69719476736 | 11450 | 806624 |
+| full reads | ProgramLimit work | 69719476736 | 21782 | 806728 |
+| full epoch | ComputeTimeout | 16762350030 | 3064 | 806936 |
+| full retain | ProgramLimit memory | 19668170148 | 4412 | 806756 |
+| full grow | ProgramLimit memory | 265192556 | 950 | 806752 |
+| full extra byte | EvidenceNotComputable table_bytes | 0 | 644 | 798784 |
+| extra row | EvidenceNotComputable rows | 0 | 338 | 542016 |
+| buffer | success  | 423575018 | 366 | 536456 |
+| buffer above | ProgramLimit memory | 3956280 | 345 | 536532 |
+| deadline | ComputeTimeout | 0 | 328 | 536428 |
+| program at limit | success  | 4232201 | 337 | 536588 |
+| program above limit | ProgramLimit program_bytes | 0 | 329 | 536644 |
+| wrong table hash | EvidenceHashMismatch | 0 | 325 | 536472 |
+| columns group last 300 | success  | 11808315456 | 2619 | 810908 |
+| columns analysis last 300 | success  | 17784580144 | 3345 | 810680 |
+| columns keep-after last 300 | success  | 15010691772 | 3131 | 810688 |
+| columns sort last 300 | success  | 21174661020 | 3723 | 810636 |
+| columns group last 65536 | success  | 3737858657 | 1329 | 807364 |
+| columns count empty 335 | success  | 43458809111 | 8632 | 804908 |
+| columns values vwx 84 | success  | 60722309990 | 10576 | 804960 |
+| columns names vwx 84 | success  | 60881370445 | 10890 | 805904 |
+| columns agree 9 300 | success  | 570238891 | 410 | 536516 |
+
+</details>
+
 ## ARM64
 
 The release build also cross-compiled to an ELF64 AArch64 executable using

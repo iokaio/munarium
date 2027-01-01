@@ -22,13 +22,17 @@ use crate::{
 };
 use munarium_core::KernelError;
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use tokio::time::{timeout_at, Instant};
 
 #[cfg(test)]
 pub(crate) fn test_config() -> Connection {
     Connection {
         files: Default::default(),
+        large: false,
         test_channel: None,
     }
 }
@@ -59,10 +63,45 @@ struct Request {
     admission: Admission,
     id: String,
     started: Instant,
-    deadline: Instant,
+    deadline: Deadline,
+}
+
+/// A call has the time of a standard run until its manifest is known. A table
+/// that needs the large setting then moves the end, once. Every copy follows.
+#[derive(Clone)]
+struct Deadline {
+    first: Instant,
+    moved: Arc<OnceLock<Instant>>,
+}
+
+impl Deadline {
+    fn at(&self) -> Instant {
+        *self.moved.get().unwrap_or(&self.first)
+    }
+    /// Returns `before` the end, also if it moves meanwhile.
+    async fn near(&self, before: Duration) {
+        loop {
+            let end = self.at();
+            tokio::time::sleep_until(end - before).await;
+            if self.at() == end {
+                return;
+            }
+        }
+    }
+}
+
+/// The time for one call in seconds. The operator's limit can shorten it.
+fn call_time(settings: &mcp::McpSettings, seconds: u64) -> Duration {
+    Duration::from_secs(settings.call_deadline_secs.min(seconds))
 }
 
 impl Request {
+    /// The operator's choice of the large setting.
+    fn large(&self) -> bool {
+        let compute = self.state.mcp.settings.compute.as_ref();
+        compute.is_some_and(|c| c.large)
+    }
+
     async fn controls(&self) -> Result<(), Value> {
         let s = &self.state.mcp.settings;
         let access = &self.caller.access;
@@ -216,7 +255,12 @@ impl Request {
     }
 
     fn column_budget(&self, m: &munarium_core::evidence::EvidenceManifest) -> Result<usize, Value> {
-        contract::column_budget(m, self.state.mcp.settings.result_max_bytes, &self.rpc_id)
+        contract::column_budget(
+            m,
+            self.state.mcp.settings.result_max_bytes,
+            &self.rpc_id,
+            self.large(),
+        )
     }
 
     async fn describe(&self, page: Option<(usize, String)>) -> Result<Value, Value> {
@@ -256,6 +300,7 @@ impl Request {
                 &artifact.manifest,
                 page,
                 self.column_budget(&artifact.manifest)?,
+                self.large(),
             )?;
             let result = structured_result("projection", value);
             if !self.fits(&result) {
@@ -339,7 +384,10 @@ pub(crate) async fn call(
         return refused("refused",custom_problem(CustomError::mcp_tool_unavailable(
             "MUNARIUM_MCP_EXECUTION=recovery-only disables Code Mode runs. Describe is available.")));
     }
-    let deadline = started + Duration::from_secs(state.mcp.settings.call_deadline_secs.min(15));
+    let deadline = Deadline {
+        first: started + call_time(&state.mcp.settings, 15),
+        moved: Default::default(),
+    };
     let request = Request {
         state: state.clone(),
         caller: caller.clone(),
@@ -347,7 +395,7 @@ pub(crate) async fn call(
         rpc_id: rpc_id.clone(),
         id: args.id.into(),
         started,
-        deadline,
+        deadline: deadline.clone(),
         admission: Admission {
             client_name: crate::mcp_tools::client_name(params),
             invocation_id: format!("mci-{}", uuid::Uuid::now_v7().simple()),
@@ -364,7 +412,7 @@ pub(crate) async fn call(
             tool_set_source: set.source.as_str(),
         },
     };
-    let result = timeout_at(deadline, async {
+    let answer = async {
         if let Err(p) = request.authorize().await {
             request.record().metric("refused");
             return Err(p);
@@ -377,9 +425,12 @@ pub(crate) async fn call(
                 .await
                 .unwrap_or_else(|_| Err(problem::audit(Some(false))))
         }
-    })
-    .await
-    .unwrap_or_else(|_| Err(problem::timeout()));
+    };
+    let result = tokio::select! {
+        biased;
+        result=answer=>result,
+        _=deadline.near(Duration::ZERO)=>Err(problem::timeout()),
+    };
     Ok(result.unwrap_or_else(problem_result))
 }
 

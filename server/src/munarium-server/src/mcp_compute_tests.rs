@@ -3,6 +3,8 @@
 use super::*;
 #[path = "mcp_compute_authority_tests.rs"]
 mod authority_tests;
+#[path = "mcp_compute_large_tests.rs"]
+mod large_tests;
 #[path = "mcp_compute_pages.rs"]
 mod pages;
 #[path = "mcp_compute_races.rs"]
@@ -217,7 +219,10 @@ async fn compute_describe_both_revisions_and_revocation_with_general_check_off()
     for revision in [Revision::Legacy, Revision::Modern] {
         let listing = f.rpc(revision, "tools/list", json!({})).await;
         let tool = &listing["tools"][1];
-        assert_eq!(tool["outputSchema"], crate::mcp_compute::output_schema());
+        assert_eq!(
+            tool["outputSchema"],
+            crate::mcp_compute::output_schema(&f.app.mcp.settings)
+        );
         let result = f.call(revision, args.clone()).await;
         assert_eq!(result["_meta"]["io.munarium/result"], "projection");
         let d = &result["structuredContent"];

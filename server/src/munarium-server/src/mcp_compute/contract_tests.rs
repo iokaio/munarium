@@ -101,7 +101,7 @@ fn describe_reports_gaps_and_reuses_run_eligibility() {
         coverage(&m),
         json!({"truncated":false,"rows_excluded":null,"denied_columns":null,"masked":null})
     );
-    assert!(describe("ev", &m, None, 100_000).unwrap()["rows"].is_null());
+    assert!(describe("ev", &m, None, 100_000, false).unwrap()["rows"].is_null());
     m.redaction =
         Some(serde_json::from_value(json!({"denied_columns":["internal"],"masked":true})).unwrap());
     m.completeness.rows_excluded = Some(3);
@@ -111,7 +111,7 @@ fn describe_reports_gaps_and_reuses_run_eligibility() {
     );
     m.bytes_len = 33_554_432;
     m.identity.rows = Some(100_000);
-    assert!(eligible(&m).is_ok());
+    assert!(eligible(&m, false).is_ok());
     assert!(declarations(&m, 0, 100_000)
         .unwrap()
         .0
@@ -129,16 +129,74 @@ fn describe_reports_gaps_and_reuses_run_eligibility() {
             7 => n.schema.columns.push(n.schema.columns[0].clone()),
             _ => n.schema.columns[0].name = "x".repeat(1_048_576),
         }
-        let why = eligible(&n).unwrap_err();
+        let why = eligible(&n, false).unwrap_err();
         assert!(why["type"].as_str().unwrap().ends_with(if case == 6 {
             "evidence-incomplete"
         } else {
             "evidence-not-computable"
         }));
-        let d = describe("ev", &n, None, 100_000).unwrap();
+        let d = describe("ev", &n, None, 100_000, false).unwrap();
         assert_eq!(d["computable"], false);
         assert_eq!(d["reason"], why["reason"]);
     }
+}
+
+#[test]
+fn the_table_decides_between_the_standard_and_the_large_limits() {
+    let mut m = manifest();
+    m.schema.columns.truncate(1);
+    let mut second = m.schema.columns[0].clone();
+    second.name.push('2');
+    m.schema.columns.push(second);
+    const MIB: i64 = 1 << 20;
+    // Without a row count, two columns need at least two bytes for a record.
+    for (bytes, rows, off, on) in [
+        (32 * MIB, Some(100_000), Some("standard"), Some("standard")),
+        (32 * MIB + 1, Some(100_000), None, Some("large")),
+        (32 * MIB, Some(100_001), None, Some("large")),
+        (256 * MIB, Some(1_000_000), None, Some("large")),
+        (256 * MIB + 1, Some(1_000_000), None, None),
+        (256 * MIB, Some(1_000_001), None, None),
+        (200_001, None, Some("standard"), Some("standard")),
+        (200_002, None, Some("standard"), Some("large")),
+        (32 * MIB, None, Some("standard"), Some("large")),
+        (256 * MIB, None, None, Some("large")),
+    ] {
+        m.bytes_len = bytes;
+        m.identity.rows = rows;
+        assert_eq!(eligible(&m, false).ok(), off, "{bytes} {rows:?}");
+        assert_eq!(eligible(&m, true).ok(), on, "{bytes} {rows:?}");
+        let described = describe("ev", &m, None, 100_000, true).unwrap();
+        assert_eq!(described["computable"], on.is_some());
+        // The limits are those of the profile that this table gets.
+        let limits = if on == Some("standard") {
+            (100_000, 32 * MIB)
+        } else {
+            (1_000_000, 256 * MIB)
+        };
+        assert_eq!(described["limits"]["rows"], limits.0, "{bytes} {rows:?}");
+        assert_eq!(described["limits"]["table_bytes"], limits.1);
+    }
+    let why = eligible(&m, false).unwrap_err();
+    assert!(why["detail"]
+        .as_str()
+        .unwrap()
+        .contains("the standard profile limits"));
+    m.bytes_len += 1;
+    let why = eligible(&m, true).unwrap_err();
+    assert!(why["detail"]
+        .as_str()
+        .unwrap()
+        .contains("the large profile limits"));
+    // Another reason names the profile of the table, not the largest one.
+    (m.bytes_len, m.identity.rows) = (100, Some(4));
+    m.schema.columns[1].name = m.schema.columns[0].name.clone();
+    let why = eligible(&m, true).unwrap_err();
+    assert_eq!(why["reason"], "duplicate_columns");
+    assert!(why["detail"]
+        .as_str()
+        .unwrap()
+        .contains("the standard profile limits"));
 }
 
 #[test]
@@ -174,16 +232,16 @@ fn every_column_fits_whole_or_is_refused_including_escaped_comments() {
 #[test]
 fn paging_reserves_space_for_the_coverage_and_large_request_ids() {
     let mut m = manifest();
-    let budget = column_budget(&m, 106496, &json!(1)).unwrap();
-    let large = column_budget(&m, 106496, &json!("x".repeat(4096))).unwrap();
+    let budget = column_budget(&m, 106496, &json!(1), false).unwrap();
+    let large = column_budget(&m, 106496, &json!("x".repeat(4096)), false).unwrap();
     assert!(large < budget);
     m.redaction = Some(
         serde_json::from_value(json!({"denied_columns":["\"".repeat(8000)],"masked":true}))
             .unwrap(),
     );
-    let redacted = column_budget(&m, 106496, &json!(1)).unwrap();
+    let redacted = column_budget(&m, 106496, &json!(1), false).unwrap();
     assert!(redacted < budget - 47000);
-    assert!(column_budget(&m, 8192, &json!(1)).is_err());
+    assert!(column_budget(&m, 8192, &json!(1), false).is_err());
 }
 
 #[test]

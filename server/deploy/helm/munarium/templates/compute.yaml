@@ -11,6 +11,10 @@
 {{- if le (int $term) 15 }}
 {{- fail (printf "compute.terminationGracePeriodSeconds (%v) must be above 15, so a stopping worker can finish its runs" $term) }}
 {{- end }}
+{{- $large := include "munarium.computeLarge" . }}
+{{- if and $large (le (int $term) 45) }}
+{{- fail (printf "compute.terminationGracePeriodSeconds (%v) must be above 45 with compute.large, so a stopping worker can finish a large run" $term) }}
+{{- end }}
 # The optional compute worker for Code Mode. It runs client programs, so it gets
 # nothing but its own certificate: no service account token, no other Secret, no
 # writable file system and no way out of the pod.
@@ -55,6 +59,9 @@ spec:
             - { name: COMPUTE_CERT_FILE, value: /etc/munarium/compute/tls.crt }
             - { name: COMPUTE_KEY_FILE, value: /etc/munarium/compute/tls.key }
             - { name: COMPUTE_SERVER_NAME, value: {{ dig "tls" "serverName" "munarium-server" $c | quote }} }
+            {{- if $large }}
+            - { name: COMPUTE_LARGE, value: enabled }
+            {{- end }}
           # The operations listener stays on loopback, so the probes run in the pod.
           livenessProbe:
             exec: { command: [/worker, live] }

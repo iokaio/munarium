@@ -895,7 +895,8 @@
   ],
   "expected_rows": null,
   "want": {
-   "kind": "ProgramFailed"
+   "kind": "ProgramFailed",
+   "message": "finite JSON value"
   }
  },
  {
@@ -1012,7 +1013,8 @@
   ],
   "expected_rows": null,
   "want": {
-   "kind": "ProgramFailed"
+   "kind": "ProgramFailed",
+   "message": "unpaired surrogate"
   }
  },
  {
@@ -1025,7 +1027,8 @@
   ],
   "expected_rows": null,
   "want": {
-   "kind": "ProgramFailed"
+   "kind": "ProgramFailed",
+   "message": "unpaired surrogate"
   }
  },
  {

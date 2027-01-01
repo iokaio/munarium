@@ -384,7 +384,7 @@ fn long_table(rows: usize) -> String {
     csv
 }
 impl Example {
-    async fn run_on(&self, id: &str, csv: &str) -> Value {
+    pub(super) async fn run_on(&self, id: &str, csv: &str) -> Value {
         let hash = format!("sha256:{}", hex::encode(Sha256::digest(csv)));
         self.call(
             Revision::Modern,

@@ -48,7 +48,7 @@ message Open {
   optional uint64 expected_rows = 8;
   repeated Column columns = 9;
   uint64 output_bytes = 10;
-  uint64 deadline_ms = 11; // Remaining from call entry, capped at 15 s.
+  uint64 deadline_ms = 11; // Remaining from call entry, capped by the profile.
 }
 
 // Send Open alone. After Admitted, send nonempty program chunks, then table

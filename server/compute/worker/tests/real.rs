@@ -188,6 +188,46 @@ async fn two_full_tables() {
     fixture.stop().await;
 }
 
+/// A table and a memory use far above the standard limits, next to a standard
+/// run on the same worker.
+#[cfg(not(debug_assertions))]
+#[tokio::test]
+async fn full_large_table() {
+    let mut fixture = Fixture::large().await;
+    let mut client = fixture.client();
+    let (rows, bytes) = (
+        engine::LARGE.rows as usize,
+        engine::LARGE.table_bytes as usize,
+    );
+    let (o, mut table) = large(PROGRAM, bytes, rows);
+    for _ in 0..2 {
+        let start = std::time::Instant::now();
+        let done = finish(submit(&mut client, o.clone(), PROGRAM, &table).await).await;
+        validate_done(&o, &done).unwrap();
+        let expected = br#"{"east":500000,"west":500000}"#.to_vec();
+        assert_eq!(done.outcome, Some(Outcome::CanonicalJson(expected)));
+        assert_eq!(done.rows_read, engine::LARGE.rows);
+        let peak = done.peak_memory_bytes;
+        assert!(peak > engine::STANDARD.process_bytes && peak <= engine::LARGE.process_bytes);
+        eprintln!(
+            "full large request {:?}, run {} us, process peak {peak} bytes",
+            start.elapsed(),
+            done.run_micros
+        );
+        assert!(fixture.children().is_empty());
+    }
+    *table.last_mut().unwrap() = b' ';
+    let done = finish(submit(&mut client, o.clone(), PROGRAM, &table).await).await;
+    let Some(Outcome::Failure(f)) = done.outcome else {
+        panic!("expected a refusal")
+    };
+    assert_eq!(f.kind(), FailureKind::EvidenceHashMismatch);
+    let done = execute(&mut client, PROGRAM).await;
+    assert!(done.peak_memory_bytes <= engine::STANDARD.process_bytes);
+    assert!(matches!(done.outcome, Some(Outcome::CanonicalJson(_))));
+    fixture.stop().await;
+}
+
 #[tokio::test]
 async fn worked_example() {
     let mut fixture = Fixture::start().await;

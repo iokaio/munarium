@@ -8,7 +8,14 @@ fn main() {
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
     match std::env::args().nth(1).as_deref() {
-        Some("child") => std::process::exit(if worker::run_child().is_ok() { 0 } else { 1 }),
+        Some("child") => {
+            let profile = std::env::args().nth(2).unwrap_or_default();
+            std::process::exit(if worker::run_child(&profile).is_ok() {
+                0
+            } else {
+                1
+            })
+        }
         Some(path @ ("live" | "ready")) => {
             std::process::exit(if health(path).is_ok() { 0 } else { 1 })
         }
@@ -69,6 +76,7 @@ fn start() -> Result<(), worker::Error> {
         key: var("COMPUTE_KEY_FILE")?.into(),
         client_name: var("COMPUTE_SERVER_NAME")?,
     };
+    let large = worker::large_setting(std::env::var_os("COMPUTE_LARGE").as_deref())?;
     let bind = var("COMPUTE_BIND").unwrap_or_else(|_| "0.0.0.0:50052".into());
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -87,6 +95,7 @@ fn start() -> Result<(), worker::Error> {
                 worker::listen(bind).await?,
                 TcpListener::bind(ops()?).await?,
                 credentials,
+                large,
                 stop,
             )
             .await

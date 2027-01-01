@@ -15,6 +15,7 @@ struct Prepared {
 static CHILD: Mutex<Option<Prepared>> = Mutex::new(None);
 
 struct Child {
+    profile: &'static Profile,
     start: Instant,
     store: Store<()>,
     memory: Memory,
@@ -24,21 +25,21 @@ struct Child {
     timer: mpsc::SyncSender<Duration>,
 }
 
-pub(super) fn prepare() -> Result<(), Failure> {
+pub(super) fn prepare(profile: &'static Profile) -> Result<(), Failure> {
     let start = Instant::now();
-    process::restrict()?;
+    process::restrict(profile)?;
     let mut slot = CHILD.lock().map_err(|_| unavailable())?;
-    let engine = Engine::new(&config::settings()).map_err(|_| unavailable())?;
-    // SAFETY: only the artifact compiled by our own build.rs from the
+    let engine =
+        Engine::new(&config::settings(profile.sandbox_bytes)).map_err(|_| unavailable())?;
+    let artifact: &[u8] = if *profile == STANDARD {
+        include_bytes!(concat!(env!("OUT_DIR"), "/guest.cwasm"))
+    } else {
+        include_bytes!(concat!(env!("OUT_DIR"), "/guest-large.cwasm"))
+    };
+    // SAFETY: only an artifact compiled by our own build.rs from the
     // repository's pinned guest with the identical Wasmtime version and
     // settings is deserialized. There is no runtime path or caller input.
-    let module = unsafe {
-        Module::deserialize(
-            &engine,
-            include_bytes!(concat!(env!("OUT_DIR"), "/guest.cwasm")),
-        )
-    }
-    .map_err(|_| unavailable())?;
+    let module = unsafe { Module::deserialize(&engine, artifact) }.map_err(|_| unavailable())?;
     if module.imports().next().is_some() {
         return Err(unavailable());
     }
@@ -49,8 +50,8 @@ pub(super) fn prepare() -> Result<(), Failure> {
     let memory = instance
         .get_memory(&mut store, "memory")
         .ok_or_else(unavailable)?;
-    if memory.data_size(&store) as u64 != SANDBOX_BYTES
-        || memory.ty(&store).maximum() != Some(SANDBOX_BYTES / 65536)
+    if memory.data_size(&store) as u64 != profile.sandbox_bytes
+        || memory.ty(&store).maximum() != Some(profile.sandbox_bytes / 65536)
     {
         return Err(unavailable());
     }
@@ -91,6 +92,7 @@ pub(super) fn prepare() -> Result<(), Failure> {
         })
         .map_err(|_| unavailable())?;
     let child = Child {
+        profile,
         start,
         store,
         memory,
@@ -116,7 +118,7 @@ pub(super) fn prepare() -> Result<(), Failure> {
         })
         .map_err(|_| unavailable())?;
     for _ in 0..2 {
-        let remaining = Duration::from_millis(MAX_DEADLINE_MS).saturating_sub(start.elapsed());
+        let remaining = Duration::from_millis(profile.deadline_ms).saturating_sub(start.elapsed());
         wait_for_start(&started, remaining)?;
     }
     process::install()?;
@@ -203,8 +205,8 @@ pub(super) fn run(input: Input) -> Outcome {
 
 fn execute_once(mut child: Child, input: Input) -> Outcome {
     let mut out = refused();
-    out.peak_memory_bytes = SANDBOX_BYTES;
-    let deadline = Duration::from_millis(input.limits.deadline_ms.min(MAX_DEADLINE_MS));
+    out.peak_memory_bytes = child.profile.sandbox_bytes;
+    let deadline = Duration::from_millis(input.limits.deadline_ms.min(child.profile.deadline_ms));
     let remaining = deadline.saturating_sub(child.start.elapsed());
     if remaining.is_zero() {
         out.result = Err(timeout());
@@ -213,7 +215,8 @@ fn execute_once(mut child: Child, input: Input) -> Outcome {
     if child.timer.send(remaining).is_err() {
         return out;
     }
-    let budget = BASE_FUEL + FUEL_PER_BYTE * MAX_TABLE_BYTES.min(input.table.len() as u64);
+    let budget =
+        BASE_FUEL + FUEL_PER_BYTE * child.profile.table_bytes.min(input.table.len() as u64);
     if child.store.set_fuel(budget).is_err() {
         return out;
     }
@@ -237,16 +240,16 @@ impl Child {
             columns,
             limits,
         } = input;
-        if table.len() as u64 > MAX_TABLE_BYTES {
+        if table.len() as u64 > self.profile.table_bytes {
             return Err(failure(
                 EvidenceNotComputable,
-                "Table exceeds 32 MiB",
+                &format!("Table exceeds {} MiB", self.profile.table_bytes >> 20),
                 Some(Reason::TableTooLarge),
                 Some(Limit::TableBytes),
             ));
         }
-        if expected_rows.is_some_and(|n| n > MAX_ROWS) {
-            return Err(too_many_rows());
+        if expected_rows.is_some_and(|n| n > self.profile.rows) {
+            return Err(too_many_rows(self.profile));
         }
         if program.len() > MAX_PROGRAM_BYTES as usize {
             return Err(limited(Limit::ProgramBytes, "Program exceeds 8192 bytes"));
@@ -288,21 +291,22 @@ impl Child {
                 None,
             ));
         }
-        let (text, offsets) = index_csv(table, &names, MAX_ROWS as usize).map_err(|e| match e {
-            CsvIndexError::Malformed => failure(
-                EvidenceNotComputable,
-                "Malformed CSV",
-                Some(Reason::MalformedCsv),
-                None,
-            ),
-            CsvIndexError::HeaderMismatch => failure(
-                EvidenceIncomplete,
-                "Header differs from the manifest",
-                Some(Reason::HeaderMismatch),
-                None,
-            ),
-            CsvIndexError::TooManyRows => too_many_rows(),
-        })?;
+        let (text, offsets) =
+            index_csv(table, &names, self.profile.rows as usize).map_err(|e| match e {
+                CsvIndexError::Malformed => failure(
+                    EvidenceNotComputable,
+                    "Malformed CSV",
+                    Some(Reason::MalformedCsv),
+                    None,
+                ),
+                CsvIndexError::HeaderMismatch => failure(
+                    EvidenceIncomplete,
+                    "Header differs from the manifest",
+                    Some(Reason::HeaderMismatch),
+                    None,
+                ),
+                CsvIndexError::TooManyRows => too_many_rows(self.profile),
+            })?;
         *rows = (offsets.len() - 1) as u64;
         if expected_rows.is_some_and(|n| n != *rows) {
             return Err(failure(
@@ -375,7 +379,13 @@ impl Child {
         let invalid = || failure(ProgramFailed, "Expected a finite JSON value", None, None);
         match status {
             0 => {
-                let bytes = munarium_compute_wire::canonicalize(&data).map_err(|_| invalid())?;
+                let bytes = munarium_compute_wire::canonicalize(&data).map_err(|_| {
+                    if surrogate(&data) {
+                        let text = "Result text contains an unpaired surrogate";
+                        return failure(ProgramFailed, text, None, None);
+                    }
+                    invalid()
+                })?;
                 if bytes.len() > limits.output_bytes.min(MAX_OUTPUT_BYTES) as usize {
                     return Err(limited(Limit::Output, "Result exceeds output limit"));
                 }
@@ -416,10 +426,39 @@ impl Child {
     }
 }
 
-fn too_many_rows() -> Failure {
+/// The guest writes a pair as UTF-8. It escapes only a surrogate without its
+/// partner, which no UTF-8 text can hold.
+fn surrogate(json: &[u8]) -> bool {
+    let mut rest = json;
+    while let Some(at) = rest.iter().position(|b| *b == b'\\') {
+        if let Some([b'u', b'd' | b'D', b'8'..=b'9' | b'a'..=b'f' | b'A'..=b'F', ..]) =
+            rest.get(at + 1..)
+        {
+            return true;
+        }
+        rest = rest.get(at + 2..).unwrap_or_default();
+    }
+    false
+}
+
+#[cfg(test)]
+#[test]
+fn only_an_escape_is_a_surrogate() {
+    for (json, found) in [
+        (r#""\ud800""#, true),
+        (r#"{"a\\\udfff":1}"#, true),
+        (r#""\\ud800""#, false),
+        (r#""\ud7ff \n\"""#, false),
+        (r#""\"#, false),
+    ] {
+        assert_eq!(surrogate(json.as_bytes()), found, "{json}");
+    }
+}
+
+fn too_many_rows(profile: &Profile) -> Failure {
     failure(
         FailureKind::EvidenceNotComputable,
-        "Table exceeds 100000 rows",
+        &format!("Table exceeds {} rows", profile.rows),
         Some(Reason::TooManyRows),
         Some(Limit::Rows),
     )

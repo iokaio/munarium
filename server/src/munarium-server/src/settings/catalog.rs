@@ -219,6 +219,7 @@ settings! {
         COMPUTE_CA_FILE: File, UNSET, File, "CA certificate file for verifying the compute worker in builds with code-mode.";
         COMPUTE_CERT_FILE: File, UNSET, File, "Client certificate chain for Server to present to the compute worker in builds with code-mode.";
         COMPUTE_KEY_FILE: File, UNSET, File, "Private key file for the compute client certificate in builds with code-mode.";
+        COMPUTE_LARGE: Choice, "disabled", Value, "Allows Code Mode tables of up to 1,000,000 rows and 256 MiB in builds with code-mode. The compute worker needs COMPUTE_LARGE=enabled as well.";
         MCP_ALLOWED_ORIGINS: List, UNSET, Value, "Browser origins permitted to send MCP requests with an Origin header.";
         MCP_MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::McpRequests.default_text(), Value, "Maximum concurrent MCP requests within the REST request ceiling.";
         MCP_PAID_TOOLS: Choice, "disabled", Value, "Controls whether the MCP endpoint offers new paid generation calls.";

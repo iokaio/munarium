@@ -16,10 +16,12 @@ struct Run {
     progress: worker::Progress,
 }
 
+/// Part of even a one-second call, for the release transaction.
+const RESERVE: Duration = Duration::from_millis(150);
+
 impl Request {
     pub(super) fn work_deadline(&self) -> Instant {
-        // Reserve part of even a one-second call for the release transaction.
-        self.deadline - Duration::from_millis(150)
+        self.deadline.at() - RESERVE
     }
 
     pub(super) async fn run(self, program: contract::Program<'_>) -> Reply {
@@ -55,7 +57,11 @@ impl Run {
         if self.hash != artifact.manifest.artifact_hash {
             return Err(problem::mismatch(true));
         }
-        contract::eligible(&artifact.manifest)?;
+        let profile = contract::eligible(&artifact.manifest, r.large())?;
+        if profile == munarium_compute_wire::LARGE {
+            let end = r.started + call_time(&r.state.mcp.settings, 45);
+            let _ = r.deadline.moved.set(end);
+        }
         let budget = r.column_budget(&artifact.manifest)?;
         contract::declarations(
             &artifact.manifest,
@@ -69,18 +75,22 @@ impl Run {
             &a.token_jti,
             &a.invocation_id,
             r.deadline
+                .at()
                 .saturating_duration_since(Instant::now())
                 .as_millis() as i64,
         )
         .await
         .map_err(|_| storage())?
         {
-            return Err(kernel_problem(&KernelError::RateLimited(
-                "An earlier run is active or being cleaned up. Wait up to 17 seconds before trying again.".into(),
-            )));
+            // The longest run with the margin of its lease.
+            let wait = if r.large() { 47 } else { 17 };
+            return Err(kernel_problem(&KernelError::RateLimited(format!(
+                "An earlier run is active or being cleaned up. Wait up to {wait} seconds before trying again."
+            ))));
         }
         r.compute(
             &artifact,
+            profile,
             self.source.as_bytes(),
             contract::output_budget(budget),
             &mut self.progress,
@@ -89,13 +99,13 @@ impl Run {
     }
 
     async fn drive(mut self, mut tx: oneshot::Sender<Reply>) {
-        let stop = self.request.work_deadline();
-        let admission = timeout_at(stop, self.request.admit()).await;
+        let deadline = self.request.deadline.clone();
+        let admission = timeout_at(self.request.work_deadline(), self.request.admit()).await;
         let mut reply = match admission {
             Ok(Ok(())) => tokio::select! {
                 biased;
                 _=tx.closed()=>Err(problem::timeout()),
-                _=tokio::time::sleep_until(stop)=>Err(problem::timeout()),
+                _=deadline.near(RESERVE)=>Err(problem::timeout()),
                 answer=self.work()=>answer,
             },
             Ok(Err(
@@ -121,7 +131,7 @@ impl Run {
             "refused"
         };
         let result = timeout_at(
-            r.deadline - Duration::from_millis(40),
+            r.deadline.at() - Duration::from_millis(40),
             self.complete(&tx, &mut reply, &mut outcome),
         )
         .await;
@@ -235,7 +245,7 @@ impl Run {
         if e.manifest.artifact_hash != self.hash {
             return Err(problem::mismatch(true));
         }
-        contract::eligible(&e.manifest)?;
+        contract::eligible(&e.manifest, r.large())?;
         r.release_authority(db).await
     }
 

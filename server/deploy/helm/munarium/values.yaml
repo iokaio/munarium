@@ -89,6 +89,12 @@ compute:
     digest: ""
   # Two runs at a time in each replica.
   replicas: 1
+  # `true` also allows tables of up to 1,000,000 rows and 256 MiB, on the
+  # worker and on Server together. Such a run is alone in its replica and takes
+  # up to 45 seconds. It needs a memory limit of at least 1536Mi and a
+  # terminationGracePeriodSeconds above 45; the render fails otherwise. Read
+  # "Large tables" in docs/ops/code-mode.md before you turn it on.
+  large: false
   # Mutual TLS. Both Secrets carry `ca.crt`, `tls.crt` and `tls.key` and must
   # exist before the install. `secretName` is the worker's own pair, for the
   # Service name munarium-compute. `clientSecretName` is the pair with which

@@ -4,12 +4,12 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 
-const GROUP: &str = r#"rows => {
+pub const GROUP: &str = r#"rows => {
   const totals = {east:0,west:0};
   for (const r of rows) totals[r.region] += Number(r.amount);
   return totals;
 }"#;
-const ANALYZE: &str = r#"rows => {
+pub const ANALYZE: &str = r#"rows => {
   const totals = {east:0,west:0};
   const ids = new Set(), amounts = [];
   for (const r of rows) {
@@ -127,8 +127,9 @@ pub fn extend(cases: &mut Vec<Value>) {
     }
 }
 
-fn full_table(columns: &[Column]) -> Vec<u8> {
-    let mut data = Vec::with_capacity(MAX_TABLE_BYTES as usize + 1);
+fn full_table(columns: &[Column], profile: &Profile) -> Vec<u8> {
+    let (rows, bytes) = (profile.rows as usize, profile.table_bytes as usize);
+    let mut data = Vec::with_capacity(bytes + 1);
     for c in &columns[..columns.len() - 1] {
         write!(data, "{},", c.name).unwrap();
     }
@@ -137,21 +138,22 @@ fn full_table(columns: &[Column]) -> Vec<u8> {
     // One-character cells for the very wide tables, two for the others.
     let cell: &[u8] = if columns.len() >= 100 { b"v," } else { b"v1," };
     let extra = cell.repeat(columns.len() - 4);
-    for n in 0..100_000 {
+    for n in 0..rows {
         let region = if n % 4 < 2 { "east" } else { "west" };
         let active = if n % 2 == 0 { "N" } else { "Y" };
         write!(&mut data, "{region},{active},{:03},", n % 1000).unwrap();
         // Spread the padding evenly and leave room for the record terminator.
         data.extend_from_slice(&extra);
-        let end = header + (n + 1) * (MAX_TABLE_BYTES as usize - header) / 100_000;
+        let end = header + (n + 1) * (bytes - header) / rows;
         data.resize(end - 1, b'x');
         data.push(b'\n');
     }
-    assert_eq!(data.len(), MAX_TABLE_BYTES as usize);
+    assert_eq!(data.len(), bytes);
     data
 }
 
-pub fn adjust(name: &str, req: &mut Input) {
+pub fn adjust(name: &str, profile: &Profile, req: &mut Input) {
+    req.limits.deadline_ms = profile.deadline_ms;
     match name {
         n if n.starts_with("full ") => {
             let count = name
@@ -168,16 +170,16 @@ pub fn adjust(name: &str, req: &mut Input) {
                     nullable: false,
                 })
                 .collect();
-            req.table = full_table(&req.columns);
+            req.table = full_table(&req.columns, profile);
             if n == "full extra byte" {
                 req.table.push(b'\n');
             }
-            req.expected_rows = Some(MAX_ROWS);
+            req.expected_rows = Some(profile.rows);
             if name == "full epoch" {
-                req.limits.deadline_ms = 1000;
+                req.limits.deadline_ms = profile.deadline_ms / 10;
             }
         }
-        "extra row" => req.table.extend(b"\n".repeat(MAX_ROWS as usize)),
+        "extra row" => req.table.extend(b"\n".repeat(profile.rows as usize)),
         "wide table" | "extra column" => {
             let n = MAX_COLUMNS + u32::from(name == "extra column");
             req.columns = (0..n)

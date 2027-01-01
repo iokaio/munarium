@@ -8,7 +8,8 @@ mod common;
 use common::*;
 use munarium_compute_wire::{
     v1::{
-        compute_client::ComputeClient, done::Outcome, Column, DescribeRequest, FailureKind, Open,
+        compute_client::ComputeClient, done::Outcome, run_reply::Frame as Reply, Column,
+        DescribeRequest, FailureKind, Open,
     },
     validate_done, MAX_REPLY_BYTES,
 };
@@ -158,6 +159,57 @@ fn wide(columns: usize) -> (Open, Vec<u8>) {
     o.table_bytes = table.len() as u64;
     o.artifact_sha256 = Sha256::digest(&table).to_vec();
     (o, table)
+}
+
+#[tokio::test]
+#[ignore = "third step of image.sh"]
+async fn a_full_large_table_runs_alone() {
+    let mut c = client("server");
+    for (program, memory) in [
+        (PROGRAM, false),
+        // All memory that the program can get, beside the table.
+        (
+            &b"rows => {const a=[];for(;;)a.push(new Uint8Array(1e6).fill(1))}"[..],
+            true,
+        ),
+    ] {
+        let (o, table) = large(
+            program,
+            engine::LARGE.table_bytes as usize,
+            engine::LARGE.rows as usize,
+        );
+        let start = Instant::now();
+        let run = submit(&mut c, o.clone(), program, &table).await;
+        let (_tx, _stream, second) = begin(&mut client("server"), example(PROGRAM)).await;
+        let Reply::Refused(second) = second else {
+            panic!("a run beside a large one must be refused")
+        };
+        assert_eq!(second.failure.unwrap().kind(), FailureKind::Overloaded);
+        let done = finish(run).await;
+        validate_done(&o, &done).unwrap();
+        eprintln!(
+            "full large table in {:?}, run {} us, process peak {} bytes",
+            start.elapsed(),
+            done.run_micros,
+            done.peak_memory_bytes
+        );
+        assert!(done.peak_memory_bytes <= engine::LARGE.process_bytes);
+        match done.outcome.unwrap() {
+            Outcome::CanonicalJson(json) if !memory => {
+                assert_eq!(json, br#"{"east":500000,"west":500000}"#)
+            }
+            Outcome::Failure(f) if memory => assert_eq!(
+                (f.kind(), f.limit.as_str()),
+                (FailureKind::ProgramLimit, "memory")
+            ),
+            other => panic!("unexpected outcome {other:?}"),
+        }
+    }
+    // Both places are free again, and a standard run still works.
+    let done = finish(submit(&mut c, example(PROGRAM), PROGRAM, TABLE).await).await;
+    assert!(matches!(done.outcome, Some(Outcome::CanonicalJson(_))));
+    let describe = c.describe(DescribeRequest {}).await.unwrap().into_inner();
+    assert_eq!(describe.available_slots, 2);
 }
 
 fn hex(bytes: &[u8]) -> String {

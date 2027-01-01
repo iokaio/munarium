@@ -92,6 +92,9 @@ pub(super) fn unavailable() -> Value {
         "A compatible compute worker could not be reached or its response could not be verified.",
     )
 }
+pub(super) fn worker_without_large() -> Value {
+    Kind::Unavailable.problem("This table needs the large setting, and the compute worker does not have it. Ask the operator to set COMPUTE_LARGE=enabled for the worker.")
+}
 pub(super) fn coverage_too_large(count: usize, needed: usize) -> Value {
     custom_problem(CustomError::mcp_result_too_large(format!(
         "The list of {count} denied column names is too long for this reply. Complete coverage requires a reply limit of at least {needed} bytes. Ask the operator to raise MUNARIUM_MCP_RESULT_MAX_BYTES."
@@ -115,11 +118,16 @@ pub(super) fn audit(executed: Option<bool>) -> Value {
     }
     p
 }
-pub(super) fn evidence(incomplete: bool, reason: &str, limit: Option<&str>) -> Value {
+pub(super) fn evidence(
+    incomplete: bool,
+    reason: &str,
+    limit: Option<&str>,
+    profile: &str,
+) -> Value {
     let mut p = if incomplete {
         Kind::Incomplete.problem("The table is truncated or disagrees with the sealed manifest.")
     } else {
-        Kind::NotComputable.problem("Code Mode requires a complete canon@1 CSV table with unique column names within the standard profile limits.")
+        Kind::NotComputable.problem(&format!("Code Mode requires a complete canon@1 CSV table with unique column names within the {profile} profile limits."))
     };
     p["reason"] = json!(reason);
     if let Some(limit) = limit {
@@ -179,7 +187,7 @@ const WORKER_FAILURES: &[&str] = &[
     "transfer",
 ];
 
-pub(super) fn worker(f: &munarium_compute_wire::v1::Failure) -> Value {
+pub(super) fn worker(f: &munarium_compute_wire::v1::Failure, profile: &str) -> Value {
     use munarium_compute_wire::v1::FailureKind::*;
     if !f.valid() {
         return unavailable();
@@ -221,9 +229,11 @@ pub(super) fn worker(f: &munarium_compute_wire::v1::Failure) -> Value {
             }
             p
         }
-        ProgramLimit => Kind::Limit.problem("The program exceeded a standard profile limit."),
+        ProgramLimit => {
+            Kind::Limit.problem(&format!("The program exceeded a {profile} profile limit."))
+        }
         EvidenceNotComputable | EvidenceIncomplete => {
-            evidence(f.kind() == EvidenceIncomplete, reason, None)
+            evidence(f.kind() == EvidenceIncomplete, reason, None, profile)
         }
         EvidenceHashMismatch => mismatch(false),
         Overloaded => custom_problem(CustomError::overloaded()),
@@ -251,11 +261,10 @@ mod tests {
             "transfer",
         ] {
             assert!(WORKER_FAILURES.contains(&reason));
-            let p = worker(&Failure::new(
-                FailureKind::ComputeUnavailable,
-                reason,
-                "private",
-            ));
+            let p = worker(
+                &Failure::new(FailureKind::ComputeUnavailable, reason, "private"),
+                "standard",
+            );
             assert_eq!(p, unavailable());
         }
         assert!(!WORKER_FAILURES.contains(&"future_worker_fault"));
@@ -378,7 +387,7 @@ mod tests {
             if kind == ProgramLimit {
                 f.limit = "memory".into()
             }
-            let p = worker(&f);
+            let p = worker(&f, "standard");
             assert!(p["type"].as_str().unwrap().ends_with(slug));
             let diagnostic = matches!(kind, ProgramInvalid | ProgramFailed);
             assert_eq!(p.to_string().contains("private cell"), diagnostic);
@@ -389,14 +398,14 @@ mod tests {
             }
         }
         let mut f = Failure::limited(ProgramLimit, "future_limit");
-        assert!(worker(&f)["type"]
+        assert!(worker(&f, "standard")["type"]
             .as_str()
             .unwrap()
             .ends_with("compute-unavailable"));
         f.kind = ProgramFailed as i32;
         f.limit.clear();
         f.message = "x".repeat(1025);
-        assert!(worker(&f)["type"]
+        assert!(worker(&f, "standard")["type"]
             .as_str()
             .unwrap()
             .ends_with("compute-unavailable"));

@@ -10,7 +10,9 @@ ID, that hash and the program. See the [worked example](../../../docs/roadmap/co
 default. The tool stays out of release builds until the independent containment
 review and the accuracy evaluation pass. Check that the Server build includes
 the tool before configuring a worker. Installations and tenants both start
-with Code Mode off. This guide covers the standard profile.
+with Code Mode off. An operator can also allow [large tables](#large-tables),
+which have checks of their own. Everything else in this guide is about the
+standard profile.
 
 ## Read the declarations
 
@@ -310,6 +312,63 @@ The invocation and completion records remain subject to the
 [retention inventory](retention-inventory.md). Never log programs, rows,
 results or credentials.
 
+## Large tables
+
+A table above the standard limits is refused unless the operator allows large
+tables. **Leave this off in production for now.** It stays off until its own
+containment check, its load test and the accuracy evaluation have passed.
+
+| Large profile | Limit |
+|---|---|
+| Input | One complete `canon@1` CSV table, 1,000,000 rows, 256 MiB |
+| Memory | 512 MiB guest, 1 GiB for the child |
+| Time | 30 seconds for the child including startup. The request ends at the earlier of 45 seconds and `MUNARIUM_MCP_CALL_DEADLINE_SECS` |
+| Concurrency | One run per worker replica, with no other run beside it |
+
+Columns, program, result and the work for each byte of the table are the same as
+in the standard profile.
+
+Two settings must agree:
+
+| Where | Setting | Value |
+|---|---|---|
+| Worker | `COMPUTE_LARGE` | `enabled`, or `disabled` (default) |
+| Every Server replica | `MUNARIUM_COMPUTE_LARGE` | `enabled`, or `disabled` (default) |
+
+1. Give each worker container at least 1536 MiB of memory and one processor. A
+   worker with the setting does not start in a smaller container.
+2. Allow more than 45 seconds before a stopping worker is ended by force.
+3. Set `COMPUTE_LARGE=enabled` on every worker and restart it.
+4. Set `MUNARIUM_COMPUTE_LARGE=enabled` on every Server replica and restart it.
+   Server does not start with this setting and without the four worker settings.
+5. Let proxies and MCP clients wait longer than 45 seconds for a reply.
+   `MUNARIUM_MCP_CALL_DEADLINE_SECS` must not be below 45.
+
+The [Helm chart](../../deploy/helm/munarium/README.md#compute-worker)
+sets both sides with `compute.large`. With Docker Compose add
+`docker-compose.code-mode-large.yml`.
+
+The table decides which profile a run gets, not the caller. A table inside the
+standard limits keeps them, with the same work limit, result and time. If the
+manifest gives no row count, a table that could hold more than 100,000 rows gets
+the large profile. `describe` reports the limits for its table.
+
+A large run needs the whole worker. If another run is active there, it is refused
+as `overloaded` at once, and so is every run that arrives during it. Use more
+replicas if tables of both sizes are common. With sources in PostgreSQL a table
+of 256 MiB fills the whole
+[allowance for original reads](admission.md#postgresql-original-reads), so the
+run waits for downloads and other downloads wait for it.
+
+An earlier run of the same token can need up to 47 seconds, so `rate-limited`
+names that time.
+
+If only Server has the setting, a large table gives `compute-unavailable`, and
+the message names `COMPUTE_LARGE`. If only the worker has it, Server refuses the
+table as `evidence-not-computable`. Standard tables run in both cases.
+
+To turn it off, remove the setting from Server first and then from the worker.
+
 ## Turn it off
 
 Turn the tenant switch off and confirm the decision. The next call in
@@ -335,8 +394,8 @@ its name as `unlisted` when exporting earlier MCP invocation records.
 | `mcp-set-not-granted`, `mcp-set-unavailable` or HTTP 404 | Check the route, both MCP settings, the token's set grant, set status and replica versions. |
 | `scope-missing` or only `get_evidence` appears | Check all three scopes, the switch and worker settings in Credential preview and Tool sets. |
 | `mcp-tool-unavailable` | Check the switch, file state, worker configuration and set membership. With `MUNARIUM_MCP_EXECUTION=recovery-only`, `run` is disabled and `describe` remains available. |
-| `compute-unavailable` | Check worker health, name, CA, certificate pair and protocol compatibility. |
-| `rate-limited` or `overloaded` | Wait up to 17 seconds for the active run or its cleanup. A renewed token counts separately. The worker has no queue, so try again when a slot is free. |
+| `compute-unavailable` | Check worker health, name, CA, certificate pair and protocol compatibility. For a large table check `COMPUTE_LARGE` on the worker. |
+| `rate-limited` or `overloaded` | Wait up to 17 seconds (47 with large tables) for the active run or its cleanup. A renewed token counts separately. The worker has no queue, so try again when a slot is free. |
 | Evidence access refused | Check the tenant, evidence permissions and credential status. A listing proves no access to a particular artifact. |
 | `evidence-not-computable` or `evidence-incomplete` | Inspect `describe`, the declaration and the CSV header and count. Use a complete supported table. Parquet is unsupported. |
 | `evidence-hash-mismatch` | Repeat `describe` to check the submitted hash. If stored bytes disagree with the manifest, stop using the artifact and investigate storage integrity. |

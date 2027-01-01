@@ -394,6 +394,25 @@ processor: a run that waits for the processor reaches its 10 second limit
 although the program is within every other limit. The chart cannot limit the
 number of processes in the pod. Set `podPidsLimit` on the nodes; 64 is enough.
 
+**Large tables.** `compute.large: true` allows tables of up to 1,000,000 rows
+and 256 MiB. It sets the worker and the serving pods together. A large run is
+alone in its worker pod, takes up to 1 GiB beside its table of 256 MiB, and up
+to 45 seconds. Raise these values with it, because the render fails below
+1536Mi and at a grace period of 45 seconds or less:
+
+```yaml
+compute:
+  enabled: true
+  large: true
+  resources:
+    requests: { cpu: "1", memory: 1536Mi }
+    limits: { cpu: "2", memory: 1536Mi }
+  terminationGracePeriodSeconds: 60
+```
+
+The setting is off by default. Read
+[Large tables](../../../docs/ops/code-mode.md#large-tables) before you turn it on.
+
 The MCP settings that publish the tool are not chart values. Set
 `MUNARIUM_MCP`, `MUNARIUM_MCP_TOOL_SETS` and the token secret as described
 below. The chart gives the builder group no compute setting, because it serves

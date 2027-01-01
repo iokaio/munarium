@@ -64,6 +64,19 @@ true
 {{- end -}}
 
 {{/*
+"true" when the operator allows large tables, else "". One value sets the
+worker and the serving pods, so the two cannot differ.
+*/}}
+{{- define "munarium.computeLarge" -}}
+{{- $v := toString (dig "large" false .Values.compute) -}}
+{{- if eq $v "true" -}}
+true
+{{- else if ne $v "false" -}}
+{{- fail (printf "compute.large must be true or false; got %q" $v) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 MUNARIUM_DOWNLOAD_DISK_BYTES of each Server pod. Reused values from an earlier
 release have no key, so the default of values.yaml is repeated here. A number
 from a values file arrives as a float.
@@ -159,8 +172,15 @@ have none, so the defaults of values.yaml are repeated here.
 {{- if and $limits.cpu (lt (include "munarium.milliCpu" $limits.cpu | int) 1000) -}}
 {{- fail (printf "compute.resources.limits.cpu (%v) must be at least 1, or absent" $limits.cpu) -}}
 {{- end -}}
-{{- if or (not $limits.memory) (lt (include "munarium.memoryMi" $limits.memory | int) 768) -}}
+{{- $memory := 0 -}}
+{{- if $limits.memory -}}
+{{- $memory = include "munarium.memoryMi" $limits.memory | int -}}
+{{- end -}}
+{{- if lt $memory 768 -}}
 {{- fail (printf "compute.resources.limits.memory (%v) must be at least 768Mi: two runs of 256Mi, two tables of 32Mi, the worker itself and a margin" ($limits.memory | default "none")) -}}
+{{- end -}}
+{{- if and (include "munarium.computeLarge" .) (lt $memory 1536) -}}
+{{- fail (printf "compute.resources.limits.memory (%v) must be at least 1536Mi with compute.large: one run of 1Gi, its table of 256Mi, the worker itself and a margin" $limits.memory) -}}
 {{- end -}}
 {{- toYaml $r -}}
 {{- end -}}

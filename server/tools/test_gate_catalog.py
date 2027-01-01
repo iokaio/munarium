@@ -947,6 +947,12 @@ class CatalogTests(unittest.TestCase):
             ("--build-arg DOCKER_HUB=mirror.gcr.io", ""),
             ("run: worker/tests/image.sh munarium-compute-worker", "run: true"),
             ("-f docker-compose.code-mode.yml config --quiet", "config --quiet"),
+            # Large tables: the cases, the one left out, their number, and Compose.
+            ("--test trial -- large ", "--test trial -- "),
+            ('-- large "full reads"', '-- large "full"'),
+            ("-p engine -p worker --test trial", "-p worker --test trial"),
+            ('large.log")" = 30', 'large.log")" != 0'),
+            ("          -f docker-compose.code-mode-large.yml config --quiet\n", "          config --quiet\n"),
             (
                 "          manifest-path: server/compute/Cargo.toml\n"
                 "          arguments: --all-features --config server/deny.toml\n",

@@ -53,9 +53,9 @@ fn own_children() -> std::path::PathBuf {
 // verify that the only remaining direct children belong to other active runs.
 static LEADERS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
 
-fn start() -> io::Result<(Child, i32)> {
+fn start(profile: &'static engine::Profile) -> io::Result<(Child, i32)> {
     let mut leaders = LEADERS.lock().map_err(|_| io::ErrorKind::Other)?;
-    let child = spawn()?;
+    let child = spawn(profile)?;
     let pid = child.id().ok_or(io::ErrorKind::Other)? as i32;
     leaders.push(pid);
     Ok((child, pid))
@@ -96,10 +96,10 @@ fn confirm_exit(pid: i32, leaders: &mut Vec<i32>) -> io::Result<()> {
     leaders.retain(|&p| p != pid);
     Ok(())
 }
-fn spawn() -> io::Result<Child> {
+fn spawn(profile: &'static engine::Profile) -> io::Result<Child> {
     let mut command = Command::new("/proc/self/exe");
     command
-        .arg("child")
+        .args(["child", profile.name])
         .env_clear()
         .current_dir("/")
         .process_group(0)
@@ -115,7 +115,7 @@ fn spawn() -> io::Result<Child> {
             for (resource, ceiling) in [
                 (libc::RLIMIT_CORE, 0),
                 (libc::RLIMIT_STACK, 8 << 20),
-                (libc::RLIMIT_DATA, engine::PROCESS_BYTES),
+                (libc::RLIMIT_DATA, profile.process_bytes),
             ] {
                 let mut bounds = libc::rlimit {
                     rlim_cur: 0,
@@ -231,10 +231,10 @@ async fn observe(pid: i32, peak: &AtomicU64) -> io::Result<()> {
     Ok(())
 }
 
-async fn memory_limit(pid: i32, peak: &AtomicU64) -> Failure {
+async fn memory_limit(pid: i32, peak: &AtomicU64, process_bytes: u64) -> Failure {
     loop {
         sleep(Duration::from_millis(10)).await;
-        if observe(pid, peak).await.is_ok() && peak.load(Relaxed) > engine::PROCESS_BYTES {
+        if observe(pid, peak).await.is_ok() && peak.load(Relaxed) > process_bytes {
             return Failure::limited(FailureKind::ProgramLimit, engine::Limit::Memory.as_str());
         }
     }
@@ -329,18 +329,19 @@ async fn cleanup(
 /// its permit until cleanup confirms that the group is gone.
 pub async fn execute(
     input: &Input,
+    profile: &'static engine::Profile,
     tx: &Replies,
     metrics: &Metrics,
     deadline: Instant,
     run_until: Instant,
 ) -> Result<Done, Failure> {
-    let (mut child, pid) = start().map_err(|_| unavailable("spawn"))?;
+    let (mut child, pid) = start(profile).map_err(|_| unavailable("spawn"))?;
     let peak = AtomicU64::new(0);
     let result = tokio::select! {
         biased;
         _=tx.closed()=>Err(unavailable("cancelled")),
         _=sleep_until(run_until)=>Err(expired()),
-        fail=memory_limit(pid,&peak)=>Err(fail),
+        fail=memory_limit(pid,&peak,profile.process_bytes)=>Err(fail),
         r=exchange(&mut child,pid,input,&peak)=>r.map_err(|_|unavailable("child")),
     };
     let clean = cleanup(&mut child, pid, metrics, deadline, tx).await;
@@ -353,7 +354,7 @@ pub async fn execute(
         Err(failure) => crate::failed(failure),
     };
     done.peak_memory_bytes = peak.load(Relaxed);
-    if done.peak_memory_bytes > engine::PROCESS_BYTES {
+    if done.peak_memory_bytes > profile.process_bytes {
         done.outcome = Some(munarium_compute_wire::v1::done::Outcome::Failure(
             Failure::limited(FailureKind::ProgramLimit, engine::Limit::Memory.as_str()),
         ))

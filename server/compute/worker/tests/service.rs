@@ -767,3 +767,121 @@ async fn an_unfinished_handshake_ends_by_itself() {
         .unwrap();
     assert!(start.elapsed() >= Duration::from_secs(2));
 }
+
+fn large_open(program: &[u8], table: &[u8]) -> Open {
+    Open {
+        profile: munarium_compute_wire::LARGE.into(),
+        deadline_ms: 45_000,
+        ..open(program, table)
+    }
+}
+async fn refused(c: &mut Client, o: Open) -> Failure {
+    let (_tx, _stream, reply) = begin(c, o).await;
+    let Reply::Refused(r) = reply else {
+        panic!("expected a refusal")
+    };
+    r.failure.unwrap()
+}
+
+#[tokio::test]
+async fn large_runs_need_the_setting() {
+    let mut f = Fixture::start().await;
+    let mut c = f.client();
+    let d = c.describe(DescribeRequest {}).await.unwrap().into_inner();
+    assert_eq!((d.profiles.len(), d.slots), (1, 2));
+    let failure = refused(&mut c, large_open(b"ok", b"42")).await;
+    assert_eq!(
+        (failure.kind(), failure.reason.as_str()),
+        (FailureKind::ComputeUnavailable, "incompatible")
+    );
+    slots(&mut c, 2).await;
+    assert!(f.children().is_empty());
+    f.stop().await;
+    for value in ["", "yes", "true"] {
+        let mut f = Fixture::spawn(&[("COMPUTE_LARGE", value)]);
+        assert_eq!(exit_code(&mut f).await, Some(1), "{value:?}");
+        assert!(f
+            .logs()
+            .contains("COMPUTE_LARGE must be enabled or disabled"));
+    }
+}
+
+#[tokio::test]
+async fn a_large_run_is_alone_and_has_its_own_limits() {
+    let mut f = Fixture::large().await;
+    let mut c = f.client();
+    let d = c.describe(DescribeRequest {}).await.unwrap().into_inner();
+    let fuel = (engine::BASE_FUEL, engine::FUEL_PER_BYTE);
+    assert_eq!(
+        d.profiles,
+        [
+            munarium_compute_wire::standard_limits(fuel.0, fuel.1),
+            munarium_compute_wire::large_limits(fuel.0, fuel.1)
+        ]
+    );
+    // Each limit itself is admitted and one above is not, in both profiles.
+    for (o, profile) in [
+        (open(b"ok", b"42"), &engine::STANDARD),
+        (large_open(b"ok", b"42"), &engine::LARGE),
+    ] {
+        let at = Open {
+            table_bytes: profile.table_bytes,
+            expected_rows: Some(profile.rows),
+            ..o
+        };
+        let (tx, stream, reply) = begin(&mut c, at.clone()).await;
+        assert!(matches!(reply, Reply::Admitted(_)));
+        drop((tx, stream));
+        slots(&mut c, 2).await;
+        let (mut bytes, mut rows) = (at.clone(), at);
+        bytes.table_bytes += 1;
+        rows.expected_rows = Some(profile.rows + 1);
+        assert_eq!(refused(&mut c, bytes).await.limit, "table_bytes");
+        assert_eq!(refused(&mut c, rows).await.limit, "rows");
+    }
+    // A large run keeps every other run out, and waits for none.
+    let (tx, stream, _) = begin(&mut c, large_open(b"ok", b"42")).await;
+    slots(&mut c, 0).await;
+    for o in [large_open(b"ok", b"42"), open(b"ok", b"42")] {
+        assert_eq!(refused(&mut c, o).await.kind(), FailureKind::Overloaded);
+    }
+    for frame in [Frame::Program(b"ok".to_vec()), Frame::Table(b"42".to_vec())] {
+        tx.send(RunRequest { frame: Some(frame) }).await.unwrap();
+    }
+    drop(tx);
+    assert_eq!(success(finish(stream).await), b"42");
+    slots(&mut c, 2).await;
+    let standard = begin(&mut c, open(b"ok", b"42")).await;
+    let beside = refused(&mut c, large_open(b"ok", b"42")).await;
+    assert_eq!(beside.kind(), FailureKind::Overloaded);
+    drop(standard);
+    slots(&mut c, 2).await;
+    for (table, expected) in [(&b"4"[..], "short_input"), (b"41", "stored_bytes")] {
+        let d = finish(submit(&mut c, large_open(b"ok", b"42"), b"ok", table).await).await;
+        assert_eq!(failure_reason(d), expected);
+        slots(&mut c, 2).await;
+    }
+    for o in [large_open(b"limits", b"0"), open(b"limits", b"0")] {
+        let done = finish(submit(&mut c, o, b"limits", b"0").await).await;
+        assert_eq!(success(done), b"true");
+    }
+    let done = finish(submit(&mut c, large_open(b"memory", b"0"), b"memory", b"0").await).await;
+    eprintln!("observed large child peak {} bytes", done.peak_memory_bytes);
+    assert!(((990 << 20)..=engine::LARGE.process_bytes).contains(&done.peak_memory_bytes));
+    assert_eq!(success(done), b"true");
+    // The caller leaves, and the run ends at once.
+    let stream = submit(&mut c, large_open(b"block", b"0"), b"block", b"0").await;
+    child(&f).await;
+    drop(stream);
+    slots(&mut c, 2).await;
+    assert!(f.children().is_empty());
+    let start = Instant::now();
+    let done = finish(submit(&mut c, large_open(b"block", b"0"), b"block", b"0").await).await;
+    assert_eq!(failure(done).kind(), FailureKind::ComputeTimeout);
+    assert!((Duration::from_secs(29)..Duration::from_secs(35)).contains(&start.elapsed()));
+    assert!(f.children().is_empty());
+    f.stop().await;
+}
+fn failure_reason(done: Done) -> String {
+    failure(done).reason
+}

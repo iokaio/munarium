@@ -611,7 +611,7 @@ pub async fn list(state: &AppState, caller: &Caller, set: &ResolvedToolSet) -> V
             #[cfg(feature = "code-mode")]
             if t.name == "compute_evidence" {
                 let mut entry = entry;
-                entry["outputSchema"] = crate::mcp_compute::output_schema();
+                entry["outputSchema"] = crate::mcp_compute::output_schema(&state.mcp.settings);
                 return entry;
             }
             entry

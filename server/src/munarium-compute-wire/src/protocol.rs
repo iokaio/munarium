@@ -9,6 +9,7 @@ use std::{collections::HashSet, time::Duration};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const STANDARD: &str = "standard";
+pub const LARGE: &str = "large";
 pub const MAX_OPEN_BYTES: usize = 1 << 20;
 pub const MAX_CHUNK_BYTES: usize = 1 << 20;
 /// One length-delimited frame including its tag and length.
@@ -17,8 +18,8 @@ pub const MAX_REPLY_BYTES: usize = 64 * 1024;
 pub const MAX_COLUMNS: usize = 65_536;
 pub const ERROR_BYTES: usize = 1024;
 
-/// The engine supplies the measured fuel coefficients. Only the standard
-/// profile may be advertised or admitted by this protocol version.
+/// The engine supplies the measured fuel coefficients. Every worker offers
+/// this profile.
 pub fn standard_limits(fuel_base: u64, fuel_per_byte: u64) -> Limits {
     Limits {
         profile: STANDARD.to_owned(),
@@ -37,10 +38,11 @@ pub fn standard_limits(fuel_base: u64, fuel_per_byte: u64) -> Limits {
     }
 }
 
-/// Reserved for sizing and tests. The large profile is not offered in 1.7.0.
+/// Offered only by a worker whose operator turned on the large setting. The
+/// limits that are not listed here are those of the standard profile.
 pub fn large_limits(fuel_base: u64, fuel_per_byte: u64) -> Limits {
     Limits {
-        profile: "large".to_owned(),
+        profile: LARGE.to_owned(),
         rows: 1_000_000,
         table_bytes: 256 << 20,
         sandbox_bytes: 512 << 20,
@@ -49,6 +51,14 @@ pub fn large_limits(fuel_base: u64, fuel_per_byte: u64) -> Limits {
         request_millis: 45_000,
         slots: 1,
         ..standard_limits(fuel_base, fuel_per_byte)
+    }
+}
+
+fn named_limits(profile: &str) -> Option<Limits> {
+    match profile {
+        STANDARD => Some(standard_limits(0, 0)),
+        LARGE => Some(large_limits(0, 0)),
+        _ => None,
     }
 }
 
@@ -107,16 +117,23 @@ pub fn validate_columns(o: &Open) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Returns the bounded remaining request budget, measured from call entry.
+/// For another version, or a profile that this worker does not offer.
+pub fn incompatible() -> Failure {
+    Failure::new(
+        ComputeUnavailable,
+        "incompatible",
+        "Unsupported version or profile.",
+    )
+}
+
+/// Checks the limits of the named profile and returns the bounded remaining
+/// request budget, measured from call entry. A worker first checks that it
+/// offers the profile.
 pub fn validate_open(o: &Open) -> Result<Duration, Failure> {
-    let l = standard_limits(0, 0);
-    if o.protocol_version != PROTOCOL_VERSION || o.profile != STANDARD {
-        return Err(Failure::new(
-            ComputeUnavailable,
-            "incompatible",
-            "Unsupported version or profile.",
-        ));
-    }
+    let Some(l) = named_limits(&o.profile).filter(|_| o.protocol_version == PROTOCOL_VERSION)
+    else {
+        return Err(incompatible());
+    };
     if o.deadline_ms == 0 {
         return Err(Failure::new(ComputeTimeout, "deadline", "Request expired."));
     }
@@ -249,7 +266,9 @@ pub fn validate_done(open: &Open, done: &Done) -> Result<(), Failure> {
     match &done.outcome {
         Some(Outcome::Failure(f)) if f.valid() => Ok(()),
         Some(Outcome::CanonicalJson(bytes)) => {
-            let limits = standard_limits(0, 0);
+            let Some(limits) = named_limits(&open.profile) else {
+                return Err(bad());
+            };
             if bytes.len() as u64 > open.output_bytes.min(limits.output_bytes) {
                 return Err(Failure::limited(ProgramLimit, "output"));
             }

@@ -119,6 +119,9 @@ spec:
             - { name: MUNARIUM_COMPUTE_CA_FILE, value: /etc/munarium/compute/ca.crt }
             - { name: MUNARIUM_COMPUTE_CERT_FILE, value: /etc/munarium/compute/tls.crt }
             - { name: MUNARIUM_COMPUTE_KEY_FILE, value: /etc/munarium/compute/tls.key }
+            {{- if include "munarium.computeLarge" . }}
+            - { name: MUNARIUM_COMPUTE_LARGE, value: enabled }
+            {{- end }}
             {{- end }}
           livenessProbe:
             httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }

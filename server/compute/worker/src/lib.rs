@@ -16,10 +16,12 @@
 compile_error!("the test engine is restricted to debug builds");
 
 mod child;
+mod large;
 mod metrics;
 mod supervisor;
 mod tls;
 pub use child::run as run_child;
+pub use large::setting as large_setting;
 pub use tls::{listen, Credentials};
 
 use metrics::Metrics;
@@ -67,13 +69,20 @@ fn unavailable(reason: &str) -> Failure {
 fn expired() -> Failure {
     Failure::new(ComputeTimeout, "deadline", "Compute deadline exceeded.")
 }
-fn limits() -> Limits {
-    standard_limits(engine::BASE_FUEL, engine::FUEL_PER_BYTE)
+/// What the worker offers. The large setting adds the second profile.
+fn offer(large: bool) -> Vec<Limits> {
+    let fuel = (engine::BASE_FUEL, engine::FUEL_PER_BYTE);
+    let mut profiles = vec![standard_limits(fuel.0, fuel.1)];
+    if large {
+        profiles.push(large_limits(fuel.0, fuel.1));
+    }
+    profiles
 }
 
 #[derive(Clone)]
 struct Service {
     digest: Vec<u8>,
+    offer: Arc<Vec<Limits>>,
     slots: Arc<Semaphore>,
     opening: Arc<Semaphore>,
     stop: CancellationToken,
@@ -101,6 +110,7 @@ impl Service {
         &self,
         stream: Streaming<RunRequest>,
         upload: Upload,
+        profile: &'static engine::Profile,
         tx: &Replies,
         deadline: Instant,
     ) -> Done {
@@ -117,11 +127,12 @@ impl Service {
             Err(f) => return failed(f),
         };
         let start = Instant::now();
-        let run_until = end.min(start + Duration::from_millis(engine::MAX_DEADLINE_MS));
+        let run_until = end.min(start + Duration::from_millis(profile.deadline_ms));
         if start >= run_until {
             return failed(expired());
         }
-        let result = supervisor::execute(&input, tx, &self.metrics, deadline, run_until).await;
+        let result =
+            supervisor::execute(&input, profile, tx, &self.metrics, deadline, run_until).await;
         let elapsed = start.elapsed().as_micros() as u64;
         let mut done = result.unwrap_or_else(failed);
         done.worker_sha256 = self.digest.clone();
@@ -153,13 +164,12 @@ impl Compute for Service {
         &self,
         _: Request<DescribeRequest>,
     ) -> Result<Response<DescribeReply>, Status> {
-        let profile = limits();
         Ok(Response::new(DescribeReply {
             protocol_version: PROTOCOL_VERSION,
             worker_sha256: self.digest.clone(),
-            slots: profile.slots,
+            slots: self.offer[0].slots,
             available_slots: self.slots.available_permits() as u32,
-            profiles: vec![profile],
+            profiles: self.offer.to_vec(),
         }))
     }
     async fn run(
@@ -183,6 +193,12 @@ impl Compute for Service {
         let (tx, rx) = mpsc::channel(2);
         let response = Response::new(ReceiverStream::new(rx));
         let admission = validate_open(&o).and_then(|budget| {
+            let profile = self
+                .offer
+                .iter()
+                .find(|l| l.profile == o.profile)
+                .and_then(|l| engine::Profile::named(&l.profile))
+                .ok_or_else(incompatible)?;
             let deadline = start + budget;
             if deadline <= Instant::now() {
                 return Err(expired());
@@ -190,14 +206,16 @@ impl Compute for Service {
             if self.stop.is_cancelled() {
                 return Err(unavailable("shutdown"));
             }
+            // A large run needs the memory and the processors of both slots.
+            let permits = if o.profile == LARGE { 2 } else { 1 };
             let slot = self
                 .slots
                 .clone()
-                .try_acquire_owned()
+                .try_acquire_many_owned(permits)
                 .map_err(|_| Failure::new(Overloaded, "busy", "All slots busy."))?;
-            Ok((deadline, slot, Upload::new(o)?))
+            Ok((deadline, slot, profile, Upload::new(o)?))
         });
-        let (deadline, slot, upload) = match admission {
+        let (deadline, slot, profile, upload) = match admission {
             Ok(a) => a,
             Err(f) => {
                 self.refuse(tx, f);
@@ -212,7 +230,7 @@ impl Compute for Service {
             if tx.try_send(Ok(frame(Frame::Admitted(admitted)))).is_err() {
                 return;
             }
-            let mut done = service.work(stream, upload, &tx, deadline).await;
+            let mut done = service.work(stream, upload, profile, &tx, deadline).await;
             drop(slot);
             done.worker_sha256 = service.digest;
             done.total_micros = start.elapsed().as_micros() as u64;
@@ -240,16 +258,21 @@ pub async fn serve(
     listener: TcpListener,
     ops: TcpListener,
     credentials: Credentials,
+    large: bool,
     stop: CancellationToken,
 ) -> Result<(), Error> {
     supervisor::prepare_parent()?;
+    let offer = Arc::new(offer(large));
+    let longest = offer.iter().map(|l| l.request_millis).max();
+    let longest = Duration::from_millis(u64::from(longest.unwrap_or(0)) + 1000);
     let mut hash = Sha256::new();
     std::io::copy(&mut std::fs::File::open("/proc/self/exe")?, &mut hash)?;
-    let slots = Arc::new(Semaphore::new(limits().slots as usize));
+    let slots = Arc::new(Semaphore::new(offer[0].slots as usize));
     let metrics = Arc::new(Metrics::new(slots.clone()));
     let tasks = TaskTracker::new();
     let service = Service {
         digest: hash.finalize().to_vec(),
+        offer,
         slots: slots.clone(),
         opening: Arc::new(Semaphore::new(16)),
         stop: stop.clone(),
@@ -268,7 +291,7 @@ pub async fn serve(
         .add_service(grpc)
         .serve_with_incoming_shutdown(incoming, stop.clone().cancelled_owned());
     let result = tokio::select! {
-        _=async {stop.cancelled().await;slots.close();tokio::time::sleep(Duration::from_millis(u64::from(limits().request_millis)+1000)).await}=>Ok(()),
+        _=async {stop.cancelled().await;slots.close();tokio::time::sleep(longest).await}=>Ok(()),
         r=rpc=>r.map_err(Error::from),
         r=std::future::IntoFuture::into_future(axum::serve(ops,metrics.routes()))=>r.map_err(Error::from),
     };
@@ -281,17 +304,23 @@ pub async fn serve(
 
 #[test]
 fn profiles_match() {
-    let l = limits();
-    assert_eq!(l.rows, engine::MAX_ROWS);
-    assert_eq!(l.table_bytes, engine::MAX_TABLE_BYTES);
+    assert_eq!(offer(false), offer(true)[..1]);
+    let [l, large] = &offer(true)[..] else {
+        panic!()
+    };
+    for (l, p) in [(l, &engine::STANDARD), (large, &engine::LARGE)] {
+        assert!(engine::Profile::named(&l.profile) == Some(p));
+        assert_eq!((l.rows, l.table_bytes), (p.rows, p.table_bytes));
+        assert_eq!(l.sandbox_bytes, p.sandbox_bytes);
+        assert_eq!(l.process_bytes, p.process_bytes);
+        assert_eq!(u64::from(l.run_millis), p.deadline_ms);
+    }
+    assert_eq!((large.request_millis, large.slots), (45_000, 1));
     assert_eq!(l.program_bytes, u64::from(engine::MAX_PROGRAM_BYTES));
     assert_eq!(l.output_bytes, u64::from(engine::MAX_OUTPUT_BYTES));
     assert_eq!(l.error_bytes, u64::from(engine::MAX_ERROR_BYTES));
     assert_eq!(MAX_DEPTH, engine::MAX_DEPTH as usize);
     assert_eq!(MAX_COLUMNS, engine::MAX_COLUMNS as usize);
-    assert_eq!(l.sandbox_bytes, engine::SANDBOX_BYTES);
-    assert_eq!(l.process_bytes, engine::PROCESS_BYTES);
-    assert_eq!(u64::from(l.run_millis), engine::MAX_DEADLINE_MS);
     assert_eq!(l.fuel_base, engine::BASE_FUEL);
     assert_eq!(l.fuel_per_byte, engine::FUEL_PER_BYTE);
     assert_eq!((l.request_millis, l.slots), (15_000, 2));

@@ -90,6 +90,13 @@ fn classify(error: &(dyn std::error::Error + 'static)) -> ConnectFailure {
     ConnectFailure::Permanent
 }
 
+/// A worker of this version, and whether it has the large setting.
+struct Worker {
+    client: ComputeClient<Channel>,
+    digest: Vec<u8>,
+    large: bool,
+}
+
 impl Connection {
     async fn client(&self) -> Result<ComputeClient<Channel>, ConnectFailure> {
         #[cfg(test)]
@@ -118,7 +125,7 @@ impl Connection {
 
     // Both callers put the entire loop under one two-second timeout. The
     // request deadline can cut it shorter. Run is always outside the loop.
-    async fn compatible(&self) -> Option<(ComputeClient<Channel>, Vec<u8>)> {
+    async fn compatible(&self) -> Option<Worker> {
         let (client, reply) = loop {
             match self.probe().await {
                 Ok(v) => break v,
@@ -129,27 +136,36 @@ impl Connection {
                 }
             }
         };
-        let [profile] = reply.profiles.as_slice() else {
-            return None;
+        // A worker with the large setting lists its limits as a second profile.
+        let (profile, large) = match reply.profiles.as_slice() {
+            [standard] => (standard, None),
+            [standard, large] => (standard, Some(large)),
+            _ => return None,
         };
+        let fuel = (profile.fuel_base, profile.fuel_per_byte);
         if reply.protocol_version != wire::PROTOCOL_VERSION
             || reply.worker_sha256.len() != 32
             || reply.slots != profile.slots
             || reply.available_slots > reply.slots
-            || *profile != wire::standard_limits(profile.fuel_base, profile.fuel_per_byte)
+            || *profile != wire::standard_limits(fuel.0, fuel.1)
+            || large.is_some_and(|l| *l != wire::large_limits(fuel.0, fuel.1))
             || profile.fuel_base == 0
             || profile.fuel_per_byte == 0
         {
             return None;
         }
-        Some((client, reply.worker_sha256))
+        Some(Worker {
+            client,
+            digest: reply.worker_sha256,
+            large: large.is_some(),
+        })
     }
 
     pub(crate) async fn describe(&self) -> Option<String> {
-        let (_, digest) = tokio::time::timeout(Duration::from_secs(2), self.compatible())
+        let worker = tokio::time::timeout(Duration::from_secs(2), self.compatible())
             .await
             .ok()??;
-        Some(format!("sha256:{}", hex::encode(digest)))
+        Some(format!("sha256:{}", hex::encode(worker.digest)))
     }
 }
 
@@ -323,6 +339,7 @@ impl Request {
     pub(super) async fn compute(
         &self,
         artifact: &EvidenceArtifact,
+        profile: &str,
         source: &[u8],
         output_bytes: usize,
         progress: &mut Progress,
@@ -336,12 +353,15 @@ impl Request {
             .compute
             .as_ref()
             .ok_or_else(problem::unavailable)?;
-        let (mut client, expected_digest) =
-            tokio::time::timeout(Duration::from_secs(2), config.compatible())
-                .await
-                .ok()
-                .flatten()
-                .ok_or_else(problem::unavailable)?;
+        let worker = tokio::time::timeout(Duration::from_secs(2), config.compatible())
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(problem::unavailable)?;
+        if profile == wire::LARGE && !worker.large {
+            return Err(problem::worker_without_large());
+        }
+        let mut client = worker.client;
         let hash = m
             .artifact_hash
             .strip_prefix("sha256:")
@@ -349,7 +369,7 @@ impl Request {
         let open = v1::Open {
             protocol_version: wire::PROTOCOL_VERSION,
             run_id: self.admission.invocation_id.clone(),
-            profile: wire::STANDARD.into(),
+            profile: profile.into(),
             artifact_sha256: hex::decode(hash).map_err(|_| problem::mismatch(false))?,
             program_sha256: Sha256::digest(source).to_vec(),
             table_bytes: m.bytes_len as u64,
@@ -362,7 +382,7 @@ impl Request {
                 .saturating_duration_since(tokio::time::Instant::now())
                 .as_millis() as u64,
         };
-        wire::validate_open(&open).map_err(|e| problem::worker(&e))?;
+        wire::validate_open(&open).map_err(|e| problem::worker(&e, profile))?;
         let (tx, rx) = mpsc::channel(1);
         send(&tx, Frame::Open(open.clone())).await?;
         progress.in_flight = true;
@@ -377,7 +397,7 @@ impl Request {
             .map_err(transport)?
             .and_then(|r| r.frame)
         {
-            Some(Reply::Admitted(a)) => progress.admitted(&expected_digest, a.worker_sha256)?,
+            Some(Reply::Admitted(a)) => progress.admitted(&worker.digest, a.worker_sha256)?,
             Some(Reply::Refused(r)) => {
                 drop(tx);
                 if replies.message().await.map_err(transport)?.is_some() {
@@ -388,7 +408,7 @@ impl Request {
                     .failure
                     .as_ref()
                     .filter(|f| f.valid())
-                    .map(problem::worker)
+                    .map(|f| problem::worker(f, profile))
                     .unwrap_or_else(problem::unavailable));
             }
             _ => return Err(problem::unavailable()),
@@ -430,7 +450,7 @@ impl Request {
         let outcome = done.outcome.take();
         let rows = done.rows_read;
         progress.done = Some(done);
-        valid.map_err(|f| problem::worker(&f))?;
+        valid.map_err(|f| problem::worker(&f, profile))?;
         progress.executed = match &outcome {
             Some(v1::done::Outcome::CanonicalJson(_)) => true,
             Some(v1::done::Outcome::Failure(f)) => {
@@ -439,7 +459,7 @@ impl Request {
             None => false,
         };
         let bytes = match outcome {
-            Some(v1::done::Outcome::Failure(f)) => return Err(problem::worker(&f)),
+            Some(v1::done::Outcome::Failure(f)) => return Err(problem::worker(&f, profile)),
             Some(v1::done::Outcome::CanonicalJson(b)) => b,
             None => return Err(problem::unavailable()),
         };
@@ -467,6 +487,7 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use munarium_core::{sources::SourceReadResult, KernelError, Result as CoreResult};
     use v1::{done::Outcome, run_reply::Frame, FailureKind};
 
     #[test]
@@ -475,6 +496,89 @@ mod tests {
             |reason: h2::Reason| tonic::Status::from_error(Box::new(h2::Error::from(reason)));
         assert!(classify(&status(h2::Reason::NO_ERROR)) == ConnectFailure::Closed);
         assert!(classify(&status(h2::Reason::PROTOCOL_ERROR)) == ConnectFailure::Permanent);
+    }
+
+    /// Holds one short object, or refuses every read.
+    struct Stored(fn() -> Option<SourceReadError>);
+
+    #[async_trait::async_trait]
+    impl SourceStore for Stored {
+        async fn read_to(
+            &self,
+            _: &SourceKey,
+            _: u64,
+            sink: &mut dyn SourceReceiver,
+        ) -> SourceReadResult {
+            match (self.0)() {
+                Some(error) => Err(error),
+                None => Ok(sink.receive(0, b"x\n1\n".to_vec()).await?),
+            }
+        }
+        async fn put(&self, _: &SourceKey, _: &str, _: &[u8]) -> CoreResult<String> {
+            unreachable!()
+        }
+        async fn get(&self, _: &SourceKey) -> CoreResult<Vec<u8>> {
+            unreachable!()
+        }
+        async fn exists(&self, _: &SourceKey) -> CoreResult<bool> {
+            unreachable!()
+        }
+        async fn delete(&self, _: &SourceKey) -> CoreResult<()> {
+            unreachable!()
+        }
+        fn backend_id(&self) -> &'static str {
+            "mem"
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_read_or_a_damaged_single_window_never_leaves_server() {
+        let right = hex::encode(Sha256::digest(b"x\n1\n"));
+        let wrong = hex::encode(Sha256::digest(b"x\n2\n"));
+        let stored: fn() -> Option<SourceReadError> = || None;
+        for (read, hash, expected) in [
+            (stored, &right, None),
+            (stored, &wrong, Some("evidence-hash-mismatch")),
+            (|| Some(SourceReadError::Busy), &right, Some("overloaded")),
+            (
+                || Some(SourceReadError::StageTimeout),
+                &right,
+                Some("overloaded"),
+            ),
+            (
+                || Some(SourceReadError::Integrity),
+                &right,
+                Some("evidence-hash-mismatch"),
+            ),
+            (
+                || Some(KernelError::Storage("offline".into()).into()),
+                &right,
+                Some("storage-error"),
+            ),
+        ] {
+            let key = SourceKey::new("t", "evidence/one", hash).unwrap();
+            let open = v1::Open {
+                table_bytes: 4,
+                ..Default::default()
+            };
+            let (tx, mut rx) = mpsc::channel(4);
+            let mut sent = false;
+            let result = upload(&Stored(read), &key, &open, b"rows => 1", &tx, &mut sent).await;
+            drop(tx);
+            let mut frames = 0;
+            while rx.recv().await.is_some() {
+                frames += 1;
+            }
+            match expected {
+                None => assert_eq!((result.unwrap(), sent, frames), (true, true, 2)),
+                Some(slug) => {
+                    let problem = result.unwrap_err();
+                    let kind = problem["type"].as_str().unwrap();
+                    assert!(kind.ends_with(slug), "{problem}");
+                    assert_eq!((sent, frames), (false, 0), "{slug}");
+                }
+            }
+        }
     }
 
     #[tokio::test]

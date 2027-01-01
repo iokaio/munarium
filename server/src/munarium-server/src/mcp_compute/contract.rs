@@ -2,6 +2,7 @@
 //! Input and manifest checks shared by describe and run. No object-store reads.
 use super::{problem, worker};
 use crate::mcp_tools::{compute_operation, COMPUTE_ID_BYTES, COMPUTE_PROGRAM_BYTES};
+use munarium_compute_wire as wire;
 use munarium_core::evidence::{EvidenceKind, EvidenceManifest, MEDIA_TYPE_CSV};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -9,8 +10,20 @@ use std::{collections::HashSet, fmt::Write};
 
 pub(super) const ROWS: i64 = 100_000;
 pub(super) const TABLE_BYTES: i64 = 32 * 1024 * 1024;
+const LARGE_ROWS: i64 = 1_000_000;
+const LARGE_TABLE_BYTES: i64 = 256 * 1024 * 1024;
 pub(super) const OUTPUT_BYTES: usize = 32 * 1024;
 pub(super) const PROFILE: &str = "codemode-v1";
+
+/// The most rows and bytes that one table may have. `large` is the
+/// operator's setting.
+pub(super) fn most(large: bool) -> (i64, i64) {
+    if large {
+        (LARGE_ROWS, LARGE_TABLE_BYTES)
+    } else {
+        (ROWS, TABLE_BYTES)
+    }
+}
 
 pub(super) struct Args<'a> {
     pub id: &'a str,
@@ -95,8 +108,25 @@ pub(super) fn parse(args: &Value) -> Result<Args<'_>, Value> {
     })
 }
 
-pub(super) fn eligible(m: &EvidenceManifest) -> Result<(), Value> {
-    let refuse = |reason, limit| Err(problem::evidence(false, reason, limit));
+/// The table decides and not the caller: one that is proven to fit the
+/// standard limits has them also when the operator turned on the large setting.
+fn profile(m: &EvidenceManifest, large: bool) -> &'static str {
+    // Each record has at least one byte for each column: its separators and
+    // the end of the line.
+    let columns = m.schema.columns.len().max(1) as i64;
+    let most_rows = m.identity.rows.unwrap_or(m.bytes_len / columns);
+    if large && (m.bytes_len > TABLE_BYTES || most_rows > ROWS) {
+        wire::LARGE
+    } else {
+        wire::STANDARD
+    }
+}
+
+/// Returns the profile for a run over this table.
+pub(super) fn eligible(m: &EvidenceManifest, large: bool) -> Result<&'static str, Value> {
+    let profile = profile(m, large);
+    let (rows, bytes) = most(profile == wire::LARGE);
+    let refuse = |reason, limit| Err(problem::evidence(false, reason, limit, profile));
     if m.kind != EvidenceKind::Table {
         return refuse("not_table", None);
     }
@@ -104,14 +134,14 @@ pub(super) fn eligible(m: &EvidenceManifest) -> Result<(), Value> {
         return refuse("unsupported_format", None);
     }
     if m.completeness.truncated {
-        return Err(problem::evidence(true, "truncated", None));
+        return Err(problem::evidence(true, "truncated", None, profile));
     }
-    if !(0..=TABLE_BYTES).contains(&m.bytes_len) {
+    if !(0..=bytes).contains(&m.bytes_len) {
         return refuse("table_too_large", Some("table_bytes"));
     }
     match m.identity.rows {
         Some(n) if n < 0 => return refuse("invalid_row_count", Some("rows")),
-        Some(n) if n > ROWS => return refuse("too_many_rows", Some("rows")),
+        Some(n) if n > rows => return refuse("too_many_rows", Some("rows")),
         _ => {}
     }
     let mut names = HashSet::new();
@@ -121,7 +151,7 @@ pub(super) fn eligible(m: &EvidenceManifest) -> Result<(), Value> {
     if !worker::columns_fit(m) {
         return refuse("invalid_columns", None);
     }
-    Ok(())
+    Ok(profile)
 }
 
 pub(super) fn coverage(m: &EvidenceManifest) -> Value {
@@ -137,6 +167,7 @@ pub(super) fn column_budget(
     m: &EvidenceManifest,
     max: usize,
     rpc_id: &Value,
+    large: bool,
 ) -> Result<usize, Value> {
     let mut metadata = coverage(m);
     let overhead = |value: &Value| {
@@ -153,7 +184,7 @@ pub(super) fn column_budget(
             .checked_sub(overhead(&metadata))
             .ok_or_else(problem::too_large)?;
         let mut largest = 1;
-        if eligible(m).is_ok() {
+        if eligible(m, large).is_ok() {
             let mut line = String::new();
             for c in &m.schema.columns {
                 largest = largest.max(render_column(&mut line, c, capacity)?);
@@ -180,6 +211,7 @@ pub(super) fn describe(
     m: &EvidenceManifest,
     page: Option<(usize, String)>,
     budget: usize,
+    large: bool,
 ) -> Result<Value, Value> {
     let offset = match page {
         Some((offset, hash)) => {
@@ -195,7 +227,8 @@ pub(super) fn describe(
         }
         None => 0,
     };
-    let refusal = eligible(m).err();
+    let refusal = eligible(m, large).err();
+    let (rows, table_bytes) = most(profile(m, large) == wire::LARGE);
     let (text, next) = if refusal.is_some() {
         (String::new(), None)
     } else {
@@ -204,7 +237,7 @@ pub(super) fn describe(
     let mut v = json!({"profile":PROFILE,"mode":"describe","evidence_id":id,
         "artifact_hash":m.artifact_hash,"computable":refusal.is_none(),
         "rows":m.identity.rows,"coverage":coverage(m),"total_columns":m.schema.columns.len(),
-        "limits":{"rows":ROWS,"table_bytes":TABLE_BYTES,"program_bytes":COMPUTE_PROGRAM_BYTES,
+        "limits":{"rows":rows,"table_bytes":table_bytes,"program_bytes":COMPUTE_PROGRAM_BYTES,
                   "output_bytes":output_budget(budget),"output_depth":64,"column_declaration_bytes":budget},
         "declarations":text});
     if let Some(problem) = refusal {
@@ -243,6 +276,7 @@ fn too_long(budget: usize) -> Value {
         false,
         "column_name_too_long",
         Some("column_declaration_bytes"),
+        wire::STANDARD,
     );
     p["detail"]=json!(format!("A column name or its annotations make one declaration exceed the page limit of {budget} encoded bytes. Shorten it or raise the MCP result limit."));
     p

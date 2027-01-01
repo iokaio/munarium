@@ -250,6 +250,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_COMPUTE_CA_FILE` | file path | unset | no | yes | CA certificate file for verifying the compute worker in builds with code-mode. |
 | `MUNARIUM_COMPUTE_CERT_FILE` | file path | unset | no | yes | Client certificate chain for Server to present to the compute worker in builds with code-mode. |
 | `MUNARIUM_COMPUTE_KEY_FILE` | file path | unset | file contents | yes | Private key file for the compute client certificate in builds with code-mode. |
+| `MUNARIUM_COMPUTE_LARGE` | choice | disabled | no | yes | Allows Code Mode tables of up to 1,000,000 rows and 256 MiB in builds with code-mode. The compute worker needs COMPUTE_LARGE=enabled as well. |
 | `MUNARIUM_MCP_ALLOWED_ORIGINS` | list | unset | no | yes | Browser origins permitted to send MCP requests with an Origin header. |
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | unsigned integer | 0 | no | yes | Maximum concurrent MCP requests within the REST request ceiling. |
 | `MUNARIUM_MCP_PAID_TOOLS` | choice | disabled | no | yes | Controls whether the MCP endpoint offers new paid generation calls. |

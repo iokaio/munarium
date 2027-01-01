@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Irreversible restrictions for a single-use Linux child.
-use super::{unavailable, Failure, PROCESS_BYTES};
+use super::{unavailable, Failure, Profile};
 use libc::{c_long, sock_filter, sock_fprog};
 
 #[cfg(target_arch = "x86_64")]
@@ -18,7 +18,7 @@ fn checked(rc: c_long) -> Result<(), Failure> {
     }
 }
 
-pub fn restrict() -> Result<(), Failure> {
+pub fn restrict(profile: &Profile) -> Result<(), Failure> {
     if ARCH == 0 || std::env::vars_os().next().is_some() {
         return Err(unavailable());
     }
@@ -33,8 +33,8 @@ pub fn restrict() -> Result<(), Failure> {
     for (resource, max) in [
         (libc::RLIMIT_CORE, 0),
         (libc::RLIMIT_FSIZE, 0),
-        (libc::RLIMIT_CPU, 12),
-        (libc::RLIMIT_DATA, PROCESS_BYTES),
+        (libc::RLIMIT_CPU, profile.deadline_ms / 1000 + 2),
+        (libc::RLIMIT_DATA, profile.process_bytes),
     ] {
         let mut bounds = libc::rlimit {
             rlim_cur: 0,
