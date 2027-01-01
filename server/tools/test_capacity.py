@@ -53,6 +53,54 @@ class Workloads(unittest.TestCase):
 
 
 class Timing(unittest.TestCase):
+    def test_concurrent_load_outcomes(self):
+        rows = []
+        errors = [
+            cap.Problem(503, "overloaded"),
+            cap.Problem(429, "quota-exceeded"),
+            cap.Problem(429, "rate-limited"),
+            ConnectionRefusedError(),
+            TimeoutError(),
+            ValueError(),
+        ]
+
+        def send(_, i):
+            raise errors[i]
+
+        cap.offer(rows, "restart", [0], len(errors), 1, send)
+        self.assertEqual(
+            [r["outcome"] for r in rows],
+            [
+                "refused",
+                "quota_refused",
+                "failed",
+                "connection_error",
+                "timed_out",
+                "failed",
+            ],
+        )
+        stats = cap.summary(rows)
+        for key in ("connection_error", "refused", "quota_refused", "timed_out"):
+            self.assertEqual(stats[key], 1)
+        self.assertEqual(stats["failed"], 2)
+
+    def test_unplanned_quota_and_connection_errors_still_fail(self):
+        for kind in ("quota_refused", "connection_error"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+
+                def broken(case, args, data, kind=kind):
+                    data["raw"].append({"outcome": kind, "phase": "mixed"})
+
+                path = Path(tmp) / "receipt"
+                self.assertEqual(
+                    cap.record(path, cap.load("smoke"), None, runner=broken), 1
+                )
+                data = json.loads(path.read_bytes())
+                data["state"] = "complete"
+                goals = cap.grade(cap.load("medium"), data)
+                self.assertEqual(goals["error_per_mille"], "missed")
+                self.assertEqual(goals["typed_overload"], "not measured")
+
     def test_percentiles(self):
         for n, expected in [
             (1, (None, None, None)),
@@ -225,6 +273,68 @@ class Governance(unittest.TestCase):
 
 
 class Receipts(unittest.TestCase):
+    def test_cold_and_warm_are_separate_and_require_a_new_process(self):
+        for previous, current, exit_code in [(11, 11, 1), (11, 12, 0)]:
+            with self.subTest(current=current), tempfile.TemporaryDirectory() as tmp:
+
+                def run(case, args, data, previous=previous, current=current):
+                    data["temperature"] = {
+                        "previous_pid": previous,
+                        "pid": current,
+                        "cold": [90, 100],
+                        "warm": [4, 6],
+                    }
+
+                path = Path(tmp) / "result.json"
+                self.assertEqual(
+                    cap.record(path, cap.load("smoke"), None, runner=run), exit_code
+                )
+                result = json.loads(path.read_bytes())
+                if exit_code == 0:
+                    self.assertIn("cold", result["phases"])
+                    self.assertEqual(result["phases"]["cold"]["p50_ms"], 90)
+                    self.assertEqual(result["phases"]["warm"]["p50_ms"], 4)
+                    self.assertIsNone(result["summary"]["p50_ms"])
+                    self.assertNotIn("cold and warm comparison", result["not_run"])
+
+    def test_suite_cannot_omit_phases(self):
+        def missing(case, args, data):
+            data["procedure"] = "local suite"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "result.json"
+            self.assertEqual(
+                cap.record(path, cap.load("smoke"), None, runner=missing), 1
+            )
+            self.assertEqual(json.loads(path.read_bytes())["failure"], "missing phase")
+
+    def test_shared_run_states_it_is_not_a_capacity_result(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cap, "execute"):
+            path = Path(tmp) / "result.json"
+            self.assertEqual(cap.record(path, cap.load("smoke"), None), 0)
+            report = json.loads(path.read_bytes())
+            self.assertIn("capacity_number", report)
+            self.assertIsNone(report["capacity_number"])
+            self.assertEqual(
+                report["capacity_statement"], "this run is not a capacity result"
+            )
+            self.assertTrue(report["unmeasured"])
+
+    def test_false_capacity_or_missing_limitations_fail(self):
+        for change in (
+            {"capacity_number": 1},
+            {"capacity_statement": ""},
+            {"unmeasured": []},
+        ):
+
+            def wrong(case, args, data, change=change):
+                data.update(change)
+
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "result.json"
+                with patch.object(cap, "execute", side_effect=wrong):
+                    self.assertEqual(cap.record(path, cap.load("smoke"), None), 1)
+
     def test_interrupted(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "result.json"

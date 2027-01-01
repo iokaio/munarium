@@ -797,6 +797,78 @@ check. Reserve `small`, `medium` and `large` for an isolated, quiet machine with
 an optimized build. The [first scale target](../../../docs/roadmap/scaling.md#decisions-needed)
 defines what those runs test.
 
+### Run the local suite
+
+Use [capacity_suite.py](../../tools/capacity_suite.py) to include Matrix,
+Lens, a quota check, cold and warm searches and a Server restart. The suite
+owns the three child processes. It creates fresh tenants, disposable static
+credentials and a local answer fixture. Only run it on an isolated test host.
+The children use plain HTTP on loopback. No model files or provider keys
+are needed.
+
+1. Build `munarium-server` in `server/`, `munarium-matrix` in `matrix/` and
+   `munarium-lens` with `--no-default-features` in `lens/`. Use
+   `cargo build --locked --bin <name>` with the flag added for Lens.
+2. On one disposable PostgreSQL instance with pgvector, prepare **two new
+   databases**. Give Server its own migration and extension permissions.
+   For Matrix, give `matrix_owner` its own `matrix` schema and only usage on
+   `public`, following the [fixture grants](../../../matrix/fixtures/t0/sql/01-roles-and-schema.sql).
+   Supply their private URLs in `CAPACITY_SERVER_DATABASE_URL` and
+   `CAPACITY_MATRIX_DATABASE_URL`. Use `127.0.0.1`, the same explicit port,
+   distinct simple database names and no query parameters. The programs run
+   migrations. Dispose of both databases after inspection.
+3. From the repository root, give the three executable paths, actual CPU
+   and memory counts, PostgreSQL major version and a new output path.
+
+```sh
+python server/tools/capacity_suite.py smoke --server "$SERVER_BIN" \
+  --matrix "$MATRIX_BIN" --lens "$LENS_BIN" --cpus "$CPUS" \
+  --memory-mib "$MEMORY_MIB" --postgres 16 --output suite.json
+```
+
+The suite first runs the Server workload below. Its `raw`, `summary` and
+objectives cover that workload alone. The extra phases have their own
+observations. A failed check fails the procedure. Every receipt states that
+the run supplies no capacity number. Check `not_run` for omitted scenarios
+and `unmeasured` for missing signals and the smallest additions needed.
+
+- **Components.** The suite registers one Matrix DataSource per named
+  source. Smoke uses one for this check even though its workload reserves
+  zero. A local DynamoDB protocol fixture throttles the first sync through
+  its retry limit. Each source then supplies one fictional record.
+  The suite matches job IDs to source, sync run, upload and refusal reports.
+  `queued_age_seconds` samples the oldest queued sync while any are waiting.
+  `throttling` counts Scan responses from the fixture. One refusal can
+  follow several throttles.
+- During that load, each scheduled Server search also submits two reranks
+  to one driver worker. Lens must report its reference backend and return
+  the expected model, scores, order and token count. `driver_queue_ms`
+  measures time waiting for the worker. `service_ms` measures the HTTP call,
+  including transport. Lens exposes neither its internal `queue_ms` nor
+  `execution_ms`. Both stay null.
+- **Quota.** The suite sets a zero request allowance on the busy tenant,
+  verifies typed refusals and compares each neighbor's result with its
+  earlier search. It clears the quota at the new revision and checks that
+  the busy tenant can search again. The single-tenant case has no neighbor.
+- **Cold and warm.** After setup and load the suite stops Server, starts a
+  new process, checks readiness and records both process IDs. The first
+  search for each tenant on that process is cold. Repeating those searches
+  on the same process is warm. Both must match the original results.
+  The two series never share a percentile. PostgreSQL and OS caches may
+  still be warm.
+- **Restart.** During eight seconds of alternating claim writes and searches
+  the suite stops Server and starts it again against the same database.
+  Each operation must succeed before and after replacement and see a
+  connection error during downtime. A connection attempt can span startup.
+  A typed `head-conflict` on a write or `overloaded` counts as a refusal.
+  The driver never replays a write. It compares all acknowledged claims
+  with durable facts, checks successful searches against their reference,
+  checks a new answer and drains the audit report. Loss counters are
+  checked separately for each process. This exercises one replacement,
+  without a rolling fleet or a database restart.
+
+### Run against an existing test Server
+
 Use a disposable, single-replica PostgreSQL Server you own with its PostgreSQL
 source store, static authentication, capability signing and
 `MUNARIUM_TOKEN_REVOCATION_CHECK=true`. Run the client on the Server host in
@@ -844,7 +916,8 @@ collection delete API. Never point a later application at a fixture runbook.
 - Each deadline is fixed before waiting. A start at least one interval late
   counts as `not_started`. The driver records `delay_ms` separately from
   request time. `offered` includes these misses. `started` splits into
-  `completed`, `refused` (typed 503 `overloaded`), `failed` and `timed_out`.
+  `completed`, `refused` (typed 503 `overloaded`), `quota_refused` (typed
+  429 `quota-exceeded`), `connection_error`, `failed` and `timed_out`.
   No overload observed leaves the typed-refusal objective unmeasured.
   Goodput divides correct work by elapsed seconds including drain time.
 - As in [frozen evaluation](frozen-evaluation.md), keep the raw outcomes,
@@ -866,14 +939,16 @@ collection delete API. Never point a later application at a fixture runbook.
   overhead. It has no objective.
 - Match captured request IDs, users and statuses to paged audit reports with
   a ten-second drain allowance per batch. Report reads used for this check
-  and overload before capture are excluded. Rising dropped or failed-insert
+  and responses before capture are excluded. `pre_capture_refusals` counts
+  early overload, revoked search and minute quota responses without an ID.
+  Rising dropped or failed-insert
   counters also fail the check. Keep the replica isolated to attribute them.
 
 ### Capacity signals still needed
 
 The inventory below distinguishes exposed data from missing measurements.
-The source counts in the workload file describe future Matrix inputs only.
-The runner uploads documents directly and records Matrix as `not measured`.
+The Server-only runner uploads documents directly and records Matrix as
+`not measured`. The local suite adds the source and reference model checks above.
 
 | Product | Existing observations | Missing or limited |
 |---|---|---|

@@ -154,6 +154,9 @@ def require(ok, rule):
         raise Broken(rule)
 
 
+ERRORS = ("failed", "timed_out", "quota_refused", "connection_error")
+
+
 def summary(rows):
     counts = Counter(r["outcome"] for r in rows)
     good = sorted(r["ms"] for r in rows if r["outcome"] == "completed")
@@ -162,7 +165,7 @@ def summary(rows):
         "started": len(rows) - counts["not_started"],
         "samples": len(good),
     }
-    for key in ("completed", "refused", "failed", "timed_out", "not_started"):
+    for key in ("completed", "refused", *ERRORS, "not_started"):
         result[key] = counts[key]
     for p, minimum in ((50, 2), (95, 20), (99, 100)):
         result[f"p{p}_ms"] = (
@@ -190,10 +193,18 @@ def offer(rows, phase, sequence, rate, seconds, request):
             row["outcome"] = "completed"
         except Problem as e:
             row["status"] = e.status
-            if (e.status, e.slug) == (503, "overloaded"):
-                row["outcome"] = "refused"
+            if (
+                (e.status, e.slug) == (503, "overloaded")
+                or phase == "restart"
+                and (e.status, e.slug) == (409, "head-conflict")
+            ):
+                row.update(outcome="refused", slug=e.slug)
+            elif (e.status, e.slug) == (429, "quota-exceeded"):
+                row.update(outcome="quota_refused", slug=e.slug)
         except TimeoutError:
             row["outcome"] = "timed_out"
+        except ConnectionError:
+            row["outcome"] = "connection_error"
         except Broken as e:
             row["rule"] = str(e)
         except (OSError, http.client.HTTPException, ValueError):
@@ -533,6 +544,7 @@ class Tenant:
 
     def answer(self, fixture):
         actor = self.readers[0]
+        previous = len(fixture.times) if fixture else 0
         session = self.call(actor, f"/v1/runbooks/{self.cols[0]}@1/sessions", {})
         start = clock()
         path = f"/v1/sessions/{session['session_id']}"
@@ -556,15 +568,15 @@ class Tenant:
             self.verify([hit], envs[col], col)
         reply = result["completion"]
         require(
-            len(fixture.times) == 1
+            len(fixture.times) == previous + 1
             and reply["text"] == fixture.answer
             and reply["model"] == "orchard",
             "answer",
         )
         return {
             "round_trip_ms": elapsed,
-            "fixture_ms": fixture.times[0],
-            "server_and_transport_ms": elapsed - fixture.times[0],
+            "fixture_ms": fixture.times[-1],
+            "server_and_transport_ms": elapsed - fixture.times[-1],
             "model": "orchard",
         }
 
@@ -673,6 +685,7 @@ class Client:
         self.pending = [{} for _ in credentials]
         self.lock = threading.Lock()
         self.checked = 0
+        self.early = Counter()
         self.local = threading.local()
         self.connections = []
 
@@ -680,7 +693,7 @@ class Client:
         for conn in self.connections:
             conn.close()
 
-    def call(self, actor, path, body=None, *, yaml=False, timeout=30):
+    def call(self, actor, path, body=None, *, yaml=False, timeout=30, method=None):
         token, uid, idx = actor
         headers = {
             "Authorization": "Bearer " + token,
@@ -699,7 +712,7 @@ class Client:
             conn.sock.settimeout(timeout)
         try:
             conn.request(
-                "GET" if body is None else "POST",
+                method or ("GET" if body is None else "POST"),
                 path,
                 None if body is None else canonical(body),
                 headers,
@@ -713,13 +726,23 @@ class Client:
             raise
         if status >= 300:
             slug = problem_slug(status, data, response.headers.get_content_type())
-            if status == 503 and slug == "overloaded" and not record:
+            # These exact middleware refusals precede interaction capture.
+            if not record and (
+                (status, slug) == (503, "overloaded")
+                or (status, slug, path) == (401, "token-revoked", SEARCH)
+                or (status, slug, data.get("quota"))
+                == (429, "quota-exceeded", "requests_per_minute")
+            ):
+                with self.lock:
+                    self.early[slug] += 1
                 raise Problem(status, slug)
         if path.startswith("/v1") and not path.startswith("/v1/reports/audit"):
             with self.lock:
                 require(record and record not in self.pending[idx], "audit")
                 self.pending[idx][record] = (uid, status)
         if status >= 300:
+            if path == SEARCH and (status, slug) == (429, "quota-exceeded"):
+                require(data.get("quota") == "requests_per_minute", "quota kind")
             raise Problem(status, slug)
         return data
 
@@ -771,7 +794,7 @@ def grade(case, data):
     if total["started"]:
         compare(
             "error_per_mille",
-            1000 * (total["failed"] + total["timed_out"]) / total["started"],
+            1000 * sum(total[k] for k in ERRORS) / total["started"],
         )
     if any(r.get("status") == 503 and r["outcome"] != "refused" for r in data["raw"]):
         outcomes["typed_overload"] = "missed"
@@ -780,9 +803,80 @@ def grade(case, data):
     return outcomes
 
 
-def record(path, case, args):
+def gaps():
+    """Distinguish absent product telemetry from measurements at the driver."""
+    return [
+        {
+            "interface": "Server audit report",
+            "signal": "interactions for early quota, revoked search and overload refusals",
+            "smallest_change": "Assign request IDs and record these pre-capture responses.",
+        },
+        {
+            "interface": "Server metrics",
+            "signal": "pool wait, database I/O and lock wait, reservation wait",
+            "smallest_change": "Time acquisition and reservation, sample database wait statistics.",
+        },
+        {
+            "interface": "Server metrics",
+            "signal": "cache residency, hydration, staging and retained bytes",
+            "smallest_change": "Report cache entries, hydration duration and store sizes.",
+        },
+        {
+            "interface": "Retrieval fixture",
+            "signal": "recall, cold OS and PostgreSQL caches",
+            "smallest_change": "Supply relevance labels and independent cache residency evidence.",
+        },
+        {
+            "interface": "Matrix sync reports",
+            "signal": "source lag, connection pressure, bytes and coverage fraction",
+            "smallest_change": "Include source head, pool waits, bytes and snapshot extent per pass.",
+        },
+        {
+            "interface": "Matrix refusal report",
+            "signal": "connector throttle count",
+            "smallest_change": "Count throttled source responses before retries, separately from refusals.",
+        },
+        {
+            "interface": "Lens metrics",
+            "signal": "stage queue depth, expiry, admission wait, tokenization and execution time",
+            "smallest_change": "Count waits and expiries and time admission and backend work separately.",
+        },
+        {
+            "interface": "Lens metrics",
+            "signal": "batch size, model load time, process and device memory, device utilization",
+            "smallest_change": "Count actual execution items and tokens, time loading and sample resource use.",
+        },
+    ]
+
+
+STATEMENT = "this run is not a capacity result"
+
+
+def temperatures(data):
+    evidence = data["temperature"]
+    require(evidence["previous_pid"] != evidence["pid"], "cold process")
+    require(
+        len(evidence["cold"]) == len(evidence["warm"]) == data["workload"]["tenants"]
+        and all(
+            type(ms) in (int, float) and math.isfinite(ms) and ms >= 0
+            for ms in evidence["cold"] + evidence["warm"]
+        ),
+        "paired searches",
+    )
+    for name in ("cold", "warm"):
+        data["phases"][name] = summary(
+            [{"ms": ms, "outcome": "completed"} for ms in evidence[name]]
+        )
+    data["not_run"].remove("cold and warm comparison")
+
+
+def record(path, case, args, *, runner=None):
     data = {
         "schema": 1,
+        "capacity_number": None,
+        "capacity_statement": STATEMENT,
+        "unmeasured": gaps(),
+        "not_run": ["Matrix", "Lens", "cold and warm comparison", "restart", "quota"],
         "workload": case,
         "workload_sha256": sha(canonical(case)),
         "file_sha256": sha(FILE.read_bytes().replace(b"\r\n", b"\n")),
@@ -801,7 +895,17 @@ def record(path, case, args):
         output.write(canonical(data))
         output.flush()
         try:
-            execute(case, args, data)
+            (runner or execute)(case, args, data)
+            if "temperature" in data:
+                temperatures(data)
+            if data.get("procedure") == "local suite":
+                require(not data["not_run"], "missing phase")
+            require(
+                data.get("capacity_number", False) is None
+                and data.get("capacity_statement") == STATEMENT
+                and all(gap in data["unmeasured"] for gap in gaps()),
+                "measurement limits",
+            )
             data["state"] = "complete"
         except KeyboardInterrupt:
             data["state"] = "interrupted"
@@ -827,9 +931,7 @@ def record(path, case, args):
         if data["state"] == "complete":
             if data["summary"]["not_started"]:
                 data["state"] = "incomplete"
-            if not case["objectives"] and any(
-                data["summary"][k] for k in ("failed", "timed_out")
-            ):
+            if not case["objectives"] and any(data["summary"][k] for k in ERRORS):
                 data["state"] = "failed"
         data["raw_sha256"] = sha(canonical(data["raw"]))
         data["id"] = sha(canonical(data))
@@ -1001,13 +1103,17 @@ def scenarios(case, tenants, foreign, fixture, data):
     data["checks"]["provenance"] = "passed"
 
 
-def execute(case, args, data):
+def execute(case, args, data, *, credentials=None, extra=None):
     data["stage"] = "inputs"
-    creds = json.loads(
-        args.credentials.read_bytes()
-        if args.credentials
-        else os.environ["CAPACITY_CREDENTIALS"],
-        object_pairs_hook=unique,
+    creds = (
+        credentials
+        if credentials is not None
+        else json.loads(
+            args.credentials.read_bytes()
+            if args.credentials
+            else os.environ["CAPACITY_CREDENTIALS"],
+            object_pairs_hook=unique,
+        )
     )
     require(
         isinstance(creds, list) and len(creds) == max(2, case["tenants"]), "credentials"
@@ -1017,6 +1123,7 @@ def execute(case, args, data):
         require(all(isinstance(v, str) and v for v in pair.values()), "credentials")
     require(len({p["rw"] for p in creds}) == len(creds), "credentials")
     client = Client(target(args.target, args.allow_host), creds)
+    data["pre_capture_refusals"] = client.early
     ops = target(args.ops, args.allow_host)
     data.update(
         server_sha256=args.server_sha256,
@@ -1042,6 +1149,9 @@ def execute(case, args, data):
         data["audited"] = client.checked
         data["counters_after"] = counters(ops)
         check_loss(data["counters_before"], data["counters_after"])
+        if extra:
+            extra(client, tenants, fixture)
+            data["audited"] = client.checked
         data["checks"]["audit"] = "passed"
         data["stage"] = "done"
 
