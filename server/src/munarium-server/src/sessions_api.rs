@@ -3,12 +3,11 @@
 //! over a runbook's permitted collections, with optional RAG completion.
 //!
 //! Access model: a session pins the runbook name@version and snapshots the
-//! caller's access level + compartments at creation (a mid-session token or
-//! runbook change never widens an ongoing conversation). An application must
-//! still cover the snapshot on every read, close and turn. Every turn filters
-//! the runbook's collections through the snapshot (`permits`) and merges
-//! per-collection hybrid results by RRF score; each collection keeps its own
-//! ProvenanceEnvelope.
+//! caller's access level and compartments at creation. Each document search
+//! requires both that clearance and the current token's permission. An
+//! application must still cover the snapshot on every read, close and turn.
+//! A turn merges hybrid results by RRF score and keeps a ProvenanceEnvelope
+//! for each collection.
 
 use crate::error::{ApiError, CustomError};
 use crate::interactions::InteractionMeta;
@@ -388,6 +387,12 @@ async fn auth_query(state: &AppState, headers: &HeaderMap, uid: &str) -> ApiResu
     crate::rest::data_plane_access(state, headers, uid, munarium_access::SCOPE_QUERY).await
 }
 
+fn no_visible_collections() -> ApiError {
+    ApiError::Mesh(KernelError::Forbidden(
+        "no collections in this runbook are visible at your access level".into(),
+    ))
+}
+
 /// The runbook's collections the given (level, compartments) may search,
 /// resolved to their materialized DB rows.
 async fn permitted_collections(
@@ -505,9 +510,7 @@ pub async fn op_create_session(
     let permitted =
         permitted_collections(state, tenant, &doc, access.level, &access.compartments).await?;
     if permitted.is_empty() {
-        return Err(ApiError::Mesh(KernelError::Forbidden(
-            "no collections in this runbook are visible at your access level".into(),
-        )));
+        return Err(no_visible_collections());
     }
     let session_id = format!("ses-{}", uuid::Uuid::now_v7().simple());
     sqlx::query(
@@ -1345,8 +1348,7 @@ pub(crate) async fn retrieve_documents(
         .collect();
     let searched: Vec<String> = results.iter().map(|r| r.collection_name.clone()).collect();
     // Visible members only, in the read's order. A hidden collection never
-    // reached this function: `permitted` was filtered by the session's
-    // clearance before the fan-out.
+    // reached this function. Both clearances were checked before fan-out.
     let members = read_order
         .iter()
         .filter_map(|name| members.remove(name))
@@ -1470,6 +1472,23 @@ pub async fn op_turn_covered(
     {
         return Err(crate::multi_collection::denied().into());
     }
+    // Apply both clearances before scope checks, certified reuse and routing.
+    // Dropped collections must never reach progress or coverage reporting.
+    let mut permitted = permitted_collections(
+        state,
+        tenant,
+        &doc,
+        session.access_level,
+        &session.compartments,
+    )
+    .await?;
+
+    if !permitted.is_empty() {
+        permitted.retain(|info| access.permits(info.access_level, &info.compartments));
+        if permitted.is_empty() {
+            return Err(no_visible_collections());
+        }
+    }
     munarium_store_pg::source_retention::assert_session(
         crate::runbooks_api::pool(state)?,
         tenant,
@@ -1490,16 +1509,6 @@ pub async fn op_turn_covered(
             resolve_turn_model(&doc, "query_expansion", &req)?;
         }
     }
-
-    // Access filtering uses the SESSION's snapshot, not the live token.
-    let permitted = permitted_collections(
-        state,
-        tenant,
-        &doc,
-        session.access_level,
-        &session.compartments,
-    )
-    .await?;
 
     if multi && permitted.is_empty() {
         return Err(crate::multi_collection::denied().into());
@@ -1727,9 +1736,8 @@ pub async fn op_turn_covered(
 
             let store = state.store_for(tenant).await?;
             let fact_provider = crate::evidence_providers::FactProvider { store };
-            // The session's OWN snapshot, not the live token: a mid-session
-            // clearance change must not alter an ongoing conversation, and
-            // Matrix picks its authorization class from exactly this.
+            // Matrix still selects its authorization class from the opening
+            // snapshot. The document filter applies only to collection layers.
             let matrix_provider = state.matrix_provider(
                 crate::evidence_providers::SessionAuthorization {
                     tenant: tenant.to_string(),
@@ -2619,7 +2627,7 @@ pub async fn create_session(
     responses(
         (status = 200, description = "access-filtered multi-collection retrieval (+ optional completion)", body = dto::CoveredTurnResponse),
         (status = 424, description = "required evidence unavailable or statement support refused"),
-        (status = 403, description = "uid/session mismatch, scope missing, or override-not-allowed"),
+        (status = 403, description = "Session access or scope missing, no permitted collections, or model override denied"),
         (status = 410, description = "runbook removed")
     ),
     tag = "sessions")]
@@ -2662,7 +2670,7 @@ pub async fn turn(
         (status = 200, description = "text/event-stream: `progress` events \
          (TurnProgressEvent), terminated by `done` (TurnResponse) or `error` \
          (problem+json)", body = dto::TurnProgressEvent),
-        (status = 403, description = "uid/session mismatch, scope missing, or override-not-allowed")
+        (status = 403, description = "Session access or scope missing, no permitted collections, or model override denied")
     ),
     tag = "sessions")]
 pub async fn turn_stream(

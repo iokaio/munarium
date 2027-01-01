@@ -241,9 +241,10 @@ Its security properties, each covered by a named test in `mcp_tests.rs`:
   narrows each set at collection lookup. During a confirmed mismatch across
   replicas only `research` remains available. Each replica still applies
   its own file to `research`, even if membership cannot be read.
-  Session tools also require that the live
-  token still owns and covers the session's recorded clearance (stricter than
-  native). A v1.4 `evidence` token does not open the MCP evidence readers.
+  A native turn searches only document collections permitted by both
+  the opening clearance and the current token. MCP session tools also
+  require the live token to cover the entire recorded clearance and
+  still own the session. A v1.4 `evidence` token does not open the MCP evidence readers.
 - **Closed table.** Six tools dispatch to fixed native operations or
   dedicated reads; the caller cannot select an arbitrary route or HTTP method.
   No tool reaches index lifecycle, ingestion, providers, budgets, tokens, evidence

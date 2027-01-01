@@ -20,6 +20,25 @@ the manifest length of each concurrent upload when sizing the volume.
 Allow memory for publication after each file arrives. Older replicas
 continue buffering uploads in memory during a rolling upgrade.
 
+## Check open sessions after a token change
+
+In 1.6, an ordinary turn could still search a collection after the caller
+switched to a token without access to it. In 1.7, document searches require
+both the opening clearance and the current token. Existing sessions pick
+up the rule on their next turn. Check clients that renew tokens with fewer
+compartments or a lower level. They can receive fewer passages or a 403
+if the token excludes every otherwise permitted collection. A wider token
+cannot expand an existing session. Open a new session to use the added
+rights. Static credentials keep their previous behavior.
+
+Multi-collection and statement-support reports still require the full
+opening clearance. A narrower token can receive a 403 on these paths
+even if it permits some of the collections. Applications and MCP also
+keep their stricter session checks.
+
+The [transcript access rules](../api/rest.md#session-transcripts) also
+apply to turns stored before the upgrade.
+
 ## Allow for blocked queries
 
 Two migrations held locks for seconds in a local PostgreSQL 16.15 upgrade

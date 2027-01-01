@@ -4889,10 +4889,9 @@ Era by era:
   (`0012`, whose removal design is soft-transition columns and whose header
   ends "No DDL here ever deletes"), sessions (`0013`: a session pins the
   runbook name@version and snapshots the token's access level at creation,
-  "so a mid-session runbook upgrade or token change never changes what an
-  ongoing conversation can see"), and one index (`0014`) whose header
-  explains precisely which audit-page scan none of the `0010` indexes could
-  serve.
+  which now sets the upper bound on document searches), and one index
+  (`0014`) whose header explains precisely which audit-page scan none of
+  the `0010` indexes could serve.
 - **0015 is the exemplar**: a comment-only migration, quoted in full in
   recipe §6.3, existing because the `storage_backend` vocabulary comment it
   wanted to update lived in an applied file and "0006 could not be edited
@@ -8394,8 +8393,8 @@ extracts the identifier-shaped numbers — a comma-grouped number of
 five-plus joined digits that is not a decimal's integer part, a bare run of
 five or more that is neither a decimal nor a `(19|20)……`-dated eight, a
 letter-prefixed form's digit suffix — and `number_form_lexemes` returns the
-corpus-observed forms over the ACTIVE index of each collection the SESSION
-may search, so a collection a caller cannot search contributes no forms (a
+corpus-observed forms over the ACTIVE index of each collection both the
+opening clearance and the current token permit, so a collection a caller cannot search contributes no forms (a
 lexeme leak is a smaller cousin of serving the document; asserted by a
 test), capped at eight forms. The forms join the query for the selection
 probe and the deep lexical/vector search (`effective_query`,
@@ -10096,8 +10095,8 @@ Finn's turn:
 
 Read the two responses side by side. The design rule becomes concrete:
 **retrieval is filtered by clearance before ranking, not after.** A turn
-first filters the runbook's collections through the session's saved clearance
-by calling `permits` for each collection. It runs hybrid search inside each
+checks each collection against both the session's saved clearance and the
+current token's level and compartments. It runs hybrid search inside each
 permitted collection's partition. Only then does it merge the lists by score
 ([src/munarium-server/src/sessions_api.rs](../../src/munarium-server/src/sessions_api.rs),
 [src/munarium-retrieval-pg/src/collections.rs](../../src/munarium-retrieval-pg/src/collections.rs)
@@ -10403,42 +10402,32 @@ in the outside world
   load. Publish `harbor-desk@2` tomorrow, and new sessions get it. This
   session does not. A mid-conversation version cutover never shifts the
   ground under an ongoing exchange.
-- **The clearance was snapshotted.** Alice's token carried level 1, no
-  compartments. The session recorded exactly that (`GET /v1/sessions/{id}`
-  echoes `"access_level": 1, "compartments": []` beside `"state": "open"`).
-  Every future turn filters the runbook's collections through the
-  *snapshot*, not through whatever token arrives with the request. The
-  comment in `op_turn` says it in ten words: *"Access filtering uses the
-  SESSION's snapshot, not the live token"* (sessions_api.rs:223).
+- **The opening clearance sets a ceiling.** Alice opened the session at
+  level 1 with no compartments. The session keeps those values.
+  On each turn, Server checks each active collection against both that
+  opening clearance and the token Alice presents for this request. Both
+  must cover its level and every required compartment.
 
-`permitted_collections` is the least-privilege echo. It lists the collections
-this session will search after filtering. Had Alice been minted at level 0,
-the response would have read `["harbor-press"]` alone, and we captured
-exactly that below.
+`permitted_collections` lists the opening choice. Suppose Alice switches
+to a level-0 token with the same uid. In Server 1.7 the next turn on
+her existing session searches only `harbor-press`. In 1.6 it could still
+retrieve `harbor-filings` on that session.
 
-The snapshot semantics are worth one demonstration because they cut both
-ways. After the turns you are about to see, we minted a *second* token for
-the same uid at **level 0** and used it against the *existing* session, then
-to create a new one:
+| Session opened at | Token on this turn | Collections searched |
+|---|---|---|
+| Level 1 | Level 0 | `harbor-press` |
+| Level 1 | Level 1 again | `harbor-press`, `harbor-filings` |
+| Level 0 | Level 1 | `harbor-press` |
 
-```text
-turn on the OLD session with the new level-0 token:
-  ordinal 6, collections_searched: ["harbor-press", "harbor-filings"]
-NEW session created with the level-0 token:
-  permitted_collections: ["harbor-press"]
-```
+If the current token excludes every collection that the opening clearance
+would allow, Server refuses the turn before calling a model. Restoring
+access can bring collections back within the opening limit. To use a
+higher clearance than the session recorded, open a new session.
 
-The open session kept its level-1 snapshot. The downgraded token still drew
-`harbor-filings` hits, while the new session got the smaller world. This is
-the intended behavior because a mid-session token change must not alter an
-ongoing conversation.
-
-The behavior has an important operational result: **a clearance downgrade
-does not reach inside open sessions.** If your API manager demotes or
-offboards a user, revoke the token with
-`POST /v1/access-tokens/{jti}/revoke`. The turn's auth check enforces
-revocation when that check is enabled (§14). Do not trust the next mint to
-change an existing session.
+Issuing a narrower token does not revoke an older one. To withdraw the
+older token, use `POST /v1/access-tokens/{jti}/revoke` and enable revocation
+checks (§14). A [stored transcript](../api/rest.md#session-transcripts)
+has its own access check.
 
 The sessions table has a `state` column with `open | closed | expired`
 values, and `op_turn` rejects a non-open session — since 2026-08-17 with
@@ -10450,13 +10439,12 @@ control, and the idle-EXPIRY sweep stays a tracked follow-up.
 Two more limits of the pin come from
 [platform-features.md](platform-features.md) §8: the pin protects
 against *new versions*, not against an in-place re-apply. If you re-`POST` the
-same `name@version` with changed YAML and each turn re-reads the current
+same `name@version` with changed YAML, each turn re-reads the current
 text of that ref, so retrieval knobs, the completion template, and the model
-policy can shift mid-conversation (the snapshot still caps reach: a session
-never *gains* collections beyond its saved clearance. Publish a new version
-when a running conversation must not change at all). A removed runbook
-answers every session route with `410 runbook-removed`.
-render it as "this assistant has been retired", not as a crash.
+policy can shift mid-conversation. A new collection must still pass both
+clearance checks. Publish a new version to keep the old runbook stable.
+A removed runbook answers every session route with `410 runbook-removed`.
+Render it as "this assistant has been retired", not as a crash.
 
 ### Turns, demonstrated: three questions, and the finding
 
@@ -10539,7 +10527,7 @@ The right document ranks first. It *looks* like the server understood "it,"
 but it did not. Open
 [sessions_api.rs](../../src/munarium-server/src/sessions_api.rs) `op_turn` and
 trace the query's path: the handler loads the session row, filters
-collections through the snapshot, and calls `search_collection(&info.id,
+collections through both clearances, and calls `search_collection(&info.id,
 &req.query, …)`: **the literal query string, nothing else**. No prior turn
 is loaded before searching; the completion prompt (below) is built from
 `{context}` and `{query}` alone. The agreement ranked first because the word
@@ -10577,7 +10565,7 @@ only sessions for its uid under the same scope and revocation rules as a
 turn. Control and mgmt tokens can read any session in the tenant. The server
 does not read this transcript back into retrieval.
 
-![A session timeline: the client owns conversation state across three anaphoric messages and rewrites the third before sending, so only the query string crosses the boundary. The session pins a runbook version and snapshots the token's level at creation, and each turn independently runs snapshot-filtered retrieval and returns one provenance envelope per collection](images/ch17-session-turn.svg)
+![A session timeline: the client owns conversation state across three anaphoric messages and rewrites the third before sending, so only the query string crosses the boundary. The session pins a runbook version and snapshots the token's level at creation, and each turn independently runs retrieval within the opening and current clearances and returns one provenance envelope per collection](images/ch17-session-turn.svg)
 
 What the client must therefore do is query rewriting, and the captures
 show both the fix and its sharp edge. Our first rewrite of turn 3 was

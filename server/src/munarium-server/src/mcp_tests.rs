@@ -25,6 +25,8 @@ const RW: &str = "mcp-test-rw";
 
 #[path = "transcript_access_tests.rs"]
 mod transcript_access;
+#[path = "turn_access_tests.rs"]
+mod turn_access;
 
 fn config(database_url: Option<String>, tenant: &str, instance: &str) -> Config {
     Config {
@@ -1948,6 +1950,7 @@ impl Drop for Abort {
 /// A recording ollama-compatible provider: counts physical arrivals and
 /// reports `input`/`output` usage per call.
 struct Recorder {
+    last_prompt: Arc<std::sync::Mutex<String>>,
     arrivals: Arc<AtomicUsize>,
     endpoint: String,
     _server: Abort,
@@ -1956,10 +1959,13 @@ struct Recorder {
 async fn recorder(input: u64, output: u64) -> Recorder {
     let arrivals = Arc::new(AtomicUsize::new(0));
     let seen = arrivals.clone();
+    let last_prompt = Arc::new(std::sync::Mutex::new(String::new()));
+    let recorded = last_prompt.clone();
     let app = axum::Router::new().route(
         "/api/chat",
         axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
             let seen = seen.clone();
+            *recorded.lock().unwrap() = body["messages"].to_string();
             async move {
                 seen.fetch_add(1, Ordering::SeqCst);
                 // A structured (schema-constrained) answer for /v1.2/query,
@@ -1983,6 +1989,7 @@ async fn recorder(input: u64, output: u64) -> Recorder {
         axum::serve(listener, app).await.unwrap()
     }));
     Recorder {
+        last_prompt,
         arrivals,
         endpoint,
         _server: server,

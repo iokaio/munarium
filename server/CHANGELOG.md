@@ -58,6 +58,18 @@ for registry availability, digests and public signing instructions. The detailed
   replying. An immediate approval no longer has to wait for PostgreSQL to
   notice a closed connection. Concurrent executors still receive `run-locked`.
 
+- **Changed document searches in open sessions.** A turn can search a
+  collection only if the opening clearance and the current token both
+  permit it. A narrower token can yield fewer results or a 403 when it
+  removes every permitted collection. A wider token cannot expand the
+  session. Multi-collection and statement-support reports still require
+  the full opening clearance. See the [upgrade guide](docs/guides/server-1.7.md#check-open-sessions-after-a-token-change).
+- **Changed transcript access.** Access tokens must still permit every
+  collection that supplied a stored passage, even for ordinary turns.
+  If access is missing, Server withholds the whole transcript. A 403 or
+  gRPC `PERMISSION_DENIED` on close can mean the session is closed and the
+  turns were withheld. Repeating the close is safe. See
+  [session transcripts](docs/api/rest.md#session-transcripts).
 - PostgreSQL deployments can [export audit metadata](docs/ops/audit-export.md)
   to HTTPS and OTLP receivers. Migration 0119 copies no history. Capture
   starts at registration. The index expires after 30 days. A receiver

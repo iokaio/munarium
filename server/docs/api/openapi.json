@@ -7131,7 +7131,7 @@
             }
           },
           "403": {
-            "description": "uid/session mismatch, scope missing, or override-not-allowed"
+            "description": "Session access or scope missing, no permitted collections, or model override denied"
           },
           "410": {
             "description": "runbook removed"
@@ -7193,7 +7193,7 @@
             }
           },
           "403": {
-            "description": "uid/session mismatch, scope missing, or override-not-allowed"
+            "description": "Session access or scope missing, no permitted collections, or model override denied"
           }
         }
       }

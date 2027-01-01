@@ -51,15 +51,15 @@ Resource stores and SQL lookups use the authenticated tenant; a resource id neve
 selects a different tenant. Level dominance and every required compartment are
 checked against current collection/artifact metadata on supported data-plane
 operations. Static rw/ro contexts have `all_compartments=true`; JWT contexts never
-do. The session-specific snapshot behavior below is a separate limitation.
+do. The opening session probe uses only its recorded compartments.
 
 ## Sessions, retained work, and current limits
 
 | Work | Retained authority / recheck boundary |
 |---|---|
-| Session creation and turns | [sessions_api.rs](../../src/munarium-server/src/sessions_api.rs) stores uid, runbook ref, level, compartments and originating token id. Each transport request verifies the presented credential and scope/revocation. Turns verify tenant, session owner and open state, then filter current active collections using the stored clearance snapshot. They do not intersect that snapshot with a replacement token's level/compartments or recheck its runbook allowlist. The probe uses explicit compartments rather than `all_compartments`, including for sessions created by static principals. |
-| Session transcript reads / close | JWT callers must have query scope, pass optional revocation and own the session. Static tenant principals can read transcripts; static ro cannot close. Transcript reads do not refilter stored text against current collection clearance/status. |
-| Streaming session turn | The spawned turn retains a cloned `AccessCtx`; disconnecting the client does not cancel computation/persistence. It has the same snapshot behavior as unary turns and does not reverify token expiration/revocation before output/persistence. |
+| Session creation and turns | [sessions_api.rs](../../src/munarium-server/src/sessions_api.rs) stores uid, runbook ref, level, compartments and originating token id. Each transport request verifies the presented credential and scope/revocation. Turns verify tenant, session owner and open state. Each active document collection must pass both the opening and current level and compartment checks before retrieval, reuse or model calls. Static data-plane credentials preserve the opening choice. Applications and MCP retain their stricter session checks. |
+| Session transcript reads / close | Access tokens require query scope and ownership. The whole read is withheld if a stored passage comes from a collection the caller can no longer read. An authorized close may succeed while the reply withholds turns. Static tenant principals keep their existing read permissions. Static ro cannot close. |
+| Streaming session turn | The spawned turn applies the same collection checks using a cloned `AccessCtx`. Disconnecting does not cancel computation or persistence. The stream does not continuously reverify expiration or revocation. |
 | Checked answers | [answers_api.rs](../../src/munarium-server/src/answers_api.rs) verifies source pins/quotes and authorization before provider submission, then reauthenticates and checks current collection eligibility before releasing the result. A denial after the provider call cannot undo that call. |
 | Governed collection query and original references | [query_api.rs](../../src/munarium-server/src/query_api.rs) authorizes the logical scope and publication mapping and rechecks token, active status, clearance, governance/vocabulary revisions, and target metadata at its explicit recheck points. A historical pin does not remove those checks. These are discrete checks, not a transaction locking access metadata for the whole response lifetime. |
 | Evidence seals and ingest batches | Scope, revocation, tenant and applicable class/collection checks run on entry and in shared operations. Contexts persist for the request/batch; there is no blanket reauthentication between every source upload, grant use, or item. Evidence grant uploads still require an authenticated authorized context. |
@@ -68,11 +68,16 @@ do. The session-specific snapshot behavior below is a separate limitation.
 | Search and shadow tasks | [shadow_plane.rs](../../src/munarium-server/src/shadow_plane.rs) retains tenant, prepared query and selected index/scope for detached diagnostic execution. Candidate/store handles are tenant scoped. It does not retain or reverify a bearer. Blocking search/build tasks likewise use already selected handles and scope. |
 | Maintenance and audit tasks | `AppState::new`, [interactions.rs](../../src/munarium-server/src/interactions.rs), and startup workers run idempotency/session expiry, evidence retention, partitions, artifact readiness/cache maintenance, and audit writes with process-owned stores. Captured uid/jti are attribution, not delegated credentials. Provider health probes use server configuration, not a request `AccessCtx`. |
 
-These lifetime and transcript limits remain explicit follow-up boundaries; P10
-does not silently redefine existing session snapshots as continuously attenuated
-authority. A stronger contract needs session/transcript semantics and tests for
-credential replacement, concurrent changes, streaming cancellation, and resumed
-work. Public Rust APIs remain source compatible, and this uid binding change
+**Remaining limits.** The document check runs once per request. Matrix
+still takes its authorization class from the opening session. The fact
+provider still reads from the tenant store under the existing fact rules.
+An ordinary turn does not recheck a replacement token's runbook allow-list.
+The existing runbook checks for applications, MCP and report modes still
+apply. Multi-collection and statement-support reports retain their full
+clearance requirements. A narrower token can therefore be refused on
+those paths even when it permits some individual collections.
+
+Public Rust APIs remain source compatible, and this uid binding change
 requires no migration or persisted-format change. Rolling back the code restores
 the former direct-service uid assumption without changing stored data.
 

@@ -94,9 +94,10 @@ the context budget first.
 
 A source is a collection name, `matrix:<dataView>`, `facts:<version_id>`, or
 `scope:<prefix>`. All of them resolve at **apply** time, so a turn cannot widen
-its own reach by naming something new — and a layer's collections are further
-intersected with the session's own access snapshot, which narrows and never
-widens.
+its own reach by naming something new. Server searches a document layer
+only within the collections permitted by both the session's opening
+clearance and the current token. This document filter leaves Matrix
+authorization and fact selection unchanged.
 
 The model never writes SQL. It selects a pre-declared contract by name, so the
 injection surface is not defended against; it does not exist.
