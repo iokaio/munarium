@@ -514,7 +514,7 @@ parameter or return a smaller page. Check `GET /v1/limits` on each replica
 before sending larger requests or following cursors. Restart any unfinished
 traversal after the update. An explicit deployment setting still applies.
 
-| Request | Limit in Server 1.7.1 | What counts |
+| Request | Limit in Server 1.7.0 | What counts |
 |---|---|---|
 | Ordinary JSON | `request.bytes`, 8 MiB | Entire body. Upload routes and public sign-in keep their own limits. |
 | Inline seal | `evidence.seal_bytes`, 8 MiB | Decoded artifact bytes. |
@@ -527,7 +527,7 @@ and commit. The grant lasts 15 minutes. An artifact still cannot exceed
 256 MiB. [Memory admission](../ops/admission.md#memory-for-large-requests-and-replies)
 can refuse a request below these limits.
 
-From Server 1.7.3, the [raw REST PUT](../ops/admission.md#raw-evidence-uploads)
+From Server 1.7.0, the [raw REST PUT](../ops/admission.md#raw-evidence-uploads)
 shares temporary disk space with original downloads. It allows 60 seconds
 without data and 540 seconds to receive the body. A timeout leaves the
 grant available for another attempt until it expires.

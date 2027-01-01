@@ -8,7 +8,7 @@ and configuration. Rehearse on a restored copy with your data and storage.
 
 ## Check evidence upload speed and temporary space
 
-Server 1.7.3 adds two receive limits to raw REST evidence PUTs. Clients
+Server 1.7.0 adds two receive limits to raw REST evidence PUTs. Clients
 must send data within 60 seconds of the previous data and complete the body
 within 540 seconds. A 256 MiB upload needs about 0.5 MB/s on average.
 Previously these requests had no such receive limits. After a timeout,

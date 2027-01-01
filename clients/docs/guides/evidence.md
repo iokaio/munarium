@@ -15,7 +15,7 @@ reads one back through the historical typed client. Server 1.2's complete
 over both transports. A manifest is a statement about work the sealer actually
 performed: permission to call the API does not establish truthful provenance.
 
-For inline sealing, Server 1.7.1 accepts up to 8 MiB of decoded bytes in
+For inline sealing, Server 1.7.0 accepts up to 8 MiB of decoded bytes in
 a 13,281,964-byte JSON body. Check the [Server and Matrix limits](../../../server/docs/api/rest.md#sealing-results-from-matrix)
 before increasing result sizes.
 

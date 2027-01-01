@@ -6,6 +6,10 @@ is part of 1.7. A new release ships every two to four weeks. The next four
 releases are numbered 1.7.0, 1.7.1, 1.7.2 and 1.7.3, and everything else waits
 for more detailed planning after them.
 
+**Since 1 January 2027 there is one release, 1.7.0, with the work of all four.**
+1.7.1, 1.7.2 and 1.7.3 are internal stages and not versions to install. The
+plan below keeps their numbers, and with them the codes of the features.
+
 The rest of this page is a recommendation built on those points. It places the
 most important work in the four 1.7.x releases and lists everything else under
 [For Future Consideration](#for-future-consideration). It also allows for

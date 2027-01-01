@@ -161,7 +161,7 @@ the larger allowance.
 
 ### Index builds
 
-The [1.7.2 builder settings](../../server/docs/guides/datastore.md#postgresql-direct-build-preparation)
+The [1.7 builder settings](../../server/docs/guides/datastore.md#postgresql-direct-build-preparation)
 keep the current direct build defaults on upgrade. The proposed values
 below require an explicit operator choice because they consume shared resources.
 

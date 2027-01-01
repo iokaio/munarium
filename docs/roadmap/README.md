@@ -22,6 +22,9 @@ to be planned in more detail after the 1.7.x releases. On 27 December 2026
 the maintainer set the cadence and the release numbers, and placed Code Mode
 in 1.7. The rest of the plan is a recommendation.
 
+**There is one release, 1.7.0.** It contains the work of all four. On these pages,
+1.7.1, 1.7.2 and 1.7.3 are internal stages of that work, not versions to install.
+
 | Release | Theme | Main items |
 |---|---|---|
 | [1.7.0](PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets) | Code Mode and MCP tool sets | [Code Mode](codemode.md) for tables of up to 100,000 rows, [MCP tool sets](core.md#mcp-tool-sets) and [faster evidence pages](application-apis.md#u7-evidence-row-reads). |

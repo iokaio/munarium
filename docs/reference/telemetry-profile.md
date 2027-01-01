@@ -123,7 +123,7 @@ An empty common name lets the Matrix alias take effect. An invalid or empty
 filter or format warns and falls back to `info` or `text`. An invalid
 redaction setting warns and enables hashing. An empty value leaves it off.
 
-**Update log queries for 1.7.2.** JSON lines now carry `request_id`,
+**Update log queries for 1.7.0.** JSON lines now carry `request_id`,
 `tenant_id`, `method` and `path` at the top level instead of under `span`
 when those fields apply. Each refused request writes one INFO line with
 `error.code`. Set `MUNARIUM_LOG=info,munarium_refusals=warn` to silence

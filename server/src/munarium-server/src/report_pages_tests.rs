@@ -365,7 +365,7 @@ async fn aggregate_views_keep_whole_groups_and_fleet_counts() {
         SELECT $1||n,$1,'config-'||n,'all',(now() AT TIME ZONE 'utc')::date,1,'held',1,'test' FROM generate_series(1,3) n")
         .bind(&tenant).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO server_replica_heartbeats(environment_id,replica_id,instance_id,version,plane,replica_count,expires_at)
-        SELECT $1,'replica-'||n,'same','1.7.1','api',3,now()+interval '1 hour' FROM generate_series(1,3) n")
+        SELECT $1,'replica-'||n,'same','1.7.0','api',3,now()+interval '1 hour' FROM generate_series(1,3) n")
         .bind(&tenant).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO inference_attempts (tenant_id,attempt_id,provider_config,outcome,latency_ms,started_at,purpose,stage,model,caller,estimate_units)
         SELECT $1,'a-'||n,'provider-'||n,'succeeded',10,now()-interval '5 minutes','serving','embedding','fixture','operator',1 FROM generate_series(1,3) n")

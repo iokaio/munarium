@@ -229,7 +229,7 @@ Notes:
 
 ## Report pages
 
-Use `ServerApiClient` with Server 1.7.1 for [report pages](../../../server/docs/api/rest.md#report-pages)
+Use `ServerApiClient` with Server 1.7.0 for [report pages](../../../server/docs/api/rest.md#report-pages)
 over REST or gRPC. The helpers preserve filters and replace the page size
 and cursor. Check the deployed version first. A missing cursor can also
 mean the replica predates paging.

@@ -11,7 +11,7 @@ in [airk-analysis.md §8](../design/airk-analysis.md#8-semantic-embedding-and-re
 
 Lens 768-dimensional embeddings require Server 1.5.2 or later; earlier Servers refuse that binding, while Lens reranking works from Server 1.5.1.
 
-Since 1.7.2 Server sends `x-munarium-request-id` and `traceparent` to every
+Since 1.7.0 Server sends `x-munarium-request-id` and `traceparent` to every
 configured `openai-compatible` endpoint on the governed inference path,
 including readiness and model inventory reads. Any implementation of the Lens
 profile receives those headers and may ignore them. Server follows no redirects.

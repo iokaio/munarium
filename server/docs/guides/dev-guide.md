@@ -7004,7 +7004,7 @@ not worth stopping the server (§5 step 2).
 
 A wrong or empty filter or format warns and falls back to `info` or
 `text`. An invalid value of `MUNARIUM_LOG_REDACT_TENANT` warns and enables
-hashing. An empty value leaves it off. In 1.7.2, read `request_id`, `tenant_id`,
+hashing. An empty value leaves it off. In 1.7.0, read `request_id`, `tenant_id`,
 `method` and `path` at the top level of each JSON line instead of under `span`
 when present. Each refused request writes one INFO line. To silence it, set
 `MUNARIUM_LOG=info,munarium_refusals=warn`.
@@ -7022,7 +7022,7 @@ $env:MUNARIUM_LOG = 'munarium_server=debug'
 
 With the memory store, each recorded request emits a debug event with
 the request ID. The writer discards the interaction after logging the
-event. In 1.7.2 you can no longer search these events by user ID. For
+event. In 1.7.0 you can no longer search these events by user ID. For
 user attribution, use the request ID to find the interaction in a
 PostgreSQL deployment, as described below.
 
@@ -7974,7 +7974,7 @@ product change. It is not a bug report.
 
 ### 13.5 Closed
 
-**Request IDs on early rejections.** Since 1.7.2, Server assigns the ID
+**Request IDs on early rejections.** Since 1.7.0, Server assigns the ID
 before admission, including uid checks and body size checks.
 
 The ledger records exits too. A closed gap that silently vanishes

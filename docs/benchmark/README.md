@@ -279,8 +279,8 @@ The exact index location and QA1 campaign record integration remain undecided.
 
 ## Repository and publication
 
-The maintainer chose this public monorepo on 27 December 2026 for 1.7.0 through
-1.7.2. Revisit the repository choice when benchmark publication is sought,
+The maintainer chose this public monorepo on 27 December 2026 for release
+1.7.0. Revisit the repository choice when benchmark publication is sought,
 including whether to move to a separate public repository for subsequent work.
 The repository decision and any QA4 release benchmark run and result
 publication need separate dispositions. Select the evaluated release and
