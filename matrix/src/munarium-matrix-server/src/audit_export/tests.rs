@@ -219,3 +219,200 @@ fn gauges_use_only_slots_and_closed_reasons() {
     assert!(text.contains("audit_export_failure{slot=\"1\",reason=\"other\"} 1"));
     assert!(!text.contains("private"));
 }
+
+#[tokio::test]
+async fn otlp_requires_the_pinned_logs_address_and_credential() {
+    let path = std::env::temp_dir().join(format!("audit-{}", Uuid::new_v4()));
+    std::fs::write(&path, "fixture").unwrap();
+    let mut dest = json!({"name":"logs","form":"otlp","address":"https://collector.example/v1/logs","credential":{"file":path}});
+    let tls = OutboundTls::required();
+    let mut https = dest.clone();
+    https["form"] = json!("https");
+    assert!(parse(https, &tls).await.is_ok());
+    let unsupported =
+        json!({"name":"logs","form":"syslog","address":"syslog://example.org","enterprise":32473});
+    assert!(parse(unsupported, &tls).await.is_err());
+    let parsed = parse(dest.clone(), &tls).await.unwrap();
+    assert_eq!(
+        parsed.slots[0].stream.definition,
+        json!(["otlp", "https://collector.example/v1/logs", null]).to_string()
+    );
+    dest["credential"] = Value::Null;
+    assert!(parse(dest, &tls).await.is_err());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs MUNARIUM_MATRIX_TEST_DATABASE_URL for a disposable PostgreSQL database"]
+async fn otlp_partial_reports_a_gap_and_does_not_replay_accepted_records() {
+    use munarium_matrix_store::{journal::JournalRecord, MatrixStore};
+    let url = std::env::var("MUNARIUM_MATRIX_TEST_DATABASE_URL").unwrap();
+    let store = MatrixStore::connect(&url, 4).await.unwrap();
+    store.migrate().await.unwrap();
+    let (listener, tls, trust) = receiver("127.0.0.1").await;
+    let tenant = Uuid::new_v4().to_string();
+    let path = std::env::temp_dir().join(format!("audit-{tenant}"));
+    std::fs::write(&path, "fixture").unwrap();
+    let export=parse(json!({"name":tenant,"form":"otlp","address":format!("https://{}/audit",listener.local_addr().unwrap()),
+        "credential":{"file":path},"tenants":[tenant]}),&trust).await.unwrap();
+    let status = Mutex::default();
+    let pool = store.pool();
+    let slot = &export.slots[0];
+    slot.step(pool, &export.client, &status).await.unwrap();
+    for n in 1..=2 {
+        store
+            .journal(&tenant, JournalRecord::new("sync", "ok").rows(n))
+            .await
+            .unwrap();
+    }
+    // Simulate a crash while the first sender holds the lock.
+    assert!(slot.stream.prepare(pool).await.unwrap().unwrap().0.pending);
+    let first = slot.stream.claim(pool).await.unwrap().unwrap();
+    assert!(slot.stream.claim(pool).await.unwrap().is_none());
+    let frozen = first.bytes.clone();
+    drop(first);
+    let mut previous = Value::String("0".repeat(64));
+    for n in 1..=2 {
+        if n == 2 {
+            let (result, failed) = timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    slot.step(pool, &export.client, &status),
+                    receive(
+                        &listener,
+                        &tls,
+                        "fixture",
+                        "HTTP/1.1 503 Retry\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                )
+            })
+            .await
+            .unwrap();
+            assert!(!result.unwrap());
+            assert_eq!(
+                status.lock().unwrap().failure.as_deref(),
+                Some("receiver_rejected")
+            );
+            sleep(Duration::from_millis(2100)).await;
+            let retry = slot.stream.claim(pool).await.unwrap().unwrap();
+            assert_eq!(failed, retry.bytes);
+            drop(retry);
+        }
+        let body = r#"{"partialSuccess":{"rejectedLogRecords":"1"}}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (result, request) = timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                slot.step(pool, &export.client, &status),
+                receive(&listener, &tls, "fixture", &reply)
+            )
+        })
+        .await
+        .unwrap();
+        assert!(!result.unwrap());
+        let mut doc: Value = serde_json::from_slice(&request).unwrap();
+        let scope = &mut doc["resourceLogs"][0]["scopeLogs"][0];
+        let logs = scope["logRecords"].as_array().unwrap();
+        let first: Value =
+            serde_json::from_str(logs[0]["body"]["stringValue"].as_str().unwrap()).unwrap();
+        if n == 1 {
+            assert_eq!(request, frozen);
+            assert_eq!(logs.len(), 2);
+            assert_eq!(first["source"], "journal");
+        } else {
+            assert_eq!(logs.len(), 1);
+            assert_eq!(first["gap"], "receiver_rejected");
+            assert_eq!(first["count"], 1);
+        }
+        let attrs = &mut scope["scope"]["attributes"];
+        assert_eq!(attrs[0]["value"]["intValue"], n.to_string());
+        assert_eq!(attrs[1]["value"]["stringValue"], previous);
+        previous = attrs[2]["value"]["stringValue"].take();
+        attrs[2]["value"]["stringValue"] = json!("0".repeat(64));
+        use sha2::{Digest, Sha256};
+        assert_eq!(previous, hex::encode(Sha256::digest(doc.to_string())));
+        assert!(status.lock().unwrap().last_success.is_none());
+        assert_eq!(
+            status.lock().unwrap().failure.as_deref(),
+            Some("receiver_rejected")
+        );
+        // A 503 followed by a wholly rejected gap gets two seconds plus jitter.
+        sleep(Duration::from_millis(3100)).await;
+    }
+    assert!(!slot.stream.prepare(pool).await.unwrap().unwrap().0.pending);
+    store
+        .journal(&tenant, JournalRecord::new("verify", "ok"))
+        .await
+        .unwrap();
+    let (result, _) = timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            slot.step(pool, &export.client, &status),
+            receive(
+                &listener,
+                &tls,
+                "fixture",
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+            )
+        )
+    })
+    .await
+    .unwrap();
+    assert!(result.unwrap());
+    assert!(status.lock().unwrap().last_success.is_some());
+    assert!(status.lock().unwrap().failure.is_none());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn otlp_requires_an_unambiguous_success_response() {
+    let (listener, tls, trust) = receiver("127.0.0.1").await;
+    let path = std::env::temp_dir().join(format!("audit-{}", Uuid::new_v4()));
+    std::fs::write(&path, "fixture").unwrap();
+    let export=parse(json!({"name":"logs","form":"otlp","address":format!("https://{}/audit",listener.local_addr().unwrap()),"credential":{"file":path}}),&trust).await.unwrap();
+    let large = " ".repeat(65537);
+    for (status, body, expected) in [
+        (200, "{}", Ok(0)),
+        (
+            200,
+            r#"{"partialSuccess":{"rejectedLogRecords":"0","errorMessage":"warning"}}"#,
+            Ok(0),
+        ),
+        (
+            200,
+            r#"{"partial_success":{"rejected_log_records":2}}"#,
+            Ok(2),
+        ),
+        (
+            200,
+            r#"{"partialSuccess":{"rejectedLogRecords":1,"rejected_log_records":2}}"#,
+            Err("response"),
+        ),
+        (
+            200,
+            r#"{"partialSuccess":{"rejectedLogRecords":-1}}"#,
+            Err("response"),
+        ),
+        (200, r#"{"partialSuccess":{"unknown":1}}"#, Err("response")),
+        (200, "", Err("response")),
+        (200, large.as_str(), Err("response")),
+        (201, "{}", Err("response")),
+        (307, "{}", Err("redirect")),
+    ] {
+        let reply = format!(
+            "HTTP/1.1 {status} Response\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (result, _) = timeout(Duration::from_secs(10), async {
+            let mut wait = None;
+            tokio::join!(
+                deliver(&export.client, &export.slots[0], b"example", &mut wait),
+                receive(&listener, &tls, "fixture", &reply)
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, expected);
+    }
+    std::fs::remove_file(path).unwrap();
+}

@@ -4,9 +4,9 @@
 use crate::{config::Config, state::AppState};
 use chrono::{DateTime, Utc};
 use munarium_matrix_server_client::{OutboundPolicy, OutboundTls};
-use munarium_matrix_store::audit_export::{sweep, Status, Stream};
+use munarium_matrix_store::audit_export::{sweep, Form, Status, Stream};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::{
     collections::HashSet,
@@ -26,12 +26,6 @@ mod tests;
 struct File {
     version: u8,
     destinations: Vec<Destination>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Form {
-    Https,
 }
 
 #[derive(Deserialize)]
@@ -147,6 +141,7 @@ impl Export {
             }
             let form = match dest.form {
                 Form::Https => "https",
+                Form::Otlp => "otlp",
             };
             let bad =
                 "audit destination requires HTTPS without user information, query or fragment \
@@ -177,6 +172,7 @@ impl Export {
             let address = url.to_string();
             slots.push(Slot {
                 stream: Stream {
+                    form: dest.form,
                     name: dest.name,
                     definition: json!([form, address, dest.tenants]).to_string(),
                     tenants: dest.tenants,
@@ -225,7 +221,7 @@ async fn deliver(
     dest: &Slot,
     bytes: &[u8],
     wait: &mut Option<u64>,
-) -> Result<(), &'static str> {
+) -> Result<i64, &'static str> {
     let auth = dest.credential.read().await?;
     let mut response = client
         .post(&dest.address)
@@ -253,7 +249,47 @@ async fn deliver(
         body.extend_from_slice(&chunk);
     }
 
-    Ok(())
+    if dest.stream.form == Form::Otlp {
+        if status.as_u16() != 200 {
+            return Err("response");
+        }
+        let result: Value = serde_json::from_slice(&body).map_err(|_| "response")?;
+        let fields = result.as_object().ok_or("response")?;
+        if fields.is_empty() {
+            return Ok(0);
+        }
+        if fields.len() != 1 {
+            return Err("response");
+        }
+        let partial = fields
+            .get("partialSuccess")
+            .or_else(|| fields.get("partial_success"))
+            .and_then(Value::as_object)
+            .ok_or("response")?;
+        if partial.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "rejectedLogRecords" | "rejected_log_records" | "errorMessage" | "error_message"
+            )
+        }) || (partial.contains_key("rejectedLogRecords")
+            && partial.contains_key("rejected_log_records"))
+        {
+            return Err("response");
+        }
+        // OTLP JSON encodes int64 as a decimal string. A zero count,
+        // including a warning, acknowledges all the records.
+        if let Some(n) = partial
+            .get("rejectedLogRecords")
+            .or_else(|| partial.get("rejected_log_records"))
+        {
+            return n
+                .as_i64()
+                .or_else(|| n.as_str()?.parse().ok())
+                .filter(|v| *v >= 0)
+                .ok_or("response");
+        }
+    }
+    Ok(0)
 }
 
 impl Slot {
@@ -281,7 +317,7 @@ impl Slot {
         .await
         .unwrap_or(Err("timeout"));
         let fast = match result {
-            Ok(()) => {
+            Ok(0) => {
                 let at = attempt.complete().await?;
                 next = Status {
                     last_success: Some(at),
@@ -289,7 +325,21 @@ impl Slot {
                 };
                 true
             }
+            Ok(reported) => {
+                attempt.partial(reported).await?;
+                next = Status {
+                    last_success: next.last_success,
+                    failure: Some("receiver_rejected".into()),
+                    ..Default::default()
+                };
+                false
+            }
             Err(reason) => {
+                let reason = if next.failure.as_deref() == Some("receiver_rejected") {
+                    "receiver_rejected"
+                } else {
+                    reason
+                };
                 attempt.retry(reason, after).await?;
                 next.failure = Some(reason.into());
                 false
@@ -384,7 +434,8 @@ pub(crate) fn render(gauges: &Gauges, out: &mut String) {
                         None => "none",
                         Some(
                             r @ ("configuration" | "network" | "timeout" | "tls" | "refused"
-                            | "response" | "redirect" | "credential" | "store"),
+                            | "response" | "receiver_rejected" | "redirect" | "credential"
+                            | "store"),
                         ) => r,
                         _ => "other",
                     };

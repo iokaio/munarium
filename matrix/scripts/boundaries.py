@@ -196,6 +196,31 @@ def cargo_feature_failures() -> list[str]:
     return failures
 
 
+def journal_kind_failures(sources, migrations) -> list[str]:
+    """Compare literal writer calls and job_kind branches to the latest capture function."""
+    capture = None
+    for sql in migrations:
+        for body in re.findall(
+            r"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+matrix\.audit_export_capture\(\).*?\$\$(.*?)\$\$",
+            sql,
+            re.I | re.S,
+        ):
+            capture = body
+    allowed = re.search(r"WHEN\s+kind\s+IN\s*\(([^)]*)\)", capture or "", re.I)
+    if not allowed:
+        return ["cannot read the journal kind list from matrix.audit_export_capture"]
+    known = set(re.findall(r"'([^']+)'", allowed.group(1)))
+    used = set()
+    for source in sources:
+        used.update(re.findall(
+            r'\b(?:(?:JournalRecord::new|op_record)\s*\(|manager\s*\(\s*[^,]+,[^,]+,)\s*"([^"]+)"',
+            source,
+        ))
+        for _, body in re.findall(r"^([ \t]*)fn job_kind\b(.*?)^\1}", source, re.M | re.S):
+            used.update(re.findall(r'"([^"]+)"', body))
+    return [f"journal export misses kind {kind}" for kind in sorted(used - known)]
+
+
 def migration_version_failures(paths: list[pathlib.Path]) -> list[str]:
     """SQLx migration versions are numbers, including when names have leading zeroes."""
     seen: dict[int, pathlib.Path] = {}
@@ -255,6 +280,14 @@ def main() -> int:
     )
     migrations = sorted((ROOT / "src/munarium-matrix-store/migrations").glob("*.sql"))
     failures.extend(migration_version_failures(migrations))
+    writers = (
+        path.read_text(encoding="utf-8")
+        for path in (ROOT / "src").glob("*/src/**/*.rs")
+        if "tests" not in path.parts and not path.stem.endswith("tests")
+    )
+    failures.extend(journal_kind_failures(
+        writers, (path.read_text(encoding="utf-8") for path in migrations)
+    ))
     for path in migrations:
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if bad_sql.search(line):

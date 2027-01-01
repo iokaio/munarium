@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [Journal export](docs/ops/audit-export.md) sends metadata over HTTPS
+  or OTLP. It is off by default. Migration 0023 adds capture and delivery
+  state, 0024 records management actions and the shared console route,
+  and 0025 tracks records rejected by an OTLP collector.
+
 - **Behavior change:** requesting sync of a landing source that names a
   class-specific credential now returns HTTP 403 `policy_delegation_unavailable`
   and queues no job. Such a sync used to be accepted and then failed in

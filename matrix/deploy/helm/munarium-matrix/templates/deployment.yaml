@@ -49,6 +49,7 @@ lifts it into a single local.
 {{- end }}
 {{- end -}}
 {{- range .Values.roles }}
+{{- $audit := and $.Values.auditExport.secretName (or (eq .name "control") (eq .name "all")) }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -84,6 +85,9 @@ spec:
         # install found this). 65532 is the distroless nonroot uid/gid.
         runAsUser: 65532
         runAsGroup: 65532
+        {{- if $audit }}
+        fsGroup: 65532
+        {{- end }}
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: munarium-matrix
@@ -99,6 +103,9 @@ spec:
             {{- end }}
           env:
             - { name: MUNARIUM_MATRIX_ROLE, value: {{ .name | quote }} }
+            {{- if $audit }}
+            - { name: MUNARIUM_MATRIX_AUDIT_EXPORT_FILE, value: /etc/munarium-matrix/audit/destinations.json }
+            {{- end }}
             {{- if not .grpc }}
             # The gRPC listener is bound only by a role that serves the query
             # plane; every other role turns it off rather than answering
@@ -115,8 +122,11 @@ spec:
             httpGet: { path: /healthz, port: 8180, scheme: {{ ternary "HTTPS" "HTTP" $tls }} }
           readinessProbe:
             httpGet: { path: /readyz, port: 8180, scheme: {{ ternary "HTTPS" "HTTP" $tls }} }
-          {{- if or $.Values.operatorIdentity.enabled $tls $ca }}
+          {{- if or $.Values.operatorIdentity.enabled $tls $ca $audit }}
           volumeMounts:
+            {{- if $audit }}
+            - { name: audit-export, mountPath: /etc/munarium-matrix/audit, readOnly: true }
+            {{- end }}
             {{- if $.Values.operatorIdentity.enabled }}
             - { name: operator-map, mountPath: /etc/munarium-matrix/operators, readOnly: true }
             {{- end }}
@@ -127,8 +137,14 @@ spec:
             - { name: ca-bundle, mountPath: /etc/munarium-matrix/ca, readOnly: true }
             {{- end }}
           {{- end }}
-      {{- if or $.Values.operatorIdentity.enabled $tls $ca }}
+      {{- if or $.Values.operatorIdentity.enabled $tls $ca $audit }}
       volumes:
+        {{- if $audit }}
+        - name: audit-export
+          secret:
+            secretName: {{ $.Values.auditExport.secretName | quote }}
+            defaultMode: 0440
+        {{- end }}
         {{- if $.Values.operatorIdentity.enabled }}
         - name: operator-map
           configMap:

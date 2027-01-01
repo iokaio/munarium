@@ -97,8 +97,18 @@ See the [transport guide](../../../docs/security/transport.md) for CA setup.
 | `operatorIdentity.issuer` / `.audience` | `""` | `MUNARIUM_MATRIX_OPERATOR_ISSUER` / `_AUDIENCE`; required when enabled |
 | `operatorIdentity.jwksUrl` | `""` | `MUNARIUM_MATRIX_OPERATOR_JWKS_URL`, only for an issuer without discovery |
 | `operatorIdentity.mapConfigMap` / `.mapKey` | `""` / `operators.yaml` | An existing ConfigMap holding the mapping file, mounted read-only at `/etc/munarium-matrix/operators`; required when enabled |
+| `auditExport.secretName` | `""` | Existing Secret for [journal export](../../../docs/ops/audit-export.md) on control and all replicas. Empty disables delivery. |
 | `metrics.scrapeAnnotations` | `true` | Prometheus annotations for `/metrics` on 9190 |
 | `resources` | 100m/128Mi – 1/512Mi | per pod |
+
+Use a dedicated Secret for journal export. Give it a `destinations.json`
+key and one key per credential file. The chart sets
+`MUNARIUM_MATRIX_AUDIT_EXPORT_FILE` to
+`/etc/munarium-matrix/audit/destinations.json` and mounts the Secret
+read-only there. For a key named `bearer`, reference
+`/etc/munarium-matrix/audit/bearer` in the JSON. Restart the control or
+all replicas after editing destinations. Use an image that supports
+journal export. Older images ignore the setting.
 
 For example, map the `confluence-key` credential reference to a key in an
 existing Secret. Use the same mapping on every sync replica. Configure the

@@ -47,9 +47,33 @@ configuration. Reusing a name with a different form, normalized address
 or tenant set stops that stream with a configuration failure. Use a new
 name to start another chain.
 
+## Enable OTLP
+
+Use `"form": "otlp"` and the full HTTPS logs address, such as
+`https://collector.example/v1/logs`. The same credential, TLS, tenant
+and address rules apply. Use a separate name for each form. OTLP
+sends one JSON `resourceLogs` entry with one scope named `munarium.audit`
+at version `1`. The scope attributes `audit.number`, `audit.previous`
+and `audit.hash` hold the decimal number as an `intValue` string and the
+two hashes as `stringValue`. Each `body.stringValue` is one complete
+journal or gap record in JSON. Check the hash on the original request
+bytes, zeroing the 64 characters in the `audit.hash` attribute value.
+Store those bytes before collector transformations.
+
+Return HTTP 200 and a JSON object within 64 KiB. An empty object or
+a `partialSuccess` with zero rejected records acknowledges the batch.
+A positive `rejectedLogRecords` advances the chain without replaying
+accepted records. It leaves the last acknowledgment time unchanged and
+sets the failure reason to `receiver_rejected`. The next batch reports
+a gap for the minimum number of ordinary records known to be lost. A
+collector supplies a count without identities, so Matrix subtracts all
+gap records from the rejected count, bounded by the batch size. A
+rejected gap alone creates no further gap. A failed attempt to send the
+next batch retains the failure. A full acknowledgment clears it.
+
 ## Check batches
 
-Matrix posts one JSON document with `version` 1, `number` starting at
+For the HTTPS form, Matrix posts one JSON document with `version` 1, `number` starting at
 1, `previous`, `hash` and an array of `records`. Keep the original bytes.
 To check the lowercase SHA-256 digest, replace the 64 characters of the
 top-level `hash` value with 64 ASCII zeros, leaving every other byte
@@ -68,7 +92,7 @@ and available counts and timings (`rows_out`, `bytes_out`, `duration_ms`,
 omitted. Payloads, revealed data, source names, identities, asset and
 request references, decision details and journal IDs stay out of export.
 
-Return a complete 2xx response with at most 64 KiB of body after accepting
+For the HTTPS form, return a complete 2xx response with at most 64 KiB of body after accepting
 the whole batch. A failure retries with backoff and jitter up to 60
 seconds, taking account of `Retry-After`. The attempt deadline is six
 seconds. A lost response or crash before completion can repeat an entire

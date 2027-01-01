@@ -110,6 +110,11 @@ operatorIdentity:
   mapConfigMap: ""
   mapKey: operators.yaml
 
+# Optional Secret containing destinations.json and the credential files
+# it references. Mounted only on control and all replicas.
+auditExport:
+  secretName: ""
+
 metrics:
   scrapeAnnotations: true
 

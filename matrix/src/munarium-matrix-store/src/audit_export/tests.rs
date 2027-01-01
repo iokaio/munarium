@@ -14,6 +14,7 @@ async fn registration_captures_new_metadata_and_preserves_pending_bytes() {
     let event = JournalRecord::new("sync", "ok");
     store.journal(&tenant, event.clone()).await.unwrap();
     let stream = Stream {
+        form: Form::Https,
         name: tenant.clone(),
         definition: "original".into(),
         tenants: Some(vec![tenant.clone()]),
@@ -84,6 +85,7 @@ async fn registration_captures_new_metadata_and_preserves_pending_bytes() {
     assert!(sweep(pool).await.unwrap() >= 1);
     drop(attempt);
     let changed = Stream {
+        form: Form::Https,
         name: tenant.clone(),
         definition: "different".into(),
         tenants: stream.tenants.clone(),

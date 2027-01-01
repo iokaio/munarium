@@ -11,7 +11,15 @@ mod tests;
 
 type Result<T> = std::result::Result<T, sqlx::Error>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Form {
+    Https,
+    Otlp,
+}
+
 pub struct Stream {
+    pub form: Form,
     pub name: String,
     pub definition: String,
     pub tenants: Option<Vec<String>>,
@@ -35,6 +43,7 @@ struct Head {
     previous: String,
     pending: Option<Vec<u8>>,
     expired_count: i64,
+    rejected: i64,
     oldest: Option<DateTime<Utc>>,
     last_success: Option<DateTime<Utc>>,
     failure: Option<String>,
@@ -96,11 +105,27 @@ impl Event {
     }
 }
 
-fn encode(number: i64, previous: &str, records: &[Value]) -> (Vec<u8>, String) {
+fn encode(form: Form, number: i64, previous: &str, records: &[Value]) -> (Vec<u8>, String) {
     let build = |hash: &str| {
-        json!({"version":1,"number":number,"previous":previous,"hash":hash,"records":records})
-            .to_string()
-            .into_bytes()
+        let doc = match form {
+            Form::Https => {
+                json!({"version":1,"number":number,"previous":previous,"hash":hash,"records":records})
+            }
+            Form::Otlp => {
+                let logs: Vec<_> = records
+                    .iter()
+                    .map(|r| json!({"body":{"stringValue":r.to_string()}}))
+                    .collect();
+                json!({"resourceLogs":[{"scopeLogs":[{
+                    "scope":{"name":"munarium.audit","version":"1","attributes":[
+                        {"key":"audit.number","value":{"intValue":number.to_string()}},
+                        {"key":"audit.previous","value":{"stringValue":previous}},
+                        {"key":"audit.hash","value":{"stringValue":hash}}
+                    ]},"logRecords":logs
+                }]}]})
+            }
+        };
+        doc.to_string().into_bytes()
     };
     let hash = hex::encode(Sha256::digest(build(&"0".repeat(64))));
     (build(&hash), hash)
@@ -159,7 +184,7 @@ impl Stream {
 
     async fn lock(&self, c: &mut PgConnection) -> Result<Option<Head>> {
         sqlx::query_as(
-            "SELECT definition,first_serial,writer,serial,number,previous,pending,expired_count,
+            "SELECT definition,first_serial,writer,serial,number,previous,pending,expired_count,rejected,
              oldest,last_success,failure,attempts,(retry_at IS NULL OR retry_at<=now()) AS ready
              FROM matrix.audit_export_destinations d JOIN matrix.audit_export_registrations USING(name)
              WHERE name=$1 FOR UPDATE OF d SKIP LOCKED"
@@ -207,14 +232,20 @@ impl Stream {
             ORDER BY writer,serial LIMIT 128"
         ).bind(row.writer).bind(row.serial).fetch_all(&mut *tx).await?;
         let mut records = Vec::new();
-        if row.expired_count > 0 {
+        for (reason, count) in [
+            ("receiver_rejected", row.rejected),
+            ("retention", row.expired_count),
+        ] {
+            if count == 0 {
+                continue;
+            }
             let serial: i64 =
                 sqlx::query_scalar("SELECT nextval('matrix.audit_export_events_serial_seq')")
                     .fetch_one(&mut *tx)
                     .await?;
             records.push(
                 json!({"version":1,"source":"capture","event":serial.to_string(),
-                "at":Utc::now(),"gap":"retention","count":row.expired_count}),
+                "at":Utc::now(),"gap":reason,"count":count}),
             );
         }
         if events.is_empty() && records.is_empty() {
@@ -262,7 +293,7 @@ impl Stream {
                     .map_or_else(Utc::now, |i| events[*i].recorded_at),
             );
             loop {
-                let (bytes, hash) = encode(row.number + 1, &row.previous, &records);
+                let (bytes, hash) = encode(self.form, row.number + 1, &row.previous, &records);
                 if bytes.len() <= 262144 {
                     break (Some(bytes), Some(hash));
                 }
@@ -279,7 +310,7 @@ impl Stream {
         let last = events[..end]
             .last()
             .map_or((row.writer, row.serial), |e| (e.writer, e.serial));
-        if prefix > 0 && pending.is_some() {
+        if row.expired_count > 0 && pending.is_some() {
             sqlx::query(
                 "UPDATE matrix.audit_export_registrations SET expired_count=0 WHERE name=$1",
             )
@@ -289,7 +320,7 @@ impl Stream {
         }
         sqlx::query(
             "UPDATE matrix.audit_export_destinations SET writer=$2,serial=$3,pending=$4,
-            pending_hash=$5,oldest=$6 WHERE name=$1",
+            pending_hash=$5,oldest=$6,rejected=CASE WHEN $4 IS NULL THEN rejected ELSE 0 END WHERE name=$1",
         )
         .bind(&self.name)
         .bind(last.0)
@@ -330,7 +361,55 @@ pub struct Attempt {
     pub bytes: Vec<u8>,
 }
 
+// OTLP reports a count, not identities. Count only ordinary events that
+// must have been rejected even if every gap was rejected. A gap alone
+// therefore cannot generate another gap. Use the frozen document so a
+// replica taking over applies the same bound as the original sender.
+fn rejection_summary(bytes: &[u8], reported: i64) -> Result<(i64, bool)> {
+    let invalid = || sqlx::Error::Protocol("invalid pending OTLP batch".into());
+    let doc: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let logs = doc["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+        .as_array()
+        .ok_or_else(invalid)?;
+    let mut gaps = 0;
+    for entry in logs {
+        let raw = entry["body"]["stringValue"].as_str().ok_or_else(invalid)?;
+        let record: Value = serde_json::from_str(raw).map_err(|_| invalid())?;
+        if record.get("gap").is_some() {
+            gaps += 1;
+        }
+    }
+    let sent = logs.len() as i64;
+    // Backoff depends on all records sent, including gaps. Only the loss
+    // count uses the conservative bound for ordinary events.
+    Ok(((reported.min(sent) - gaps).max(0), reported >= sent))
+}
+
 impl Attempt {
+    /// OTLP partial success advances the chain even if the reported
+    /// count covers the entire batch. Never resend accepted records.
+    pub async fn partial(mut self, reported: i64) -> Result<()> {
+        let (rejected, all) = rejection_summary(&self.bytes, reported)?;
+        let pause = if all {
+            1i32 << self.attempts.clamp(0, 6)
+        } else {
+            1
+        };
+        sqlx::query(
+            "UPDATE matrix.audit_export_destinations SET number=number+1,previous=pending_hash,
+            pending=NULL,pending_hash=NULL,oldest=NULL,rejected=$2,failure='receiver_rejected',
+            attempts=CASE WHEN $3 THEN least(7,attempts+1) ELSE 0 END,
+            retry_at=clock_timestamp()+make_interval(secs=>least(60,$4+random())) WHERE name=$1",
+        )
+        .bind(self.name)
+        .bind(rejected)
+        .bind(all)
+        .bind(f64::from(pause))
+        .execute(&mut *self.tx)
+        .await?;
+        self.tx.commit().await
+    }
+
     pub async fn complete(mut self) -> Result<DateTime<Utc>> {
         let at = sqlx::query_scalar(
             "UPDATE matrix.audit_export_destinations SET number=number+1,previous=pending_hash,
