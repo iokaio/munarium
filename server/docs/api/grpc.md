@@ -92,6 +92,10 @@ quota returns `RESOURCE_EXHAUSTED` with `ErrorInfo.reason` set to
 bearer and user metadata. Decode the body as [GET /v1/limits](rest.md#server-limits)
 JSON. Older replicas can return `UNIMPLEMENTED`.
 
+A call that [Server 1.8 will refuse](rest.md#requests-that-server-18-refuses)
+carries `x-munarium-limit-notice` in its initial response metadata, with the
+same text as the REST header.
+
 `QueryCollections`, `ComposeAnswer` and `SearchCollection` carry the
 [REST response fields](rest.md#questions-passages-and-citations) in their JSON
 bodies. For a typed session turn, read `TurnResponse.shortened_stages` and

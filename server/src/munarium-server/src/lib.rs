@@ -98,8 +98,11 @@ mod interactions;
 #[cfg(test)]
 mod json_persistence_tests;
 mod lifecycle;
+mod limit_notice;
 #[cfg(test)]
 mod limits_inventory;
+#[cfg(test)]
+mod limits_table_tests;
 #[cfg(test)]
 mod limits_tests;
 mod listener_tls;

@@ -64,7 +64,9 @@ impl PageQuery {
         }
         // These two routes accepted out-of-range limits before cursor paging.
         let limit = match (report, self.limit) {
-            ("audit" | "endpoints", Some(n)) => Some(n.clamp(1, bound.max() as i64)),
+            ("audit" | "endpoints", Some(n)) => {
+                Some(crate::limit_notice::adjust(bound, n.into()) as i64)
+            }
             (_, Some(n)) => {
                 bound.check_signed(n).map_err(KernelError::InvalidInput)?;
                 Some(n)

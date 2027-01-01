@@ -1622,6 +1622,7 @@ public final class OpenApiModels {
             @JsonProperty("maximum") BigInteger maximum,
             @JsonProperty("minimum") BigInteger minimum,
             @JsonProperty("name") String name,
+            @JsonProperty("out_of_range") String outOfRange,
             @JsonProperty("owner") String owner,
             @JsonProperty("scope") String scope,
             @JsonProperty("source") String source,

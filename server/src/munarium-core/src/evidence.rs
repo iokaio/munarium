@@ -823,6 +823,17 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_above_the_artifact_limit_is_refused() {
+        let mut large = manifest();
+        large.bytes_len = MAX_ARTIFACT_BYTES as i64;
+        large.validate().unwrap();
+        large.bytes_len += 1;
+        let refusal = large.validate().unwrap_err().to_string();
+        let name = munarium_limits::Limit::ArtifactBytes.definition().name;
+        assert!(refusal.contains(name), "{refusal}");
+    }
+
+    #[test]
     fn a_valid_manifest_passes() {
         manifest().validate().expect("valid");
     }

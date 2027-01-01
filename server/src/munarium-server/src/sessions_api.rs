@@ -2067,7 +2067,8 @@ pub async fn op_turn_covered(
             );
             let mut violations = first_pass.clone();
             let mut retries = 0u32;
-            while !violations.is_empty() && retries < vspec.max_retries.clamp(0, 2) {
+            let max_retries = vspec.retries_in_use();
+            while !violations.is_empty() && retries < max_retries {
                 let quotes: Vec<String> = violations
                     .iter()
                     .filter_map(|v| v.strip_prefix("quote: ").map(String::from))
@@ -2654,6 +2655,7 @@ pub async fn turn(
 ) -> ApiResult<axum::response::Response> {
     let uid = uid_of(uid.as_ref());
     let access = auth_query(&state, &headers, &uid).await?;
+    crate::limit_notice::turn_top_k(req.top_k);
     let (resp, meta) = op_turn_covered(&state, &access, &id, req, None).await?;
     let mut response = Json(resp).into_response();
     response.extensions_mut().insert(meta);
@@ -2698,6 +2700,7 @@ pub async fn turn_stream(
     use tokio_stream::StreamExt;
     let uid = uid_of(uid.as_ref());
     let access = auth_query(&state, &headers, &uid).await?;
+    crate::limit_notice::turn_top_k(req.top_k);
 
     // End-of-stream attribution for the capture middleware (see the doc
     // comment): filled by the turn task before it sends the terminal event.

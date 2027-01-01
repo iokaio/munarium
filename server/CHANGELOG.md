@@ -358,6 +358,11 @@ for registry availability, digests and public signing instructions. The detailed
   files keep their meaning. Upgrade all replicas before using version 2.
   [Rules for ledger lineages](docs/ops/mcp.md#rules-for-ledger-lineages)
 
+- Some requests outside a limit still work in this release, now with an
+  `x-munarium-limit-notice` header or gRPC metadata entry. Server 1.8 refuses
+  them. `GET /v1/limits` says for each limit what happens outside its range.
+  [The full list](docs/api/rest.md#requests-that-server-18-refuses)
+
 - [Code Mode](docs/ops/code-mode.md) adds an optional worker for computing
   over a sealed CSV table. The `evidence` tool set and the tenant switch
   start off. Server builds include `compute_evidence` by default. This

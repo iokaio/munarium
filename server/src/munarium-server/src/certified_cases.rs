@@ -1006,3 +1006,38 @@ async fn withdrawal_joins_the_reader_queue_before_locking_the_row() {
     assert!(f.query(QUESTION).await.get("certification").is_none());
     assert_eq!(f.count(), 2);
 }
+
+#[tokio::test]
+async fn candidate_contents_stay_within_the_stored_size() {
+    database!(url);
+    let f = Fixture::new(url).await;
+    f.enable().await;
+    f.query(QUESTION).await;
+    let id = f.list().await["items"][0]["id"].clone();
+    // Leave 100 bytes, which a short reason fits and a long one exceeds.
+    let most = munarium_limits::Limit::CertifiedBytes.max() as i64;
+    let contents: Value =
+        sqlx::query_scalar("SELECT contents FROM certified_answers WHERE tenant_id=$1 AND id=$2")
+            .bind(&f.tenant)
+            .bind(id.as_i64())
+            .fetch_one(f.pool())
+            .await
+            .unwrap();
+    let padding = most - 100 - contents.to_string().len() as i64;
+    sqlx::query(
+        "UPDATE certified_answers SET contents=jsonb_set(contents,'{question}',
+            to_jsonb((contents->>'question') || repeat('x',$3::int))) WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(&f.tenant)
+    .bind(id.as_i64())
+    .bind(padding as i32)
+    .execute(f.pool())
+    .await
+    .unwrap();
+    let certify = |reason: String, status: u16| {
+        let body = json!({"id": id, "reason": reason});
+        f.call("POST", LIST, "reviewer", "lee", body, status)
+    };
+    certify("x".repeat(200), 400).await;
+    assert_eq!(certify("x".repeat(50), 200).await["state"], "certified");
+}

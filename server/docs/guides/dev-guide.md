@@ -2499,7 +2499,7 @@ and is verified locally, with "no JWKS, no OIDC,
 no introspection." The one authorization primitive is level plus
 compartments, described as "Bell-LaPadula 'simple security' with
 categories." It also uses scopes (`query`, `ingest`) and a hard TTL
-ceiling that issuance clamps to.
+ceiling that no issued token exceeds.
 
 The header ends with a purity claim: "Like munarium-core, this crate must
 never depend on sqlx/axum/tonic/reqwest. CI greps the dependency tree."
@@ -8071,7 +8071,7 @@ maxRetries}`; the turn loop then runs deterministic checks over data the
 turn already holds — quoted spans ≥ 15 chars must resolve
 whitespace-normalized in served hit text, bracketed `collection/chunk_id`
 citations must name content served this turn — and grants up to
-`maxRetries` (clamped to 2, default 1) corrective completions with the
+`maxRetries` (at most 2, default 1) corrective completions with the
 violations *and the full served context* re-attached. The outcome rides
 the response as `completion.verification` ({checks, retries,
 first_pass_violations, violations}; non-empty final violations mean the
@@ -8822,9 +8822,11 @@ Field by field, because your integration will live on these:
   900 seconds we asked for.
 
 **The TTL ceiling is a ceiling, not a suggestion.** Ask for a
-999,999-second token and the server mints exactly 24 hours, silently
-clamped (the cap is hard-coded in the server; the default when you send no
-`ttl_secs` is `MUNARIUM_TOKEN_TTL_SECS`, itself defaulting to one hour):
+999,999-second token and the server mints exactly 24 hours. The answer says
+so in an `x-munarium-limit-notice` header, and
+[Server 1.8 refuses the request](../api/rest.md#requests-that-server-18-refuses).
+The default when you send no `ttl_secs` is `MUNARIUM_TOKEN_TTL_SECS`, itself
+defaulting to one hour and read as 86,400 if it is larger:
 
 ```bash
 # requested ttl_secs: 999999 (≈ 11.6 days), minted at 03:33:21Z:
@@ -11970,8 +11972,8 @@ not show the small integration service you will build, so here it is:
    expires, mint another token.
 
 **TTL strategy.** The default lifetime is `MUNARIUM_TOKEN_TTL_SECS` (3600);
-the ceiling is a hard-coded 24 hours that silently clamps anything larger
-(§14 demonstrated the clamp live). Set the TTL to your manager's own
+the ceiling is a hard-coded 24 hours. Server 1.7 shortens anything larger
+and says so (§14 demonstrated it live), and Server 1.8 refuses it. Set the TTL to your manager's own
 session length, and prefer a shorter value. Minting uses one cheap local
 HS256 signature and an audit insert. A token per session or even per hour
 costs little. Short TTLs are the main limit on a stolen token, not just a

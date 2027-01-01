@@ -52,7 +52,7 @@ settings! {
     "Authentication" => {
         AUTH_MODE: Choice, "static", Value, "Selects static credential authentication or disables authentication.";
         REQUIRE_UID: Boolean, "true", Value, "Requires an asserted user ID on authenticated data-plane requests.";
-        TOKEN_TTL_SECS: Seconds, "3600", Value, "Default lifetime of a newly issued capability token.";
+        TOKEN_TTL_SECS: Seconds, "3600", Value, "Default lifetime of a newly issued capability token, 1 to 86,400. Server 1.7 logs a warning and uses the nearest permitted value for any other number. Server 1.8 refuses it at startup.";
         TOKEN_REVOCATION_CHECK: Boolean, "true", Value, "Checks HS256 revocation in PostgreSQL. Ed25519 checks are mandatory.";
         GRANT_POLICY_FILE: File, UNSET, File, "JSON tenant grant rules, issuer bindings and service identities. See the application credential guide.";
         TOKEN_ED25519: Credential, UNSET, Secret, "JSON capability signing and verification keys. See the application credential guide.";

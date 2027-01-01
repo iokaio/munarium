@@ -146,11 +146,11 @@ with the same grant if it is still valid.
 A [PostgreSQL original read](../ops/admission.md#postgresql-original-reads)
 can also return 503 `overloaded` when it times out waiting for capacity or
 staging the document. Wait for `Retry-After` before repeating the request.
-The audit and endpoints reports [clamp the requested size](rest.md#report-pages)
-to 1 through 1,000. Other reports refuse invalid sizes and name
-`report.list`, `report.console_rows` or `report.usage_rows`.
-Starting in Server 1.8, audit and endpoints will also refuse limits
-outside 1 through 1,000 with HTTP 400.
+Paged reports refuse invalid sizes and name
+`report.list`, `report.console_rows` or `report.usage_rows`. The audit and
+endpoints reports and a few other requests still adjust the size and send a
+notice. [Server 1.8 refuses them](rest.md#requests-that-server-18-refuses)
+with HTTP 400.
 Invalid or mismatched cursors return `invalid-input`
 (400 or `INVALID_ARGUMENT`). Restart with the intended filters.
 

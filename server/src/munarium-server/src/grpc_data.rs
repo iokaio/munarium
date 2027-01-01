@@ -247,11 +247,7 @@ impl pb::retrieval_service_server::RetrievalService for RetrievalSvc {
                 &access,
                 parsed.collection.as_deref().unwrap_or_default(),
                 &inner.query,
-                if inner.top_k == 0 {
-                    10
-                } else {
-                    inner.top_k as usize
-                },
+                crate::limit_notice::search_top_k((inner.top_k > 0).then_some(inner.top_k)),
                 crate::grpc::none_if_empty(&inner.index_version).as_deref(),
                 parsed.documents.as_ref(),
             )
@@ -268,11 +264,9 @@ impl pb::retrieval_service_server::RetrievalService for RetrievalSvc {
                 .hybrid_search_disclosed(munarium_core::retrieval::HybridQuery {
                     query: inner.query,
                     shape_ref: inner.shape_ref,
-                    top_k: if inner.top_k == 0 {
-                        10
-                    } else {
-                        inner.top_k as usize
-                    },
+                    top_k: crate::limit_notice::search_top_k(
+                        (inner.top_k > 0).then_some(inner.top_k),
+                    ),
                     filter: None,
                     index_version: if inner.index_version.is_empty() {
                         None

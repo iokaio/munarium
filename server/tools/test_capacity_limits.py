@@ -322,7 +322,7 @@ class NegativeControls(unittest.TestCase):
             answer.sources answer.source_bytes tokens.turn_completion tokens.query_expansion
             tokens.complete_default tokens.healthai_probe tokens.hierarchy_classifier tokens.hierarchy_intent
             tokens.runbook_advisory tokens.authoring_assist inference.rerank_candidates
-            inference.rerank_document_bytes evidence.artifact_bytes mcp.collections mcp.list mcp.turns
+            inference.rerank_document_bytes evidence.artifact_bytes mcp.collections mcp.list mcp.turns mcp.evidence_rows
             report.usage_rows report.console_rows report.list metadata_filter.values metadata_filter.value_bytes
             curation.text_bytes curation.record_bytes certified.answer_bytes review.page review.reason_bytes""",
             (

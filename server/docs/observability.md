@@ -110,8 +110,11 @@ comes from authenticated reports over the shared database.
 
 The counter `munarium_limit_refusals_total{limit="request.bytes"}` records
 refusals on one replica since startup. Its only label is a compiled limit
-name. A clamp, skipped cache write or truncated OCR result does not count
-as a refusal. Operators can also see these totals on
+name. A skipped cache write or truncated OCR result does not count as a
+refusal. `munarium_limit_notices_total` has the same label and counts
+requests that this release still answers and that
+[Server 1.8 refuses](api/rest.md#requests-that-server-18-refuses). It should
+stay at zero before you upgrade to 1.8. Operators can also see both totals on
 `/admin/settings?product=limits`. The [caller report](api/rest.md#server-limits)
 omits process totals.
 

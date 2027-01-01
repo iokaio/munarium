@@ -22,8 +22,9 @@ pub(crate) async fn http(req: Request, next: Next) -> Response {
 pub(crate) async fn run(mut context: Context, mut req: Request, next: Next) -> Response {
     context.write(req.headers_mut());
     let scope = span(&context);
-    let mut response =
-        request_context::scope(context.clone(), next.run(req).instrument(scope)).await;
+    let run = request_context::scope(context.clone(), next.run(req).instrument(scope));
+    let (mut response, notices) = crate::limit_notice::scope(run).await;
+    crate::limit_notice::write(response.headers_mut(), notices);
     // Console actions mint a durable UUID after admission. It has priority
     // over a caller's correlation ID and is also returned as x-request-id.
     if let Some(action) = response
@@ -72,8 +73,10 @@ where
         context.write(req.headers_mut());
         let call = self.0.call(req);
         Box::pin(async move {
-            let mut response =
-                request_context::scope(context.clone(), call.instrument(span(&context))).await?;
+            let run = request_context::scope(context.clone(), call.instrument(span(&context)));
+            let (response, notices) = crate::limit_notice::scope(run).await;
+            let mut response = response?;
+            crate::limit_notice::write(response.headers_mut(), notices);
             context.write(response.headers_mut());
             tracing::debug!(target: "munarium_requests", {request_id=%context.request_id,trace_id=%context.trace_id,span_id=%context.span_id,
                 link.trace_id=context.link.as_deref()},"RPC dispatched");

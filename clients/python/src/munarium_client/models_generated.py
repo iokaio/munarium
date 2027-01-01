@@ -1392,6 +1392,7 @@ class LimitRow(_Model):
     maximum: UInt64 | None = None
     minimum: UInt64
     name: str
+    out_of_range: str
     owner: str
     scope: str
     source: str

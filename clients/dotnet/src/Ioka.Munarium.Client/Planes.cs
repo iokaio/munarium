@@ -361,7 +361,8 @@ public interface IAccessTokensPlane
     /// <summary>Mint a capability JWT for an authenticated end user. The
     /// token material is returned ONCE and never persisted server-side.
     /// <paramref name="scopes"/> is "query" and/or "ingest";
-    /// <paramref name="ttlSecs"/> is clamped to the server's 24 h ceiling.</summary>
+    /// <paramref name="ttlSecs"/> is 1 to 86,400 seconds. Server 1.7 uses the nearest
+    /// permitted value with a notice. Server 1.8 refuses others.</summary>
     Task<IssuedToken> MintAsync(
         string uid, int accessLevel, IReadOnlyList<string> scopes,
         IReadOnlyList<string>? compartments = null,

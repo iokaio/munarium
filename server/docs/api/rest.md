@@ -425,6 +425,13 @@ Null values mean inactive or explicit policy required. A null default
 means no fallback. A null maximum leaves the bound to the parser or platform.
 MCP concurrency defaults to zero, selecting half the ordinary slots, at least one.
 
+`out_of_range` says what happens to a value outside the range. Most rows
+say `refused`. `adjusted_until_1.8` and `accepted_until_1.8` mark requests
+that [Server 1.8 will refuse](#requests-that-server-18-refuses). On a
+console page, `adjusted` means that the page shows the nearest permitted
+size and says so. `capped` marks a bound that Server keeps by itself, for
+example by dropping an old cache entry.
+
 `request.memory_bytes` reports the [shared buffer budget](../ops/admission.md#memory-for-large-requests-and-replies).
 For an enabled builder, the maximum for `build.preparation_bytes` is the
 smaller of 1 GiB and half that pool. A pending job can report
@@ -501,6 +508,48 @@ and cannot honor higher settings. Enable larger values and model windows
 only after the upgrade. Larger requests can cost more. Their effect on
 answer quality has not been measured.
 
+### Requests that Server 1.8 refuses
+
+These requests still work in Server 1.7. Each answer carries one
+`x-munarium-limit-notice` header for each limit, and gRPC sends the same
+text as response metadata:
+
+```text
+x-munarium-limit-notice: limit=report.rows; requested=5000; used=1000; refused-from=1.8
+```
+
+Look for this header in your client or proxy, or watch
+[`munarium_limit_notices_total`](../observability.md), and correct the
+requests before you upgrade to 1.8.
+
+| Request | Limit | In Server 1.7 |
+|---|---|---|
+| `limit` of the `audit` report | `report.rows`, 1 to 1,000 | The nearest permitted value is used. |
+| `limit` of the `endpoints` report | `report.endpoints`, 1 to 1,000 | The nearest permitted value is used. |
+| `limit` of an [evidence row page](#evidence-row-pages) | `evidence.rows`, 1 to 10,000 | The nearest permitted value is used. |
+| `limit` of the accesses of an evidence artifact | `evidence.accesses`, 1 to 1,000 | The nearest permitted value is used. |
+| `ttl_secs` of a new access token | `token.ttl_seconds`, 1 to 86,400 | The nearest permitted value is used. |
+| `top_k` of a search | `search.top_k`, 1 to 100 | 0 means 10. A larger number is read as 100. |
+| `top_k` of a session turn | `session.top_k`, 1 to 100 | 0 means 10. A larger number is used as sent, within the candidates that the runbook allows. |
+| `max_tokens` of a direct completion | `tokens.complete_request`, at least 1 | 0 is read as 1. |
+
+In typed gRPC messages, 0 means that the field is not set. Server uses the
+default and sends no notice.
+
+The token form of the console already refuses a lifetime outside its range,
+and MCP a number of evidence rows outside 1 to 10,000.
+
+Three settings give a warning instead of a header:
+
+- A runbook with `completion.verification.maxRetries` above 2 stays valid,
+  and Server makes at most 2 corrective completions. Validation reports
+  `completion.verification-retries-above-limit`.
+- `MUNARIUM_TOKEN_TTL_SECS` can be 1 to 86,400. Server uses the nearest
+  permitted value for any other number and logs a warning at startup. The
+  settings page shows the value in use.
+- `mmctl bulk upload --chunk-files` above 500 sends 500 files at a time and
+  prints a warning.
+
 ### Upgrading request limits
 
 Before using multipart bulk uploads, check that every replica reports
@@ -550,12 +599,11 @@ and non-null, send it as `cursor` to the same report with the same filters.
 You can change the page size. On `audit` and `endpoints`, a value below 1
 selects one row. A value above 1,000 selects 1,000 rows. For example,
 `GET /v1/reports/audit?limit=5000` returns up to 1,000 entries and a
-`next_cursor` if more follow. Other paged reports, including
-`console-actions`, return HTTP 400 for a limit outside their range.
-
-Starting in Server 1.8, `audit` and `endpoints` will also return HTTP 400
-for an out-of-range `limit`. Update callers to request 1 to 1,000 rows
-and follow `next_cursor` for the rest.
+`next_cursor` if more follow. The answer has a notice, because these two
+reports will return HTTP 400 [starting in Server 1.8](#requests-that-server-18-refuses).
+Request 1 to 1,000 rows and follow `next_cursor` for the rest. Other paged
+reports, including `console-actions`, already return HTTP 400 for a limit
+outside their range.
 
 Omit `order` or use the fixed value below.
 A damaged cursor, a different tenant, filter or order returns
@@ -751,8 +799,9 @@ A memory Server has no live catalog and cannot accept a missing target.
 ## Evidence row pages
 
 `GET /v1/evidence/{id}/rows` returns JSON objects in sealed CSV record order.
-`from` is zero-based and defaults to 0. `limit` defaults to 100 and Server
-clamps it to 1–10,000. `total` counts the data records and `has_more` indicates
+`from` is zero-based and defaults to 0. `limit` defaults to 100 and can be
+1 to 10,000. Server 1.7 uses the nearest permitted value for any other
+number, and [Server 1.8 refuses it](#requests-that-server-18-refuses). `total` counts the data records and `has_more` indicates
 whether another page follows.
 
 Starting with Server 1.7.0, a sealed NULL returns as JSON `null`. A quoted

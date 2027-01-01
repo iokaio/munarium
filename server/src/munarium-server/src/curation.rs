@@ -33,14 +33,28 @@ pub(crate) struct Records {
     memory: tokio::sync::Mutex<store::Memory>,
 }
 
+pub(crate) fn check_limits(
+    certified: u64,
+    records: u64,
+    text: u64,
+    record: u64,
+) -> std::result::Result<(), String> {
+    use munarium_limits::Limit;
+    Limit::CertifiedRecords.check(certified)?;
+    Limit::CurationRecords.check(records)?;
+    Limit::CurationText.check(text)?;
+    Limit::CurationRecord.check(record)?;
+    if text > record {
+        return Err("curation.text_bytes must not exceed curation.record_bytes".into());
+    }
+    Ok(())
+}
+
 impl Records {
     pub(crate) fn from_env() -> Result<Self> {
         use crate::settings::values;
         let certified_max_records = values::CERTIFIED_MAX_RECORDS
             .read()
-            .map_err(KernelError::InvalidInput)?;
-        munarium_limits::Limit::CertifiedRecords
-            .check(certified_max_records as u64)
             .map_err(KernelError::InvalidInput)?;
         let max_records = values::CURATION_MAX_RECORDS
             .read()
@@ -51,15 +65,13 @@ impl Records {
         let record_bytes = values::CURATION_MAX_RECORD_BYTES
             .read()
             .map_err(KernelError::InvalidInput)?;
-        if !munarium_limits::Limit::CurationRecords.accepts(max_records as u64)
-            || !munarium_limits::Limit::CurationText.accepts(text_bytes as u64)
-            || !munarium_limits::Limit::CurationRecord.accepts(record_bytes as u64)
-            || text_bytes > record_bytes
-        {
-            return Err(invalid(
-                "curation limits must be positive, with text <= record <= 2097152 bytes",
-            ));
-        }
+        check_limits(
+            certified_max_records as u64,
+            max_records as u64,
+            text_bytes as u64,
+            record_bytes as u64,
+        )
+        .map_err(KernelError::InvalidInput)?;
         Ok(Self {
             certified_max_records,
             max_records,

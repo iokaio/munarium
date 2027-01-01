@@ -45,7 +45,7 @@ use base64::Engine;
 use munarium_core::evidence::{
     EvidenceAccess, EvidenceArtifact, EvidenceGrant, EvidenceManifest, EvidenceState, SealOutcome,
     DEFAULT_ROW_LIMIT, EVIDENCE_PATH_PREFIX, GRANT_TTL_SECS, INLINE_SEAL_MAX_BYTES,
-    MAX_ARTIFACT_BYTES, MAX_ROW_LIMIT, MEDIA_TYPE_CSV,
+    MAX_ARTIFACT_BYTES, MEDIA_TYPE_CSV,
 };
 use munarium_core::evidence_csv::VerifiedCsvTable;
 use munarium_core::sources::{
@@ -602,7 +602,8 @@ pub async fn op_get_rows(
     munarium_api_types::EvidenceRowsResponse,
     crate::body_budget::Reservation,
 )> {
-    let limit = limit.clamp(1, MAX_ROW_LIMIT);
+    let limit =
+        crate::limit_notice::adjust(munarium_limits::Limit::EvidenceRows, limit as i128) as usize;
     let row_from = i64::try_from(from)
         .map_err(|_| KernelError::InvalidInput("row from exceeds signed-64 range".into()))?;
     let row_limit = i64::try_from(limit)

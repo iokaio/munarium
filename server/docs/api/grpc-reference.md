@@ -1139,7 +1139,7 @@ _(no fields)_
 | 3 | compartments | repeated string |  |
 | 4 | scopes | repeated string | "query" and/or "ingest" |
 | 5 | runbook_refs | repeated string | Runbook NAME allowlist; empty = any runbook the level permits. |
-| 6 | ttl_secs | uint64 | 0 = server default; clamped to the 24 h ceiling |
+| 6 | ttl_secs | uint64 | 0 = server default; at most 86400. Server 1.7 uses the nearest permitted value with a notice, 1.8 refuses others |
 | 7 | mcp_sets | repeated string | Complete list of MCP tool set names the token may enter. Each name has 1 to 32 ASCII characters matching ^[a-z][a-z0-9]*(-[a-z0-9]+)*$. At most 16 entries with no duplicates. Absent or empty means "research" only. |
 
 ### message IssueAccessTokenResponse

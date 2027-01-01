@@ -1348,7 +1348,7 @@ async fn hybrid_search(
             &access,
             parsed.collection.as_deref().unwrap_or_default(),
             req.query.as_deref().unwrap_or_default(),
-            req.top_k.unwrap_or(10) as usize,
+            crate::limit_notice::search_top_k(req.top_k),
             req.index_version.as_deref(),
             parsed.documents.as_ref(),
         )
@@ -1366,7 +1366,7 @@ async fn hybrid_search(
         .hybrid_search_disclosed(munarium_core::retrieval::HybridQuery {
             query: req.query.unwrap_or_default(),
             shape_ref: req.shape_ref.unwrap_or_default(),
-            top_k: req.top_k.map(|k| k as usize).unwrap_or(10),
+            top_k: crate::limit_notice::search_top_k(req.top_k),
             filter: None,
             index_version: req.index_version,
         })

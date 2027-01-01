@@ -4,6 +4,7 @@
 //! layers on top of these findings; it never replaces them.
 
 use crate::{RunbookDoc, StepSpec, TASK_LEVELS};
+use munarium_limits::Limit;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -725,6 +726,25 @@ pub fn validate_runbook(doc: &RunbookDoc) -> Vec<ValidationFinding> {
                 "spec.models".into(),
             ));
         }
+        let limit = Limit::VerificationRetries;
+        if let Some(retries) = c.verification.as_ref().map(|v| v.max_retries) {
+            if !limit.accepts(retries.into()) {
+                limit.record_notice();
+                out.push(finding(
+                    Severity::Warn,
+                    "completion.verification-retries-above-limit",
+                    format!(
+                        "{} permits at most {}, received {retries}. Server uses {} and refuses \
+                         this runbook starting with {}",
+                        limit.definition().name,
+                        limit.max(),
+                        limit.max(),
+                        munarium_limits::REFUSED_FROM
+                    ),
+                    "spec.completion.verification.maxRetries".into(),
+                ));
+            }
+        }
         if let Some(budget) = c.context_char_budget {
             if let Err(detail) = munarium_limits::Limit::ContextChars.check(budget as u64) {
                 out.push(finding(
@@ -775,6 +795,34 @@ spec:
 "#
         ))
         .expect("parses")
+    }
+
+    #[test]
+    fn more_verification_retries_than_are_used_is_a_warning() {
+        for (retries, used, warned) in [(0, 0, false), (2, 2, false), (3, 2, true)] {
+            let yaml = format!(
+                "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {{ name: r, version: 1 }}\nspec:\n  collections: [{{ name: a, shape: article@1 }}]\n  completion: {{ promptTemplate: \"{{query}} {{context}}\", verification: {{ quotes: true, maxRetries: {retries} }} }}\n  steps: [{{ buildIndex: {{}} }}]\n"
+            );
+            let doc = crate::parse_runbook(&yaml).unwrap();
+            let spec = doc.spec.completion.as_ref().unwrap();
+            assert_eq!(spec.verification.as_ref().unwrap().retries_in_use(), used);
+            let findings = validate_runbook(&doc);
+            assert!(findings.iter().all(|f| f.severity != Severity::Error));
+            let warning = findings
+                .iter()
+                .find(|f| f.code == "completion.verification-retries-above-limit");
+            assert_eq!(warning.is_some(), warned, "{retries}");
+            if let Some(warning) = warning {
+                for part in [
+                    "session.verification_retries",
+                    "at most 2",
+                    "received 3",
+                    "refuses this runbook starting with 1.8",
+                ] {
+                    assert!(warning.message.contains(part), "{}", warning.message);
+                }
+            }
+        }
     }
 
     #[test]

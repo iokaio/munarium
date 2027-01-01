@@ -296,14 +296,10 @@ impl McpSettings {
             )?,
             generation,
             set_policy,
-            whole_table_reads_timeout_secs: number(
+            whole_table_reads_timeout_secs: bounded(
                 "MUNARIUM_MCP_WHOLE_TABLE_READS_TIMEOUT_SECS",
-                DEFAULT_WHOLE_TABLE_READS_TIMEOUT_SECS,
-                munarium_limits::Limit::WholeTableTimeout
-                    .definition()
-                    .minimum,
-                munarium_limits::Limit::WholeTableTimeout.max(),
-            )?,
+                munarium_limits::Limit::WholeTableTimeout,
+            )? as u64,
         };
         #[cfg(feature = "code-mode")]
         crate::mcp_compute::check_reply_size(&s)?;

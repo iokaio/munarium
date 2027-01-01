@@ -8,7 +8,7 @@ use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 pub(crate) struct Connection {
     pub(super) files: [String; 4],
     /// The operator allows tables above the standard limits.
-    pub(super) large: bool,
+    pub(crate) large: bool,
     #[cfg(test)]
     pub(crate) test_channel: Option<tonic::transport::Channel>,
 }

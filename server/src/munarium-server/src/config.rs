@@ -83,7 +83,7 @@ pub struct Config {
     pub token_keys: munarium_access::CapabilityKeys,
     /// Legacy HS256 secret. Retain during a mixed-version rollout.
     pub token_secret: Option<Vec<u8>>,
-    /// Default TTL for issued tokens; issuance clamps to munarium_access::MAX_TTL_SECS.
+    /// Default TTL for issued tokens, already within `token.ttl_seconds`.
     pub token_ttl_secs: u64,
     /// Require X-Munarium-Uid / munarium-uid on every /v1 request (the uid contract).
     /// false substitutes uid="anonymous" — the migration escape hatch.
@@ -648,7 +648,7 @@ impl Config {
             shutdown_grace_secs: values::SHUTDOWN_GRACE_SECS.read()?,
             token_keys,
             token_secret,
-            token_ttl_secs: values::TOKEN_TTL_SECS.read()?,
+            token_ttl_secs: token_ttl_in_use(values::TOKEN_TTL_SECS.read()?),
             require_uid,
             interaction_body_max: values::INTERACTION_BODY_MAX.read()?,
             token_revocation_check,
@@ -1111,9 +1111,31 @@ pub(crate) fn resolve_secret(reference: &str) -> Result<String, String> {
 /// against anything else (the store-pg lib.rs locked_head note).
 fn parse_db_max_conns() -> Result<u32, String> {
     let n: u32 = values::DB_MAX_CONNS.read()?;
-    munarium_limits::Limit::DatabaseConnections.check(n.into()).map_err(|e|
-        format!("MUNARIUM_DB_MAX_CONNS must be >= 2 (a pool of 1 deadlocks the append path's FOR UPDATE transaction against any concurrent work): {e}"))?;
+    check_db_max_conns(n)?;
     Ok(n)
+}
+
+pub(crate) fn check_db_max_conns(n: u32) -> Result<(), String> {
+    munarium_limits::Limit::DatabaseConnections.check(n.into()).map_err(|e|
+        format!("MUNARIUM_DB_MAX_CONNS must be >= 2 (a pool of 1 deadlocks the append path's FOR UPDATE transaction against any concurrent work): {e}"))
+}
+
+/// A default outside the limit still starts Server, which issues tokens with
+/// the nearest permitted lifetime, as earlier releases did.
+fn token_ttl_in_use(asked: u64) -> u64 {
+    let limit = munarium_limits::Limit::TokenTtl;
+    let used = asked.clamp(limit.definition().minimum, limit.max());
+    if used != asked {
+        tracing::warn!(
+            "MUNARIUM_TOKEN_TTL_SECS is {asked}, outside {} ({} to {}). Server uses {used}. \
+             Server {} refuses to start with such a value",
+            limit.definition().name,
+            limit.definition().minimum,
+            limit.max(),
+            munarium_limits::REFUSED_FROM
+        );
+    }
+    used
 }
 
 /// MUNARIUM_REPLICA_COUNT: how many instances share the database. 0 is a
@@ -1166,6 +1188,25 @@ pub(crate) fn env_test_lock() -> std::sync::MutexGuard<'static, ()> {
     // read a var another module's clear() had just removed).
     static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
     L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod token_ttl_tests {
+    #[test]
+    fn the_default_token_lifetime_stays_within_its_limit() {
+        let most = munarium_access::MAX_TTL_SECS;
+        assert_eq!(munarium_limits::Limit::TokenTtl.max(), most);
+        for (asked, used) in [
+            (0, 1),
+            (1, 1),
+            (3_600, 3_600),
+            (most, most),
+            (most + 1, most),
+            (u64::MAX, most),
+        ] {
+            assert_eq!(super::token_ttl_in_use(asked), used, "{asked}");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -170,7 +170,7 @@ impl AnswerLimits {
         )
     }
 
-    fn checked(
+    pub(crate) fn checked(
         sources: u64,
         source_bytes: u64,
         citations: u64,

@@ -1243,7 +1243,7 @@ async fn endpoints_page(
     q: &PageQuery,
 ) -> Result<dto::EndpointsResponse> {
     let (window_secs, _) = parse_window(window)?;
-    let bound = Limit::ReportList;
+    let bound = Limit::EndpointRows;
     let mut page = q.bind::<(i64, String)>(
         tenant,
         "endpoints",
@@ -1712,12 +1712,23 @@ pub struct ListPage<T> {
     pub next_before: Option<String>,
 }
 
-/// The console's list page size: default 50, bounded to 1..=200. A blank or
-/// unparsable value is "not given", like the other console form fields.
-pub fn console_page_limit(raw: Option<&str>) -> i64 {
-    raw.and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(munarium_limits::Limit::ConsoleBrowse.default_value() as i64)
-        .clamp(1, munarium_limits::Limit::ConsoleBrowse.max() as i64)
+/// The page size of a console list, and a message when it is not the one that
+/// was asked for. A blank or unparsable value is "not given", like the other
+/// console form fields.
+pub fn console_page_limit(limit: Limit, raw: Option<&str>) -> (i64, Option<String>) {
+    let Some(asked) = raw.and_then(|s| s.trim().parse::<i64>().ok()) else {
+        return (limit.default_value() as i64, None);
+    };
+    let used = crate::limit_notice::adjust(limit, asked.into()) as i64;
+    let message = (used != asked).then(|| {
+        format!(
+            "This page shows {used} rows. The limit {} permits {} to {}, and {asked} were requested.",
+            limit.definition().name,
+            limit.definition().minimum,
+            limit.max()
+        )
+    });
+    (used, message)
 }
 
 /// The sort timestamp of a console list row, rendered for its cursor: RFC

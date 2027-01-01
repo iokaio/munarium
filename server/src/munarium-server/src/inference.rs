@@ -133,7 +133,10 @@ impl InferenceSettings {
         )
     }
 
-    fn parse(switch: Option<&str>, concurrency: Option<&str>) -> std::result::Result<Self, String> {
+    pub(crate) fn parse(
+        switch: Option<&str>,
+        concurrency: Option<&str>,
+    ) -> std::result::Result<Self, String> {
         let enabled = match switch.map(str::trim) {
             None | Some("") | Some("disabled") => false,
             Some("enabled") => true,
@@ -1866,6 +1869,14 @@ fn validate_semantic_dimensions(dims: Option<usize>) -> Result<()> {
     )))
 }
 
+pub(crate) fn check_rerank_limits(
+    candidates: u64,
+    document_bytes: u64,
+) -> std::result::Result<(), String> {
+    munarium_limits::Limit::RerankCandidates.check(candidates)?;
+    munarium_limits::Limit::RerankBytes.check(document_bytes)
+}
+
 /// IR-2: create or change a collection's binding (compare-and-set).
 pub async fn op_bind(
     state: &AppState,
@@ -1931,12 +1942,7 @@ pub async fn op_bind(
         }
         let candidates = r.max_candidates.unwrap_or(DEFAULT_MAX_CANDIDATES);
         let bytes = r.max_document_bytes.unwrap_or(DEFAULT_MAX_DOCUMENT_BYTES);
-        munarium_limits::Limit::RerankCandidates
-            .check(candidates)
-            .map_err(KernelError::InvalidInput)?;
-        munarium_limits::Limit::RerankBytes
-            .check(bytes)
-            .map_err(KernelError::InvalidInput)?;
+        check_rerank_limits(candidates, bytes).map_err(KernelError::InvalidInput)?;
         if let Some(i) = &r.instruction {
             // The instruction sits inside the card's query template: one
             // line, so it can never forge the `<Query>:` label.

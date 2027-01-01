@@ -21,6 +21,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use munarium_api_types as dto;
 use munarium_core::KernelError;
+use munarium_limits::Limit;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -1234,7 +1235,7 @@ pub(super) async fn sessions(
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let limit = reports_api::console_page_limit(q.limit.as_deref());
+    let (limit, adjusted) = page_size(Limit::ConsoleBrowse, q.limit.as_deref());
     let limit_s = limit.to_string();
     let href = |before: Option<&str>| {
         list_href(
@@ -1301,7 +1302,7 @@ pub(super) async fn sessions(
     };
     let body = format!(
         r#"<h2>session activity</h2>{chart}
-<h2>recent sessions</h2><div class="legend">state: {picker}</div><div class="card">{table}</div>"#
+<h2>recent sessions</h2>{adjusted}<div class="legend">state: {picker}</div><div class="card">{table}</div>"#
     );
     render(&admin, "sessions", "Sessions", &body)
 }
@@ -1560,7 +1561,7 @@ pub(super) async fn tokens(
     let tenant = admin.tenant.tenant_id.as_str();
     let uid = q.uid.as_deref().filter(|u| !u.is_empty());
     let active_only = q.all.is_none();
-    let limit = reports_api::console_page_limit(q.limit.as_deref());
+    let (limit, adjusted) = page_size(Limit::ConsoleBrowse, q.limit.as_deref());
     let limit_s = limit.to_string();
     let href = |before: Option<&str>| {
         list_href(
@@ -1614,7 +1615,7 @@ pub(super) async fn tokens(
         String::new()
     };
     let body = format!(
-        r#"<h2>issued tokens</h2><div class="legend">{filter}</div><div class="card">{list}</div>
+        r#"<h2>issued tokens</h2>{adjusted}<div class="legend">{filter}</div><div class="card">{list}</div>
 <div class="notice">{enforcement}</div>"#
     );
     render_with_actions(&admin, "tokens", "Tokens", &issue, &body)
@@ -1736,8 +1737,8 @@ fn token_review_request(
         value => value
             .parse()
             .map_err(|_| "Enter a valid token lifetime in seconds.".to_string())?,
-    }
-    .clamp(1, munarium_access::MAX_TTL_SECS);
+    };
+    Limit::TokenTtl.check(ttl_secs)?;
     let scopes = munarium_access::KNOWN_SCOPES
         .iter()
         .filter(|scope| query.contains_key(&format!("scope_{scope}")))
@@ -1771,6 +1772,16 @@ fn csv(s: &str) -> Vec<String> {
         .filter(|p| !p.is_empty())
         .map(String::from)
         .collect()
+}
+
+/// The rows that a list page shows, and a message if the address asked for a
+/// number outside the limit.
+fn page_size(limit: Limit, asked: Option<&str>) -> (i64, String) {
+    let (rows, message) = reports_api::console_page_limit(limit, asked);
+    let message = message.map_or_else(String::new, |text| {
+        format!(r#"<div class="notice">{}</div>"#, esc(&text))
+    });
+    (rows, message)
 }
 
 pub(super) async fn token_issue(
@@ -2207,12 +2218,7 @@ pub(super) async fn audit(
         Ok(c) => c,
         Err(r) => return r,
     };
-    let limit = q
-        .limit
-        .as_deref()
-        .and_then(|value| value.trim().parse::<i64>().ok())
-        .unwrap_or(100)
-        .clamp(1, 500);
+    let (limit, adjusted) = page_size(Limit::ConsoleAudit, q.limit.as_deref());
     let filter = reports_api::AuditFilter {
         uid: non_empty(&q.uid),
         session_id: non_empty(&q.session),
@@ -2313,7 +2319,7 @@ pub(super) async fn audit(
         Err(e) => (store_note(&e), String::new()),
     };
     let body = format!(
-        r#"<div class="legend">{form}</div><div class="card">{table}{older}</div>
+        r#"{adjusted}<div class="legend">{form}</div><div class="card">{table}{older}</div>
 <div class="notice">Every /v1 request is one row (uid-attributed; bodies capped and never shown here — <code>GET /v1/reports/audit?bodies=true</code> has them). Dashboard reads are not captured. One <code>x-munarium-request-id</code> ties a failing response, its log span, and its row together.</div>"#
     );
     render(&admin, "audit", "Audit trail", &body)
@@ -2409,7 +2415,7 @@ pub(super) async fn findings(
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let limit = reports_api::console_page_limit(q.limit.as_deref());
+    let (limit, adjusted) = page_size(Limit::ConsoleBrowse, q.limit.as_deref());
     let limit_s = limit.to_string();
     let href = |before: Option<&str>| {
         list_href(
@@ -2463,7 +2469,7 @@ pub(super) async fn findings(
         Err(e) => store_note(&e),
     };
     let body = format!(
-        r#"<div class="legend">severity: {picker} &nbsp;·&nbsp; rule: {rule_picker}</div><div class="card">{table}</div>
+        r#"{adjusted}<div class="legend">severity: {picker} &nbsp;·&nbsp; rule: {rule_picker}</div><div class="card">{table}</div>
 <div class="notice">Persisted findings across every lineage, newest first, one bounded page at a time. A <strong>block</strong> is a refused write; a <strong>warn</strong> disputed a claim without refusing it. <code>gate.</code> findings come from the kernel gates at write time; <code>matrix.</code> findings are filed by Munarium Matrix's reconciliation (warn/info only — they never block). Per-version detail: <code>GET /v1/versions/{{id}}/findings?rule_prefix=</code>.</div>"#
     );
     render(&admin, "findings", "Gate findings", &body)

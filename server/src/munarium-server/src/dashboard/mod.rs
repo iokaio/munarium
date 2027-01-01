@@ -6165,13 +6165,31 @@ mod tests {
     #[test]
     fn console_list_bounds_and_cursors() {
         use crate::reports_api::{console_page_limit, keyset_page, parse_keyset};
-        assert_eq!(console_page_limit(None), 50);
-        assert_eq!(console_page_limit(Some("")), 50);
-        assert_eq!(console_page_limit(Some("x")), 50);
-        assert_eq!(console_page_limit(Some("0")), 1);
-        assert_eq!(console_page_limit(Some("-5")), 1);
-        assert_eq!(console_page_limit(Some("7")), 7);
-        assert_eq!(console_page_limit(Some("100000")), 200);
+        use munarium_limits::Limit::{ConsoleAudit, ConsoleBrowse};
+        for (limit, asked, rows) in [
+            (ConsoleBrowse, None, 50),
+            (ConsoleBrowse, Some(""), 50),
+            (ConsoleBrowse, Some("x"), 50),
+            (ConsoleBrowse, Some("7"), 7),
+            (ConsoleBrowse, Some("200"), 200),
+            (ConsoleAudit, None, 100),
+            (ConsoleAudit, Some("500"), 500),
+        ] {
+            assert_eq!(console_page_limit(limit, asked), (rows, None), "{asked:?}");
+        }
+        for (limit, asked, rows) in [
+            (ConsoleBrowse, "0", 1),
+            (ConsoleBrowse, "-5", 1),
+            (ConsoleBrowse, "201", 200),
+            (ConsoleAudit, "501", 500),
+        ] {
+            let (used, message) = console_page_limit(limit, Some(asked));
+            assert_eq!(used, rows, "{asked}");
+            let message = message.unwrap();
+            for part in [limit.definition().name, asked] {
+                assert!(message.contains(part), "{message}");
+            }
+        }
         // Cursors: absent is the first page; malformed is caller error.
         assert!(parse_keyset(None).unwrap().is_none());
         assert!(parse_keyset(Some(" ")).unwrap().is_none());

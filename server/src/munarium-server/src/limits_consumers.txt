@@ -2,6 +2,11 @@ server/quotas/minute.rs QuotaRequests QuotaDay QuotaStored
 server/body_budget.rs DownloadDisk RequestMemory SmallBody WorkingBytes
 server/evidence_api/upload.rs UploadBytes UploadIdle UploadTime
 server/rest.rs UploadBytes RequestBytes SealRequest FindingRead
+server/limit_notice.rs SearchTopK TopK
+server/evidence_api.rs EvidenceRows
+server/evidence_routes.rs EvidenceAccess
+server/tokens_api.rs TokenTtl
+runbooks/lib.rs VerificationRetries
 core/sources.rs UploadBytes
 server/ingest_api.rs BatchFiles BulkDocuments
 server/ingest_api/manifest.rs BulkSessionDocuments
@@ -15,11 +20,11 @@ docintel-az/lib.rs DocIntel
 retrieval-pg/direct.rs BuildMemory BuildSources BuildDisk
 server/vocabulary_api/index.rs VocabularyAdditions
 server/vocabulary_api.rs VocabularyGroups VocabularyPhrases VocabularyBytes GeneratedGroups SampleDocuments SampleDocumentChars SampleCharacters
-server/providers_api.rs EmbeddingCache
+server/providers_api.rs EmbeddingCache CompleteRequestTokens
 server/query_api.rs QuestionBytes QueryCollections
 server/answers_api.rs QuestionBytes AnswerSources AnswerSourceBytes AnswerCitations AnswerBytes
 server/search_v12.rs QuestionBytes
-runbooks/validate.rs ContextChars TopK CandidateN ProbeCandidates CandidatePool SearchConcurrency SelectedCollections TurnTokens ExpansionTokens
+runbooks/validate.rs VerificationRetries ContextChars TopK CandidateN ProbeCandidates CandidatePool SearchConcurrency SelectedCollections TurnTokens ExpansionTokens
 server/governance_api.rs QueryPassages QueryChars QueryCandidates QueryParallel QueryTokens
 server/max_tokens_api.rs TurnTokens ExpansionTokens CompleteTokens HealthTokens ClassifierTokens IntentTokens AdvisoryTokens AuthoringTokens
 server/inference.rs RerankCandidates RerankBytes InferenceCalls
@@ -30,7 +35,8 @@ server/metadata_filter.rs FilterValues FilterValueBytes
 server/curation.rs CurationRecords CurationText CurationRecord
 server/curation/review.rs ReviewPage ReviewReason
 server/mcp_tools.rs McpCollections McpList McpTurns QuestionBytes
-server/reports_api.rs UsageRows ReportRows ReportList ConsoleBrowse
+server/reports_api.rs UsageRows ReportRows ReportList EndpointRows
+server/dashboard/inventory.rs ConsoleBrowse ConsoleAudit
 server/console_audit.rs ConsoleList
 server/config.rs PlaneRequests DatabaseConnections
 server/service.rs RegateAttempts

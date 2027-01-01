@@ -577,7 +577,10 @@ async fn complete_guarded(
         model: model.clone(),
         system: req.system,
         prompt,
-        max_tokens: max_tokens.max(1),
+        max_tokens: crate::limit_notice::adjust(
+            munarium_limits::Limit::CompleteRequestTokens,
+            max_tokens.into(),
+        ) as u32,
         temperature: req.temperature,
         tools: None,
     };

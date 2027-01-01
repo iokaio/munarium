@@ -91,7 +91,7 @@ pub async fn search(
         .rules(&state, &access.tenant_id, &scopes[1].id)
         .await?;
     let params = SearchParams {
-        top_k: body.top_k.unwrap_or(10) as usize,
+        top_k: crate::limit_notice::search_top_k(body.top_k),
         query_expansions: rules,
         ..Default::default()
     };

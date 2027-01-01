@@ -227,8 +227,9 @@ pub async fn get_accesses(
     ctx.require_mgmt()?;
     let limit = q
         .limit
-        .unwrap_or(munarium_core::evidence::DEFAULT_ACCESSES_LIMIT)
-        .clamp(1, munarium_core::evidence::MAX_ACCESSES_LIMIT);
+        .unwrap_or(munarium_core::evidence::DEFAULT_ACCESSES_LIMIT);
+    let limit =
+        crate::limit_notice::adjust(munarium_limits::Limit::EvidenceAccess, limit as i128) as usize;
     let rows = evidence_api::op_accesses(&state, &ctx.tenant_id, &evidence_id, limit).await?;
     Ok(Json(dto::EvidenceAccessesResponse {
         evidence_id,

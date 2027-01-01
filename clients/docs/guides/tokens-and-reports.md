@@ -13,7 +13,7 @@ the guide:
   and every report — and NOT the data plane, so a leaked mgmt token cannot
   read your corpus).
 - **Capability JWTs** authenticate *end users*, minted by your API manager
-  through the `tokens` plane. Short-lived (TTL clamped to a 24 h ceiling),
+  through the `tokens` plane. Short-lived (at most 24 hours),
   scoped (`query`, `ingest`, `vocabulary`, `findings`, `evidence`), bounded by an access level +
   need-to-know compartments, and optionally pinned to a runbook allowlist.
 
@@ -45,7 +45,7 @@ let grant = mgmt.tokens.mint(dto::IssueTokenRequest {
     compartments: vec!["finance".into()],
     scopes: vec!["query".into()],       // "query" and/or "ingest"
     runbook_refs: None,                 // None = any runbook the level permits
-    ttl_secs: Some(3600),               // clamped to the 24 h ceiling
+    ttl_secs: Some(3600),               // 1 to 86,400 seconds
 }).await?;
 println!("jti {} expires {}", grant.jti, grant.expires_at);
 ```

@@ -59,6 +59,47 @@ impl Scope {
     }
 }
 
+/// The release that refuses what this one still answers with a notice.
+pub const REFUSED_FROM: &str = "1.8";
+
+/// What Server does with a value outside a row's range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutOfRange {
+    /// The operation is refused, and the refusal names the limit.
+    Refused,
+    /// Server uses the nearest permitted value and tells the caller. It
+    /// refuses starting with `REFUSED_FROM`.
+    AdjustedUntilNext,
+    /// Server uses the value as sent and tells the caller. It refuses
+    /// starting with `REFUSED_FROM`.
+    AcceptedUntilNext,
+    /// A console page shows the nearest permitted size and says so.
+    Adjusted,
+    /// Nothing to refuse: Server itself stops at the limit, for example by
+    /// dropping an old cache entry or leaving out a repeated check.
+    Capped,
+}
+
+impl OutOfRange {
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::Refused => "refused",
+            Self::AdjustedUntilNext => "adjusted_until_1.8",
+            Self::AcceptedUntilNext => "accepted_until_1.8",
+            Self::Adjusted => "adjusted",
+            Self::Capped => "capped",
+        }
+    }
+
+    /// The release that will refuse, if the caller gets a notice today.
+    pub const fn refused_from(self) -> Option<&'static str> {
+        match self {
+            Self::AdjustedUntilNext | Self::AcceptedUntilNext => Some(REFUSED_FROM),
+            Self::Refused | Self::Adjusted | Self::Capped => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Definition {
     pub name: &'static str,
@@ -101,6 +142,15 @@ macro_rules! limits {
                     $(Self::$id => {
                         static REFUSALS: AtomicU64 = AtomicU64::new(0);
                         &REFUSALS
+                    },)*
+                }
+            }
+
+            fn notice_counter(self) -> &'static AtomicU64 {
+                match self {
+                    $(Self::$id => {
+                        static NOTICES: AtomicU64 = AtomicU64::new(0);
+                        &NOTICES
                     },)*
                 }
             }
@@ -148,6 +198,42 @@ impl Limit {
             | Self::QuotaStored => None,
             _ => Some(self.default_value()),
         }
+    }
+
+    /// Requests that an earlier release answered keep working for one minor
+    /// release, with a notice. Everything else is refused.
+    pub const fn out_of_range(self) -> OutOfRange {
+        match self {
+            Self::ReportRows
+            | Self::EndpointRows
+            | Self::EvidenceRows
+            | Self::EvidenceAccess
+            | Self::SearchTopK
+            | Self::TokenTtl
+            | Self::CompleteRequestTokens
+            | Self::VerificationRetries => OutOfRange::AdjustedUntilNext,
+            Self::TopK => OutOfRange::AcceptedUntilNext,
+            Self::ConsoleBrowse | Self::ConsoleAudit => OutOfRange::Adjusted,
+            Self::CacheText
+            | Self::CacheCoordinates
+            | Self::EmbeddingCache
+            | Self::VocabularyAdditions
+            | Self::OcrPages
+            | Self::ComparisonPairs
+            | Self::ComparisonQuote
+            | Self::UploadGrant
+            | Self::FindingRead => OutOfRange::Capped,
+            _ => OutOfRange::Refused,
+        }
+    }
+
+    /// Requests outside the range that were answered with a notice.
+    pub fn notices(self) -> u64 {
+        self.notice_counter().load(Ordering::Relaxed)
+    }
+
+    pub fn record_notice(self) {
+        self.notice_counter().fetch_add(1, Ordering::Relaxed);
     }
 
     /// Largest accepted unsigned value, including the representation bound
@@ -271,7 +357,9 @@ limits! {
     ComparisonPairs, "session.comparison_pairs", "pairs", Answer, Fixed, 0, 32, Some(32), "Visible proposed conflicts examined per answer";
     ComparisonQuote, "session.comparison_quote_bytes", "bytes", Answer, Fixed, 1, 2_048, Some(2_048), "One exact quotation in a proposed conflict";
     ContextChars, "session.context_chars", "characters", Spending, Runbook, 4_000, 16_000, Some(400_000), "Retrieved context per session turn";
-    TopK, "session.top_k", "passages", Answer, Runbook, 1, 10, Some(100), "Final passages per session turn";
+    TopK, "session.top_k", "passages", Answer, Runbook, 1, 10, Some(100), "Final passages per session turn. A runbook above the maximum is refused now, a request starting with Server 1.8. Each search ranks at most 1,000 passages by words and 1,000 by meaning in a collection, so a turn never returns more than 2,000 for each collection of the runbook";
+    VerificationRetries, "session.verification_retries", "attempts", Spending, Runbook, 0, 1, Some(2), "Corrective completions when a session answer fails verification";
+    SearchTopK, "search.top_k", "hits", Answer, Request, 1, 10, Some(100), "Hits per search, which ranks 50 candidates by words and 50 by meaning";
     CandidateN, "session.candidate_n", "candidates", Answer, Runbook, 1, 50, Some(1_000), "Candidates per collection";
     ProbeCandidates, "session.probe_candidates", "candidates", Answer, Runbook, 1, 50, Some(1_000), "Probe candidates for collection selection";
     CandidatePool, "session.candidate_pool", "candidates", Answer, Runbook, 1, 100, Some(1_000), "Candidates per selected collection";
@@ -290,6 +378,7 @@ limits! {
     TurnTokens, "tokens.turn_completion", "tokens", Spending, Tenant, 256, 2048, Some(16_384), "Session completion";
     ExpansionTokens, "tokens.query_expansion", "tokens", Spending, Tenant, 32, 256, Some(512), "Query expansion";
     CompleteTokens, "tokens.complete_default", "tokens", Spending, Tenant, 1, 1024, Some(65_536), "Direct completion";
+    CompleteRequestTokens, "tokens.complete_request", "tokens", Spending, Request, 1, 1024, None, "Output tokens requested for one direct completion";
     HealthTokens, "tokens.healthai_probe", "tokens", Spending, Tenant, 1, 512, Some(65_536), "Provider health check";
     ClassifierTokens, "tokens.hierarchy_classifier", "tokens", Spending, Tenant, 1, 32, Some(65_536), "Hierarchy classification";
     IntentTokens, "tokens.hierarchy_intent", "tokens", Spending, Tenant, 1, 480, Some(65_536), "Hierarchy intent";
@@ -305,14 +394,22 @@ limits! {
     UploadIdle, "evidence.upload_idle_seconds", "seconds", SharedResource, Fixed, 1, 60, Some(60), "Time waiting for the next nonempty native REST upload frame";
     UploadTime, "evidence.upload_seconds", "seconds", SharedResource, Fixed, 1, 540, Some(540), "Total receive time for a native REST evidence upload";
     EvidenceAccess, "evidence.accesses", "entries", Acceptance, Request, 1, 100, Some(1_000), "Evidence access records per page";
-    EvidenceRows, "evidence.rows", "rows", Acceptance, Request, 1, 100, Some(10_000), "Evidence rows per REST or MCP page";
+    EvidenceRows, "evidence.rows", "rows", Acceptance, Request, 1, 100, Some(10_000), "Evidence rows per REST page";
+    TokenTtl, "token.ttl_seconds", "seconds", SharedResource, Request, 1, 3600, Some(86_400), "Lifetime of an issued access token";
     McpOutput, "mcp.output_bytes", "bytes", SharedResource, Deployment, 4_096, 262144, Some(16_777_216), "MCP result envelope";
     McpInput, "mcp.input_bytes", "bytes", Acceptance, Deployment, 1_024, 4194304, Some(4_194_304), "MCP request";
     McpCollections, "mcp.collections", "collections", Acceptance, Fixed, 1, 64, Some(64), "Collections per MCP ask";
     McpList, "mcp.list", "entries", Acceptance, Request, 1, 25, Some(100), "Items per MCP list page";
+    EvidenceToolRows, "mcp.evidence_rows", "rows", Acceptance, Request, 1, 100, Some(10_000), "Evidence rows per MCP page";
+    CodeProgram, "code_mode.program_bytes", "bytes", Acceptance, Fixed, 1, 8_192, Some(8_192), "Program for one Code Mode run";
+    CodeRows, "code_mode.table_rows", "rows", Acceptance, Deployment, 0, 100_000, Some(1_000_000), "Rows in a Code Mode table. MUNARIUM_COMPUTE_LARGE permits the maximum";
+    CodeBytes, "code_mode.table_bytes", "bytes", Acceptance, Deployment, 0, 33_554_432, Some(268_435_456), "Size of a Code Mode table. MUNARIUM_COMPUTE_LARGE permits the maximum";
+    CodeOutput, "code_mode.output_bytes", "bytes", SharedResource, Fixed, 0, 32_768, Some(32_768), "Result of one Code Mode run";
     McpTurns, "mcp.turns", "turns", Acceptance, Request, 1, 5, Some(10), "Turns per MCP session page";
     UsageRows, "report.usage_rows", "rows", Acceptance, Request, 1, 500, Some(500), "Usage groups per page";
     ReportRows, "report.rows", "rows", Acceptance, Request, 1, 100, Some(1_000), "Audit report rows";
+    EndpointRows, "report.endpoints", "rows", Acceptance, Request, 1, 20, Some(1_000), "Endpoints report rows";
+    ConsoleAudit, "console.audit_rows", "rows", Acceptance, Request, 1, 100, Some(500), "Request audit rows on a console page";
     ConsoleBrowse, "console.list", "rows", Acceptance, Request, 1, 50, Some(200), "Console inventory rows";
     ConsoleList, "report.console_rows", "rows", Acceptance, Request, 1, 50, Some(1_000), "Console action report rows";
     ReportList, "report.list", "rows", Acceptance, Request, 1, 20, Some(1_000), "Report list rows";

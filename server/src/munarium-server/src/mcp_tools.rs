@@ -160,7 +160,7 @@ const fn operator_tool(
 }
 
 #[cfg(feature = "code-mode")]
-pub(crate) const COMPUTE_PROGRAM_BYTES: usize = 8192;
+pub(crate) const COMPUTE_PROGRAM_BYTES: usize = munarium_limits::Limit::CodeProgram.max() as usize;
 #[cfg(feature = "code-mode")]
 pub(crate) const COMPUTE_ID_BYTES: usize = 256;
 
@@ -478,7 +478,7 @@ fn execution_fields(name: &str) -> Vec<(&'static str, Value, bool)> {
 pub const MAX_PAGE: usize = munarium_limits::Limit::McpList.max() as usize;
 pub const DEFAULT_PAGE: usize = munarium_limits::Limit::McpList.default_value() as usize;
 pub const MAX_TURNS: usize = munarium_limits::Limit::McpTurns.max() as usize;
-pub const MAX_ROWS: usize = munarium_core::evidence::MAX_ROW_LIMIT;
+pub const MAX_ROWS: usize = munarium_limits::Limit::EvidenceToolRows.max() as usize;
 pub const MAX_COLLECTIONS: usize = munarium_limits::Limit::McpCollections.max() as usize;
 
 fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
@@ -644,7 +644,10 @@ fn question(a: &Args, key: &str) -> Result<Option<String>, CustomError> {
     get_str(a, key, limit.max() as usize, true)
 }
 
-fn page_limit(a: &Args, limit: munarium_limits::Limit) -> Result<Option<u64>, CustomError> {
+pub(crate) fn page_limit(
+    a: &Args,
+    limit: munarium_limits::Limit,
+) -> Result<Option<u64>, CustomError> {
     if let Some(n) = a.get("limit").and_then(Value::as_u64) {
         limit.check(n).map_err(bad)?;
     }
@@ -891,7 +894,7 @@ fn plan(spec: &ToolSpec, a: &Args) -> Result<Plan, CustomError> {
                 if let Some(cursor) = get_u64(rows, "cursor", 0, u32::MAX as u64)? {
                     query.push(("from", cursor.to_string()));
                 }
-                let limit = page_limit(rows, munarium_limits::Limit::EvidenceRows)?
+                let limit = page_limit(rows, munarium_limits::Limit::EvidenceToolRows)?
                     .unwrap_or(munarium_core::evidence::DEFAULT_ROW_LIMIT as u64);
                 query.push(("limit", limit.to_string()));
                 Action::EvidenceRows

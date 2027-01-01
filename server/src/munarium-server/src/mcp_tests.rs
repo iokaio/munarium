@@ -7920,11 +7920,12 @@ fn the_token_lifetime_defaults_and_rejects_malformed_values() {
     let test = format!("{module}::the_token_lifetime_defaults_and_rejects_malformed_values");
     for (value, expected) in [
         (None, "3600"),
-        (Some("0"), "0"),
+        // The configuration holds the value in use.
+        (Some("0"), "1"),
         (Some("1"), "1"),
         (Some("900"), "900"),
         (Some("86400"), "86400"),
-        (Some("86401"), "86401"),
+        (Some("86401"), "86400"),
         (Some("-1"), "invalid"),
         (Some("1.5"), "invalid"),
         (Some("60s"), "invalid"),

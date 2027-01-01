@@ -44,6 +44,11 @@ fn strict_fields_and_utf8_byte_limits() {
         bad[k] = v;
         assert!(parse(&bad).is_err(), "{k}");
     }
+    let mut long = a.clone();
+    long["program"] = json!(format!("{program}x"));
+    let refused = parse(&long).err().unwrap();
+    let detail = refused["detail"].as_str().unwrap();
+    assert!(detail.contains("code_mode.program_bytes"), "{detail}");
     for k in ["mode", "evidence_id", "program", "artifact_hash"] {
         let mut bad = a.clone();
         bad.as_object_mut().unwrap().remove(k);

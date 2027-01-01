@@ -1711,6 +1711,7 @@ public sealed record LimitRow
     [JsonPropertyName("maximum")] public ulong? Maximum { get; init; }
     [JsonPropertyName("minimum")] public required ulong Minimum { get; init; }
     [JsonPropertyName("name")] public required string Name { get; init; }
+    [JsonPropertyName("out_of_range")] public required string OutOfRange { get; init; }
     [JsonPropertyName("owner")] public required string Owner { get; init; }
     [JsonPropertyName("scope")] public required string Scope { get; init; }
     [JsonPropertyName("source")] public required string Source { get; init; }

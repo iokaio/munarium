@@ -172,6 +172,33 @@ pub(crate) fn render_reference() -> String {
         }
     }
 
+    out.push_str(
+        "\n## Limits\n\n\
+         `GET /v1/limits` and the **Limits** page of the console show the values in use. \
+         The [REST guide](../api/rest.md#server-limits) explains them. **Outside the range** says what \
+         happens to another value. A limit marked `until 1.8` still answers in this release, and \
+         [Server 1.8 refuses it](../api/rest.md#requests-that-server-18-refuses).\n\n\
+         | Limit | Unit | Minimum | Default | Maximum | Outside the range | Set by | Description |\n\
+         |---|---|---|---|---|---|---|---|\n",
+    );
+    for limit in munarium_limits::Limit::ALL {
+        let d = limit.definition();
+        let _ = writeln!(
+            out,
+            "| `{}` | {} | {} | {} | {} | {} | {} | {} |",
+            d.name,
+            d.unit,
+            d.minimum,
+            limit
+                .fallback()
+                .map_or_else(|| "none".into(), |n| n.to_string()),
+            d.maximum.map_or_else(|| "none".into(), |n| n.to_string()),
+            limit.out_of_range().text().replace('_', " "),
+            d.scope.owner(),
+            escape_markdown_cell(d.description),
+        );
+    }
+
     out
 }
 

@@ -2833,7 +2833,8 @@ pub struct IssueTokenRequest {
     /// At most 16 entries with no duplicates. Absent, null, or empty means `research` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_sets: Option<Vec<String>>,
-    /// Optional TTL override; clamped to the server's 24 h ceiling.
+    /// Optional TTL override in seconds, 1 to 86400. Server 1.7 uses the
+    /// nearest permitted value with a notice. Server 1.8 refuses others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_secs: Option<u64>,
 }

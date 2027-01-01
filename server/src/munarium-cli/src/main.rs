@@ -702,10 +702,14 @@ fn main() {
                 if !prefix.is_empty() && !prefix.ends_with('/') {
                     die("--prefix must end with '/'");
                 }
-                let chunk_files: usize = flag_value(&args, "--chunk-files")
-                    .map(|v| v.parse().unwrap_or_else(|_| die("--chunk-files must be an integer")))
-                    .unwrap_or(400)
-                    .min(500);
+                let (chunk_files, warning) = files_per_batch(
+                    flag_value(&args, "--chunk-files")
+                        .map(|v| v.parse().unwrap_or_else(|_| die("--chunk-files must be an integer")))
+                        .unwrap_or(400),
+                );
+                if let Some(warning) = warning {
+                    eprintln!("{warning}");
+                }
                 let chunk_bytes: u64 = flag_value(&args, "--chunk-bytes")
                     .map(|v| v.parse().unwrap_or_else(|_| die("--chunk-bytes must be an integer")))
                     .unwrap_or(140_000_000);
@@ -1242,11 +1246,41 @@ fn main() {
     }
 }
 
+/// Files sent in one batch, and a warning if that is fewer than asked for.
+fn files_per_batch(asked: usize) -> (usize, Option<String>) {
+    // `upload.batch_files` on Server.
+    const MOST: usize = 500;
+    let warning = (asked > MOST).then(|| {
+        format!(
+            "warning: upload.batch_files permits {MOST} files in one batch, so mmctl sends {MOST} instead of \
+             --chunk-files {asked}. mmctl 1.8 will refuse a larger number"
+        )
+    });
+    (asked.min(MOST), warning)
+}
+
 #[cfg(test)]
 mod tls_tests {
     //! `mmctl` against a TLS stub with a certificate generated for the run:
     //! an untrusted certificate is refused before any request is sent, and
     //! the same certificate is accepted once its CA is in the bundle.
+
+    #[test]
+    fn a_larger_batch_than_server_accepts_gets_a_warning() {
+        for asked in [1, 400, 500] {
+            assert_eq!(super::files_per_batch(asked), (asked, None));
+        }
+        let (used, warning) = super::files_per_batch(501);
+        assert_eq!(used, 500);
+        let warning = warning.unwrap();
+        for part in [
+            "upload.batch_files permits 500 files",
+            "--chunk-files 501",
+            "1.8",
+        ] {
+            assert!(warning.contains(part), "{warning}");
+        }
+    }
 
     #[test]
     fn inference_commands_use_the_correct_method_and_encode_the_endpoint() {

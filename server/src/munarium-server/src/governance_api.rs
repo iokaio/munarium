@@ -148,7 +148,10 @@ pub async fn load(
     .transpose()
 }
 
-fn validate(policy: &CollectionGovernance, previous: Option<&CollectionGovernance>) -> Result<()> {
+pub(crate) fn validate(
+    policy: &CollectionGovernance,
+    previous: Option<&CollectionGovernance>,
+) -> Result<()> {
     let q = &policy.query;
     let mut levels = HashSet::new();
     use munarium_limits::Limit;

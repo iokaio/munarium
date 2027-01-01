@@ -14872,7 +14872,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Optional TTL override; clamped to the server's 24 h ceiling.",
+            "description": "Optional TTL override in seconds, 1 to 86400. Server 1.7 uses the\nnearest permitted value with a notice. Server 1.8 refuses others.",
             "minimum": 0
           },
           "uid": {
@@ -14986,6 +14986,7 @@
           "description",
           "unit",
           "minimum",
+          "out_of_range",
           "fixed",
           "class",
           "source",
@@ -15026,6 +15027,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "out_of_range": {
+            "type": "string",
+            "description": "What happens to a value outside the range: `refused`, `adjusted` to\nthe nearest permitted value with a message, or `capped` by Server\nitself. `adjusted_until_1.8` and `accepted_until_1.8` still work with\na notice and are refused starting with Server 1.8."
           },
           "owner": {
             "type": "string"

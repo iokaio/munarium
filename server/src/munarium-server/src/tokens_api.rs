@@ -47,7 +47,10 @@ pub(crate) async fn issue_in(
         "tok"
     };
     let jti = format!("{prefix}-{}", uuid::Uuid::now_v7().simple());
-    let ttl = req.ttl_secs.unwrap_or(state.config.token_ttl_secs);
+    let ttl = match req.ttl_secs {
+        Some(ttl) => crate::limit_notice::adjust(munarium_limits::Limit::TokenTtl, ttl.into()),
+        None => state.config.token_ttl_secs,
+    };
     let claims = munarium_access::prepare_claims(
         req.uid.trim(),
         tenant_id,

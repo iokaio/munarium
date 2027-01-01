@@ -199,6 +199,7 @@ impl pb::session_service_server::SessionService for SessionSvc {
                     tier: crate::grpc::none_if_empty(&o.tier),
                 }),
         };
+        crate::limit_notice::turn_top_k(dto_req.top_k);
         let (covered, meta) = crate::sessions_api::op_turn_covered(
             &self.state,
             &access,

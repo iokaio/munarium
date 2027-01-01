@@ -2168,6 +2168,7 @@ pub struct LimitRow {
     pub maximum: Option<u64>,
     pub minimum: u64,
     pub name: String,
+    pub out_of_range: String,
     pub owner: String,
     pub scope: String,
     pub source: String,

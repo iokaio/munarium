@@ -407,8 +407,17 @@ pub(super) async fn runbook(
                         .verification
                         .as_ref()
                         .map(|v| {
+                            let used = v.retries_in_use();
+                            let note = if used < v.max_retries {
+                                format!(
+                                    " (Server uses {used}, and Server {} refuses this runbook)",
+                                    munarium_limits::REFUSED_FROM
+                                )
+                            } else {
+                                String::new()
+                            };
                             format!(
-                                "quotes: {} · citations: {} · max retries: {}",
+                                "quotes: {} · citations: {} · max retries: {}{note}",
                                 v.quotes, v.citations, v.max_retries
                             )
                         })

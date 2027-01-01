@@ -149,9 +149,35 @@ cases(
     reason=OPEN["114"],
 )
 cases(
-    "evidence.accesses evidence.rows report.rows console.list",
+    "evidence.accesses evidence.rows report.rows report.endpoints console.list console.audit_rows search.top_k",
     "read page",
     reason="page size clamps to the supported range",
+)
+cases(
+    "token.ttl_seconds",
+    "issue access token",
+    reason="lifetime clamps to the supported range",
+)
+cases(
+    "session.verification_retries",
+    "validate runbook",
+    reason="validation warning, the turn makes at most the maximum",
+)
+cases(
+    "tokens.complete_request",
+    "direct completion",
+    reason="caller value without a compiled maximum",
+)
+cases(
+    "code_mode.program_bytes", "Code Mode program", reason="invalid-input tool error"
+)
+cases(
+    "code_mode.table_rows code_mode.table_bytes",
+    "Code Mode table",
+    reason="evidence-not-computable tool error",
+)
+cases(
+    "code_mode.output_bytes", "Code Mode result", reason="program-limit tool error"
 )
 cases("mcp.output_bytes", "MCP response", "result-too-large", 413)
 cases(
@@ -159,7 +185,12 @@ cases(
     "MCP request",
     reason="HTTP 413 with JSON-RPC invalid request (-32600), no problem slug",
 )
-cases("mcp.collections mcp.list mcp.turns", "MCP tool arguments", "invalid-input", 400)
+cases(
+    "mcp.collections mcp.list mcp.turns mcp.evidence_rows",
+    "MCP tool arguments",
+    "invalid-input",
+    400,
+)
 cases("mcp.requests", "concurrent MCP requests", "overloaded", 503)
 cases("mcp.whole_table_totals", "exact totals", reason="internal scheduler slot")
 cases(
@@ -770,7 +801,7 @@ ENV = {
     **{
         name: "MUNARIUM_MAX_TOKENS_" + name.split(".")[1].upper()
         for name in CASES
-        if name.startswith("tokens.")
+        if name.startswith("tokens.") and name != "tokens.complete_request"
     },
 }
 HIGHEST = (
@@ -809,7 +840,15 @@ PLAN_ONLY = {
             "local stand-in handles completion only",
         ),
         (
-            "evidence.accesses mcp.list mcp.turns console.list report.console_rows report.list review.page",
+            "search.top_k session.verification_retries token.ttl_seconds",
+            "session turns use neither plain search nor corrections, and token lifetime is not load",
+        ),
+        (
+            "code_mode.table_rows code_mode.table_bytes",
+            "load run has no compute worker",
+        ),
+        (
+            "evidence.accesses mcp.list mcp.turns mcp.evidence_rows console.list console.audit_rows report.console_rows report.list report.endpoints review.page",
             "page load uses evidence rows and audit reports",
         ),
     )

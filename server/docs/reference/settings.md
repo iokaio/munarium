@@ -50,7 +50,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 |---|---|---|---|---|---|
 | `MUNARIUM_AUTH_MODE` | choice | static | no | yes | Selects static credential authentication or disables authentication. |
 | `MUNARIUM_REQUIRE_UID` | boolean | true | no | yes | Requires an asserted user ID on authenticated data-plane requests. |
-| `MUNARIUM_TOKEN_TTL_SECS` | seconds | 3600 | no | yes | Default lifetime of a newly issued capability token. |
+| `MUNARIUM_TOKEN_TTL_SECS` | seconds | 3600 | no | yes | Default lifetime of a newly issued capability token, 1 to 86,400. Server 1.7 logs a warning and uses the nearest permitted value for any other number. Server 1.8 refuses it at startup. |
 | `MUNARIUM_TOKEN_REVOCATION_CHECK` | boolean | true | no | yes | Checks HS256 revocation in PostgreSQL. Ed25519 checks are mandatory. |
 | `MUNARIUM_GRANT_POLICY_FILE` | file path | unset | no | yes | JSON tenant grant rules, issuer bindings and service identities. See the application credential guide. |
 | `MUNARIUM_TOKEN_ED25519` | credential | unset | yes | yes | JSON capability signing and verification keys. See the application credential guide. |
@@ -281,3 +281,128 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 |---|---|---|---|---|---|
 | `MUNARIUM_MATRIX_ADMIN_URL` | URL | unset | no | yes | Legacy Matrix console address. The former link has been retired. |
 | `MUNARIUM_CONSOLE_BOOTSTRAP` | choice | disabled | no | yes | Enables a one-time management sign-in token for a new PostgreSQL-backed installation. |
+
+## Limits
+
+`GET /v1/limits` and the **Limits** page of the console show the values in use. The [REST guide](../api/rest.md#server-limits) explains them. **Outside the range** says what happens to another value. A limit marked `until 1.8` still answers in this release, and [Server 1.8 refuses it](../api/rest.md#requests-that-server-18-refuses).
+
+| Limit | Unit | Minimum | Default | Maximum | Outside the range | Set by | Description |
+|---|---|---|---|---|---|---|---|
+| `download.disk_bytes` | bytes | 1 | 137438953472 | none | refused | deployment operator | Temporary files for original downloads and native REST evidence uploads |
+| `quota.ingested_bytes_per_day` | bytes | 0 | none | 9223372036854775807 | refused | tenant administrator | Content ingested during the current UTC day |
+| `quota.stored_bytes` | bytes | 0 | none | 9223372036854775807 | refused | tenant administrator | Current source and evidence content |
+| `quota.requests_per_minute` | requests | 0 | none | 9223372036854775807 | refused | tenant administrator | Requests granted across all replicas in the current UTC minute |
+| `request.memory_bytes` | bytes | 1 | 1073741824 | none | refused | deployment operator | Process-wide large request and response buffer pool |
+| `request.small_bytes` | bytes | 0 | 65536 | 65536 | refused | fixed in Server | Public sign-in form and public RPC byte ceiling |
+| `upload.bytes` | bytes | 0 | 268435456 | 268435456 | refused | fixed in Server | Upload request including multipart framing |
+| `request.working_bytes` | bytes | 0 | 2097152 | 2097152 | refused | fixed in Server | Per-request working allowance outside the shared memory pool |
+| `request.bytes` | bytes | 0 | 8388608 | 8388608 | refused | fixed in Server | Ordinary JSON request body |
+| `upload.batch_files` | files | 1 | 500 | 500 | refused | fixed in Server | Files per batch or bulk chunk |
+| `upload.bulk_documents` | documents | 1 | 100000 | 100000 | refused | fixed in Server | Entries in one bulk manifest |
+| `upload.bulk_session_documents` | documents | 1 | 1000000 | 1000000 | refused | deployment operator | Documents declared for a multipart bulk upload session |
+| `pdf.memory_bytes` | bytes | 16777216 | 2147483648 | none | refused | deployment operator | Isolated PDF worker address space |
+| `pdf.cpu_seconds` | seconds | 1 | 300 | none | refused | deployment operator | Isolated PDF worker CPU time |
+| `pdf.wall_ms` | milliseconds | 10 | 600000 | none | refused | deployment operator | Isolated PDF worker elapsed time |
+| `pdf.output_bytes` | bytes | 1 | 268435456 | none | refused | deployment operator | Isolated worker output |
+| `pdf.workers` | requests | 1 | 16 | 64 | refused | deployment operator | Isolated extractions in parallel |
+| `ocr.pages` | pages | 1 | 1000 | 1000 | capped | deployment operator | Pages per document in the OCR library only. Server does not run local OCR. |
+| `workbook.cells` | cells | 0 | 10000000 | 10000000 | refused | fixed in Server | Combined worksheet used area and nonempty cells |
+| `workbook.text_bytes` | bytes | 0 | 67108864 | 67108864 | refused | fixed in Server | Flattened table text including separators |
+| `workbook.xls_bytes` | bytes | 0 | 134217728 | 134217728 | refused | fixed in Server | Legacy XLS file |
+| `workbook.archive_bytes` | bytes | 0 | 1073741824 | 1073741824 | refused | fixed in Server | Unpacked workbook archive |
+| `docx.xml_bytes` | bytes | 0 | 536870912 | 536870912 | refused | fixed in Server | Unpacked Word document XML |
+| `extraction.text_bytes` | bytes | 0 | 134217728 | 134217728 | capped | deployment operator | Text per extraction cache entry |
+| `extraction.coordinate_bytes` | bytes | 0 | 16777216 | 16777216 | capped | deployment operator | Coordinates per extraction cache entry |
+| `document_intelligence.bytes` | bytes | 0 | 104857600 | none | refused | deployment operator | Document sent for paid extraction |
+| `build.preparation_bytes` | bytes | 4096 | 268435456 | 1073741824 | refused | deployment operator | Direct preparation bytes per attempt. Builds share half the process memory pool and wait before claiming when full |
+| `build.parallel_sources` | documents | 1 | 2 | 32 | refused | deployment operator | Direct build sources prepared at once |
+| `build.spool_bytes` | bytes | 1 | 8589934592 | none | refused | deployment operator | Direct spool bytes per attempt. Insufficient staging space for spool, seal and running attempts stops the build before extraction |
+| `vocabulary.groups` | groups | 0 | 5000 | 5000 | refused | fixed in Server | Groups per collection |
+| `vocabulary.phrases` | phrases | 2 | 50 | 50 | refused | fixed in Server | Equivalent phrases per group |
+| `vocabulary.bytes` | bytes | 0 | 16777216 | 16777216 | refused | fixed in Server | UTF-8 phrase text per collection |
+| `vocabulary.additions` | phrases | 0 | 2400 | 2400 | capped | fixed in Server | Phrases added per question in stored order |
+| `vocabulary.generated_groups` | groups | 1 | 40 | 200 | refused | tenant administrator | Groups requested for vocabulary generation |
+| `vocabulary.sample_documents` | documents | 1 | 12 | 100 | refused | tenant administrator | Documents per generation sample |
+| `vocabulary.document_chars` | characters | 256 | 4000 | 20000 | refused | tenant administrator | Characters per sampled document |
+| `vocabulary.sample_chars` | characters | 0 | 200000 | 200000 | refused | fixed in Server | Combined character budget per sample |
+| `embedding.cache_entries` | entries | 0 | 10000 | 10000 | capped | fixed in Server | Cached embeddings before eviction |
+| `question.bytes` | bytes | 0 | 32000 | 32000 | refused | fixed in Server | Question or search text |
+| `session.comparison_bytes` | bytes | 0 | 262144 | 262144 | refused | fixed in Server | Model reply for an attributed answer |
+| `session.comparison_pairs` | pairs | 0 | 32 | 32 | capped | fixed in Server | Visible proposed conflicts examined per answer |
+| `session.comparison_quote_bytes` | bytes | 1 | 2048 | 2048 | capped | fixed in Server | One exact quotation in a proposed conflict |
+| `session.context_chars` | characters | 4000 | 16000 | 400000 | refused | runbook author | Retrieved context per session turn |
+| `session.top_k` | passages | 1 | 10 | 100 | accepted until 1.8 | runbook author | Final passages per session turn. A runbook above the maximum is refused now, a request starting with Server 1.8. Each search ranks at most 1,000 passages by words and 1,000 by meaning in a collection, so a turn never returns more than 2,000 for each collection of the runbook |
+| `session.verification_retries` | attempts | 0 | 1 | 2 | adjusted until 1.8 | runbook author | Corrective completions when a session answer fails verification |
+| `search.top_k` | hits | 1 | 10 | 100 | adjusted until 1.8 | caller | Hits per search, which ranks 50 candidates by words and 50 by meaning |
+| `session.candidate_n` | candidates | 1 | 50 | 1000 | refused | runbook author | Candidates per collection |
+| `session.probe_candidates` | candidates | 1 | 50 | 1000 | refused | runbook author | Probe candidates for collection selection |
+| `session.candidate_pool` | candidates | 1 | 100 | 1000 | refused | runbook author | Candidates per selected collection |
+| `session.parallel_collections` | collections | 1 | 4 | 16 | refused | runbook author | Collections searched concurrently |
+| `session.collections` | collections | 1 | none | 64 | refused | runbook author | Upper bound for explicit collection selection |
+| `query.collections` | collections | 1 | 64 | 64 | refused | fixed in Server | Collections per query |
+| `query.passages` | passages | 1 | 24 | 50 | refused | collection administrator | Passages per query |
+| `query.context_chars` | characters | 2000 | 60000 | 200000 | refused | collection administrator | Query model context |
+| `query.candidates` | candidates | 1 | 12 | 100 | refused | collection administrator | Candidates per index |
+| `query.parallel_indexes` | requests | 1 | 20 | 64 | refused | collection administrator | Concurrent query searches |
+| `query.output_tokens` | tokens | 1 | none | 100000 | refused | collection administrator | Cap on an explicit model route output budget |
+| `answer.sources` | documents | 1 | 32 | 200 | refused | deployment operator | Supplied sources per answer |
+| `answer.source_bytes` | bytes | 1 | 100000 | 1048576 | refused | deployment operator | Combined supplied source text |
+| `answer.citations` | citations | 1 | 4 | 50 | refused | deployment operator | Citations in one checked answer |
+| `answer.bytes` | bytes | 1 | 16000 | 64000 | refused | deployment operator | Checked answer text |
+| `tokens.turn_completion` | tokens | 256 | 2048 | 16384 | refused | tenant administrator | Session completion |
+| `tokens.query_expansion` | tokens | 32 | 256 | 512 | refused | tenant administrator | Query expansion |
+| `tokens.complete_default` | tokens | 1 | 1024 | 65536 | refused | tenant administrator | Direct completion |
+| `tokens.complete_request` | tokens | 1 | 1024 | none | adjusted until 1.8 | caller | Output tokens requested for one direct completion |
+| `tokens.healthai_probe` | tokens | 1 | 512 | 65536 | refused | tenant administrator | Provider health check |
+| `tokens.hierarchy_classifier` | tokens | 1 | 32 | 65536 | refused | tenant administrator | Hierarchy classification |
+| `tokens.hierarchy_intent` | tokens | 1 | 480 | 65536 | refused | tenant administrator | Hierarchy intent |
+| `tokens.runbook_advisory` | tokens | 1 | 2048 | 65536 | refused | tenant administrator | Runbook validation advice |
+| `tokens.authoring_assist` | tokens | 1 | 8192 | 65536 | refused | tenant administrator | Authoring assistance |
+| `inference.rerank_candidates` | candidates | 2 | 20 | 100 | refused | provider administrator | Reranked candidates |
+| `inference.rerank_document_bytes` | bytes | 256 | 8192 | 1048576 | refused | provider administrator | Document size sent for reranking |
+| `inference.calls` | requests | 1 | 8 | 1024 | refused | deployment operator | Concurrent inference calls |
+| `evidence.request_bytes` | bytes | 0 | 13281964 | 13281964 | refused | fixed in Server | Inline seal JSON including base64 and manifest |
+| `evidence.seal_bytes` | bytes | 0 | 8388608 | 8388608 | refused | fixed in Server | Evidence sealed inline |
+| `evidence.artifact_bytes` | bytes | 0 | 268435456 | 268435456 | refused | fixed in Server | One sealed artifact |
+| `evidence.grant_seconds` | seconds | 0 | 900 | 900 | capped | fixed in Server | Upload grant lifetime |
+| `evidence.upload_idle_seconds` | seconds | 1 | 60 | 60 | refused | fixed in Server | Time waiting for the next nonempty native REST upload frame |
+| `evidence.upload_seconds` | seconds | 1 | 540 | 540 | refused | fixed in Server | Total receive time for a native REST evidence upload |
+| `evidence.accesses` | entries | 1 | 100 | 1000 | adjusted until 1.8 | caller | Evidence access records per page |
+| `evidence.rows` | rows | 1 | 100 | 10000 | adjusted until 1.8 | caller | Evidence rows per REST page |
+| `token.ttl_seconds` | seconds | 1 | 3600 | 86400 | adjusted until 1.8 | caller | Lifetime of an issued access token |
+| `mcp.output_bytes` | bytes | 4096 | 262144 | 16777216 | refused | deployment operator | MCP result envelope |
+| `mcp.input_bytes` | bytes | 1024 | 4194304 | 4194304 | refused | deployment operator | MCP request |
+| `mcp.collections` | collections | 1 | 64 | 64 | refused | fixed in Server | Collections per MCP ask |
+| `mcp.list` | entries | 1 | 25 | 100 | refused | caller | Items per MCP list page |
+| `mcp.evidence_rows` | rows | 1 | 100 | 10000 | refused | caller | Evidence rows per MCP page |
+| `code_mode.program_bytes` | bytes | 1 | 8192 | 8192 | refused | fixed in Server | Program for one Code Mode run |
+| `code_mode.table_rows` | rows | 0 | 100000 | 1000000 | refused | deployment operator | Rows in a Code Mode table. MUNARIUM_COMPUTE_LARGE permits the maximum |
+| `code_mode.table_bytes` | bytes | 0 | 33554432 | 268435456 | refused | deployment operator | Size of a Code Mode table. MUNARIUM_COMPUTE_LARGE permits the maximum |
+| `code_mode.output_bytes` | bytes | 0 | 32768 | 32768 | refused | fixed in Server | Result of one Code Mode run |
+| `mcp.turns` | turns | 1 | 5 | 10 | refused | caller | Turns per MCP session page |
+| `report.usage_rows` | rows | 1 | 500 | 500 | refused | caller | Usage groups per page |
+| `report.rows` | rows | 1 | 100 | 1000 | adjusted until 1.8 | caller | Audit report rows |
+| `report.endpoints` | rows | 1 | 20 | 1000 | adjusted until 1.8 | caller | Endpoints report rows |
+| `console.audit_rows` | rows | 1 | 100 | 500 | adjusted | caller | Request audit rows on a console page |
+| `console.list` | rows | 1 | 50 | 200 | adjusted | caller | Console inventory rows |
+| `report.console_rows` | rows | 1 | 50 | 1000 | refused | caller | Console action report rows |
+| `report.list` | rows | 1 | 20 | 1000 | refused | caller | Report list rows |
+| `requests.ordinary` | requests | 1 | 512 | none | refused | deployment operator | Requests outside the reserved control slots |
+| `requests.reserve` | requests | 0 | 0 | none | refused | deployment operator | Reserved control slots per plane |
+| `requests.heavy` | requests | 0 | 0 | none | refused | deployment operator | Additional heavy request bound, zero disables this bound |
+| `requests.plane` | requests | 1 | 512 | none | refused | deployment operator | Concurrent requests per plane |
+| `mcp.requests` | requests | 0 | 0 | 100000 | refused | deployment operator | MCP concurrent requests, by default half of ordinary slots |
+| `mcp.whole_table_reads_timeout_secs` | seconds | 1 | 15 | 300 | refused | deployment operator | Time limit for an exact whole-table total |
+| `mcp.whole_table_totals` | queries | 0 | 1 | 1 | refused | fixed in Server | Concurrent exact totals queries per Server process |
+| `metadata_filter.values` | values | 1 | 16 | none | refused | deployment operator | Entries per path, media type or publication ID filter list |
+| `metadata_filter.value_bytes` | bytes | 1 | 1024 | none | refused | deployment operator | UTF-8 bytes per path, media type or publication ID filter value |
+| `curation.records` | records | 1 | 1000 | none | refused | deployment operator | Retained feedback and vocabulary proposals per tenant and author |
+| `curation.text_bytes` | bytes | 1 | 2048 | 2097152 | refused | deployment operator | Feedback note or proposal reason in UTF-8 |
+| `curation.record_bytes` | bytes | 1 | 32768 | 2097152 | refused | deployment operator | Encoded submission or stored record including provenance |
+| `certified.answer_bytes` | bytes | 1 | 2097152 | 2097152 | refused | fixed in Server | Stored certified answer with evidence |
+| `certified.records` | records | 1 | 100000 | 1000000 | refused | deployment operator | Stored answer candidates and reviews per tenant |
+| `review.page` | rows | 1 | 25 | 100 | refused | caller | Review items per page |
+| `review.reason_bytes` | bytes | 0 | 2048 | 2048 | refused | fixed in Server | Review reason in UTF-8 |
+| `database.connections` | connections | 2 | 10 | none | refused | deployment operator | PostgreSQL connections per process |
+| `findings.dedup` | entries | 0 | 50000 | 50000 | capped | fixed in Server | Findings read for duplicate detection |
+| `ledger.attempts` | attempts | 1 | 3 | 3 | refused | fixed in Server | Attempts after simultaneous writes including the first attempt |

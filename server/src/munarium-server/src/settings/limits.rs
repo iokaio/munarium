@@ -32,6 +32,11 @@ pub(crate) struct LimitRow {
     pub minimum: u64,
     /// Null when no additional ceiling exists beyond the parser or platform.
     pub maximum: Option<u64>,
+    /// What happens to a value outside the range: `refused`, `adjusted` to
+    /// the nearest permitted value with a message, or `capped` by Server
+    /// itself. `adjusted_until_1.8` and `accepted_until_1.8` still work with
+    /// a notice and are refused starting with Server 1.8.
+    pub out_of_range: &'static str,
     pub fixed: bool,
     pub class: &'static str,
     pub source: String,
@@ -176,6 +181,13 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 InferenceCalls => Some(state.inference_concurrency as u64),
                 McpOutput => Some(mcp.settings.result_max_bytes as u64),
                 McpInput => Some(mcp.settings.input_max_bytes as u64),
+                CodeRows | CodeBytes => {
+                    #[cfg(feature = "code-mode")]
+                    let large = mcp.settings.compute.as_ref().map(|c| c.large);
+                    #[cfg(not(feature = "code-mode"))]
+                    let large = None;
+                    large.map(|large| if large { id.max() } else { d.default })
+                }
                 WholeTableTimeout => Some(mcp.settings.whole_table_reads_timeout_secs),
                 FilterValues => Some(filter_values as u64),
                 FilterValueBytes => Some(filter_bytes as u64),
@@ -184,6 +196,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 AnswerSourceBytes => Some(state.answer_limits.source_bytes),
                 AnswerCitations => Some(state.answer_limits.citations),
                 AnswerBytes => Some(state.answer_limits.bytes),
+                CertifiedRecords => Some(state.curation.certified_max_records as u64),
                 CurationRecords => Some(state.curation.max_records as u64),
                 CurationText => Some(state.curation.text_bytes as u64),
                 CurationRecord => Some(state.curation.record_bytes as u64),
@@ -200,6 +213,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 ControlReserve => Some(state.admission.rest.config.control_reserve as u64),
                 HeavyRequests => Some(state.admission.rest.config.heavy_limit as u64),
                 PlaneRequests => Some(state.admission.rest.config.ceiling as u64),
+                TokenTtl => Some(cfg.token_ttl_secs),
                 DatabaseConnections => state.pg_pool().map(|_| cfg.db_max_conns.into()),
                 QueryTokens | SelectedCollections => {
                     source = "explicit_policy";
@@ -241,6 +255,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                     HeavyRequests => Some(state.admission.rest.config.ordinary() as u64),
                     _ => d.maximum,
                 },
+                out_of_range: id.out_of_range().text(),
                 fixed: d.scope == Scope::Fixed,
                 source: source.into(),
                 scope,

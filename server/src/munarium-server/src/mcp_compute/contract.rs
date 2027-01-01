@@ -4,15 +4,16 @@ use super::{problem, worker};
 use crate::mcp_tools::{compute_operation, COMPUTE_ID_BYTES, COMPUTE_PROGRAM_BYTES};
 use munarium_compute_wire as wire;
 use munarium_core::evidence::{EvidenceKind, EvidenceManifest, MEDIA_TYPE_CSV};
+use munarium_limits::Limit;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fmt::Write};
 
-pub(super) const ROWS: i64 = 100_000;
-pub(super) const TABLE_BYTES: i64 = 32 * 1024 * 1024;
-const LARGE_ROWS: i64 = 1_000_000;
-const LARGE_TABLE_BYTES: i64 = 256 * 1024 * 1024;
-pub(super) const OUTPUT_BYTES: usize = 32 * 1024;
+pub(super) const ROWS: i64 = Limit::CodeRows.default_value() as i64;
+pub(super) const TABLE_BYTES: i64 = Limit::CodeBytes.default_value() as i64;
+const LARGE_ROWS: i64 = Limit::CodeRows.max() as i64;
+const LARGE_TABLE_BYTES: i64 = Limit::CodeBytes.max() as i64;
+pub(super) const OUTPUT_BYTES: usize = Limit::CodeOutput.max() as usize;
 pub(super) const PROFILE: &str = "codemode-v1";
 
 /// The most rows and bytes that one table may have. `large` is the
@@ -92,12 +93,14 @@ pub(super) fn parse(args: &Value) -> Result<Args<'_>, Value> {
         let hash = artifact_hash()?;
         let source = args["program"]
             .as_str()
-            .filter(|s| s.len() <= COMPUTE_PROGRAM_BYTES)
             .ok_or_else(|| problem::invalid("program must be a string of 1 to 8192 UTF-8 bytes"))?;
         if source.is_empty() {
             return Err(problem::Kind::Invalid
                 .problem("The program is empty. Supply a JavaScript arrow function."));
         }
+        Limit::CodeProgram
+            .check(source.len() as u64)
+            .map_err(|e| problem::invalid(&e))?;
         Some(Program { hash, source })
     };
     Ok(Args {
@@ -152,6 +155,15 @@ pub(super) fn eligible(m: &EvidenceManifest, large: bool) -> Result<&'static str
         return refuse("invalid_columns", None);
     }
     Ok(profile)
+}
+
+/// Counts a run that the size of the table stopped. Describe only reports it.
+pub(super) fn record_refusal(problem: &Value) {
+    match problem["limit"].as_str() {
+        Some("rows") => Limit::CodeRows.record(),
+        Some("table_bytes") => Limit::CodeBytes.record(),
+        _ => {}
+    }
 }
 
 pub(super) fn coverage(m: &EvidenceManifest) -> Value {

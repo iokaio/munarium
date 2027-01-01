@@ -22,11 +22,15 @@ pub(crate) enum Scope {
 pub(crate) fn limits() -> std::result::Result<(usize, usize), String> {
     let count = values::METADATA_FILTER_MAX_VALUES.read()?;
     let bytes = values::METADATA_FILTER_MAX_VALUE_BYTES.read()?;
-    if !munarium_limits::Limit::FilterValues.accepts(count as u64)
-        || !munarium_limits::Limit::FilterValueBytes.accepts(bytes as u64)
-    {
-        return Err("metadata filter limits must be positive".into());
-    }
+    check_limits(count, bytes)
+}
+
+pub(crate) fn check_limits(
+    count: usize,
+    bytes: usize,
+) -> std::result::Result<(usize, usize), String> {
+    munarium_limits::Limit::FilterValues.check(count as u64)?;
+    munarium_limits::Limit::FilterValueBytes.check(bytes as u64)?;
     Ok((count, bytes))
 }
 

@@ -70,7 +70,8 @@ impl Run {
         if self.hash != artifact.manifest.artifact_hash {
             return Err(problem::mismatch(true));
         }
-        let profile = contract::eligible(&artifact.manifest, r.large())?;
+        let profile = contract::eligible(&artifact.manifest, r.large())
+            .inspect_err(contract::record_refusal)?;
         if profile == munarium_compute_wire::LARGE {
             let end = r.started + call_time(&r.state.mcp.settings, 45);
             let _ = r.deadline.moved.set(end);

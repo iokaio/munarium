@@ -650,13 +650,21 @@ pub struct VerificationSpec {
     #[serde(default)]
     pub citations: bool,
     /// Corrective completions per turn. Default 1 (the measured
-    /// shape); clamped to 0..=2 at use — every retry is a paid call.
+    /// shape). Server uses at most 2, because every retry is a paid call.
     #[serde(default = "default_verification_retries")]
     pub max_retries: u32,
 }
 
 fn default_verification_retries() -> u32 {
-    1
+    munarium_limits::Limit::VerificationRetries.default_value() as u32
+}
+
+impl VerificationSpec {
+    /// A larger number stays valid until Server 1.8, and the maximum is used.
+    pub fn retries_in_use(&self) -> u32 {
+        self.max_retries
+            .min(munarium_limits::Limit::VerificationRetries.max() as u32)
+    }
 }
 
 impl RunbookSpec {
