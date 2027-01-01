@@ -163,6 +163,28 @@ Check [reserved bytes and refusals](../observability.md) under real load.
 These counters measure buffer reservations. They exclude allocator overhead,
 the kernel, persistent caches and the rest of the process.
 
+## Request bodies that stop arriving
+
+A REST, gRPC or MCP request takes its slot and memory before its body has
+arrived. A request of the console takes memory only. Server waits up to
+`MUNARIUM_REQUEST_IDLE_SECS` for the next part of that body, 60 seconds by
+default. Then it refuses the request with 400 `invalid-input`, names
+`request.idle_seconds`, and gives back what it took. Send the whole request
+again.
+
+Each part that carries data starts the time again. Empty parts do not. An
+upload may therefore take as long as it needs while data keeps arriving, and a
+client that sends very slowly keeps its slot. Raise the value for clients whose
+connection can be silent for longer. Lower it to free slots sooner. The
+minimum is 1 second and there is no maximum. A proxy in front of Server can
+have a shorter time of its own.
+
+gRPC returns `INVALID_ARGUMENT` with the same name. In a streamed upload the
+time runs only while Server waits for the client. A reflection stream has no
+such limit, because it holds no slot while it waits.
+[Raw evidence uploads](#raw-evidence-uploads) over REST have their own fixed
+times.
+
 ## Classification
 
 Classes come from explicit allowlists in

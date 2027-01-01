@@ -11,10 +11,14 @@ use axum::{
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use munarium_limits::Limit;
-use std::sync::{
-    atomic::{AtomicU64, Ordering::Relaxed},
-    Arc, Mutex,
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
+use tokio::time::{timeout_at, Instant};
 
 pub const SMALL: usize = Limit::WorkingBytes.max() as usize;
 pub const PUBLIC: usize = Limit::SmallBody.max() as usize;
@@ -436,6 +440,26 @@ pub fn check_length(declared: Option<u64>, id: Limit, cap: usize) -> Result<(), 
     Ok(())
 }
 
+/// A body that takes longer than `limit` allows.
+pub(crate) fn timed_out(limit: Limit, seconds: u64) -> CustomError {
+    CustomError {
+        slug: "invalid-input",
+        status: StatusCode::BAD_REQUEST,
+        code: tonic::Code::InvalidArgument,
+        title: "invalid request body",
+        detail: limit.refusal(seconds, None),
+    }
+}
+
+pub(crate) fn configured_idle() -> Result<Duration, String> {
+    use crate::settings;
+    let seconds = settings::values::REQUEST_IDLE_SECS.read()?;
+    Limit::RequestIdle
+        .check(seconds)
+        .map_err(|e| format!("{}: {e}", settings::REQUEST_IDLE_SECS.name))?;
+    Ok(Duration::from_secs(seconds))
+}
+
 /// Reserve before polling a declared body. For an unknown length, account for
 /// each frame before keeping it. Bytes clones retain ownership of the charge.
 pub async fn collect(
@@ -444,8 +468,9 @@ pub async fn collect(
     declared: Option<u64>,
     id: Limit,
     cap: usize,
+    idle: Duration,
 ) -> Result<Bytes, CustomError> {
-    match collect_upload(pool, body, declared, id, cap, None).await {
+    match collect_upload(pool, body, declared, id, cap, idle, None).await {
         Ok(bytes) => Ok(bytes),
         Err(crate::quotas::Refusal::Failure(ApiError::Custom(e))) => Err(e),
         // No quota decisions are made without a ticket. Fail closed if
@@ -466,6 +491,7 @@ pub(crate) async fn collect_upload(
     declared: Option<u64>,
     id: Limit,
     cap: usize,
+    idle: Duration,
     mut upload: Option<&mut crate::quotas::bytes::Upload>,
 ) -> Result<Bytes, crate::quotas::Refusal> {
     check_length(declared, id, cap)?;
@@ -473,7 +499,19 @@ pub(crate) async fn collect_upload(
     let mut data = Vec::new();
     let mut first = None::<Bytes>;
     let mut len = 0usize;
-    while let Some(frame) = body.frame().await {
+    let stopped = || timed_out(Limit::RequestIdle, idle.as_secs());
+    // An empty frame does not count as progress.
+    let mut deadline = Instant::now() + idle;
+    loop {
+        if Instant::now() >= deadline {
+            return Err(stopped().into());
+        }
+        let Some(frame) = timeout_at(deadline, body.frame())
+            .await
+            .map_err(|_| stopped())?
+        else {
+            break;
+        };
         let frame = frame.map_err(|_| too_large("could not read request body".into()))?;
         let Ok(bytes) = frame.into_data() else {
             continue;
@@ -492,6 +530,7 @@ pub(crate) async fn collect_upload(
             upload.grow(len).await?;
         }
         reservation.grow_to(len)?;
+        deadline = Instant::now() + idle;
         if first.is_none() && data.is_empty() {
             first = Some(bytes);
             continue;

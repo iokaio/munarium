@@ -267,6 +267,7 @@ pub(crate) mod values {
         IDEMPOTENCY_TTL_SECS: u64,
         INTERACTION_BODY_MAX: usize,
         REPORT_AUDIT_BYTES: usize,
+        REQUEST_IDLE_SECS: u64,
         MAX_CONCURRENCY: usize,
         METADATA_FILTER_MAX_VALUES: usize,
         METADATA_FILTER_MAX_VALUE_BYTES: usize,

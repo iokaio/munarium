@@ -743,13 +743,19 @@ async fn form_body(
         Ok(n) => n,
         Err(e) => return crate::body_budget::response(e),
     };
-    let bytes =
-        match crate::body_budget::collect(&state.memory, body, declared, id, id.max() as usize)
-            .await
-        {
-            Ok(b) => b,
-            Err(e) => return crate::body_budget::response(e),
-        };
+    let bytes = match crate::body_budget::collect(
+        &state.memory,
+        body,
+        declared,
+        id,
+        id.max() as usize,
+        state.request_idle,
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(e) => return crate::body_budget::response(e),
+    };
     next.run(axum::extract::Request::from_parts(
         parts,
         axum::body::Body::from(bytes),

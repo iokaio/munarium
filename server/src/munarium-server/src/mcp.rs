@@ -965,11 +965,30 @@ async fn handle(
             CustomError::at_capacity(munarium_limits::Limit::McpRequests, state.mcp.slot_capacity),
         );
     };
-    let bytes = match crate::body_budget::collect(&state.memory, body, received, id, limit).await {
+    let bytes = match crate::body_budget::collect(
+        &state.memory,
+        body,
+        received,
+        id,
+        limit,
+        state.request_idle,
+    )
+    .await
+    {
         Ok(bytes) => bytes,
         Err(e) if e.status == StatusCode::SERVICE_UNAVAILABLE => return shed(&state, "shed", e),
         Err(e) => {
-            count(&state, "(http)", "too-large");
+            // The body stopped, or its length is not the declared one.
+            let incomplete = e.status == StatusCode::BAD_REQUEST;
+            count(
+                &state,
+                "(http)",
+                if incomplete {
+                    "incomplete"
+                } else {
+                    "too-large"
+                },
+            );
             return rpc_error(e.status, None, INVALID_REQUEST, &e.detail, None);
         }
     };

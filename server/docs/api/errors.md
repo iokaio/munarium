@@ -143,6 +143,9 @@ A [raw evidence upload](../ops/admission.md#raw-evidence-uploads) returns 400
 `invalid-input` after 60 seconds without data (`evidence.upload_idle_seconds`)
 or 540 seconds total (`evidence.upload_seconds`). Retry from the beginning
 with the same grant if it is still valid.
+Any other REST, gRPC or MCP request body that [stops arriving](../ops/admission.md#request-bodies-that-stop-arriving)
+returns 400 `invalid-input` and names `request.idle_seconds`, by default after
+60 seconds. gRPC returns `INVALID_ARGUMENT`. Send the request again.
 A [PostgreSQL original read](../ops/admission.md#postgresql-original-reads)
 can also return 503 `overloaded` when it times out waiting for capacity or
 staging the document. Wait for `Retry-After` before repeating the request.

@@ -171,6 +171,8 @@ pub struct AppState {
     pub config: Config,
     pub installation: crate::recovery_epoch::Installation,
     pub(crate) audit_bytes: usize,
+    /// How long a request body may stop.
+    pub(crate) request_idle: std::time::Duration,
     pub(crate) bulk_session_documents: u64,
     pub(crate) bulk_writers: tokio::sync::Semaphore,
     pub(crate) answer_limits: crate::answers_api::AnswerLimits,
@@ -1311,6 +1313,8 @@ impl AppState {
             platform,
             matrix,
             audit_bytes: crate::reports_api::configured_audit_bytes()?,
+            request_idle: crate::body_budget::configured_idle()
+                .map_err(KernelError::InvalidInput)?,
             bulk_session_documents: crate::ingest_api::manifest::configured_total()?,
             bulk_writers: tokio::sync::Semaphore::new((config.db_max_conns as usize / 2).max(1)),
             settings,

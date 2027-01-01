@@ -65,6 +65,13 @@ cases(
     "read an audit page with captured bodies",
     reason="deployment setting, whole rows continue on the next page, no refusal",
 )
+cases(
+    "request.idle_seconds",
+    "stop sending a JSON body for longer",
+    "invalid-input",
+    400,
+    reason="deployment setting, no maximum",
+)
 cases("requests.reserve", "control slots", reason="derived from plane ceiling")
 cases(
     "pdf.memory_bytes pdf.cpu_seconds pdf.wall_ms pdf.output_bytes build.spool_bytes database.connections",

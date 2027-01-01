@@ -361,6 +361,10 @@ fn proof(limit: Limit) -> Proof {
             "server/src/evidence_routes.rs",
             "expired_grant_is_rejected_before_verification",
         ),
+        RequestIdle => Test(
+            "server/src/body_budget_tests.rs",
+            "a_stalled_body_ends_and_gives_back_its_place_and_memory",
+        ),
         UploadIdle => Test(
             "server/src/evidence_routes/tests/streaming_upload.rs",
             "silence_releases_disk_without_spending_a_grant",

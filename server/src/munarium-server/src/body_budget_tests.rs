@@ -271,6 +271,7 @@ async fn exact_budget_growth_disconnect_error_and_unwind() {
                 None,
                 Limit::UploadBytes,
                 crate::rest::MAX_SOURCE_BYTES,
+                std::time::Duration::from_secs(60),
             )
             .await
         }
@@ -296,6 +297,7 @@ async fn exact_budget_growth_disconnect_error_and_unwind() {
             Some(cap as u64),
             Limit::UploadBytes,
             crate::rest::MAX_SOURCE_BYTES,
+            std::time::Duration::from_secs(60),
         )
         .await
         .unwrap_err();
@@ -312,7 +314,8 @@ async fn exact_budget_growth_disconnect_error_and_unwind() {
             body,
             None,
             Limit::UploadBytes,
-            crate::rest::MAX_SOURCE_BYTES
+            crate::rest::MAX_SOURCE_BYTES,
+            std::time::Duration::from_secs(60),
         )
         .await
         .unwrap_err()
@@ -326,6 +329,7 @@ async fn exact_budget_growth_disconnect_error_and_unwind() {
         None,
         Limit::UploadBytes,
         crate::rest::MAX_SOURCE_BYTES,
+        std::time::Duration::from_secs(60),
     )
     .await
     .unwrap();
@@ -750,4 +754,168 @@ fn audit_memory_is_a_pool_of_its_own_that_refuses_when_full() {
     drop((record, other));
     assert_eq!(pool.current.load(Relaxed), 0);
     assert_eq!(pool.peak.load(Relaxed), 1000);
+}
+
+/// The first half of a JSON body arrives in parts with a pause before each.
+/// Then the body ends, or stops if `stall` is set.
+fn slow_body(parts: usize, pause: std::time::Duration, stall: bool) -> Body {
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    tokio::spawn(async move {
+        for part in 0..parts {
+            tokio::time::sleep(pause).await;
+            let text = if part == 0 { "{" } else { " " };
+            tx.send(Ok::<bytes::Bytes, std::io::Error>(text.into()))
+                .await
+                .ok();
+        }
+        if stall {
+            // An empty part is not progress.
+            tx.send(Ok(Default::default())).await.ok();
+            tx.closed().await;
+        } else {
+            tx.send(Ok("}".into())).await.ok();
+        }
+    });
+    Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx))
+}
+
+#[tokio::test]
+async fn a_stalled_body_ends_and_gives_back_its_place_and_memory() {
+    use crate::body_budget::collect;
+    use munarium_limits::Limit;
+    use std::{sync::atomic::Ordering::Relaxed, time::Duration};
+    let idle = Duration::from_secs(1);
+    let admission = AdmissionConfig::new(1, 0, 0).unwrap();
+    let mcp = crate::mcp::McpSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    let mut config = test_config(1, static_auth());
+    config.token_secret = Some(vec![47; 32]);
+    let scopes = ["ingest", "mcp", "query"].map(String::from).to_vec();
+    let id = "tok-stalled".to_string();
+    let (token, _) =
+        munarium_access::issue(&[47; 32], "tester", "t", 1, vec![], scopes, None, 600, id).unwrap();
+    let state = AppState::new_with_mcp_admission(config, admission, mcp).await;
+    let mut state = state.unwrap();
+    Arc::get_mut(&mut state).unwrap().request_idle = idle;
+    let app = crate::rest::router(state.clone());
+    let post = |path: &str, body: Body| {
+        let request = Request::post(path)
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-munarium-uid", "tester")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("content-length", 4_194_304)
+            .body(body)
+            .unwrap();
+        app.clone().oneshot(request)
+    };
+    for path in ["/v1/ingest", "/mcp"] {
+        let refused = post(path, slow_body(2, Duration::ZERO, true));
+        let held = async {
+            while state.memory.current.load(Relaxed) == 0 {
+                tokio::task::yield_now().await;
+            }
+        };
+        let limit = Duration::from_secs(10);
+        let (reply, ()) = tokio::time::timeout(limit, async { tokio::join!(refused, held) })
+            .await
+            .expect("a stalled body ends");
+        let reply = reply.unwrap();
+        assert_eq!(reply.status(), 400, "{path}");
+        let text = axum::body::to_bytes(reply.into_body(), 65536)
+            .await
+            .unwrap();
+        let text = String::from_utf8(text.to_vec()).unwrap();
+        assert!(
+            text.contains("request.idle_seconds limit 1 seconds"),
+            "{text}"
+        );
+        assert_eq!(state.memory.current.load(Relaxed), 0, "{path}");
+        assert_eq!(state.admission.rest.usage(), [("ordinary", 1, 0)], "{path}");
+    }
+    // Longer than the limit in total, never silent for that long.
+    let started = std::time::Instant::now();
+    let body = slow_body(4, Duration::from_millis(400), false);
+    let bytes = collect(&state.memory, body, None, Limit::RequestBytes, 64, idle).await;
+    assert_eq!(bytes.unwrap(), "{   }");
+    assert!(started.elapsed() > idle);
+}
+
+#[tokio::test]
+async fn a_stalled_grpc_body_ends_and_gives_back_its_place_and_memory() {
+    use http_body_util::BodyExt;
+    use std::{sync::atomic::Ordering::Relaxed, time::Duration};
+    let idle = Duration::from_secs(1);
+    let mut state = state_with(1, 0, 0, static_auth()).await;
+    Arc::get_mut(&mut state).unwrap().request_idle = idle;
+    // Reads the body as a handler does and answers with its error.
+    let reader = tower::service_fn(|req: Request<tonic::body::BoxBody>| async {
+        let reply = match req.into_body().collect().await {
+            Ok(_) => axum::http::Response::new(tonic::body::empty_body()),
+            Err(e) => e.into_http(),
+        };
+        Ok::<_, std::convert::Infallible>(reply)
+    });
+    let call = |path: &str, body: Body| {
+        let layer = crate::middleware::GrpcCaptureLayer {
+            state: state.clone(),
+        };
+        let request = Request::post(path)
+            .header("authorization", "Bearer w")
+            .header("munarium-uid", "tester")
+            .body(tonic::body::BoxBody::new(
+                body.map_err(|_| tonic::Status::cancelled("test")),
+            ))
+            .unwrap();
+        let svc = tower::Layer::layer(&layer, reader);
+        tokio::time::timeout(Duration::from_secs(10), svc.oneshot(request))
+    };
+    // A message of 4 MiB of which one byte arrives.
+    let start = || {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        for part in [&[0, 0, 64, 0, 0, 10][..], &[]] {
+            let part = Ok::<_, std::io::Error>(bytes::Bytes::from_static(part));
+            tx.try_send(part).unwrap();
+        }
+        let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
+        (tx, body)
+    };
+    for path in [
+        "/mmp.v1.IngestService/PutSource",
+        "/mmp.v1.ServerApiService/IngestBatch",
+        "/mmp.v1.ServerApiService/PutBytes",
+    ] {
+        let (_tx, body) = start();
+        let reply = call(path, body).await.expect("a stalled call ends");
+        let reply = reply.unwrap();
+        let status = tonic::Status::from_header_map(reply.headers()).unwrap();
+        assert_eq!(status.code(), tonic::Code::InvalidArgument, "{path}");
+        let text = status.message();
+        assert!(
+            text.contains("request.idle_seconds limit 1 seconds"),
+            "{text}"
+        );
+        drop(reply);
+        assert_eq!(state.memory.current.load(Relaxed), 0, "{path}");
+        for plane in [&state.admission.rest, &state.admission.grpc] {
+            assert_eq!(plane.usage(), [("ordinary", 1, 0)], "{path}");
+        }
+    }
+    // Longer than the limit in total, never silent for that long.
+    let started = std::time::Instant::now();
+    let message = slow_body(4, Duration::from_millis(400), false);
+    let frame = Body::from_stream(tokio_stream::once(Ok::<_, std::io::Error>(
+        bytes::Bytes::from_static(&[0, 0, 0, 0, 5]),
+    )));
+    let body = Body::new(http_body_util::StreamBody::new(
+        tokio_stream::StreamExt::chain(
+            http_body_util::BodyStream::new(frame),
+            http_body_util::BodyStream::new(message),
+        ),
+    ));
+    let reply = call("/mmp.v1.IngestService/PutSource", body).await.unwrap();
+    assert!(!reply.unwrap().headers().contains_key("grpc-status"));
+    assert!(started.elapsed() > idle);
 }

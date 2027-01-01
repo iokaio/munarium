@@ -13,10 +13,13 @@ use bytes::Bytes;
 use http_body::{Body, Frame};
 use http_body_util::BodyExt;
 use std::{
+    future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
+    time::Duration,
 };
+use tokio::time::{sleep, Sleep};
 use tonic::{body::BoxBody, Status};
 
 pub type Hold = Arc<Mutex<Reservation>>;
@@ -302,6 +305,74 @@ impl Body for Checked {
             }
         }
         Poll::Ready(Some(Ok(frame)))
+    }
+}
+
+/// Ends a call whose body stops arriving, before anything reads from it.
+/// A reflection stream holds no slot and may stay open between questions.
+pub fn timed(req: Request<BoxBody>, idle: Duration) -> Request<BoxBody> {
+    let path = req.uri().path();
+    if path.starts_with("/grpc.reflection.") {
+        return req;
+    }
+    let bridge = grpc_api::route(path).is_some();
+    req.map(|body| {
+        BoxBody::new(Timed {
+            body,
+            bridge,
+            idle,
+            wait: None,
+        })
+    })
+}
+
+struct Timed {
+    body: BoxBody,
+    bridge: bool,
+    idle: Duration,
+    /// Runs while a reader waits for data, not while the call works.
+    wait: Option<Pin<Box<Sleep>>>,
+}
+impl Timed {
+    fn stopped(&mut self, cx: &mut Context<'_>) -> Poll<Status> {
+        let (idle, bridge) = (self.idle, self.bridge);
+        let wait = self.wait.get_or_insert_with(|| Box::pin(sleep(idle)));
+        wait.as_mut().poll(cx).map(|()| {
+            let limit = munarium_limits::Limit::RequestIdle;
+            let error = body_budget::timed_out(limit, idle.as_secs());
+            if bridge {
+                grpc_api::refusal(error.into())
+            } else {
+                error.to_status()
+            }
+        })
+    }
+}
+impl Body for Timed {
+    type Data = Bytes;
+    type Error = Status;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Status>>> {
+        let frame = match Pin::new(&mut self.body).poll_frame(cx) {
+            Poll::Pending => return self.stopped(cx).map(|e| Some(Err(e))),
+            Poll::Ready(frame) => frame,
+        };
+        // An empty part is not progress.
+        let empty = |f: &Frame<Bytes>| f.data_ref().is_some_and(Bytes::is_empty);
+        if !matches!(&frame, Some(Ok(f)) if empty(f)) {
+            self.wait = None;
+        } else if let Poll::Ready(e) = self.stopped(cx) {
+            return Poll::Ready(Some(Err(e)));
+        }
+        Poll::Ready(frame)
+    }
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.body.size_hint()
     }
 }
 

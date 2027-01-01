@@ -3,7 +3,6 @@
 use super::{hash_mismatch, length_mismatch, AppState, EvidenceManifest};
 use crate::{
     body_budget::{self, staged::Staged},
-    error::CustomError,
     quotas::Refusal,
 };
 use axum::body::Body;
@@ -26,14 +25,7 @@ fn unavailable(_: std::io::Error) -> KernelError {
 }
 
 fn timed_out(limit: Limit) -> Refusal {
-    CustomError {
-        slug: "invalid-input",
-        status: axum::http::StatusCode::BAD_REQUEST,
-        code: tonic::Code::InvalidArgument,
-        title: "invalid request body",
-        detail: limit.refusal(limit.default_value(), None),
-    }
-    .into()
+    body_budget::timed_out(limit, limit.default_value()).into()
 }
 
 // Route tests accelerate only these two timers, leaving the database clock alone.

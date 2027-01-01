@@ -102,6 +102,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_EMBEDDING_CACHE_BYTES` | bytes | one eighth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 64 MiB | no | yes | Memory per process for embedding responses that may be asked for again. The response unused for longest leaves first. Zero keeps none. |
 | `MUNARIUM_EVIDENCE_CACHE_BYTES` | bytes | one quarter of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 288 MiB | no | yes | Memory per process for verified evidence tables, so that further pages need no new read. The table unused for longest leaves first. Zero keeps none. |
 | `MUNARIUM_VALIDATION_CACHE_BYTES` | bytes | one sixty-fourth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 8 MiB | no | yes | Memory per process for the results of shape validation. The result unused for longest leaves first. Zero keeps none. |
+| `MUNARIUM_REQUEST_IDLE_SECS` | seconds | 60 | no | yes | Time Server waits for the next part of a REST, gRPC, MCP or console request body. A body that stops for longer is refused. One that keeps arriving may take as long as it needs. Minimum 1. |
 | `MUNARIUM_MAX_CONCURRENCY` | unsigned integer | 512 | no | yes | Total in-flight request slots per Server plane. |
 | `MUNARIUM_CONTROL_RESERVE` | unsigned integer | 0 | no | yes | Request slots reserved within each plane for designated control operations. |
 | `MUNARIUM_HEAVY_CONCURRENCY` | unsigned integer | 0 | no | yes | Maximum in-flight heavy requests within each plane's ordinary slots. |
@@ -309,6 +310,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `upload.bytes` | bytes | 0 | 268435456 | 268435456 | refused | fixed in Server | Upload request including multipart framing |
 | `audit.memory_bytes` | bytes | 16777216 | 134217728 | none | refused | deployment operator | Audit records of requests in progress and waiting to be written, per process. By default one eighth of request memory |
 | `request.working_bytes` | bytes | 0 | 2097152 | 2097152 | refused | fixed in Server | Per-request working allowance outside the shared memory pool |
+| `request.idle_seconds` | seconds | 1 | 60 | none | refused | deployment operator | Time waiting for the next nonempty part of a REST, gRPC, MCP or console request body |
 | `request.bytes` | bytes | 0 | 8388608 | 8388608 | refused | fixed in Server | Ordinary JSON request body |
 | `upload.batch_files` | files | 1 | 500 | 500 | refused | fixed in Server | Files per batch or bulk chunk |
 | `upload.bulk_documents` | documents | 1 | 100000 | 100000 | refused | fixed in Server | Entries in one bulk manifest |

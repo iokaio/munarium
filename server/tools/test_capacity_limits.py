@@ -315,7 +315,7 @@ class NegativeControls(unittest.TestCase):
     def test_every_http_expectation(self):
         expected = {
             (400, "invalid-input"): """
-            upload.batch_files upload.bulk_documents vocabulary.groups vocabulary.phrases
+            request.idle_seconds upload.batch_files upload.bulk_documents vocabulary.groups vocabulary.phrases
             vocabulary.bytes vocabulary.generated_groups vocabulary.sample_documents
             vocabulary.document_chars vocabulary.sample_chars question.bytes query.collections
             query.passages query.context_chars query.candidates query.parallel_indexes query.output_tokens

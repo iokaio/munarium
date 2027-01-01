@@ -7,6 +7,14 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- A REST, gRPC, MCP or console request whose body stops arriving is now refused
+  after 60 seconds with 400 `invalid-input` (gRPC `INVALID_ARGUMENT`), which
+  names `request.idle_seconds`. Previously it kept its memory, and outside the
+  console its request slot, until the client or a proxy closed the connection.
+  An upload that keeps arriving may still take as long as it needs. Set the
+  time with `MUNARIUM_REQUEST_IDLE_SECS`. See
+  [Request bodies that stop arriving](docs/ops/admission.md#request-bodies-that-stop-arriving).
+
 - A write to a memory version now takes a number above every number of its
   lineage. Previously it did not look at child versions. A later claim on a
   parent could get a number that lay below the head of a child. Then a read of

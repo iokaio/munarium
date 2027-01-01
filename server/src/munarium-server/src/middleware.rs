@@ -320,7 +320,15 @@ pub async fn capture(
                 crate::body_budget::too_large(limit.refusal(body_cap as u64, received))
             })
         } else {
-            crate::body_budget::collect(&state.memory, body, received, limit, body_cap).await
+            crate::body_budget::collect(
+                &state.memory,
+                body,
+                received,
+                limit,
+                body_cap,
+                state.request_idle,
+            )
+            .await
         }
     };
     if path.starts_with("/v1/platform/") {
@@ -454,6 +462,7 @@ pub async fn capture(
                     received,
                     limit,
                     body_cap,
+                    state.request_idle,
                     upload.as_mut(),
                 )
                 .await
@@ -1029,6 +1038,7 @@ where
         if let Some(reason) = stub {
             return Box::pin(async move { Ok(tonic::Status::unimplemented(reason).into_http()) });
         }
+        let req = crate::grpc_body::timed(req, state.request_idle);
         if !path.starts_with("/mmp.v1.") {
             return Box::pin(async move {
                 let declared = match crate::grpc_body::length(&req) {

@@ -95,6 +95,7 @@ settings! {
         EMBEDDING_CACHE_BYTES: Bytes, "one eighth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 64 MiB", Value, "Memory per process for embedding responses that may be asked for again. The response unused for longest leaves first. Zero keeps none.";
         EVIDENCE_CACHE_BYTES: Bytes, "one quarter of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 288 MiB", Value, "Memory per process for verified evidence tables, so that further pages need no new read. The table unused for longest leaves first. Zero keeps none.";
         VALIDATION_CACHE_BYTES: Bytes, "one sixty-fourth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 8 MiB", Value, "Memory per process for the results of shape validation. The result unused for longest leaves first. Zero keeps none.";
+        REQUEST_IDLE_SECS: Seconds, munarium_limits::Limit::RequestIdle.default_text(), Value, "Time Server waits for the next part of a REST, gRPC, MCP or console request body. A body that stops for longer is refused. One that keeps arriving may take as long as it needs. Minimum 1.";
         MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PlaneRequests.default_text(), Value, "Total in-flight request slots per Server plane.";
         CONTROL_RESERVE: UnsignedInteger, munarium_limits::Limit::ControlReserve.default_text(), Value, "Request slots reserved within each plane for designated control operations.";
         HEAVY_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::HeavyRequests.default_text(), Value, "Maximum in-flight heavy requests within each plane's ordinary slots.";

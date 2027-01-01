@@ -325,6 +325,7 @@ limits! {
     UploadBytes, "upload.bytes", "bytes", Acceptance, Fixed, 0, 268_435_456, Some(268_435_456), "Upload request including multipart framing";
     AuditMemory, "audit.memory_bytes", "bytes", SharedResource, Deployment, 16_777_216, 134_217_728, None, "Audit records of requests in progress and waiting to be written, per process. By default one eighth of request memory";
     WorkingBytes, "request.working_bytes", "bytes", SharedResource, Fixed, 0, 2_097_152, Some(2_097_152), "Per-request working allowance outside the shared memory pool";
+    RequestIdle, "request.idle_seconds", "seconds", SharedResource, Deployment, 1, 60, None, "Time waiting for the next nonempty part of a REST, gRPC, MCP or console request body";
     RequestBytes, "request.bytes", "bytes", Acceptance, Fixed, 0, 8_388_608, Some(8_388_608), "Ordinary JSON request body";
     BatchFiles, "upload.batch_files", "files", Acceptance, Fixed, 1, 500, Some(500), "Files per batch or bulk chunk";
     BulkDocuments, "upload.bulk_documents", "documents", Acceptance, Fixed, 1, 100_000, Some(100_000), "Entries in one bulk manifest";
