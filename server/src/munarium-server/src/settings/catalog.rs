@@ -215,6 +215,10 @@ settings! {
         MCP: Choice, "disabled", Value, "Enables the optional MCP route.";
         MCP_TOOL_SETS: Choice, "disabled", Value, "Enables named MCP tool sets and tenant enablement settings.";
         MCP_TOOL_SETS_FILE: File, UNSET, File, "Path to the exclusive MCP tool sets configuration file.";
+        COMPUTE_URL: Url, UNSET, Url, "HTTPS origin of the compute worker in builds with code-mode. Set all four compute settings together or leave them unset.";
+        COMPUTE_CA_FILE: File, UNSET, File, "CA certificate file for verifying the compute worker in builds with code-mode.";
+        COMPUTE_CERT_FILE: File, UNSET, File, "Client certificate chain for Server to present to the compute worker in builds with code-mode.";
+        COMPUTE_KEY_FILE: File, UNSET, File, "Private key file for the compute client certificate in builds with code-mode.";
         MCP_ALLOWED_ORIGINS: List, UNSET, Value, "Browser origins permitted to send MCP requests with an Origin header.";
         MCP_MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::McpRequests.default_text(), Value, "Maximum concurrent MCP requests within the REST request ceiling.";
         MCP_PAID_TOOLS: Choice, "disabled", Value, "Controls whether the MCP endpoint offers new paid generation calls.";

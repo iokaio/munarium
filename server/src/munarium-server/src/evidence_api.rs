@@ -466,7 +466,7 @@ pub async fn op_commit(
 /// One helper for both read routes so the four checks cannot drift between
 /// them — and so the audit row is written on the denial paths too, which is
 /// where an audit log actually earns its keep.
-async fn resolve_readable(
+pub(crate) async fn resolve_readable(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     evidence_id: &str,
@@ -502,25 +502,12 @@ async fn resolve_readable(
         }));
     };
 
-    if !artifact.manifest.authorization_class.dominated_by(
-        access.level,
-        &access.compartments,
-        access.all_compartments,
-    ) {
+    if let Err(error) = readable(&artifact, access) {
+        if matches!(&error, ApiError::Custom(e) if e.slug == "evidence-expired") {
+            audit.outcome = "expired".into();
+        }
         let _ = evidence.record_access(&audit).await;
-        return Err(ApiError::Custom(CustomError::evidence_forbidden()));
-    }
-    if artifact.state == EvidenceState::Purged {
-        audit.outcome = "expired".into();
-        let _ = evidence.record_access(&audit).await;
-        return Err(ApiError::Custom(CustomError::evidence_expired(evidence_id)));
-    }
-    if artifact.state != EvidenceState::Committed {
-        audit.outcome = "denied".into();
-        let _ = evidence.record_access(&audit).await;
-        return Err(ApiError::Custom(CustomError::evidence_not_committed(
-            evidence_id,
-        )));
+        return Err(error);
     }
     // A successful access record is an effect. Admit the verified CSV
     // read first. MCP already has a durable invocation at this point.
@@ -541,6 +528,30 @@ async fn resolve_readable(
     audit.outcome = "ok".into();
     evidence.record_access(&audit).await?;
     Ok((artifact, memory))
+}
+
+/// Shared by the audited read and the locked release check.
+pub(crate) fn readable(
+    artifact: &EvidenceArtifact,
+    access: &munarium_access::AccessCtx,
+) -> ApiResult<()> {
+    let evidence_id = &artifact.evidence_id;
+    if !artifact.manifest.authorization_class.dominated_by(
+        access.level,
+        &access.compartments,
+        access.all_compartments,
+    ) {
+        return Err(ApiError::Custom(CustomError::evidence_forbidden()));
+    }
+    if artifact.state == EvidenceState::Purged {
+        return Err(ApiError::Custom(CustomError::evidence_expired(evidence_id)));
+    }
+    if artifact.state != EvidenceState::Committed {
+        return Err(ApiError::Custom(CustomError::evidence_not_committed(
+            evidence_id,
+        )));
+    }
+    Ok(())
 }
 
 /// `GET /v1/evidence/{id}` — the manifest, access-checked and audited.

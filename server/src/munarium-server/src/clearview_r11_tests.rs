@@ -63,6 +63,13 @@ const CLASSIFIED: &[(&str, Option<(bool, &str)>)] = &[
     ("mcp-set-unavailable", None),
     ("mcp-audit-unavailable", Some((false, "retry_later"))),
     ("mcp-tool-unavailable", None),
+    ("program-invalid", None),
+    ("program-failed", None),
+    ("program-limit", None),
+    ("evidence-not-computable", None),
+    ("evidence-incomplete", None),
+    ("compute-timeout", Some((false, "retry_later"))),
+    ("compute-unavailable", Some((false, "retry_later"))),
     ("mcp-operation-conflict", None),
     ("mcp-operation-key-invalid", None),
     ("mcp-generation-not-authorized", None),
@@ -111,6 +118,28 @@ fn every_registered_slug_is_classified_and_only_shedding_is_retryable() {
         }
     }
     assert_eq!(retry_hint("a-future-slug"), None);
+}
+
+#[test]
+fn compute_registry_has_the_code_mode_status_and_retry_contract() {
+    let registry = include_str!("../../../docs/api/errors.md");
+    for (slug, http, code, later) in [
+        ("program-invalid", 400, "INVALID_ARGUMENT", false),
+        ("program-failed", 422, "FAILED_PRECONDITION", false),
+        ("program-limit", 422, "RESOURCE_EXHAUSTED", false),
+        ("evidence-not-computable", 422, "FAILED_PRECONDITION", false),
+        ("evidence-incomplete", 422, "FAILED_PRECONDITION", false),
+        ("compute-timeout", 504, "DEADLINE_EXCEEDED", true),
+        ("compute-unavailable", 503, "UNAVAILABLE", true),
+    ] {
+        let prefix = format!("| `{slug}`<a id=\"problem-{slug}\"></a> | {http} | `{code}` |");
+        assert!(
+            registry.lines().any(|line| line.starts_with(&prefix)),
+            "{slug}"
+        );
+        assert_eq!(retry_hint(slug), later.then_some((false, "retry_later")));
+        assert_eq!(retry_after(slug), None);
+    }
 }
 
 fn rest_hint(problem: &Problem) -> Option<(bool, String)> {

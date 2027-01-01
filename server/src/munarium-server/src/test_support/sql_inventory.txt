@@ -30,6 +30,7 @@ governance_api.rs 5
 inference.rs 12
 ingest_api.rs 17
 interactions.rs 1
+mcp_compute_switch.rs 2
 mcp_generation.rs 8
 mcp_operator.rs 2
 mcp_set_policy.rs 1

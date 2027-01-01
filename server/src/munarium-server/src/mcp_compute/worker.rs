@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The private worker protocol. No caller credentials or storage access.
+use super::{contract::OUTPUT_BYTES, Connection};
+use munarium_compute_wire::{
+    self as wire,
+    v1::{self, compute_client::ComputeClient},
+};
+use munarium_core::evidence::EvidenceManifest;
+use std::time::Duration;
+use tonic::transport::Channel;
+
+pub(super) fn columns(m: &EvidenceManifest) -> Vec<v1::Column> {
+    m.schema
+        .columns
+        .iter()
+        .map(|c| v1::Column {
+            name: c.name.clone(),
+            nullable: c.nullable,
+        })
+        .collect()
+}
+pub(super) fn columns_fit(m: &EvidenceManifest) -> bool {
+    if m.schema.columns.len() > wire::MAX_COLUMNS {
+        return false;
+    }
+    let meta = v1::Open {
+        protocol_version: wire::PROTOCOL_VERSION,
+        run_id: "0".repeat(36),
+        profile: wire::STANDARD.into(),
+        artifact_sha256: vec![0; 32],
+        program_sha256: vec![0; 32],
+        table_bytes: m.bytes_len as u64,
+        program_bytes: crate::mcp_tools::COMPUTE_PROGRAM_BYTES as u64,
+        expected_rows: m.identity.rows.map(|n| n as u64),
+        columns: columns(m),
+        output_bytes: OUTPUT_BYTES as u64,
+        deadline_ms: 15_000,
+    };
+    wire::validate_columns(&meta).is_ok()
+}
+
+#[derive(PartialEq, Eq)]
+enum ConnectFailure {
+    Closed,
+    Permanent,
+}
+
+// Tonic wraps the TCP/TLS error. Inspect its typed causes rather than
+// matching platform-specific messages or logging any worker text.
+fn classify(error: &(dyn std::error::Error + 'static)) -> ConnectFailure {
+    use std::io::ErrorKind;
+    let mut cause = Some(error);
+    while let Some(e) = cause {
+        if e.is::<tokio_rustls::rustls::Error>() {
+            return ConnectFailure::Permanent;
+        }
+        if let Some(io) = e.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                ErrorKind::ConnectionRefused
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::ConnectionReset
+                | ErrorKind::BrokenPipe
+                | ErrorKind::NotConnected
+                | ErrorKind::UnexpectedEof => return ConnectFailure::Closed,
+                ErrorKind::InvalidData | ErrorKind::PermissionDenied => {
+                    return ConnectFailure::Permanent
+                }
+                _ => {}
+            }
+        }
+        cause = e.source();
+    }
+    if let Some(status) = error.downcast_ref::<tonic::Status>() {
+        if status.code() == tonic::Code::Unavailable
+            || (matches!(status.code(), tonic::Code::Cancelled | tonic::Code::Unknown)
+                && error.source().is_some())
+        {
+            return ConnectFailure::Closed;
+        }
+    }
+    ConnectFailure::Permanent
+}
+
+impl Connection {
+    async fn client(&self) -> Result<ComputeClient<Channel>, ConnectFailure> {
+        #[cfg(test)]
+        if let Some(channel) = &self.test_channel {
+            return Ok(ComputeClient::new(channel.clone())
+                .max_decoding_message_size(wire::MAX_REPLY_BYTES));
+        }
+        let config = self.clone();
+        let endpoint = tokio::task::spawn_blocking(move || config.endpoint())
+            .await
+            .map_err(|_| ConnectFailure::Permanent)?
+            .map_err(|_| ConnectFailure::Permanent)?;
+        let ch = endpoint.connect().await.map_err(|e| classify(&e))?;
+        Ok(ComputeClient::new(ch).max_decoding_message_size(wire::MAX_REPLY_BYTES))
+    }
+
+    async fn probe(&self) -> Result<(ComputeClient<Channel>, v1::DescribeReply), ConnectFailure> {
+        let mut client = self.client().await?;
+        let reply = client
+            .describe(v1::DescribeRequest {})
+            .await
+            .map_err(|e| classify(&e))?
+            .into_inner();
+        Ok((client, reply))
+    }
+
+    // Both callers put the entire loop under one two-second timeout. The
+    // request deadline can cut it shorter. Run is always outside the loop.
+    async fn compatible(&self) -> Option<(ComputeClient<Channel>, Vec<u8>)> {
+        let (client, reply) = loop {
+            match self.probe().await {
+                Ok(v) => break v,
+                Err(ConnectFailure::Permanent) => return None,
+                Err(ConnectFailure::Closed) => {
+                    let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) % 51;
+                    tokio::time::sleep(Duration::from_millis(25 + jitter)).await;
+                }
+            }
+        };
+        let [profile] = reply.profiles.as_slice() else {
+            return None;
+        };
+        if reply.protocol_version != wire::PROTOCOL_VERSION
+            || reply.worker_sha256.len() != 32
+            || reply.slots != profile.slots
+            || reply.available_slots > reply.slots
+            || *profile != wire::standard_limits(profile.fuel_base, profile.fuel_per_byte)
+            || profile.fuel_base == 0
+            || profile.fuel_per_byte == 0
+        {
+            return None;
+        }
+        Some((client, reply.worker_sha256))
+    }
+
+    pub(crate) async fn describe(&self) -> Option<String> {
+        let (_, digest) = tokio::time::timeout(Duration::from_secs(2), self.compatible())
+            .await
+            .ok()??;
+        Some(format!("sha256:{}", hex::encode(digest)))
+    }
+}
+
+use super::{contract, custom_problem, problem, storage, Request};
+use munarium_core::{evidence::EvidenceArtifact, sources::SourceKey};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tokio::sync::mpsc;
+use tokio_stream::{wrappers::ReceiverStream, Stream, StreamExt};
+
+/// This state outlives the upload future, including its cancellation.
+#[derive(Default)]
+pub(super) struct Progress {
+    pub executed: bool,
+    pub in_flight: bool,
+    pub sent: bool,
+    pub worker: Option<String>,
+    pub done: Option<v1::Done>,
+}
+
+fn transport(e: tonic::Status) -> Value {
+    if e.code() == tonic::Code::DeadlineExceeded {
+        problem::timeout()
+    } else {
+        problem::unavailable()
+    }
+}
+
+async fn send(
+    tx: &mpsc::Sender<v1::RunRequest>,
+    frame: v1::run_request::Frame,
+) -> Result<(), Value> {
+    tx.send(v1::RunRequest { frame: Some(frame) })
+        .await
+        .map_err(|_| problem::unavailable())
+}
+
+impl Progress {
+    fn admitted(&mut self, expected: &[u8], digest: Vec<u8>) -> Result<Vec<u8>, Value> {
+        if digest.len() != 32 {
+            return Err(problem::unavailable());
+        }
+        // A proxy can pick a different compatible replica in a rolling update.
+        if digest != expected {
+            tracing::debug!("Worker changed between Describe and admission")
+        }
+        self.worker = Some(format!("sha256:{}", hex::encode(&digest)));
+        Ok(digest)
+    }
+
+    async fn finish(
+        &mut self,
+        mut replies: impl Stream<Item = Result<v1::RunReply, tonic::Status>> + Unpin,
+        digest: &[u8],
+        uploaded: bool,
+    ) -> Result<v1::Done, Value> {
+        let Some(v1::run_reply::Frame::Done(done)) = replies
+            .next()
+            .await
+            .transpose()
+            .map_err(transport)?
+            .and_then(|r| r.frame)
+        else {
+            return Err(problem::unavailable());
+        };
+        if replies
+            .next()
+            .await
+            .transpose()
+            .map_err(transport)?
+            .is_some()
+            || done.worker_sha256 != digest
+        {
+            return Err(problem::unavailable());
+        }
+        self.in_flight = false;
+        // A worker may stop reading an upload to return a typed failure.
+        // It cannot have a valid result before the last chunk.
+        if !uploaded && !matches!(done.outcome, Some(v1::done::Outcome::Failure(_))) {
+            return Err(problem::unavailable());
+        }
+        Ok(done)
+    }
+}
+
+impl Request {
+    pub(super) async fn compute(
+        &self,
+        artifact: &EvidenceArtifact,
+        source: &[u8],
+        output_bytes: usize,
+        progress: &mut Progress,
+    ) -> Result<Value, Value> {
+        use v1::{run_reply::Frame as Reply, run_request::Frame};
+        let m = &artifact.manifest;
+        let config = self
+            .state
+            .mcp
+            .settings
+            .compute
+            .as_ref()
+            .ok_or_else(problem::unavailable)?;
+        let (mut client, expected_digest) =
+            tokio::time::timeout(Duration::from_secs(2), config.compatible())
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(problem::unavailable)?;
+        let hash = m
+            .artifact_hash
+            .strip_prefix("sha256:")
+            .ok_or_else(|| problem::mismatch(false))?;
+        let open = v1::Open {
+            protocol_version: wire::PROTOCOL_VERSION,
+            run_id: self.admission.invocation_id.clone(),
+            profile: wire::STANDARD.into(),
+            artifact_sha256: hex::decode(hash).map_err(|_| problem::mismatch(false))?,
+            program_sha256: Sha256::digest(source).to_vec(),
+            table_bytes: m.bytes_len as u64,
+            program_bytes: source.len() as u64,
+            expected_rows: m.identity.rows.map(|n| n as u64),
+            columns: columns(m),
+            output_bytes: output_bytes as u64,
+            deadline_ms: self
+                .work_deadline()
+                .saturating_duration_since(tokio::time::Instant::now())
+                .as_millis() as u64,
+        };
+        wire::validate_open(&open).map_err(|e| problem::worker(&e))?;
+        let (tx, rx) = mpsc::channel(1);
+        send(&tx, Frame::Open(open.clone())).await?;
+        progress.in_flight = true;
+        let mut replies = client
+            .run(ReceiverStream::new(rx))
+            .await
+            .map_err(transport)?
+            .into_inner();
+        let digest = match replies
+            .message()
+            .await
+            .map_err(transport)?
+            .and_then(|r| r.frame)
+        {
+            Some(Reply::Admitted(a)) => progress.admitted(&expected_digest, a.worker_sha256)?,
+            Some(Reply::Refused(r)) => {
+                drop(tx);
+                if replies.message().await.map_err(transport)?.is_some() {
+                    return Err(problem::unavailable());
+                }
+                progress.in_flight = false;
+                return Err(r
+                    .failure
+                    .as_ref()
+                    .filter(|f| f.valid())
+                    .map(problem::worker)
+                    .unwrap_or_else(problem::unavailable));
+            }
+            _ => return Err(problem::unavailable()),
+        };
+        // Never open or fetch the object until this worker admits its lengths.
+        let uploaded = {
+            let n = m.bytes_len as usize;
+            let _reservation = self.state.memory.copies(n, 2).map_err(custom_problem)?;
+            let key = SourceKey::new(&self.admission.tenant_id, &artifact.blob_path, hash)
+                .map_err(|_| storage())?;
+            let table = self
+                .state
+                .source_store()
+                .get_bounded(&key, n)
+                .await
+                .map_err(|_| storage())?;
+            if table.len() != n || contract::sha(&table) != m.artifact_hash {
+                return Err(problem::mismatch(false));
+            }
+            let mut uploaded = send(&tx, Frame::Program(source.to_vec())).await.is_ok();
+            progress.sent = uploaded;
+            for chunk in table.chunks(wire::MAX_CHUNK_BYTES) {
+                if !uploaded {
+                    break;
+                }
+                uploaded = send(&tx, Frame::Table(chunk.to_vec())).await.is_ok();
+            }
+            uploaded
+        };
+        drop(tx);
+        let mut done = progress.finish(replies, &digest, uploaded).await?;
+        // Check the original counters before converting microseconds or
+        // recording any measurements. PostgreSQL BIGINT is signed.
+        if [
+            done.fuel_used,
+            done.peak_memory_bytes,
+            done.rows_read,
+            done.run_micros,
+            done.total_micros,
+        ]
+        .into_iter()
+        .any(|value| i64::try_from(value).is_err())
+        {
+            return Err(problem::unavailable());
+        }
+        let valid = wire::validate_done(&open, &done);
+        let outcome = done.outcome.take();
+        let rows = done.rows_read;
+        progress.done = Some(done);
+        valid.map_err(|f| problem::worker(&f))?;
+        progress.executed = match &outcome {
+            Some(v1::done::Outcome::CanonicalJson(_)) => true,
+            Some(v1::done::Outcome::Failure(f)) => {
+                f.kind() == v1::FailureKind::ProgramFailed || f.reason == "engine_fault"
+            }
+            None => false,
+        };
+        let bytes = match outcome {
+            Some(v1::done::Outcome::Failure(f)) => return Err(problem::worker(&f)),
+            Some(v1::done::Outcome::CanonicalJson(b)) => b,
+            None => return Err(problem::unavailable()),
+        };
+        // validate_done re-canonicalizes the wire bytes. Verify that MCP's
+        // representation, including literal object keys, preserves that value.
+        let result: munarium_core::json::LiteralValue =
+            serde_json::from_slice(&bytes).map_err(|_| problem::unavailable())?;
+        let rendered = serde_json::to_vec(&result.0).map_err(|_| problem::unavailable())?;
+        if wire::canonicalize(&rendered).ok().as_ref() != Some(&bytes) {
+            return Err(problem::unavailable());
+        }
+        let mut value = json!({"profile":contract::PROFILE,"mode":"run","derived":true,
+            "evidence_id":self.id,"artifact_hash":m.artifact_hash,"rows":rows,"coverage":contract::coverage(m),
+            "program_sha256":contract::sha(source),"result_sha256":contract::sha(&bytes),
+            "worker":progress.worker,"invocation_id":self.admission.invocation_id});
+        value["result"] = result.0;
+        let response = super::structured_result("derived", value);
+        if !self.fits(&response) {
+            return Err(problem::too_large());
+        }
+        Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use v1::{done::Outcome, run_reply::Frame, FailureKind};
+    #[tokio::test]
+    async fn terminal_frame_is_unique_bound_to_admission_and_can_explain_a_closed_upload() {
+        let mut progress = Progress::default();
+        let digest = progress.admitted(&[1; 32], vec![2; 32]).unwrap();
+        assert_eq!(progress.worker, Some(format!("sha256:{}", "02".repeat(32))));
+        let frame = |outcome| {
+            Ok(v1::RunReply {
+                frame: Some(Frame::Done(v1::Done {
+                    worker_sha256: digest.clone(),
+                    outcome: Some(outcome),
+                    rows_read: 7,
+                    ..Default::default()
+                })),
+            })
+        };
+        let success = || frame(Outcome::CanonicalJson(b"null".to_vec()));
+        assert!(progress
+            .finish(tokio_stream::iter([success(), success()]), &digest, true)
+            .await
+            .is_err());
+        assert!(progress
+            .finish(tokio_stream::iter([success()]), &digest, false)
+            .await
+            .is_err());
+        let failure = Outcome::Failure(v1::Failure::new(
+            FailureKind::ComputeTimeout,
+            "deadline",
+            "",
+        ));
+        let done = progress
+            .finish(tokio_stream::iter([frame(failure.clone())]), &digest, false)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_read, 7);
+        assert_eq!(done.outcome, Some(failure));
+    }
+}

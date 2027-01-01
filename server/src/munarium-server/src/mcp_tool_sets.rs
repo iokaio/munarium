@@ -14,6 +14,28 @@ pub(crate) struct TestToolSetBackend {
 
 #[cfg(test)]
 impl TestToolSetBackend {
+    #[cfg(feature = "code-mode")]
+    pub(crate) fn compute_switch(
+        &self,
+        tenant: &str,
+    ) -> Result<crate::mcp_compute_switch::Switch, ()> {
+        use crate::mcp_compute_switch::{Switch, KEY};
+        let data = self.inner.lock().map_err(|_| ())?;
+        if data.fail_snapshot {
+            return Err(());
+        }
+        let key = (tenant.to_owned(), KEY.to_owned());
+        Ok(Switch {
+            enabled: data.builtin_enabled.get(&key).copied().unwrap_or(false),
+            changed_by: data
+                .builtin_actions
+                .get(&key)
+                .and_then(|actions| actions.first())
+                .map(|action| action.actor_uid.clone()),
+            decision_id: None,
+        })
+    }
+
     pub(crate) fn set_fail_snapshot(&self, fail: bool) {
         self.inner.lock().unwrap().fail_snapshot = fail;
     }
@@ -158,12 +180,32 @@ pub(crate) const AUDIT_TOOLS: &[&str] = &[
     "get_evidence",
 ];
 
+#[cfg(feature = "code-mode")]
+pub(crate) const EVIDENCE: &str = "evidence";
+
+pub(crate) fn builtin_default_enabled(name: &str) -> bool {
+    matches!(name, DEFAULT_MCP_SET | AUDIT | OPERATOR)
+}
+
 pub(crate) fn builtin(name: &str) -> Option<ResolvedToolSet> {
     match name {
         DEFAULT_MCP_SET => Some(research_builtin()),
         AUDIT => Some(audit_builtin()),
         OPERATOR => Some(operator_builtin()),
+        #[cfg(feature = "code-mode")]
+        EVIDENCE => Some(evidence_builtin()),
         _ => None,
+    }
+}
+
+#[cfg(feature = "code-mode")]
+pub(crate) fn evidence_builtin() -> ResolvedToolSet {
+    ResolvedToolSet {
+        name: EVIDENCE.into(),
+        version: 1,
+        source: ToolSetSource::Builtin,
+        policy: None,
+        tools: vec!["get_evidence", "compute_evidence"],
     }
 }
 
@@ -240,17 +282,12 @@ pub(crate) fn resolve_configured(
         return Err(UnavailableReason::ResearchAlias);
     }
 
-    if matches!(name, AUDIT | OPERATOR) && settings.tool_sets_enabled {
-        if matches!(
-            settings
-                .tool_sets_file
-                .as_ref()
-                .and_then(|file| file.get(tenant, name)),
-            Some(FileSet::Builtin { enabled: false })
-        ) {
-            return Err(UnavailableReason::Disabled);
-        }
-        return builtin(name).ok_or(UnavailableReason::Unknown);
+    if let Some(set) = builtin(name).filter(|_| settings.tool_sets_enabled) {
+        let enabled = settings.tool_sets_file.as_ref().map_or_else(
+            || builtin_default_enabled(name),
+            |file| file.builtin_enabled(tenant, name),
+        );
+        return enabled.then_some(set).ok_or(UnavailableReason::Disabled);
     }
     if let Some(file) = &settings.tool_sets_file {
         return match file.get(tenant, name) {
@@ -279,11 +316,15 @@ pub(crate) fn resolve_configured(
 
 #[derive(Debug)]
 pub(crate) struct ToolSetsFile {
+    #[cfg(feature = "code-mode")]
+    pub(crate) path: Option<std::path::PathBuf>,
+    #[cfg(feature = "code-mode")]
+    pub(crate) compute: BTreeMap<String, crate::mcp_compute_switch::FileChange>,
     entries: BTreeMap<String, BTreeMap<String, FileSet>>,
     digest: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FileSet {
     Builtin {
         enabled: bool,
@@ -301,6 +342,9 @@ struct Document {
     version: u32,
     #[serde(default)]
     sets: Vec<Entry>,
+    #[cfg(feature = "code-mode")]
+    #[serde(default)]
+    compute_evidence: Vec<crate::mcp_compute_switch::FileChange>,
 }
 
 #[derive(Deserialize)]
@@ -366,10 +410,49 @@ impl ToolSetsFile {
             }
         }
 
+        #[cfg(feature = "code-mode")]
+        let compute = {
+            let mut changes = BTreeMap::new();
+            for entry in document.compute_evidence {
+                if entry.tenant.trim().is_empty()
+                    || entry.changed_by.trim().is_empty()
+                    || entry.changed_by.len() > 256
+                    || entry.decision_id.trim().is_empty()
+                    || entry.decision_id.len() > 128
+                    || entry.changed_by.contains('\0')
+                    || entry.decision_id.contains('\0')
+                {
+                    return Err(
+                        "compute_evidence requires a tenant, changed_by and decision_id".into(),
+                    );
+                }
+                if changes.insert(entry.tenant.clone(), entry).is_some() {
+                    return Err("duplicate compute_evidence switch for one tenant".into());
+                }
+            }
+            changes
+        };
         Ok(Self {
+            #[cfg(feature = "code-mode")]
+            path: None,
+            #[cfg(feature = "code-mode")]
+            compute,
             entries,
             digest: hex::encode(Sha256::digest(bytes)),
         })
+    }
+
+    #[cfg(feature = "code-mode")]
+    pub(crate) fn same_sets(&self, other: &Self, tenant: &str) -> bool {
+        self.entries.get(tenant) == other.entries.get(tenant)
+    }
+
+    pub(crate) fn builtin_enabled(&self, tenant: &str, name: &str) -> bool {
+        match self.get(tenant, name) {
+            Some(FileSet::Builtin { enabled }) => *enabled,
+            None => builtin_default_enabled(name),
+            Some(FileSet::Operator { .. }) => false,
+        }
     }
 
     pub(crate) fn get(&self, tenant: &str, name: &str) -> Option<&FileSet> {
@@ -612,6 +695,12 @@ async fn save_operator_set_pg(
                 return Err(ApplyToolSetError::Stale(format!(
                     "tool set '{name}' changed since review"
                 )));
+            }
+            #[cfg(feature = "code-mode")]
+            (ExpectedToolSetState::Compute { .. }, _) => {
+                return Err(ApplyToolSetError::Invalid(
+                    "a switch review cannot save an operator set".into(),
+                ));
             }
             (ExpectedToolSetState::Builtin { .. }, _) => {
                 return Err(ApplyToolSetError::Invalid(
@@ -1012,6 +1101,24 @@ pub(crate) async fn set_builtin_enabled(
         .map_err(ApplyToolSetError::into_kernel)
 }
 
+// The tenant switch shares the audited setting store, never the set
+// resolver. Its reserved key cannot be assigned to an operator set.
+pub(crate) fn is_valid_setting_name(name: &str) -> bool {
+    #[cfg(feature = "code-mode")]
+    if name == crate::mcp_compute_switch::KEY {
+        return true;
+    }
+    is_valid_mcp_set_name(name)
+}
+
+fn setting_version(name: &str) -> Option<i64> {
+    #[cfg(feature = "code-mode")]
+    if name == crate::mcp_compute_switch::KEY {
+        return Some(1);
+    }
+    builtin(name).map(|set| set.version)
+}
+
 async fn set_builtin_enabled_pg(
     pool: &sqlx::PgPool,
     tenant: &str,
@@ -1026,7 +1133,13 @@ async fn set_builtin_enabled_pg(
             "tenant and actor_uid are required".into(),
         ));
     }
-    let set = builtin(name).ok_or_else(|| {
+    #[cfg(feature = "code-mode")]
+    if name == crate::mcp_compute_switch::KEY && (expected.is_none() || decision_id.is_none()) {
+        return Err(ApplyToolSetError::Invalid(
+            "review the compute switch change first".into(),
+        ));
+    }
+    let version = setting_version(name).ok_or_else(|| {
         ApplyToolSetError::Invalid(format!(
             "built-in tool set '{name}' is not available in this Server version"
         ))
@@ -1057,7 +1170,7 @@ async fn set_builtin_enabled_pg(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| ApplyToolSetError::Storage(storage_err(e)))?
-        .unwrap_or(true);
+        .unwrap_or_else(|| builtin_default_enabled(name));
         if cur_enabled != *exp_enabled {
             return Err(ApplyToolSetError::Stale(
                 "built-in set enablement changed since review".into(),
@@ -1092,7 +1205,7 @@ async fn set_builtin_enabled_pg(
         tenant,
         name,
         action,
-        set.version,
+        version,
         enabled,
         actor_uid,
         decision_id,
@@ -1187,10 +1300,10 @@ async fn resolve_membership(
         .fetch_optional(pool)
         .await
         .map_err(|e| ResolveError::Storage(storage_err(e)))?;
-        return match enabled {
-            Some(false) => Err(ResolveError::Unavailable(UnavailableReason::Disabled)),
-            Some(true) | None => Ok(set),
-        };
+        return enabled
+            .unwrap_or_else(|| builtin_default_enabled(name))
+            .then_some(set)
+            .ok_or(ResolveError::Unavailable(UnavailableReason::Disabled));
     }
 
     let row: Option<(i64, bool, bool, Vec<String>)> = sqlx::query_as(
@@ -1246,6 +1359,8 @@ pub(crate) struct TenantToolSetsSnapshot {
     pub research_enabled: bool,
     pub audit_enabled: bool,
     pub operator_enabled: bool,
+    #[cfg(feature = "code-mode")]
+    pub evidence_enabled: bool,
     pub operator_sets: Vec<OperatorToolSetRecord>,
 }
 
@@ -1269,6 +1384,10 @@ pub(crate) enum ExpectedToolSetState {
         retired: bool,
     },
     Builtin {
+        enabled: bool,
+    },
+    #[cfg(feature = "code-mode")]
+    Compute {
         enabled: bool,
     },
 }
@@ -1359,7 +1478,7 @@ pub(crate) async fn load_tenant_snapshot(
                 data.builtin_enabled
                     .get(&(tenant.into(), name.into()))
                     .copied()
-                    .unwrap_or(true)
+                    .unwrap_or_else(|| builtin_default_enabled(name))
             };
             let research_enabled = enabled(DEFAULT_MCP_SET);
             let audit_enabled = enabled(AUDIT);
@@ -1387,6 +1506,8 @@ pub(crate) async fn load_tenant_snapshot(
                 research_enabled,
                 audit_enabled,
                 operator_enabled: enabled(OPERATOR),
+                #[cfg(feature = "code-mode")]
+                evidence_enabled: enabled(EVIDENCE),
                 operator_sets,
             });
         }
@@ -1403,7 +1524,12 @@ pub(crate) async fn load_tenant_snapshot(
             .fetch_all(pool)
             .await
             .map_err(storage_err)?;
-    let enabled = |name: &str| !states.iter().any(|(n, on)| n == name && !on);
+    let enabled = |name: &str| {
+        states
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or_else(|| builtin_default_enabled(name), |(_, on)| *on)
+    };
     let research_enabled = enabled(DEFAULT_MCP_SET);
     let audit_enabled = enabled(AUDIT);
 
@@ -1441,6 +1567,8 @@ pub(crate) async fn load_tenant_snapshot(
         research_enabled,
         audit_enabled,
         operator_enabled: enabled(OPERATOR),
+        #[cfg(feature = "code-mode")]
+        evidence_enabled: enabled(EVIDENCE),
         operator_sets,
     })
 }
@@ -1462,7 +1590,7 @@ pub(crate) async fn load_set_history(
                 .lock()
                 .map_err(|_| munarium_core::KernelError::Storage("test backend lock".into()))?;
             let max = limit as usize;
-            if builtin(name).is_some() {
+            if setting_version(name).is_some() {
                 let actions = data
                     .builtin_actions
                     .get(&(tenant.into(), name.into()))
@@ -1569,7 +1697,35 @@ pub(crate) async fn apply_reviewed_change(
             "a decision ID is required".into(),
         ));
     }
-    if !is_valid_mcp_set_name(&change.name) {
+    // Only a reviewed switch change may write the reserved storage row.
+    #[cfg(feature = "code-mode")]
+    let compute_change;
+    #[cfg(feature = "code-mode")]
+    let change = if change.name == crate::mcp_compute_switch::KEY {
+        let ExpectedToolSetState::Compute { enabled } = change.expected else {
+            return Err(ApplyToolSetError::Invalid(
+                "review the compute switch first".into(),
+            ));
+        };
+        if !change.tools.is_empty()
+            || !matches!(
+                change.action,
+                ReviewedToolSetAction::Enable | ReviewedToolSetAction::Disable
+            )
+        {
+            return Err(ApplyToolSetError::Invalid(
+                "expected a switch change".into(),
+            ));
+        }
+        compute_change = ReviewedToolSetChange {
+            expected: ExpectedToolSetState::Builtin { enabled },
+            ..change.clone()
+        };
+        &compute_change
+    } else {
+        change
+    };
+    if !is_valid_setting_name(&change.name) {
         return Err(ApplyToolSetError::Invalid(format!(
             "invalid tool set name '{}'",
             change.name
@@ -1615,7 +1771,7 @@ async fn apply_reviewed_change_pg(
         }
         ReviewedToolSetAction::Enable | ReviewedToolSetAction::Disable => {
             let target_enabled = change.action == ReviewedToolSetAction::Enable;
-            if let Some(set) = builtin(&change.name) {
+            if let Some(version) = setting_version(&change.name) {
                 let enabled = set_builtin_enabled_pg(
                     pool,
                     tenant,
@@ -1628,8 +1784,8 @@ async fn apply_reviewed_change_pg(
                 .await?;
                 Ok(ToolSetHead {
                     tenant_id: tenant.to_string(),
-                    name: set.name,
-                    current_version: set.version,
+                    name: change.name.clone(),
+                    current_version: version,
                     enabled,
                     retired: false,
                     updated_by: actor_uid.to_string(),
@@ -1681,7 +1837,7 @@ fn resolve_from_test_backend(
             .builtin_enabled
             .get(&(tenant.into(), name.into()))
             .copied()
-            .unwrap_or(true);
+            .unwrap_or_else(|| builtin_default_enabled(name));
         return if enabled {
             Ok(set)
         } else {
@@ -1854,7 +2010,7 @@ fn apply_reviewed_change_test(
         ReviewedToolSetAction::Enable | ReviewedToolSetAction::Disable => {
             let target_enabled = change.action == ReviewedToolSetAction::Enable;
             let action_name = if target_enabled { "enable" } else { "disable" };
-            if let Some(set) = builtin(&change.name) {
+            if let Some(version) = setting_version(&change.name) {
                 let ExpectedToolSetState::Builtin {
                     enabled: expected_enabled,
                 } = change.expected
@@ -1864,7 +2020,11 @@ fn apply_reviewed_change_test(
                     ));
                 };
                 let key = (tenant.to_string(), change.name.clone());
-                let cur_enabled = data.builtin_enabled.get(&key).copied().unwrap_or(true);
+                let cur_enabled = data
+                    .builtin_enabled
+                    .get(&key)
+                    .copied()
+                    .unwrap_or_else(|| builtin_default_enabled(&change.name));
                 if cur_enabled != expected_enabled {
                     return Err(ApplyToolSetError::Stale(
                         "built-in set enablement changed since review".into(),
@@ -1879,11 +2039,11 @@ fn apply_reviewed_change_test(
                 data.builtin_actions
                     .entry(key)
                     .or_default()
-                    .insert(0, action_row(action_name, set.version, target_enabled));
+                    .insert(0, action_row(action_name, version, target_enabled));
                 Ok(ToolSetHead {
                     tenant_id: tenant.to_string(),
-                    name: set.name,
-                    current_version: set.version,
+                    name: change.name.clone(),
+                    current_version: version,
                     enabled: target_enabled,
                     retired: false,
                     updated_by: actor_uid.to_string(),

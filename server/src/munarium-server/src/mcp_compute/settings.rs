@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A configured endpoint is visible even during a worker outage.
+use crate::mcp::McpSettings;
+use std::time::Duration;
+use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
+
+#[derive(Clone)]
+pub(crate) struct Connection {
+    pub(super) files: [String; 4],
+    #[cfg(test)]
+    pub(crate) test_channel: Option<tonic::transport::Channel>,
+}
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("configured compute endpoint")
+    }
+}
+
+const KEYS: [&str; 4] = [
+    "MUNARIUM_COMPUTE_URL",
+    "MUNARIUM_COMPUTE_CA_FILE",
+    "MUNARIUM_COMPUTE_CERT_FILE",
+    "MUNARIUM_COMPUTE_KEY_FILE",
+];
+
+impl Connection {
+    pub(crate) fn from_lookup(
+        get: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<Self>, String> {
+        let settings = KEYS.map(get);
+        if settings.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let missing: Vec<_> = KEYS
+            .iter()
+            .zip(&settings)
+            .filter_map(|(k, v)| v.is_none().then_some(*k))
+            .collect();
+        let [Some(url), Some(ca), Some(cert), Some(key)] = settings else {
+            return Err(format!(
+                "Compute requires all four settings. Missing {}",
+                missing.join(", ")
+            ));
+        };
+        let connection = Self {
+            files: [url, ca, cert, key],
+            #[cfg(test)]
+            test_channel: None,
+        };
+        connection.endpoint()?;
+        Ok(Some(connection))
+    }
+
+    /// Parse each new file set as one unit. A rotation in progress may
+    /// temporarily refuse a call, never fall back to plaintext.
+    pub(super) fn endpoint(&self) -> Result<Endpoint, String> {
+        let [url, ca, cert, key] = &self.files;
+        let endpoint =
+            Endpoint::from_shared(url.clone()).map_err(|_| "invalid MUNARIUM_COMPUTE_URL")?;
+        let uri = endpoint.uri();
+        if uri.scheme_str() != Some("https")
+            || uri.host().is_none()
+            || uri.path() != "/"
+            || uri.query().is_some()
+            || uri.authority().is_some_and(|a| a.as_str().contains('@'))
+        {
+            return Err("MUNARIUM_COMPUTE_URL must be an HTTPS origin without credentials".into());
+        }
+        let read =
+            |path: &str, k: &str| std::fs::read(path).map_err(|_| format!("cannot read {k}"));
+        let tls = ClientTlsConfig::new()
+            .ca_certificate(Certificate::from_pem(read(ca, KEYS[1])?))
+            .identity(Identity::from_pem(
+                read(cert, KEYS[2])?,
+                read(key, KEYS[3])?,
+            ));
+        let endpoint = endpoint
+            .connect_timeout(Duration::from_secs(2))
+            .tls_config(tls)
+            .map_err(|_| "invalid compute CA, client certificate or private key")?;
+        Ok(endpoint)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(channel: tonic::transport::Channel) -> Self {
+        Self {
+            files: Default::default(),
+            test_channel: Some(channel),
+        }
+    }
+}
+
+// The text block quotes JSON a second time. In the worst case each byte
+// requires another backslash. Leave room for the fixed fields, ids and
+// protocol wrapper, then check the actual variable coverage before release.
+pub(crate) const MIN_REPLY: usize = 3 * super::contract::OUTPUT_BYTES + 8192;
+pub(crate) fn check_reply_size(s: &McpSettings) -> Result<(), String> {
+    if s.compute.is_some() && s.result_max_bytes < MIN_REPLY {
+        return Err(format!(
+            "MUNARIUM_MCP_RESULT_MAX_BYTES must be at least {MIN_REPLY} with a compute worker"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn absent_incomplete_and_plaintext_settings() {
+        assert!(McpSettings::from_lookup(|_| None)
+            .unwrap()
+            .compute
+            .is_none());
+        for missing in KEYS {
+            let err = McpSettings::from_lookup(|k| {
+                (KEYS.contains(&k) && k != missing).then(|| "present".into())
+            })
+            .unwrap_err();
+            assert!(err.contains(missing));
+        }
+        let err =
+            McpSettings::from_lookup(|k| KEYS.contains(&k).then(|| "http://localhost".into()))
+                .unwrap_err();
+        assert!(err.contains("HTTPS"));
+    }
+    #[tokio::test]
+    async fn describe_uses_mutual_tls_and_reloads_credentials_for_each_connection() {
+        use crate::test_support::certs::{LeafFault, RunPki};
+        use munarium_compute_wire::{fake::FakeWorker, v1::compute_server::ComputeServer};
+        use tokio_stream::wrappers::TcpListenerStream;
+        use tonic::transport::{Server, ServerTlsConfig};
+        let pki = RunPki::generate();
+        let worker = pki.leaf(LeafFault::None);
+        let client = rcgen::generate_simple_self_signed(vec!["munarium-server".into()]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let [ca, cert, key] =
+            ["ca.pem", "client.pem", "client.key"].map(|name| dir.path().join(name));
+        std::fs::write(&ca, pki.ca_pem()).unwrap();
+        std::fs::write(&cert, client.cert.pem()).unwrap();
+        std::fs::write(&key, client.signing_key.serialize_pem()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let tls = ServerTlsConfig::new()
+            .identity(Identity::from_pem(worker.cert_pem, worker.key_pem))
+            .client_ca_root(Certificate::from_pem(client.cert.pem()));
+        let service = Server::builder()
+            .tls_config(tls)
+            .unwrap()
+            .add_service(ComputeServer::new(FakeWorker::default()));
+        let task = tokio::spawn(service.serve_with_incoming(TcpListenerStream::new(listener)));
+        let setup = |output: usize| {
+            McpSettings::from_lookup(|name| match name {
+                "MUNARIUM_COMPUTE_URL" => Some(url.clone()),
+                "MUNARIUM_COMPUTE_CA_FILE" => Some(ca.display().to_string()),
+                "MUNARIUM_COMPUTE_CERT_FILE" => Some(cert.display().to_string()),
+                "MUNARIUM_COMPUTE_KEY_FILE" => Some(key.display().to_string()),
+                "MUNARIUM_MCP_RESULT_MAX_BYTES" => Some(output.to_string()),
+                _ => None,
+            })
+        };
+        assert!(setup(MIN_REPLY - 1)
+            .unwrap_err()
+            .contains("MUNARIUM_MCP_RESULT_MAX_BYTES"));
+        let connection = setup(MIN_REPLY).unwrap().compute.unwrap();
+        let version = Some(format!("sha256:{}", "07".repeat(32)));
+        assert_eq!(connection.describe().await, version);
+        std::fs::write(&ca, pki.untrusted_ca_pem()).unwrap();
+        assert!(connection.describe().await.is_none());
+        std::fs::write(&ca, pki.ca_pem()).unwrap();
+        std::fs::write(&key, "invalid").unwrap();
+        assert!(connection.describe().await.is_none());
+        std::fs::write(&key, client.signing_key.serialize_pem()).unwrap();
+        assert_eq!(connection.describe().await, version);
+        task.abort();
+    }
+    #[tokio::test]
+    async fn configured_reply_minimum_is_inclusive() {
+        let mut settings = McpSettings {
+            compute: Some(Connection::fixture(
+                Endpoint::from_static("http://127.0.0.1:1").connect_lazy(),
+            )),
+            result_max_bytes: MIN_REPLY - 1,
+            ..Default::default()
+        };
+        assert!(check_reply_size(&settings).is_err());
+        settings.result_max_bytes += 1;
+        assert!(check_reply_size(&settings).is_ok());
+    }
+}

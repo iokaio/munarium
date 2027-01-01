@@ -49,6 +49,8 @@ pub(crate) fn retry_hint(slug: &str) -> Option<(bool, &'static str)> {
         | "issuer-keys-unavailable"
         | "datastore-unavailable"
         | "inference-stage-unavailable"
+        | "compute-unavailable"
+        | "compute-timeout"
         | "mcp-audit-unavailable"
         | "mcp-allowance-exhausted"
         | "mcp-accounting-unavailable" => Some((false, "retry_later")),

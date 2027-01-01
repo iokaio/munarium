@@ -1256,6 +1256,16 @@ impl AppState {
 
         state.retrieval.start(&state);
         Documents::start(&state);
+        #[cfg(feature = "code-mode")]
+        if let Some(connection) = state.mcp.settings.compute.clone() {
+            state.workers.start(async move {
+                if connection.describe().await.is_none() {
+                    tracing::warn!(
+                        "configured compute worker unavailable or incompatible at startup"
+                    );
+                }
+            });
+        }
         state.start_mcp();
         Ok(state)
     }
@@ -1819,7 +1829,6 @@ impl AppState {
 
     /// Consult the shared issuance record. Only HS256 can opt out.
     pub async fn check_revocation(&self, access: &munarium_access::AccessCtx) -> Result<()> {
-        let tenant_id = &access.tenant_id;
         let jti = &access.jti;
         if crate::applications::is_application_token(jti) {
             return crate::applications::check_live(self, access).await;
@@ -1830,6 +1839,17 @@ impl AppState {
         let Some(pool) = self.pg_pool() else {
             return Ok(());
         };
+        Self::lookup_revocation(pool, access, false).await
+    }
+
+    /// Code Mode requires a row for Server-issued tokens even when general checks are disabled.
+    pub(crate) async fn lookup_revocation<'a>(
+        pool: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+        access: &munarium_access::AccessCtx,
+        require_record: bool,
+    ) -> Result<()> {
+        let tenant_id = &access.tenant_id;
+        let jti = &access.jti;
         let revoked: Option<(Option<chrono::DateTime<chrono::Utc>>,)> = sqlx::query_as(
             "SELECT revoked_at FROM access_tokens WHERE tenant_id = $1 AND jti = $2",
         )
@@ -1839,6 +1859,9 @@ impl AppState {
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
         match revoked {
+            None if require_record => Err(KernelError::Forbidden(
+                "The required token issuance record is missing.".into(),
+            )),
             Some((Some(_),)) => Err(KernelError::Unauthenticated(TOKEN_REVOKED_DETAIL.into())),
             _ => Ok(()),
         }

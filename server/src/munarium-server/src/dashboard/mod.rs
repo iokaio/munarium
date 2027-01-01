@@ -3457,6 +3457,75 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "code-mode")]
+    #[tokio::test]
+    async fn code_mode_credential_preview_rechecks_switch_and_scopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sets.json");
+        let write = |on: bool| {
+            std::fs::write(&path,serde_json::json!({
+            "version":1,"sets":[{"name":"evidence","tenant":"t","enabled":true}],
+            "compute_evidence":[{"tenant":"t","enabled":on,"changed_by":"ops","decision_id":"dec"}]
+        }).to_string()).unwrap()
+        };
+        write(true);
+        let settings = crate::mcp::McpSettings {
+            compute: Some(crate::mcp_compute::test_config()),
+            ..crate::mcp::McpSettings::from_lookup(|k| match k {
+                "MUNARIUM_MCP" | "MUNARIUM_MCP_TOOL_SETS" => Some("enabled".into()),
+                "MUNARIUM_MCP_TOOL_SETS_FILE" => Some(path.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .unwrap()
+        };
+        let state = AppState::new_with_mcp(test_config(static_auth()), settings)
+            .await
+            .unwrap();
+        let csrf = csrf_for(&state, "m");
+        for grant in [false, true] {
+            let mut scopes = vec!["mcp".into(), "evidence_read".into()];
+            if grant {
+                scopes.push("evidence_code".into());
+            }
+            let bearer = munarium_access::issue_with_mcp_sets(
+                state.config.token_secret.as_ref().unwrap(),
+                "reader",
+                "t",
+                1,
+                Vec::new(),
+                scopes,
+                None,
+                Some(vec!["evidence".into()]),
+                3600,
+                "tok-reader".into(),
+            )
+            .unwrap()
+            .0;
+            for on in [true, false] {
+                write(on);
+                let form = format!(
+                    "_csrf={csrf}&credential={}&protocol_version={}",
+                    inventory::urlencode(&bearer),
+                    crate::mcp::MODERN
+                );
+                let preview = post_form(&state, "/admin/mcp/tool-sets/preview", "m", &form).await;
+                assert_eq!(preview.status(), StatusCode::OK);
+                let html = body_string(preview).await;
+                assert!(!html.contains(&bearer));
+                let row = html
+                    .split("</tr>")
+                    .find(|s| s.contains("<code>/mcp/evidence</code>"))
+                    .unwrap();
+                assert!(row.contains("get_evidence"));
+                assert_eq!(row.contains("compute_evidence"), grant && on);
+            }
+        }
+        std::fs::write(&path, br#"{"version":1,"sets":[],"compute_evidence":[{"tenant":"t","enabled":true,"changed_by":"file-canary","decision_id":"dec"}]}"#).unwrap();
+        let page = body_string(get(&state, "/admin/mcp/tool-sets", Some("m"), false).await).await;
+        assert!(page.contains("sets changed since startup"));
+        assert!(!page.contains("file-canary"));
+    }
+
     #[tokio::test]
     async fn a3_preview_matches_complete_listing_for_each_revision_and_result_limit() {
         let file = Arc::new(
@@ -4388,6 +4457,116 @@ mod tests {
         let body = body_string(resp).await;
         assert!(!body.contains(&other_tok));
         assert!(!body.contains("other-desk"));
+    }
+
+    #[cfg(feature = "code-mode")]
+    #[tokio::test]
+    async fn code_mode_console_reviews_tenant_switch_and_records_each_change() {
+        use crate::mcp_compute_switch::{enabled, KEY};
+        let auth = AuthMode::Static(vec![(
+            "m".into(),
+            "t".into(),
+            crate::config::StaticRole::Mgmt,
+        )]);
+        let inactive = AppState::new_with_mcp(
+            test_config(auth.clone()),
+            crate::mcp::McpSettings {
+                compute: Some(crate::mcp_compute::test_config()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let page =
+            body_string(get(&inactive, "/admin/mcp/tool-sets", Some("m"), false).await).await;
+        assert!(page.contains("probe inactive") && !page.contains("action=compute-on"));
+        assert!(!enabled(&inactive, "t").await);
+        let settings = crate::mcp::McpSettings {
+            enabled: true,
+            tool_sets_enabled: true,
+            ..Default::default()
+        };
+        let state = AppState::new_with_mcp(test_config(auth), settings)
+            .await
+            .unwrap();
+        let backend = state
+            .mcp
+            .tool_sets_test_backend
+            .get_or_init(Default::default);
+        let csrf = csrf_for(&state, "m");
+        let root = "/admin/mcp/tool-sets";
+        let get_page = |query: &'static str, readonly| {
+            let state = state.clone();
+            async move {
+                let response = get(&state, &format!("{root}{query}"), Some("m"), readonly).await;
+                let status = response.status();
+                (status, body_string(response).await)
+            }
+        };
+        let (_, page) = get_page("", false).await;
+        for word in [
+            "Code Mode switch",
+            "not configured",
+            "Review turning Code Mode on",
+            "/mcp/evidence",
+        ] {
+            assert!(page.contains(word), "{word}");
+        }
+        assert!(!get_page("", true).await.1.contains("action=compute-on"));
+        for path in [
+            "/review?action=enable&name=munarium-compute_evidence",
+            "/review?action=create&name=munarium-compute_evidence&tools=search",
+            "/review?action=edit&name=research&tools=compute_evidence",
+            "/review?action=copy&name=research&source=evidence",
+            "/review?action=create&name=research&tools=compute_evidence",
+        ] {
+            assert!(get_page(path, false).await.0.is_client_error());
+        }
+        let (_, evidence) = get_page("/review?action=enable&name=evidence", false).await;
+        assert!(evidence.contains("Enable evidence") && evidence.contains("POST /mcp/evidence"));
+        for (on, query) in [
+            (true, "/review?action=compute-on"),
+            (false, "/review?action=compute-off"),
+        ] {
+            let (status, body) = get_page(query, false).await;
+            assert_eq!(status, StatusCode::OK);
+            html_checks::assert_operable("/admin/mcp/tool-sets/review", &body);
+            let plan = plan_in(&body).unwrap();
+            let change = body
+                .split_once(r#"name="change" value=""#)
+                .unwrap()
+                .1
+                .split_once('"')
+                .unwrap()
+                .0;
+            let confirm = |token: &str, id: &str| {
+                let form = format!(
+                    "_csrf={token}&plan={plan}&change={}&confirm={KEY}&decision_id={id}",
+                    inventory::urlencode(change)
+                );
+                let state = state.clone();
+                async move {
+                    post_form(&state, "/admin/mcp/tool-sets/confirm", "m", &form)
+                        .await
+                        .status()
+                }
+            };
+            assert!(confirm("bad", "dec").await.is_client_error());
+            assert!(confirm(&csrf, "").await.is_client_error());
+            assert_eq!(enabled(&state, "t").await, !on);
+            assert_eq!(confirm(&csrf, "decision-1").await, StatusCode::SEE_OTHER);
+            assert_eq!(enabled(&state, "t").await, on);
+            assert!(!enabled(&state, "other").await);
+            assert_eq!(confirm(&csrf, "stale").await, StatusCode::CONFLICT);
+            assert!(get_page("", false).await.1.contains("admin-console"));
+        }
+        let (_, history) = get_page("/history/munarium-compute_evidence", false).await;
+        assert_eq!(history.matches("decision-1").count(), 2);
+        assert!(!history.contains("stale"));
+        crate::mcp_compute_switch::set_for_test(&state, "t", true).await;
+        backend.set_fail_snapshot(true);
+        assert!(!enabled(&state, "t").await);
+        assert!(get_page("", false).await.1.contains("treated as off"));
     }
 
     #[tokio::test]

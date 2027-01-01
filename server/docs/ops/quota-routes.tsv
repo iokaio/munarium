@@ -527,3 +527,4 @@ MCP tool	ask	tools/call	included	no second charge on internal dispatch
 MCP tool	get_session	tools/call	included	no second charge on internal dispatch
 MCP tool	close_session	tools/call	included	no second charge on internal dispatch
 MCP tool	get_evidence	tools/call	included	no second charge on internal dispatch
+MCP tool	compute_evidence	tools/call	included	code-mode builds only, no second charge on internal dispatch

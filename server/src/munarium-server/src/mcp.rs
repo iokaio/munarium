@@ -77,6 +77,8 @@ pub struct McpSettings {
     pub enabled: bool,
     /// Enables named sets and per-tenant enablement.
     pub tool_sets_enabled: bool,
+    #[cfg(feature = "code-mode")]
+    pub(crate) compute: Option<crate::mcp_compute::Connection>,
     /// When present, the file is the exclusive source for configured sets.
     pub tool_sets_file: Option<Arc<ToolSetsFile>>,
     /// `MUNARIUM_MCP_ALLOWED_ORIGINS`: exact `Origin` values accepted when a
@@ -131,6 +133,8 @@ impl Default for McpSettings {
         Self {
             enabled: false,
             tool_sets_enabled: false,
+            #[cfg(feature = "code-mode")]
+            compute: None,
             tool_sets_file: None,
             allowed_origins: Vec::new(),
             max_concurrency: munarium_limits::Limit::McpRequests.default_value() as usize,
@@ -242,12 +246,20 @@ impl McpSettings {
                     .map_err(|error| format!("{setting}: cannot read {path}: {error}"))?;
                 let file =
                     ToolSetsFile::parse(&bytes).map_err(|error| format!("{setting}: {error}"))?;
+                #[cfg(feature = "code-mode")]
+                let file = {
+                    let mut file = file;
+                    file.path = Some(path.into());
+                    file
+                };
                 Some(Arc::new(file))
             }
         };
         let s = Self {
             enabled: switch("MUNARIUM_MCP", false)?,
             tool_sets_enabled,
+            #[cfg(feature = "code-mode")]
+            compute: crate::mcp_compute::Connection::from_lookup(get)?,
             tool_sets_file,
             allowed_origins,
             max_concurrency: bounded(
@@ -293,6 +305,8 @@ impl McpSettings {
                 munarium_limits::Limit::WholeTableTimeout.max(),
             )?,
         };
+        #[cfg(feature = "code-mode")]
+        crate::mcp_compute::check_reply_size(&s)?;
         if s.key_max_validity_secs <= s.call_deadline_secs {
             return Err(format!(
                 "MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS ({}) must exceed \
@@ -307,6 +321,8 @@ impl McpSettings {
     /// startup with an actionable message; a disabled endpoint checks nothing
     /// here, so the default configuration can never fail on MCP grounds.
     pub fn check_compatible(&self, config: &crate::config::Config) -> Result<(), String> {
+        #[cfg(feature = "code-mode")]
+        crate::mcp_compute::check_reply_size(self)?;
         if !self.enabled {
             return Ok(());
         }
@@ -1164,7 +1180,7 @@ async fn handle(
             }))
         }
         (_, "ping") => Ok(json!({})),
-        (_, "tools/list") => Ok(crate::mcp_tools::list(&state, &caller, &resolved_set)),
+        (_, "tools/list") => Ok(crate::mcp_tools::list(&state, &caller, &resolved_set).await),
         (_, "tools/call") => {
             let request_id = crate::middleware::new_request_id();
             crate::mcp_tools::call(

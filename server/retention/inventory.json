@@ -928,6 +928,43 @@
         "coverage": "History fixtures prove their stated invariants, not general retention deadlines."
       }
     },
+    "compute_programs": {
+      "retrieval_exclusion": {
+        "read": "No program read route or search index exists.",
+        "cleanup": "The purge marker removes unheld programs. Without a sweep or expiry, only an explicit purge removes them.",
+        "holds": "Lifting a hold removes the program only if the evidence was purged.",
+        "restore": "Reconcile evidence purges and holds before restoring service. Backups are separate copies.",
+        "coverage": "No application read route. The inventory does not verify database permissions."
+      },
+      "access_revocation": {
+        "read": "A token change affects future authority. It grants no access to stored text.",
+        "cleanup": "The purge marker removes unheld programs. Without a sweep or expiry, only an explicit purge removes them.",
+        "holds": "Lifting a hold removes the program only if the evidence was purged.",
+        "restore": "Reconcile evidence purges and holds before restoring service. Backups are separate copies.",
+        "coverage": "Revocation changes access, not storage. No program retrieval endpoint exists."
+      },
+      "logical_removal": {
+        "read": "The program remains attached to its evidence until purge.",
+        "cleanup": "The purge marker removes unheld programs. Without a sweep or expiry, only an explicit purge removes them.",
+        "holds": "Lifting a hold removes the program only if the evidence was purged.",
+        "restore": "Reconcile evidence purges and holds before restoring service. Backups are separate copies.",
+        "coverage": "Logical removal does not by itself delete the program."
+      },
+      "physical_erasure": {
+        "read": "An operator purge or sweep deletes the program when the evidence is marked purged.",
+        "cleanup": "The purge marker removes unheld programs. Without a sweep or expiry, only an explicit purge removes them.",
+        "holds": "Lifting a hold removes the program only if the evidence was purged.",
+        "restore": "Reconcile evidence purges and holds before restoring service. Backups are separate copies.",
+        "coverage": "Migration 0129 trigger tests cover purge and hold ordering. Backup erasure is outside this check."
+      },
+      "protected_retention": {
+        "read": "A legal hold preserves the program even if placed during a purge.",
+        "cleanup": "The purge marker removes unheld programs. Without a sweep or expiry, only an explicit purge removes them.",
+        "holds": "Lifting a hold removes the program only if the evidence was purged.",
+        "restore": "Reconcile evidence purges and holds before restoring service. Backups are separate copies.",
+        "coverage": "Migration 0129 trigger tests cover purge and hold ordering. Backup erasure is outside this check."
+      }
+    },
     "mcp": {
       "retrieval_exclusion": {
         "read": "Holds no corpus content: tool names, identifiers, status, token counts and digests only; collection exclusion does not apply.",
@@ -937,7 +974,7 @@
         "coverage": "Gap: no universal exclusion fixture across all surfaces."
       },
       "access_revocation": {
-        "read": "Every MCP request re-verifies the token (revocation with MUNARIUM_TOKEN_REVOCATION_CHECK=true); receipts recheck current resource authority and retention before revealing anything, and absent and inaccessible keys look the same.",
+        "read": "Every MCP request re-verifies the token (revocation with MUNARIUM_TOKEN_REVOCATION_CHECK=true and always for compute_evidence); receipts recheck current resource authority and retention before revealing anything, and absent and inaccessible keys look the same.",
         "cleanup": "Revocation does not erase audit, receipt or accounting rows.",
         "holds": "Retention/hold grants no authority.",
         "restore": "Reconcile the token deny-list before serving a restore.",
@@ -952,7 +989,7 @@
       },
       "physical_erasure": {
         "read": "No per-row erasure API.",
-        "cleanup": "mcp_operations rows are deleted one day after their immutable expiry by a janitor that runs only while MUNARIUM_MCP=enabled, which records each deleted key's identity in mcp_operation_tombstones in the same statement; mcp_operation_tombstones, mcp_invocations, mcp_token_attempts, their scopes and mcp_bound_violations are never pruned by the server, and an operator may delete them directly.",
+        "cleanup": "mcp_operations rows are deleted one day after their immutable expiry by a janitor that runs only while MUNARIUM_MCP=enabled, which records each deleted key's identity in mcp_operation_tombstones in the same statement; mcp_operation_tombstones, mcp_invocations, mcp_compute_completions, mcp_token_attempts, their scopes and mcp_bound_violations are never pruned by the server, and an operator may delete them directly.",
         "holds": "No per-row hold.",
         "restore": "No durable erasure journal/replay contract; restored state cannot claim general erasure compliance.",
         "coverage": "Gap: no all-copy erasure, partial-failure or backup-restore closure fixture."
@@ -3444,6 +3481,61 @@
         "src/munarium-server/src/inference.rs"
       ]
     },
+    "mcp_compute_completions": {
+      "columns": {
+        "invocation_id": "text",
+        "tenant_id": "text",
+        "evidence_id": "text",
+        "artifact_hash": "text",
+        "program_sha256": "text",
+        "result_sha256": "text",
+        "worker": "text",
+        "fuel_used": "bigint",
+        "peak_memory_bytes": "bigint",
+        "rows_read": "bigint",
+        "worker_ms": "bigint",
+        "elapsed_ms": "bigint",
+        "outcome": "text",
+        "completed_at": "timestamptz"
+      },
+      "content": "Invocation, tenant and evidence ids, digests, worker version, usage, timing and outcome only. Operators retain these audit records. Server never prunes them.",
+      "json_content": {},
+      "owner": "Tenant evidence and database operators.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0129_compute_evidence.sql"
+      ]
+    },
+    "mcp_compute_leases": {
+      "columns": {
+        "tenant_id": "text",
+        "token_jti": "text",
+        "invocation_id": "text",
+        "expires_at": "timestamptz"
+      },
+      "content": "One temporary reservation per tenant and token id. Server releases by invocation id. An expired row left by a crash grants nothing and the next request can replace it. Operators may remove expired rows.",
+      "json_content": {},
+      "owner": "Tenant evidence and database operators.",
+      "policy": "mcp",
+      "origins": [
+        "src/munarium-store-pg/migrations/0129_compute_evidence.sql"
+      ]
+    },
+    "mcp_compute_programs": {
+      "columns": {
+        "invocation_id": "text",
+        "tenant_id": "text",
+        "evidence_id": "text",
+        "program": "bytea"
+      },
+      "content": "Exact program bytes. Treat as evidence content. There is no application read route. Database operators control retained copies.",
+      "json_content": {},
+      "owner": "Tenant evidence and database operators.",
+      "policy": "compute_programs",
+      "origins": [
+        "src/munarium-store-pg/migrations/0129_compute_evidence.sql"
+      ]
+    },
     "mcp_invocations": {
       "columns": {
         "invocation_id": "text",
@@ -3526,13 +3618,14 @@
         "updated_at": "timestamptz",
         "updated_by": "text"
       },
-      "content": "Per-tenant enablement overrides for compiled built-in MCP tool sets (such as disabling research): tenant, built-in set name, enablement flag, timestamp, and operator uid.",
+      "content": "Per-tenant enablement overrides for compiled built-in MCP tool sets and the reserved munarium-compute_evidence switch (absent means off): tenant, built-in set name, enablement flag, timestamp, and operator uid.",
       "json_content": {},
       "owner": "Tenant operators (mgmt role) and the database operator, who controls retained copies.",
       "policy": "mcp",
       "origins": [
         "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql",
-        "src/munarium-server/src/mcp_tool_sets.rs"
+        "src/munarium-server/src/mcp_tool_sets.rs",
+        "src/munarium-server/src/mcp_compute_switch.rs"
       ]
     },
     "mcp_tool_set_actions": {
@@ -3547,7 +3640,7 @@
         "decision_id": "text",
         "recorded_at": "timestamptz"
       },
-      "content": "Audit trail of per-tenant MCP tool set store mutations (create, update, enable, disable, retire): action id, tenant, set name, action kind, set version, resulting enablement, actor uid, optional decision id, and timestamp.",
+      "content": "Audit trail of per-tenant MCP tool set and Code Mode switch mutations (create, update, enable, disable, retire): action id, tenant, set name, action kind, set version, resulting enablement, actor uid, optional decision id, and timestamp.",
       "json_content": {},
       "owner": "Tenant operators (mgmt role) and the database operator, who controls retained copies.",
       "policy": "mcp",

@@ -44,6 +44,17 @@ impl PgEvidenceStore {
     }
 }
 
+/// Serialize a compute release with edits to the access class or purge state.
+pub async fn lock_for_compute(
+    db: &mut sqlx::PgConnection,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<EvidenceArtifact>> {
+    let row=sqlx::query(&format!("SELECT {ARTIFACT_COLS} FROM evidence_artifacts WHERE tenant_id=$1 AND evidence_id=$2 FOR SHARE"))
+        .bind(tenant).bind(id).fetch_optional(db).await.map_err(storage_err)?;
+    row.as_ref().map(row_to_artifact).transpose()
+}
+
 fn row_to_artifact(row: &sqlx::postgres::PgRow) -> Result<EvidenceArtifact> {
     let manifest_json: serde_json::Value = row.get("manifest");
     let mut manifest: EvidenceManifest = serde_json::from_value(manifest_json)

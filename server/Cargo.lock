@@ -2609,6 +2609,7 @@ dependencies = [
  "munarium-api-conv",
  "munarium-api-types",
  "munarium-authoring",
+ "munarium-compute-wire",
  "munarium-core",
  "munarium-datastore",
  "munarium-docintel-az",

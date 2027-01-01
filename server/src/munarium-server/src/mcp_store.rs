@@ -23,6 +23,10 @@ fn storage(e: sqlx::Error) -> KernelError {
 pub struct Faults {
     pub fail_before_commit: std::sync::atomic::AtomicBool,
     pub lose_ack: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "code-mode")]
+    pub lose_compute_ack: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "code-mode")]
+    pub describe_pause: SessionPause,
     pub delay_ms: std::sync::atomic::AtomicU64,
     pub fail_session_checkpoint: std::sync::atomic::AtomicBool,
     pub before_session_checkpoint: SessionPause,
@@ -762,3 +766,7 @@ pub async fn activity(state: &crate::state::AppState, tenant: &str) -> Result<Ac
         unknown,
     })
 }
+
+#[cfg(test)]
+#[path = "mcp_compute_retention_tests.rs"]
+mod compute_retention;

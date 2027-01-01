@@ -12,6 +12,8 @@ name = "munarium-server"
 path = "src/main.rs"
 
 [features]
+# Experimental until containment review and client qualification pass.
+code-mode = ["dep:munarium-compute-wire"]
 # Qualification only: tests must establish compatibility before production use.
 json-arbitrary-precision = ["serde_json/arbitrary_precision"]
 # The approximate vector engine, forwarded down to munarium-datastore. Off by
@@ -20,6 +22,7 @@ json-arbitrary-precision = ["serde_json/arbitrary_precision"]
 vector-diskann = ["munarium-retrieval/vector-diskann"]
 
 [dependencies]
+munarium-compute-wire = { path = "../munarium-compute-wire", optional = true }
 caseless = "=0.2.2"
 unicode-normalization = "=0.1.25"
 munarium-limits = { path = "../munarium-limits" }
@@ -98,5 +101,6 @@ tempfile = "=3.27.0"
 ring = { workspace = true }
 
 [dev-dependencies]
+munarium-compute-wire = { path = "../munarium-compute-wire", features = ["test-worker"] }
 ed25519-dalek = { workspace = true }
 syn = { version = "2", features = ["full", "visit"] }

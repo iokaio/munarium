@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The compiled MCP tool table and its dispatcher (MCP-RULE-3, §5–§7).
 //!
-//! **Closed table.** Six tools with compiled handlers: allowlisted native routes
+//! **Closed table.** Tools with compiled handlers: allowlisted native routes
 //! (with percent-encoded path values) and dedicated bounded reads. The
 //! caller supplies no route, method or query. A unit test enumerates every
 //! form against a separately maintained allowlist.
@@ -159,6 +159,11 @@ const fn operator_tool(
     }
 }
 
+#[cfg(feature = "code-mode")]
+pub(crate) const COMPUTE_PROGRAM_BYTES: usize = 8192;
+#[cfg(feature = "code-mode")]
+pub(crate) const COMPUTE_ID_BYTES: usize = 256;
+
 /// The compiled catalog, in fixed listing order.
 pub const CATALOG: &[ToolSpec] = &[
     ToolSpec {
@@ -231,6 +236,17 @@ pub const CATALOG: &[ToolSpec] = &[
         read_only: true,
         destructive: false,
     },
+    #[cfg(feature = "code-mode")]
+    ToolSpec {
+        name: "compute_evidence",
+        title: "Compute over sealed evidence",
+        description: r#"Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash."#,
+        scopes: &[munarium_access::SCOPE_MCP, E, munarium_access::SCOPE_EVIDENCE_CODE],
+        keyed: false,
+        paid: false,
+        read_only: true,
+        destructive: false,
+    },
 ];
 
 /// The native routes the table may dispatch to, maintained separately from
@@ -244,6 +260,38 @@ pub const ROUTE_ALLOWLIST: &[Route] = &[
     ("GET", "/v1/evidence/{evidence_id}"),
     ("GET", "/v1/evidence/{evidence_id}/rows"),
 ];
+
+/// Independent of the dispatcher, like ROUTE_ALLOWLIST. Each operation
+/// without a native route must also be exercised by the closed-table test.
+#[cfg(test)]
+const DEDICATED_OPERATIONS: &[&str] = &[
+    "collections",
+    "runbooks",
+    "get_session",
+    "status",
+    "attention",
+    "list_work",
+    "report",
+    "explain_problem",
+    "audit_search",
+    "usage_report",
+    "mcp_activity",
+    "list_tokens",
+    "trace_answer",
+    #[cfg(feature = "code-mode")]
+    "compute_describe",
+    #[cfg(feature = "code-mode")]
+    "compute_run",
+];
+
+#[cfg(feature = "code-mode")]
+pub(crate) fn compute_operation(mode: &str) -> Option<&'static str> {
+    match mode {
+        "describe" => Some("compute_describe"),
+        "run" => Some("compute_run"),
+        _ => None,
+    }
+}
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
     CATALOG.iter().find(|t| t.name == name)
@@ -434,6 +482,27 @@ pub const MAX_ROWS: usize = munarium_core::evidence::MAX_ROW_LIMIT;
 pub const MAX_COLLECTIONS: usize = munarium_limits::Limit::McpCollections.max() as usize;
 
 fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
+    #[cfg(feature = "code-mode")]
+    if spec.name == "compute_evidence" {
+        // Schema lengths count characters. The handler also checks UTF-8 bytes.
+        return json!({
+            "type": "object",
+            "properties": {
+                "mode": {"type":"string", "enum":["describe", "run"]},
+                "evidence_id": {"type":"string", "minLength":1, "maxLength":COMPUTE_ID_BYTES, "description":"1 to 256 UTF-8 bytes."},
+                "column_offset":{"type":"integer","minimum":0,"description":"For another page of declarations, use next_column_offset and the artifact_hash from the previous page."},
+                "artifact_hash": {"type":"string", "pattern":"^sha256:[0-9a-f]{64}$", "minLength":71, "maxLength":71},
+                "program": {"type":"string", "minLength":1, "maxLength":COMPUTE_PROGRAM_BYTES, "description":"One synchronous JavaScript arrow function, at most 8192 UTF-8 bytes."}
+            },
+            "required":["mode","evidence_id"],
+            "additionalProperties":false,
+            "oneOf":[
+                {"properties":{"mode":{"const":"describe"}}, "maxProperties":4,
+                 "oneOf":[{"maxProperties":2},{"required":["column_offset","artifact_hash"]}]},
+                {"properties":{"mode":{"const":"run"}}, "required":["artifact_hash","program"], "maxProperties":4}
+            ]
+        });
+    }
     let mut properties = Map::new();
     let mut required = Vec::new();
     if spec.keyed {
@@ -496,12 +565,23 @@ fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
 
 /// `tools/list`: every tool the caller's scopes open, in catalog order, with
 /// the forms offered here. Independent of tenant data (MCP-RULE-7).
-pub fn list(state: &AppState, caller: &Caller, set: &ResolvedToolSet) -> Value {
+pub async fn list(state: &AppState, caller: &Caller, set: &ResolvedToolSet) -> Value {
+    #[cfg(feature = "code-mode")]
+    let compute = set.tools.contains(&"compute_evidence")
+        && find("compute_evidence")
+            .is_some_and(|spec| spec.missing_scope(&caller.access).is_none())
+        && crate::mcp_compute_switch::available(state, &caller.access.tenant_id).await;
     let tools: Vec<Value> = CATALOG
         .iter()
-        .filter(|t| set.tools.contains(&t.name) && t.missing_scope(&caller.access).is_none())
+        .filter(|t| {
+            #[cfg(feature = "code-mode")]
+            if t.name == "compute_evidence" && !compute {
+                return false;
+            }
+            set.tools.contains(&t.name) && t.missing_scope(&caller.access).is_none()
+        })
         .map(|t| {
-            json!({
+            let entry = json!({
                 "name": t.name,
                 "title": t.title,
                 "description": t.description,
@@ -513,7 +593,14 @@ pub fn list(state: &AppState, caller: &Caller, set: &ResolvedToolSet) -> Value {
                     "idempotentHint": t.keyed || t.read_only,
                     "openWorldHint": false,
                 },
-            })
+            });
+            #[cfg(feature = "code-mode")]
+            if t.name == "compute_evidence" {
+                let mut entry = entry;
+                entry["outputSchema"] = crate::mcp_compute::output_schema();
+                return entry;
+            }
+            entry
         })
         .collect();
     json!({"tools": tools})
@@ -898,7 +985,19 @@ pub(crate) async fn evidence_projection_for_test(
 #[cfg(test)]
 pub(crate) fn tested_routes() -> std::collections::BTreeSet<Route> {
     let mut routes = std::collections::BTreeSet::new();
+    let mut dedicated = std::collections::BTreeSet::new();
+    let mut exercised = std::collections::BTreeSet::new();
     for (name, args) in [
+        ("status", json!({})),
+        ("attention", json!({})),
+        ("list_work", json!({"kind":"runs"})),
+        ("report", json!({"kind":"traffic"})),
+        ("explain_problem", json!({"slug":"invalid-input"})),
+        ("audit_search", json!({})),
+        ("usage_report", json!({"report":"usage"})),
+        ("mcp_activity", json!({})),
+        ("list_tokens", json!({})),
+        ("trace_answer", json!({"session_id":"s","ordinal":1})),
         ("list", json!({"kind": "collections"})),
         ("list", json!({"kind": "runbooks"})),
         ("search", json!({"query": "q", "collection": "c"})),
@@ -916,11 +1015,24 @@ pub(crate) fn tested_routes() -> std::collections::BTreeSet<Route> {
         let action = plan(find(name).unwrap(), args.as_object().unwrap())
             .unwrap()
             .action;
+        exercised.insert(name);
+        if action.route().is_none() {
+            dedicated.insert(action.audit_name());
+        }
         routes.extend(action.route());
         if matches!(action, Action::OpenAndAsk) {
             routes.insert(OPEN_SESSION);
         }
     }
+    #[cfg(feature = "code-mode")]
+    {
+        exercised.insert("compute_evidence");
+        for mode in ["describe", "run"] {
+            dedicated.insert(compute_operation(mode).unwrap());
+        }
+    }
+    assert_eq!(exercised, CATALOG.iter().map(|t| t.name).collect());
+    assert_eq!(dedicated, DEDICATED_OPERATIONS.iter().copied().collect());
     routes
 }
 
@@ -1029,7 +1141,7 @@ fn native_result(raw: &[u8], parsed: Value) -> Value {
     })
 }
 
-fn structured_result(kind: &str, v: Value) -> Value {
+pub(crate) fn structured_result(kind: &str, v: Value) -> Value {
     json!({
         "content": text_block(v.to_string()),
         "structuredContent": v,
@@ -1040,7 +1152,7 @@ fn structured_result(kind: &str, v: Value) -> Value {
 
 /// A tool error carrying a native public problem (type URI, status, R11
 /// guidance) plus its short slug.
-fn problem_result(problem: Value) -> Value {
+pub(crate) fn problem_result(problem: Value) -> Value {
     let slug = problem
         .get("type")
         .and_then(Value::as_str)
@@ -1055,21 +1167,36 @@ fn problem_result(problem: Value) -> Value {
     })
 }
 
-fn custom_problem(e: CustomError) -> Value {
+pub(crate) fn custom_problem(e: CustomError) -> Value {
     let (_, p) = e.to_problem();
     serde_json::to_value(p).unwrap_or_else(|_| json!({"type": "error"}))
 }
 
-fn kernel_problem(e: &KernelError) -> Value {
+pub(crate) fn kernel_problem(e: &KernelError) -> Value {
     let (_, p) = crate::error::to_problem(e);
     serde_json::to_value(p).unwrap_or_else(|_| json!({"type": "error"}))
 }
 
-fn api_problem(e: crate::error::ApiError) -> Value {
+pub(crate) fn api_problem(e: crate::error::ApiError) -> Value {
     match e {
         crate::error::ApiError::Mesh(k) => kernel_problem(&k),
         crate::error::ApiError::Custom(c) => custom_problem(c),
     }
+}
+
+pub(crate) fn client_name(params: &Value) -> Option<String> {
+    params
+        .get("_meta")
+        .and_then(|m| m.get("io.modelcontextprotocol/clientInfo"))
+        .and_then(|v| v.get("name"))
+        .and_then(Value::as_str)
+        .filter(|n| {
+            !n.is_empty()
+                && n.len() <= 128
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c))
+        })
+        .map(str::to_owned)
 }
 
 fn status_of(problem: &Value) -> Option<i32> {
@@ -1084,7 +1211,7 @@ fn status_of(problem: &Value) -> Option<i32> {
 // ---------------------------------------------------------------------------
 
 /// Everything recorded about one call, for the interaction row and metrics.
-struct Record<'a> {
+pub(crate) struct Record<'a> {
     state: &'a AppState,
     caller: &'a Caller,
     tool: &'static str,
@@ -1096,10 +1223,32 @@ struct Record<'a> {
     started: std::time::Instant,
 }
 
-impl Record<'_> {
+impl<'a> Record<'a> {
+    #[cfg(feature = "code-mode")]
+    pub(crate) fn compute(
+        state: &'a AppState,
+        caller: &'a Caller,
+        action: &'static str,
+        request_id: &'a str,
+        revision: Revision,
+        rpc_id: &'a Value,
+        started: std::time::Instant,
+    ) -> Self {
+        Self {
+            state,
+            caller,
+            tool: "compute_evidence",
+            action,
+            request_id,
+            revision,
+            rpc_id,
+            started,
+        }
+    }
+
     /// One interaction row per ADMITTED call, plane `mcp`. Content-free on
     /// purpose: the tool name and outcome, never arguments or results.
-    fn interaction(&self, invocation_id: &str, status: i32, session_id: Option<String>) {
+    pub(crate) fn interaction(&self, invocation_id: &str, status: i32, session_id: Option<String>) {
         crate::interactions::record(
             self.state,
             crate::interactions::InteractionRecord {
@@ -1123,7 +1272,7 @@ impl Record<'_> {
         );
     }
 
-    fn metric(&self, outcome: &str) {
+    pub(crate) fn metric(&self, outcome: &str) {
         self.state.metrics.inc(
             "munarium_mcp_tool_calls_total",
             crate::metrics::labels(&[("tool", self.tool), ("outcome", outcome)]),
@@ -1205,6 +1354,13 @@ async fn call_in_scope(
             scope,
         ))));
     }
+    #[cfg(feature = "code-mode")]
+    if spec.name == "compute_evidence" {
+        return crate::mcp_compute::call(
+            service, caller, set, revision, rpc_id, request_id, params,
+        )
+        .await;
+    }
     // Bounded arguments and the form, before any admission or work.
     let form = match classify(spec, &args) {
         Ok(f) => f,
@@ -1267,18 +1423,7 @@ async fn call_in_scope(
     // A6: the durable admission, confirmed before anything else happens.
     let invocation_id = format!("mci-{}", uuid::Uuid::now_v7().simple());
     let admission = mcp_store::Admission {
-        client_name: params
-            .get("_meta")
-            .and_then(|m| m.get("io.modelcontextprotocol/clientInfo"))
-            .and_then(|v| v.get("name"))
-            .and_then(Value::as_str)
-            .filter(|n| {
-                !n.is_empty()
-                    && n.len() <= 128
-                    && n.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c))
-            })
-            .map(str::to_owned),
+        client_name: client_name(params),
         invocation_id: invocation_id.clone(),
         tenant_id: caller.access.tenant_id.clone(),
         uid: caller.access.uid.clone(),

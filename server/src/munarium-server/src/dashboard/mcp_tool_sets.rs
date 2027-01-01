@@ -8,6 +8,10 @@ use crate::charts::esc;
 use crate::console_audit::{self, Completion, McpToolSetAuditAction, ServerAction};
 use crate::error::CustomError;
 use crate::mcp::{self, Caller, McpSettings, SetEntryError};
+#[cfg(feature = "code-mode")]
+use crate::mcp_compute_switch::{self as compute, KEY as COMPUTE_KEY};
+#[cfg(feature = "code-mode")]
+use crate::mcp_tool_sets::EVIDENCE;
 use crate::mcp_tool_sets::{
     apply_reviewed_change, audit_builtin, builtin, has_console_store, load_set_history,
     load_tenant_snapshot, operator_builtin, research_builtin, resolve_tool_list, validate_tools,
@@ -145,11 +149,13 @@ fn file_rows(settings: &McpSettings, tenant: &str, file: &ToolSetsFile) -> Vec<V
         status(settings.enabled, research_enabled),
         &research.tools,
     )];
-    for set in [audit_builtin(), operator_builtin()] {
-        let on = !matches!(
-            file.get(tenant, &set.name),
-            Some(FileSet::Builtin { enabled: false })
-        );
+    for set in [
+        audit_builtin(),
+        operator_builtin(),
+        #[cfg(feature = "code-mode")]
+        crate::mcp_tool_sets::evidence_builtin(),
+    ] {
+        let on = file.builtin_enabled(tenant, &set.name);
         rows.push(set_row(
             &set.name,
             set.version,
@@ -233,6 +239,8 @@ fn manage_forms(admin: &AdminCtx, snapshot: &TenantToolSetsSnapshot) -> String {
     let mut source_options = String::from(
         r#"<option value="research">research (built-in)</option><option value="audit">audit (built-in)</option><option value="operator">operator (built-in)</option>"#,
     );
+    #[cfg(feature = "code-mode")]
+    source_options.push_str(r#"<option value="evidence">evidence (built-in)</option>"#);
     for set in &snapshot.operator_sets {
         source_options.push_str(&format!(
             r#"<option value="{0}">{0} (v{1})</option>"#,
@@ -306,7 +314,7 @@ async fn history_page(
         Err(response) => return response,
     };
     let settings = &state.mcp.settings;
-    if !is_valid_mcp_set_name(&name)
+    if !crate::mcp_tool_sets::is_valid_setting_name(&name)
         || settings.tool_sets_file.is_some()
         || !settings.enabled
         || !settings.tool_sets_enabled
@@ -334,6 +342,33 @@ async fn history_page(
                 .into_response();
         }
     };
+    #[cfg(feature = "code-mode")]
+    if name == COMPUTE_KEY {
+        let rows = history
+            .actions
+            .iter()
+            .map(|row| {
+                vec![
+                    esc(&row.action),
+                    esc(&row.actor_uid),
+                    row.decision_id.as_deref().map(esc).unwrap_or_default(),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let table = stacked_table(
+            &["action", "actor", "decision ID"],
+            &rows,
+            "<p>No changes recorded.</p>",
+        );
+        return render(
+            &admin,
+            ACTIVE,
+            "Code Mode switch history",
+            &format!(
+                r#"<div class="card"><h2>Latest {HISTORY_LIMIT} changes</h2>{table}</div><p><a href="{PATH}">Back to Tool sets</a></p>"#
+            ),
+        );
+    }
     let versions = if let Some(research) = builtin(&name) {
         vec![vec![
             research.version.to_string(),
@@ -412,11 +447,29 @@ async fn store_panel(state: &AppState, admin: &AdminCtx) -> String {
         );
     }
     if !has_console_store(state) {
-        let rows = [DEFAULT_MCP_SET, AUDIT, OPERATOR]
-            .into_iter()
-            .filter_map(builtin)
-            .map(|set| set_row(&set.name, set.version, set.source, "enabled", &set.tools))
-            .collect::<Vec<_>>();
+        let rows = [
+            DEFAULT_MCP_SET,
+            AUDIT,
+            OPERATOR,
+            #[cfg(feature = "code-mode")]
+            EVIDENCE,
+        ]
+        .into_iter()
+        .filter_map(builtin)
+        .map(|set| {
+            set_row(
+                &set.name,
+                set.version,
+                set.source,
+                if crate::mcp_tool_sets::builtin_default_enabled(&set.name) {
+                    "enabled"
+                } else {
+                    "disabled"
+                },
+                &set.tools,
+            )
+        })
+        .collect::<Vec<_>>();
         let table = stacked_table(
             &["set", "URL", "version", "source", "status", "tools"],
             &rows,
@@ -440,6 +493,11 @@ async fn store_panel(state: &AppState, admin: &AdminCtx) -> String {
         (research_builtin(), snapshot.research_enabled),
         (audit_builtin(), snapshot.audit_enabled),
         (operator_builtin(), snapshot.operator_enabled),
+        #[cfg(feature = "code-mode")]
+        (
+            crate::mcp_tool_sets::evidence_builtin(),
+            snapshot.evidence_enabled,
+        ),
     ] {
         let name = set.name.as_str();
         let mut row = set_row(
@@ -485,7 +543,7 @@ async fn store_panel(state: &AppState, admin: &AdminCtx) -> String {
     );
     let forms = manage_forms(admin, &snapshot);
     format!(
-        r#"<div class="card"><h2>Tenant tool sets</h2><p class="muted">Built-in sets <code>research</code>, <code>audit</code> and <code>operator</code> cannot be edited or retired. Copy a set to customize it. Saved tool lists are immutable versions and take effect without restart. Deploy Server 1.7 or later on every MCP replica before enabling sets or issuing <code>mcp_sets</code> tokens.</p>{table}{forms}</div>"#
+        r#"<div class="card"><h2>Tenant tool sets</h2><p class="muted">Built-in sets cannot be edited or retired. Copy a set to customize it. Saved tool lists are immutable versions and take effect without restart. Deploy Server 1.7 or later on every MCP replica before enabling sets or issuing <code>mcp_sets</code> tokens.</p>{table}{forms}</div>"#
     )
 }
 
@@ -633,6 +691,8 @@ async fn preview_names(
     }
     names.insert(AUDIT.into());
     names.insert(OPERATOR.into());
+    #[cfg(feature = "code-mode")]
+    names.insert(EVIDENCE.into());
     names.remove(DEFAULT_MCP_SET);
     (names, inventory_unavailable)
 }
@@ -660,7 +720,7 @@ async fn preview_listing(
     let mut visibility = None;
     let result = match mcp::resolve_granted_set(state, caller, name, named).await {
         Ok(set) => {
-            let raw = crate::mcp_tools::list(state, caller, &set);
+            let raw = crate::mcp_tools::list(state, caller, &set).await;
             if set.policy.is_some()
                 && raw["tools"].as_array().is_some_and(|tools| {
                     tools.iter().any(|t| {
@@ -1077,12 +1137,12 @@ fn prepare_review(
                 ReviewedToolSetAction::Disable
             };
             if let Some(set) = builtin(name) {
-                let on = if name == OPERATOR {
-                    snapshot.operator_enabled
-                } else if name == AUDIT {
-                    snapshot.audit_enabled
-                } else {
-                    snapshot.research_enabled
+                let on = match name {
+                    OPERATOR => snapshot.operator_enabled,
+                    AUDIT => snapshot.audit_enabled,
+                    #[cfg(feature = "code-mode")]
+                    EVIDENCE => snapshot.evidence_enabled,
+                    _ => snapshot.research_enabled,
                 };
                 if on == target_enabled {
                     return Err((
@@ -1117,7 +1177,10 @@ fn prepare_review(
                             ),
                         ),
                     ],
-                    consequence: if name == OPERATOR {
+                    consequence: if name == "evidence" {
+                        if target_enabled { "Enables POST /mcp/evidence. The compute switch is separate." }
+                        else { "Disables POST /mcp/evidence. Other sets are unchanged." }
+                    } else if name == OPERATOR {
                         if target_enabled {
                             "Enables the operator set at POST /mcp/operator."
                         } else {
@@ -1135,7 +1198,9 @@ fn prepare_review(
                         "Disables built-in research at POST /mcp (callers with the grant receive 404 mcp-set-unavailable). Other enabled sets continue serving."
                     }
                     .into(),
-                    button: if name == OPERATOR {
+                    button: if name == "evidence" {
+                        if target_enabled { "Enable evidence" } else { "Disable evidence" }
+                    } else if name == OPERATOR {
                         if target_enabled { "Enable operator" } else { "Disable operator" }
                     } else if name == AUDIT {
                         if target_enabled { "Enable audit" } else { "Disable audit" }
@@ -1260,6 +1325,48 @@ fn prepare_review(
     }
 }
 
+#[cfg(feature = "code-mode")]
+async fn prepare_compute_review(
+    state: &AppState,
+    admin: &AdminCtx,
+    action: &str,
+) -> Result<PreparedReview, (StatusCode, String)> {
+    let previous = compute::read(state, &admin.tenant.tenant_id)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Cannot read the Code Mode switch.".into(),
+            )
+        })?;
+    let on = action == "compute-on";
+    if previous.enabled == on {
+        return Err((
+            StatusCode::CONFLICT,
+            "The switch has changed. Review its current state.".into(),
+        ));
+    }
+    Ok(PreparedReview {
+        change: ReviewedToolSetChange {
+            name: COMPUTE_KEY.into(),
+            action: if on { ReviewedToolSetAction::Enable } else { ReviewedToolSetAction::Disable },
+            expected: ExpectedToolSetState::Compute{enabled:previous.enabled},
+            tools: Vec::new(),
+        },
+        summary_rows: vec![
+            ("tool","<code>compute_evidence</code>".into()),
+            ("tenant",esc(&admin.tenant.tenant_id)),
+            ("switch",if on {"off to on"} else {"on to off"}.into()),
+        ],
+        consequence: if on {
+            "Allows describe and run in every enabled set containing compute_evidence for this tenant. Each call still needs a configured worker, set grant, scopes and evidence access."
+        } else {
+            "Stops describe and run for this tenant across every tool set. Server checks the switch again before releasing results."
+        }.into(),
+        button: if on {"Turn Code Mode on"} else {"Turn Code Mode off"},
+    })
+}
+
 /// `GET /admin/mcp/tool-sets/review`.
 async fn review_page(
     State(state): State<Arc<AppState>>,
@@ -1315,7 +1422,16 @@ async fn review_page(
                 .into_response();
         }
     };
-    let prepared = match prepare_review(&snapshot, &query) {
+    #[cfg(not(feature = "code-mode"))]
+    let review = prepare_review(&snapshot, &query);
+    #[cfg(feature = "code-mode")]
+    let review = match query.get("action").map(String::as_str) {
+        Some(action @ ("compute-on" | "compute-off")) => {
+            prepare_compute_review(&state, &admin, action).await
+        }
+        _ => prepare_review(&snapshot, &query),
+    };
+    let prepared = match review {
         Ok(prepared) => prepared,
         Err((status, message)) => return review_error(&admin, status, &message),
     };
@@ -1328,6 +1444,12 @@ async fn review_page(
 <label>Reason (optional) <input type="text" name="reason" maxlength="{MAX_REASON}" autocomplete="off"></label>"#,
         esc(&encoded),
     );
+    let (title, target_label) = (action_title(prepared.change.action), "the set name");
+    #[cfg(feature = "code-mode")]
+    let (title, target_label) = match &prepared.change.expected {
+        ExpectedToolSetState::Compute { .. } => ("Review Code Mode switch", "the switch name"),
+        _ => (title, target_label),
+    };
     let confirm_form = states::tier_c_review(
         &admin,
         &Review {
@@ -1339,7 +1461,7 @@ async fn review_page(
             back: (PATH, "Back to Tool sets (nothing changes)"),
             fields: &fields,
         },
-        "the set name",
+        target_label,
     );
     let body = format!(
         r#"<div class="card">{}</div>
@@ -1348,7 +1470,7 @@ async fn review_page(
         kv(&prepared.summary_rows),
         esc(&prepared.consequence),
     );
-    render(&admin, ACTIVE, action_title(prepared.change.action), &body)
+    render(&admin, ACTIVE, title, &body)
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -1567,6 +1689,88 @@ async fn confirm_change(
     .await
 }
 
+#[cfg(feature = "code-mode")]
+async fn compute_panel(state: &AppState, admin: &AdminCtx) -> String {
+    let settings = &state.mcp.settings;
+    let tenant = &admin.tenant.tenant_id;
+    let active = settings.enabled && settings.tool_sets_enabled;
+    let switch = if active {
+        Some(compute::read(state, tenant).await)
+    } else {
+        None
+    };
+    let current = switch.as_ref().and_then(|result| result.as_ref().ok());
+    let mut rows = vec![
+        ("MCP", if settings.enabled { "on" } else { "off" }.into()),
+        (
+            "Named sets",
+            if settings.tool_sets_enabled {
+                "on"
+            } else {
+                "off"
+            }
+            .into(),
+        ),
+        (
+            "Code Mode switch",
+            match &switch {
+                None => "inactive".into(),
+                Some(Err(reason)) => format!("{} (treated as off)", esc(reason)),
+                Some(Ok(s)) if s.enabled => "on".into(),
+                Some(Ok(_)) => "off".into(),
+            },
+        ),
+        (
+            "Changed by",
+            current
+                .and_then(|s| s.changed_by.as_deref())
+                .map(esc)
+                .unwrap_or_else(|| "—".into()),
+        ),
+    ];
+    if let Some(id) = current.and_then(|s| s.decision_id.as_deref()) {
+        rows.push(("File decision", esc(id)));
+    }
+    let worker = if settings.compute.is_none() {
+        "not configured".to_string()
+    } else if !active {
+        "configured, probe inactive".to_string()
+    } else if let Some(version) = crate::mcp_compute::worker_version(state).await {
+        format!("reachable · <code>{}</code>", esc(&version))
+    } else {
+        "configured but unreachable. Calls can fail even while the tool is listed.".into()
+    };
+    rows.push(("Compute worker", worker));
+    let set = if !active {
+        "inactive"
+    } else {
+        match crate::mcp_tool_sets::resolve_for_request(state, tenant, EVIDENCE, true).await {
+            Ok(_) => "enabled",
+            Err(ResolveError::Unavailable(reason)) => reason.label(),
+            Err(ResolveError::Storage(_)) => "unknown",
+        }
+    };
+    rows.push(("Evidence set", set.into()));
+    let controls = if settings.tool_sets_file.is_some() {
+        "<p>Read-only. Change the switch and its operator and decision ID in the tool sets file.</p>".into()
+    } else if active && has_console_store(state) {
+        let mut links = format!(r#"<a href="{PATH}/history/{COMPUTE_KEY}">Switch history</a>"#);
+        if let Some(s) = current.filter(|_| !admin.read_only()) {
+            let next = if s.enabled { "off" } else { "on" };
+            links.push_str(&format!(
+                r#" · <a href="{REVIEW}?action=compute-{next}">Review turning Code Mode {next}</a>"#
+            ));
+        }
+        links
+    } else {
+        "<p>Managing the switch requires PostgreSQL, MCP and named tool sets.</p>".into()
+    };
+    let details = kv(&rows);
+    format!(
+        r#"<div class="card"><h2>Code Mode</h2><p>The switch controls <code>compute_evidence</code> in every set for this tenant. The evidence set has its own enablement. A worker and a set containing the tool are required. Preview a credential below to check its grants.</p>{details}{controls}</div>"#
+    )
+}
+
 /// `GET /admin/mcp/tool-sets`.
 async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let admin = match admin_auth(&state, &headers).await {
@@ -1579,6 +1783,8 @@ async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respons
     } else {
         store_panel(&state, &admin).await
     };
+    #[cfg(feature = "code-mode")]
+    let sets = format!("{}{}", compute_panel(&state, &admin).await, sets);
     let preview = preview_form(&admin);
     let body = format!(
         r#"<div class="card"><h2>Compiled tool catalog</h2><p class="muted">Every MCP tool is compiled into Server with a fixed description and schema. Entry also requires the <code>mcp</code> scope; a set selects one to seven tools.</p>{catalog}</div>{sets}{preview}"#
@@ -1590,12 +1796,37 @@ async fn page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respons
 mod correction_tests {
     use super::*;
 
+    #[cfg(feature = "code-mode")]
+    #[test]
+    fn evidence_review_uses_its_own_state_and_route() {
+        let snapshot = TenantToolSetsSnapshot {
+            research_enabled: true,
+            audit_enabled: true,
+            operator_enabled: true,
+            evidence_enabled: false,
+            operator_sets: Vec::new(),
+        };
+        let query = HashMap::from([
+            ("name".into(), "evidence".into()),
+            ("action".into(), "enable".into()),
+        ]);
+        let review = prepare_review(&snapshot, &query).unwrap();
+        assert_eq!(review.button, "Enable evidence");
+        assert!(review.consequence.contains("POST /mcp/evidence"));
+        assert_eq!(
+            review.change.expected,
+            ExpectedToolSetState::Builtin { enabled: false }
+        );
+    }
+
     #[test]
     fn a3_review_saves_removal_of_an_absent_tool_and_refuses_unchanged_membership() {
         let mut snapshot = TenantToolSetsSnapshot {
             research_enabled: true,
             audit_enabled: true,
             operator_enabled: true,
+            #[cfg(feature = "code-mode")]
+            evidence_enabled: false,
             operator_sets: vec![OperatorToolSetRecord {
                 name: "support-desk".into(),
                 current_version: 3,
@@ -1641,6 +1872,8 @@ mod correction_tests {
             research_enabled: true,
             audit_enabled: true,
             operator_enabled: true,
+            #[cfg(feature = "code-mode")]
+            evidence_enabled: false,
             operator_sets: vec![],
         };
         let known = HashMap::from([

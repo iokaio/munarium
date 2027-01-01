@@ -60,6 +60,7 @@ pub mod artifacts;
 pub mod attempts;
 pub mod budget;
 pub mod bulk;
+pub mod compute;
 pub mod console_approvals;
 pub mod document_defaults;
 pub mod evidence;

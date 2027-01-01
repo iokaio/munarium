@@ -28,6 +28,10 @@ mod transcript_access;
 #[path = "turn_access_tests.rs"]
 mod turn_access;
 
+#[cfg(feature = "code-mode")]
+#[path = "mcp_compute_tests.rs"]
+mod compute_tests;
+
 fn config(database_url: Option<String>, tenant: &str, instance: &str) -> Config {
     Config {
         http_addr: "127.0.0.1:0".into(),
@@ -636,6 +640,7 @@ fn tool_sets_settings_and_file_validate_even_when_mcp_is_off() {
             "unknown entry member",
             r#"{"version":1,"sets":[{"tenant":"north-library","name":"research","enabled":false,"extra":1}]}"#,
         ),
+        #[cfg(not(feature = "code-mode"))]
         (
             "unshipped built-in evidence",
             r#"{"version":1,"sets":[{"tenant":"north-library","name":"evidence","enabled":true}]}"#,
@@ -1858,6 +1863,639 @@ async fn a6_a_memory_only_deployment_refuses_every_tool() {
         "invalid-input",
         "a keyed tool needs its key"
     );
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+async fn code_mode_evidence_set_is_opt_in_and_scope_filtered() {
+    use crate::mcp_tool_sets::{builtin, ToolSetsFile};
+    let set = builtin("evidence").expect("compiled evidence set");
+    assert_eq!(set.tools, ["get_evidence", "compute_evidence"]);
+    assert_eq!(set.version, 1);
+    let tenant = "tenant-m";
+    let all = ["mcp", "evidence_read", "evidence_code"];
+    let reader = token_with_sets(tenant, "reader", &all, Some(&["evidence", "research"]));
+    let path = "/mcp/evidence";
+    let state = mem_state(McpSettings {
+        tool_sets_enabled: true,
+        ..enabled()
+    })
+    .await;
+    let router = crate::rest::router(state);
+    assert_eq!(
+        rpc_on(&router, path, &reader, "tools/list", json!({}))
+            .await
+            .status,
+        404
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path_name = dir.path().join("evidence.json");
+    let bytes=br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"evidence","enabled":true}],
+        "compute_evidence":[{"tenant":"tenant-m","enabled":true,"changed_by":"ops","decision_id":"decision-1"}]}"#;
+    std::fs::write(&path_name, bytes).unwrap();
+    let mut file = ToolSetsFile::parse(bytes).unwrap();
+    file.path = Some(path_name);
+    let router = crate::rest::router(
+        mem_state(McpSettings {
+            tool_sets_enabled: true,
+            tool_sets_file: Some(Arc::new(file)),
+            compute: Some(crate::mcp_compute::test_config()),
+            ..enabled()
+        })
+        .await,
+    );
+    let args =
+        json!({"name":"compute_evidence","arguments":{"mode":"describe","evidence_id":"ev-1"}});
+    let mcp_only = token_with_sets(tenant, "reader", &["mcp"], Some(&["evidence"]));
+    for params in [
+        args.clone(),
+        json!({"name":"compute_evidence"}),
+        json!({"name":"compute_evidence","arguments":null}),
+    ] {
+        let call = rpc_on(&router, path, &mcp_only, "tools/call", params).await;
+        assert_eq!(problem_slug(&call.body["result"]), "scope-missing");
+        assert!(call.body["result"]["structuredContent"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("evidence_read"));
+    }
+    for missing in ["evidence_code", "evidence_read"] {
+        let scopes = all
+            .into_iter()
+            .filter(|s| *s != missing)
+            .collect::<Vec<_>>();
+        let tok = token_with_sets(tenant, "reader", &scopes, Some(&["evidence"]));
+        let list = rpc_on(&router, path, &tok, "tools/list", json!({})).await;
+        assert!(!tool_names(&list).iter().any(|n| n == "compute_evidence"));
+        let call = rpc_on(&router, path, &tok, "tools/call", args.clone()).await;
+        assert_eq!(problem_slug(&call.body["result"]), "scope-missing");
+    }
+    for invalid in [Value::Null, json!(42), json!([])] {
+        let call = rpc_on(
+            &router,
+            path,
+            &reader,
+            "tools/call",
+            json!({"name":"compute_evidence","arguments":invalid}),
+        )
+        .await;
+        assert_eq!(problem_slug(&call.body["result"]), "invalid-input");
+    }
+    let old = token_with_sets(tenant, "reader", &all, None);
+    for method in ["tools/list", "tools/call"] {
+        let params = if method == "tools/list" {
+            json!({})
+        } else {
+            args.clone()
+        };
+        assert_eq!(
+            rpc_on(&router, path, &old, method, params).await.status,
+            403
+        );
+    }
+    assert_eq!(
+        rpc_on(&router, "/mcp", &reader, "tools/call", args.clone())
+            .await
+            .body["error"]["code"],
+        -32602
+    );
+    let list = rpc_on(&router, path, &reader, "tools/list", json!({})).await;
+    assert_eq!(tool_names(&list), ["get_evidence", "compute_evidence"]);
+    let entry = &list.body["result"]["tools"][1];
+    assert_eq!(
+        entry["description"],
+        r#"Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash."#
+    );
+    assert_eq!(
+        entry["annotations"],
+        json!({"title":"Compute over sealed evidence","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false})
+    );
+    let schema = &entry["inputSchema"];
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], json!(["mode", "evidence_id"]));
+    assert_eq!(schema["properties"]["program"]["maxLength"], 8192);
+    assert_eq!(schema["properties"]["column_offset"]["minimum"], 0);
+    assert_eq!(schema["properties"]["column_offset"]["type"], "integer");
+    assert_eq!(
+        schema["oneOf"][0]["oneOf"][1]["required"],
+        json!(["column_offset", "artifact_hash"])
+    );
+    assert_eq!(schema["oneOf"][1]["maxProperties"], 4);
+    assert_eq!(
+        entry["outputSchema"]["oneOf"][0]["properties"]["total_columns"]["minimum"],
+        0
+    );
+    assert_eq!(
+        entry["outputSchema"]["oneOf"][0]["properties"]["next_column_offset"]["minimum"],
+        1
+    );
+    assert_eq!(schema["oneOf"].as_array().unwrap().len(), 2);
+    assert!(entry["outputSchema"].is_object());
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+async fn code_mode_evidence_enablement_is_tenant_scoped_and_reviewed() {
+    use crate::mcp_tool_sets::*;
+    let state = mem_state(McpSettings {
+        tool_sets_enabled: true,
+        ..enabled()
+    })
+    .await;
+    state
+        .mcp
+        .tool_sets_test_backend
+        .get_or_init(Default::default);
+    let tenant = "tenant-m";
+    let change = ReviewedToolSetChange {
+        name: EVIDENCE.into(),
+        tools: vec![],
+        action: ReviewedToolSetAction::Enable,
+        expected: ExpectedToolSetState::Builtin { enabled: false },
+    };
+    for name in [tenant, "other"] {
+        assert!(
+            !load_tenant_snapshot(&state, name)
+                .await
+                .unwrap()
+                .evidence_enabled
+        );
+        assert!(resolve_for_request(&state, name, EVIDENCE, true)
+            .await
+            .is_err());
+    }
+    apply_reviewed_change(&state, tenant, &change, "ops", "enable-1")
+        .await
+        .unwrap();
+    assert!(matches!(
+        apply_reviewed_change(&state, tenant, &change, "ops", "enable-2").await,
+        Err(ApplyToolSetError::Stale(_))
+    ));
+    assert!(resolve_for_request(&state, tenant, EVIDENCE, true)
+        .await
+        .is_ok());
+    assert!(resolve_for_request(&state, "other", EVIDENCE, true)
+        .await
+        .is_err());
+    apply_reviewed_change(
+        &state,
+        tenant,
+        &ReviewedToolSetChange {
+            action: ReviewedToolSetAction::Disable,
+            expected: ExpectedToolSetState::Builtin { enabled: true },
+            ..change
+        },
+        "ops",
+        "disable-1",
+    )
+    .await
+    .unwrap();
+    assert!(resolve_for_request(&state, tenant, EVIDENCE, true)
+        .await
+        .is_err());
+    assert!(ToolSetsFile::parse(br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"research","enabled":true,"version":1,"tools":["compute_evidence"]}]}"#).is_err());
+    assert!(ToolSetsFile::parse(br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"science","enabled":true,"version":1,"tools":["compute_evidence"]}]}"#).is_ok());
+    let mut seven = RESEARCH_TOOLS
+        .iter()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>();
+    seven.push("compute_evidence".into());
+    assert!(validate_tools(&seven).is_ok());
+    seven.push("status".into());
+    assert!(validate_tools(&seven).is_err());
+}
+
+#[cfg(not(feature = "code-mode"))]
+#[test]
+fn previous_catalog_omits_compute_from_saved_sets() {
+    assert!(crate::mcp_tool_sets::ToolSetsFile::parse(
+        br#"{"version":1,"sets":[],"compute_evidence":[]}"#
+    )
+    .is_err());
+    use crate::mcp_tool_sets::*;
+    assert!(builtin("evidence").is_none());
+    assert_eq!(
+        resolve_tool_list(&["get_evidence".into(), "compute_evidence".into()]),
+        Ok(vec!["get_evidence"])
+    );
+    assert!(ToolSetsFile::parse(br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"science","enabled":true,"version":1,"tools":["compute_evidence"]}]}"#).is_err());
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+async fn code_mode_switch_requires_a_worker_and_an_operator_decision() {
+    let tenant = "tenant-m";
+    let reader = token_with_sets(
+        tenant,
+        "reader",
+        &["mcp", "evidence_read", "evidence_code"],
+        Some(&["evidence", "lab"]),
+    );
+    let path = "/mcp/evidence";
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sets.json");
+    let settings = || {
+        McpSettings::from_lookup(|k| match k {
+            "MUNARIUM_MCP" | "MUNARIUM_MCP_TOOL_SETS" => Some("enabled".into()),
+            "MUNARIUM_MCP_TOOL_SETS_FILE" => Some(file.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .unwrap()
+    };
+    let mut doc = json!({"version":1,"sets":[{"tenant":tenant,"name":"evidence","enabled":true},
+        {"tenant":tenant,"name":"lab","version":1,"enabled":true,"tools":["compute_evidence","get_evidence"]}]});
+    let write = |doc: &Value| std::fs::write(&file, doc.to_string()).unwrap();
+    write(&doc);
+    let router = crate::rest::router(mem_state(settings()).await);
+    assert_eq!(
+        tool_names(&rpc_on(&router, path, &reader, "tools/list", json!({})).await),
+        ["get_evidence"]
+    );
+    doc["compute_evidence"] =
+        json!([{"tenant":tenant,"enabled":true,"changed_by":"ops","decision_id":"dec-1"}]);
+    write(&doc);
+    let without_worker = crate::rest::router(mem_state(settings()).await);
+    let check_off = |router: axum::Router| {
+        let reader = reader.clone();
+        async move {
+            for path in ["/mcp/evidence", "/mcp/lab"] {
+                assert_eq!(
+                    tool_names(&rpc_on(&router, path, &reader, "tools/list", json!({})).await),
+                    ["get_evidence"]
+                );
+                for arguments in [
+                    json!({"mode":"describe","evidence_id":"ev-1"}),
+                    json!({"mode":"run","evidence_id":"ev-1","program":"rows => rows.length","artifact_hash":format!("sha256:{}","a".repeat(64))}),
+                ] {
+                    let call = rpc_on(
+                        &router,
+                        path,
+                        &reader,
+                        "tools/call",
+                        json!({"name":"compute_evidence","arguments":arguments}),
+                    )
+                    .await;
+                    assert_eq!(problem_slug(&call.body["result"]), "mcp-tool-unavailable");
+                }
+            }
+        }
+    };
+    check_off(without_worker).await;
+    let full = || McpSettings {
+        compute: Some(crate::mcp_compute::test_config()),
+        ..settings()
+    };
+    let mcp_off = crate::rest::router(
+        mem_state(McpSettings {
+            enabled: false,
+            ..full()
+        })
+        .await,
+    );
+    doc["sets"][0]["enabled"] = json!(false);
+    write(&doc);
+    let set_off = crate::rest::router(mem_state(full()).await);
+    for method in ["tools/list", "tools/call"] {
+        let params = if method == "tools/list" {
+            json!({})
+        } else {
+            json!({"name":"compute_evidence","arguments":{"mode":"describe","evidence_id":"ev-1"}})
+        };
+        for blocked in [&mcp_off, &set_off] {
+            assert_eq!(
+                rpc_on(blocked, path, &reader, method, params.clone())
+                    .await
+                    .status,
+                404
+            );
+        }
+    }
+    doc["sets"][0]["enabled"] = json!(true);
+    write(&doc);
+    let state = mem_state(McpSettings {
+        compute: Some(crate::mcp_compute::test_config()),
+        ..settings()
+    })
+    .await;
+    let router = crate::rest::router(state.clone());
+    let no_mcp = token_with_sets(
+        tenant,
+        "reader",
+        &["evidence_read", "evidence_code"],
+        Some(&["evidence"]),
+    );
+    for method in ["tools/list", "tools/call"] {
+        let params = if method == "tools/list" {
+            json!({})
+        } else {
+            json!({"name":"compute_evidence","arguments":{"mode":"describe","evidence_id":"ev-1"}})
+        };
+        assert_eq!(
+            rpc_on(&router, path, &no_mcp, method, params).await.status,
+            403
+        );
+    }
+    for path in ["/mcp/evidence", "/mcp/lab"] {
+        let list = rpc_on(&router, path, &reader, "tools/list", json!({})).await;
+        assert_eq!(tool_names(&list), ["get_evidence", "compute_evidence"]);
+        let mut headers = JSON_HEADERS.to_vec();
+        headers.push(("mcp-protocol-version", LEGACY));
+        let legacy = send_at(
+            &router,
+            path,
+            "POST",
+            Some(&reader),
+            &headers,
+            serde_json::to_vec(&json!({"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(legacy.body["result"]["tools"], list.body["result"]["tools"]);
+        assert!(list.body["result"]["_meta"].is_object());
+        assert!(legacy.body["result"].get("_meta").is_none());
+    }
+    assert!(crate::mcp_compute_switch::enabled(&state, tenant).await);
+    assert!(!crate::mcp_compute_switch::enabled(&state, "another").await);
+    doc["compute_evidence"][0]["enabled"] = json!(false);
+    write(&doc);
+    assert!(!crate::mcp_compute_switch::enabled(&state, tenant).await);
+    check_off(router.clone()).await;
+    doc["compute_evidence"][0]["enabled"] = json!(true);
+    write(&doc);
+    assert!(crate::mcp_compute_switch::enabled(&state, tenant).await);
+    doc["sets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"tenant":"another","name":"audit","enabled":false}));
+    write(&doc);
+    assert!(crate::mcp_compute_switch::enabled(&state, tenant).await);
+    doc["sets"][0]["enabled"] = json!(false);
+    write(&doc);
+    check_off(router.clone()).await;
+    doc["sets"][0]["enabled"] = json!(true);
+    doc.as_object_mut().unwrap().remove("compute_evidence");
+    write(&doc);
+    check_off(router.clone()).await;
+    std::fs::write(&file, b"{").unwrap();
+    check_off(router.clone()).await;
+    std::fs::remove_file(file).unwrap();
+    check_off(router).await;
+    for changes in [
+        json!([{"tenant":tenant,"enabled":true}]),
+        json!([
+        {"tenant":tenant,"enabled":true,"changed_by":"ops","decision_id":"one"},
+        {"tenant":tenant,"enabled":false,"changed_by":"ops","decision_id":"two"}]),
+    ] {
+        let raw = json!({"version":1,"compute_evidence":changes});
+        assert!(crate::mcp_tool_sets::ToolSetsFile::parse(raw.to_string().as_bytes()).is_err());
+    }
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "requires isolated PostgreSQL")]
+async fn code_mode_switch_postgres_change_reaches_the_next_call() {
+    use crate::mcp_compute_switch::{enabled as switch_on, KEY};
+    use crate::mcp_tool_sets::*;
+    let url = required_database();
+    let tenant = format!("compute-{}", uuid::Uuid::new_v4().simple());
+    let settings = McpSettings {
+        tool_sets_enabled: true,
+        compute: Some(crate::mcp_compute::test_config()),
+        ..enabled()
+    };
+    let (a, _) = tool_sets_pg_app(&url, &tenant, "compute-a", settings.clone()).await;
+    let change = |name: &str, on: bool| ReviewedToolSetChange {
+        name: name.into(),
+        tools: Vec::new(),
+        action: if on {
+            ReviewedToolSetAction::Enable
+        } else {
+            ReviewedToolSetAction::Disable
+        },
+        expected: if name == KEY {
+            ExpectedToolSetState::Compute { enabled: !on }
+        } else {
+            ExpectedToolSetState::Builtin { enabled: !on }
+        },
+    };
+    assert!(!switch_on(&a, &tenant).await);
+    let mut empty = a.pg_pool().unwrap().begin().await.unwrap();
+    assert!(!crate::mcp_compute_switch::enabled_on(&a, &mut empty, &tenant).await);
+    empty.commit().await.unwrap();
+    assert!(
+        !load_tenant_snapshot(&a, &tenant)
+            .await
+            .unwrap()
+            .evidence_enabled
+    );
+    assert!(resolve_for_request(&a, &tenant, EVIDENCE, true)
+        .await
+        .is_err());
+    let open = change(EVIDENCE, true);
+    apply_reviewed_change(&a, &tenant, &open, "ops", "open")
+        .await
+        .unwrap();
+    assert!(matches!(
+        apply_reviewed_change(&a, &tenant, &open, "ops", "again").await,
+        Err(ApplyToolSetError::Stale(_))
+    ));
+    let on = change(KEY, true);
+    let (x, y) = tokio::join!(
+        apply_reviewed_change(&a, &tenant, &on, "ops", "first"),
+        apply_reviewed_change(&a, &tenant, &on, "ops", "second")
+    );
+    assert!(matches!(
+        (x, y),
+        (Ok(_), Err(ApplyToolSetError::Stale(_))) | (Err(ApplyToolSetError::Stale(_)), Ok(_))
+    ));
+    assert!(switch_on(&a, &tenant).await);
+    assert!(!switch_on(&a, &format!("{tenant}-other")).await);
+    let tools = ["get_evidence".to_string(), "compute_evidence".to_string()];
+    assert!(
+        save_operator_set(&a, &tenant, "research", &tools, true, "ops", Some("bad"))
+            .await
+            .is_err()
+    );
+    save_operator_set(&a, &tenant, "lab", &tools, true, "ops", Some("new"))
+        .await
+        .unwrap();
+    let (b, router) = tool_sets_pg_app(&url, &tenant, "compute-b", settings).await;
+    assert!(switch_on(&b, &tenant).await);
+    let mut failed = b.pg_pool().unwrap().begin().await.unwrap();
+    sqlx::query("SELECT 1/0")
+        .execute(&mut *failed)
+        .await
+        .unwrap_err();
+    assert!(!crate::mcp_compute_switch::enabled_on(&b, &mut failed, &tenant).await);
+    failed.rollback().await.unwrap();
+    let mut tx = b.pg_pool().unwrap().begin().await.unwrap();
+    assert!(crate::mcp_compute_switch::enabled_on(&b, &mut tx, &tenant).await);
+    // A turn-off needs the row until the new state and its action commit.
+    // PostgreSQL must refuse an immediate exclusive lock during release.
+    let busy=sqlx::query("SELECT enabled FROM mcp_builtin_tool_set_states WHERE tenant_id=$1 AND name=$2 FOR UPDATE NOWAIT")
+        .bind(&tenant).bind(KEY).fetch_one(a.pg_pool().unwrap()).await.unwrap_err();
+    assert_eq!(
+        busy.as_database_error().unwrap().code().as_deref(),
+        Some("55P03")
+    );
+    tx.commit().await.unwrap();
+    let history = load_set_history(&b, &tenant, KEY, 10).await.unwrap();
+    assert_eq!(history.actions.len(), 1);
+    assert_eq!(history.actions[0].actor_uid, "ops");
+    assert!(matches!(
+        history.actions[0].decision_id.as_deref(),
+        Some("first" | "second")
+    ));
+    let reader = token_with_sets(
+        &tenant,
+        "reader",
+        &["mcp", "evidence_read", "evidence_code"],
+        Some(&["evidence", "lab"]),
+    );
+    assert!(!munarium_access::is_valid_mcp_set_name(KEY));
+    assert!(munarium_access::issue_with_mcp_sets(
+        SECRET,
+        "reader",
+        &tenant,
+        0,
+        vec![],
+        vec!["mcp".into()],
+        None,
+        Some(vec![KEY.into()]),
+        3600,
+        "tok-invalid".into()
+    )
+    .is_err());
+    assert!(resolve_for_request(&a, &tenant, KEY, true).await.is_err());
+    assert!(!load_tenant_snapshot(&b, &tenant)
+        .await
+        .unwrap()
+        .operator_sets
+        .iter()
+        .any(|s| s.name == KEY));
+    for path in ["/mcp/evidence", "/mcp/lab"] {
+        assert_eq!(
+            tool_names(&rpc_on(&router, path, &reader, "tools/list", json!({})).await),
+            tools
+        );
+    }
+    // Admission saw the switch on. The completion transaction on replica B
+    // must see a change committed by A before it takes the release lock.
+    assert!(switch_on(&b, &tenant).await);
+    let mut release = b.pg_pool().unwrap().begin().await.unwrap();
+    apply_reviewed_change(&a, &tenant, &change(KEY, false), "ops", "stop")
+        .await
+        .unwrap();
+    for path in ["/mcp/evidence", "/mcp/lab"] {
+        let call = rpc_on(
+            &router,
+            path,
+            &reader,
+            "tools/call",
+            json!({"name":"compute_evidence","arguments":{"mode":"describe","evidence_id":"ev-1"}}),
+        )
+        .await;
+        assert_eq!(problem_slug(&call.body["result"]), "mcp-tool-unavailable");
+        assert_eq!(
+            tool_names(&rpc_on(&router, path, &reader, "tools/list", json!({})).await),
+            ["get_evidence"]
+        );
+    }
+    assert!(!switch_on(&b, &tenant).await);
+    assert!(!crate::mcp_compute_switch::enabled_on(&b, &mut release, &tenant).await);
+    release.commit().await.unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("switch.json");
+    let write = |on| {
+        let bytes = serde_json::to_vec(&json!({
+            "version":1,
+            "sets":[{"tenant":tenant,"name":"evidence","enabled":true}],
+            "compute_evidence":[{"tenant":tenant,"enabled":on,"changed_by":"ops","decision_id":"test"}]
+        })).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        bytes
+    };
+    let mut document = ToolSetsFile::parse(&write(true)).unwrap();
+    document.path = Some(path.clone());
+    let file_state = mem_state(McpSettings {
+        tool_sets_enabled: true,
+        tool_sets_file: Some(Arc::new(document)),
+        ..enabled()
+    })
+    .await;
+    let mut release = b.pg_pool().unwrap().begin().await.unwrap();
+    assert!(crate::mcp_compute_switch::enabled_on(&file_state, &mut release, &tenant).await);
+    write(false);
+    assert!(!crate::mcp_compute_switch::enabled_on(&file_state, &mut release, &tenant).await);
+    release.commit().await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_invocations WHERE tenant_id=$1")
+        .bind(&tenant)
+        .fetch_one(b.pg_pool().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[cfg(not(feature = "code-mode"))]
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "requires isolated PostgreSQL")]
+async fn code_mode_switch_postgres_previous_catalog_reads_newer_settings() {
+    // Rows from a newer replica in a database shared during rolling upgrade.
+    let url = required_database();
+    let tenant = format!("previous-{}", uuid::Uuid::new_v4().simple());
+    let (state, router) = tool_sets_pg_app(
+        &url,
+        &tenant,
+        "previous",
+        McpSettings {
+            tool_sets_enabled: true,
+            ..enabled()
+        },
+    )
+    .await;
+    let mut tx = state.pg_pool().unwrap().begin().await.unwrap();
+    for statement in [
+        "INSERT INTO mcp_builtin_tool_set_states(tenant_id,name,enabled,updated_at,updated_by)
+         VALUES ($1,'evidence',true,now(),'ops'),($1,'munarium-compute_evidence',true,now(),'ops')",
+        "INSERT INTO mcp_tool_sets(tenant_id,name,current_version,enabled,retired,updated_by)
+         VALUES ($1,'lab',1,true,false,'ops')",
+        "INSERT INTO mcp_tool_set_versions(tenant_id,name,version,tools,created_by)
+         VALUES ($1,'lab',1,ARRAY['get_evidence','compute_evidence'],'ops')",
+    ] {
+        sqlx::query(statement)
+            .bind(&tenant)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let reader = token_with_sets(
+        &tenant,
+        "reader",
+        &["mcp", "evidence_read", "evidence_code"],
+        Some(&["lab", "evidence"]),
+    );
+    assert_eq!(
+        tool_names(&rpc_on(&router, "/mcp/lab", &reader, "tools/list", json!({})).await),
+        ["get_evidence"]
+    );
+    assert_eq!(
+        rpc_on(&router, "/mcp/evidence", &reader, "tools/list", json!({}))
+            .await
+            .status,
+        404
+    );
+    let call = rpc_on(
+        &router,
+        "/mcp/lab",
+        &reader,
+        "tools/call",
+        json!({"name":"compute_evidence","arguments":{"mode":"describe","evidence_id":"ev-1"}}),
+    )
+    .await;
+    assert_eq!(call.body["error"]["code"], -32602);
 }
 
 /// §6: the table is closed. Every routed form targets an allowlisted native

@@ -99,7 +99,7 @@ same names (`"true"`/`"false"` and the action string):
 |---|---|---|---|
 | `quota-exceeded` | `true` only for `requests_per_minute` | `repeat` for that minute refusal, otherwise `retry_later` | The request did no work. Respect the indicated wait and the original request deadline. |
 | `overloaded` | `true` | `repeat` | Shed at admission before any handler ran. The identical request may be repeated after `Retry-After`. A large request can also be shed when its buffer reservation would exceed the process memory budget. |
-| `rate-limited`, `daily-cap-reached`, `extraction-deferred`, `run-locked`, `datastore-unavailable`, `issuer-keys-unavailable`, `inference-stage-unavailable`, `mcp-audit-unavailable`, `mcp-allowance-exhausted`, `mcp-accounting-unavailable` | `false` | `retry_later` | Wait for the limiting condition to clear. Repeat only a safe read or a request under a documented idempotency key. Otherwise decide again later. |
+| `rate-limited`, `daily-cap-reached`, `extraction-deferred`, `run-locked`, `datastore-unavailable`, `issuer-keys-unavailable`, `inference-stage-unavailable`, `mcp-audit-unavailable`, `mcp-allowance-exhausted`, `mcp-accounting-unavailable`, `compute-timeout`, `compute-unavailable` | `false` | `retry_later` | Wait for the limiting condition to clear. Repeat only a safe read or a request under a documented idempotency key. Otherwise decide again later. |
 | `head-conflict`, `inference-not-qualified` | `false` | `reread` | Read the current head (or the collection's inference state) and make a fresh decision. Never replay the stale request. |
 | `command-unresolved` | `false` | `inspect_outcome` | The guarded command's outcome is unknown. Inspect it ([guarded command recovery](../ops/command-recovery.md)) before explicitly authorizing a new key. Never replay automatically. |
 
@@ -185,7 +185,7 @@ overload from other failures.
 | `unauthenticated`<a id="problem-unauthenticated"></a> | 401 | `UNAUTHENTICATED` | missing/invalid bearer token. |
 | `forbidden`<a id="problem-forbidden"></a> | 403 | `PERMISSION_DENIED` | Valid token with the wrong tenant or role, a request or issued grant outside the current registration, or an application token that cannot cover the open session. |
 | `quota-exceeded`<a id="problem-quota-exceeded"></a> | 429 | `RESOURCE_EXHAUSTED` | The [tenant or application quota](../ops/quotas.md) named in `quota` is exhausted. See `Retry-After` or gRPC `RetryInfo`. |
-| `rate-limited`<a id="problem-rate-limited"></a> | 429 | `RESOURCE_EXHAUSTED` | per-tenant limits or provider budget (rpm/tpm) exhausted — including an upstream provider 429 that survived the retry policy (2026-09-01; previously flattened into `provider-error`). REST responses carry `Retry-After: 60` (the rpm window's upper bound). |
+| `rate-limited`<a id="problem-rate-limited"></a> | 429 | `RESOURCE_EXHAUSTED` | a previous Code Mode run is active or being cleaned up (wait up to 17 seconds before trying again), or per-tenant limits or provider budget (rpm/tpm) exhausted — including an upstream provider 429 that survived the retry policy (2026-09-01; previously flattened into `provider-error`). REST responses carry `Retry-After: 60` (the rpm window's upper bound). |
 | `daily-cap-reached`<a id="problem-daily-cap-reached"></a> | 429 | `RESOURCE_EXHAUSTED` | the (provider config × tier) daily token cap is exhausted (spending caps, 2026-09-01: `spec.budgets.dailyTokens`, UTC-day window, migration 0029). The detail names the config, tier, remaining/limit and the reset; REST responses carry `Retry-After` = seconds to midnight UTC. Recovery differs from `rate-limited`: wait for the window, or re-send on a cheaper tier. |
 | `extraction-deferred`<a id="problem-extraction-deferred"></a> | 429 | `RESOURCE_EXHAUSTED` | An isolated PDF did not acquire an extraction slot before the queue deadline and the build policy is `MUNARIUM_PDF_EXTRACTION_DEFERRED=fail`. Retry after extraction capacity returns. A queued build records `extraction_deferred`. |
 | `provider-error`<a id="problem-provider-error"></a> | 502 | `UNAVAILABLE` | upstream LLM failure, refused/malformed/unsupported completion, or session token exhaustion after its single bounded retry; extensions: `provider`, `endpoint_fingerprint` (never key material). Dispatched calls retain their accounted usage even when no answer is returned. |
@@ -226,7 +226,7 @@ cannot probe for valid grant ids.
 | `evidence-expired`<a id="problem-evidence-expired"></a> | 410 | `NOT_FOUND` (bridge `FAILED_PRECONDITION`) | The named RPC uses `FAILED_PRECONDITION`. A retained original has been withdrawn, denied, replaced or removed, or evidence retention purged the bytes. The metadata row survives precisely so this is distinguishable from a 404: the citation was real, and the retention policy is the honest reason it no longer resolves. |
 | `evidence-not-committed`<a id="problem-evidence-not-committed"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | the manifest is registered but the bytes were never committed. A pending artifact is not evidence yet. |
 | `original-range`<a id="problem-original-range"></a> | 416 | `OUT_OF_RANGE` | The original download accepts one satisfiable bytes range, in the Range header or the range query field. |
-| `evidence-hash-mismatch`<a id="problem-evidence-hash-mismatch"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | the bytes do not match the manifest's `artifact_hash` or `bytes_len`. A failed page read returns no rows. A damaged original returns no file bytes. |
+| `evidence-hash-mismatch`<a id="problem-evidence-hash-mismatch"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | the caller's Code Mode hash differs from the manifest, or the stored bytes disagree with its `artifact_hash` or `bytes_len`. The detail distinguishes a stale request from damaged storage. A failed page read returns no rows. A damaged original returns no file bytes. |
 | `evidence-malformed`<a id="problem-evidence-malformed"></a> | 422 | `INVALID_ARGUMENT` | a sealed CSV artifact cannot be decoded into rows under its manifest schema: invalid UTF-8, malformed CSV syntax, missing header, header or row width mismatch, or duplicate column names in the manifest. |
 | `evidence-grant-invalid`<a id="problem-evidence-grant-invalid"></a> | 403 | `PERMISSION_DENIED` | the upload grant is unknown, expired, already spent, or bound to a different artifact. One slug for all four, on purpose. |
 | `evidence-on-hold`<a id="problem-evidence-on-hold"></a> | 409 | `FAILED_PRECONDITION` (bridge `ABORTED`) | the artifact is under legal hold and cannot be purged. Distinct from `evidence-expired`: that one says the bytes are already gone, this one says they are deliberately being kept. A hold blocks deletion and never reading. |
@@ -252,13 +252,45 @@ and HTTP statuses, with a `Bearer` challenge on 401.
 |---|---|---|---|
 | `mcp-set-not-granted`<a id="problem-mcp-set-not-granted"></a> | 403 | `PERMISSION_DENIED` | the token's `mcp_sets` claim does not list the requested tool set (whether or not the set exists), or the path segment is not a granted set name. Returned as an HTTP problem at entry with no retry guidance. |
 | `mcp-set-unavailable`<a id="problem-mcp-set-unavailable"></a> | 404 | `NOT_FOUND` | the token's `mcp_sets` claim lists the requested tool set, but the set is not currently served (unknown, disabled, retired, empty, over the seven-tool limit, or `/mcp/research`). Returned as an HTTP problem at entry with no retry guidance; server logs and metrics record the specific cause. |
-| `mcp-audit-unavailable`<a id="problem-mcp-audit-unavailable"></a> | 503 | `UNAVAILABLE` | the durable admission record for the tool call or native answer trace was not confirmed (no durable store, store error, deadline, or a lost commit acknowledgment), so the read or tool call **did not run**. The MCP tool problem carries `executed: false`. Content-free. A keyed call can be recovered with the same operation key. |
-| `mcp-tool-unavailable`<a id="problem-mcp-tool-unavailable"></a> | 403 | `PERMISSION_DENIED` | the tool or argument form is not offered on this deployment: the execution form of a generating tool with `MUNARIUM_MCP_PAID_TOOLS=disabled`, or any keyed execution with `MUNARIUM_MCP_EXECUTION=recovery-only`. The recovery form (the operation key alone) stays available. |
+| `mcp-audit-unavailable`<a id="problem-mcp-audit-unavailable"></a> | 503 | `UNAVAILABLE` | Server could not confirm a durable audit record. Admission failures carry `executed: false`. A keyed call can be recovered with the same operation key. After a Code Mode run, failure to confirm completion withholds the result and reports `executed: true` when the worker confirmed execution. If a commit acknowledgement is lost and the database stays unreachable, the record can still show completion and its digest even though the caller received no result. A run has no operation key. |
+| `mcp-tool-unavailable`<a id="problem-mcp-tool-unavailable"></a> | 403 | `PERMISSION_DENIED` | the tool or argument form is not offered on this deployment: the execution form of a generating tool with `MUNARIUM_MCP_PAID_TOOLS=disabled`, or any keyed execution with `MUNARIUM_MCP_EXECUTION=recovery-only`. The recovery form (the operation key alone) stays available. Recovery-only mode also disables `compute_evidence` run while allowing describe. |
 | `mcp-operation-conflict`<a id="problem-mcp-operation-conflict"></a> | 409 | `FAILED_PRECONDITION` | the operation key already identifies a call with different arguments. Nothing ran. Recover with the key alone, or choose a new key for new work. |
 | `mcp-operation-key-invalid`<a id="problem-mcp-operation-key-invalid"></a> | 400 | `INVALID_ARGUMENT` | the operation key cannot admit work: expired, beyond `MUNARIUM_MCP_KEY_MAX_VALIDITY_SECS`, expiring before the work deadline, or expired before dispatch. Nothing ran. A client never extends a key or mints a replacement automatically. |
 | `mcp-generation-not-authorized`<a id="problem-mcp-generation-not-authorized"></a> | 403 | `PERMISSION_DENIED` | an MCP call reached a model stage that is not authorized because generation is disabled, a contributor lacks an owner or allowances, the contributors lack a common payer, or the generation policy is unconfirmed across live replicas. Refused before the provider is contacted for that attempt. |
 | `mcp-allowance-exhausted`<a id="problem-mcp-allowance-exhausted"></a> | 429 | `RESOURCE_EXHAUSTED` | the next physical model attempt does not fit the call's request allowance or a contributor's UTC-day allowance, also when the recorded spend is above 9223372036854775807. Refused before dispatch with nothing reserved. Earlier stages of the same call may have run and been charged. |
 | `mcp-accounting-unavailable`<a id="problem-mcp-accounting-unavailable"></a> | 503 | `UNAVAILABLE` | the generation accounting store could not read the spend or reserve the attempt, so no model call was made. Spend that is known to be too high is `mcp-allowance-exhausted`. |
+| `program-invalid`<a id="problem-program-invalid"></a> | 400 | `INVALID_ARGUMENT` | The source is empty, does not parse or uses an unsupported language feature. Server rejects empty source before contacting the worker or storing a program. |
+| `program-failed`<a id="problem-program-failed"></a> | 422 | `FAILED_PRECONDITION` | The program threw or returned a value outside the JSON contract. |
+| `program-limit`<a id="problem-program-limit"></a> | 422 | `RESOURCE_EXHAUSTED` | The program reached its work, memory or output limit. |
+| `evidence-not-computable`<a id="problem-evidence-not-computable"></a> | 422 | `FAILED_PRECONDITION` | The table does not meet the standard profile’s evidence kind, format, column, row or byte requirements. If one whole declaration exceeds the page budget, both modes report `column_name_too_long` with limit `column_declaration_bytes`. |
+| `evidence-incomplete`<a id="problem-evidence-incomplete"></a> | 422 | `FAILED_PRECONDITION` | The table was truncated or its CSV header or row count disagrees with the manifest. |
+| `compute-timeout`<a id="problem-compute-timeout"></a> | 504 | `DEADLINE_EXCEEDED` | The run or request exceeded its deadline. No result was released. A slow program will likely time out again. Reduce its work before retrying. |
+| `compute-unavailable`<a id="problem-compute-unavailable"></a> | 503 | `UNAVAILABLE` | Server could not reach a compatible worker or verify its response, or the engine failed after starting the program (`engine_fault`). The same input may cause the same fault again. |
+
+For wide tables, repeat `describe` with `column_offset` set to the previous
+`next_column_offset` and the same `artifact_hash`. A different hash gives
+`evidence-hash-mismatch`. A negative offset or one at or beyond
+`total_columns` gives `invalid-input`. Stop when the reply omits
+`next_column_offset`. No page splits a declaration.
+
+The maximum size in `limits.column_declaration_bytes` counts the encoded
+column declarations in both the structured result and the escaped text copy.
+Server subtracts 8192 bytes for fixed fields, the encoded coverage in both
+copies and the JSON-RPC ID (at least 1024 bytes reserved) from
+`MUNARIUM_MCP_RESULT_MAX_BYTES`. If one declaration alone exceeds that
+budget, shorten the name or annotations or raise the reply limit.
+Coverage is never abbreviated. If the list of denied columns leaves too
+little room for one declaration, every page and run returns `result-too-large`
+before contacting the worker. The detail gives the number of denied names
+and the required reply limit. With the default limit of 262144 bytes,
+the two-column example fits 485 denied names of 256 ASCII digits each.
+A 486th name exceeds the limit. Escaping and longer declarations can
+reduce this count. Check `limits.output_bytes` before a run. Server reserves
+room for the full coverage and both copies of the result.
+
+Only MCP problems can add `line` and `column` (one-based positions in the
+submitted program), `limit` or `reason`. Error text is limited to 1 KiB.
+For temporary worker outages, wait before making a new attempt. Server can reconnect for up to two seconds if a connection closes or is refused during setup or the worker compatibility check. Server never retries a program automatically.
 
 ## Session transcripts
 

@@ -356,6 +356,14 @@ async fn every_registered_operation_has_one_quota_decision() {
             );
         }
     }
+    #[cfg(not(feature = "code-mode"))]
+    {
+        assert!(crate::mcp_tools::find("compute_evidence").is_none());
+        assert_eq!(
+            inventory.remove(&owned(("MCP tool", "compute_evidence", "tools/call"))),
+            Some("included")
+        );
+    }
     for tool in crate::mcp_tools::CATALOG {
         assert_eq!(
             inventory.remove(&owned(("MCP tool", tool.name, "tools/call"))),

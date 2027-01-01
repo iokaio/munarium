@@ -104,6 +104,10 @@ mod listener_tls;
 mod matrix_mgmt;
 mod max_tokens_api;
 mod mcp;
+#[cfg(feature = "code-mode")]
+mod mcp_compute;
+#[cfg(feature = "code-mode")]
+mod mcp_compute_switch;
 mod mcp_generation;
 mod mcp_operator;
 mod mcp_set_policy;

@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Server side of the dedicated compute_evidence MCP operation.
+mod contract;
+mod problem;
+mod run;
+mod schema;
+mod settings;
+mod worker;
+pub(crate) use schema::output_schema;
+pub(crate) use settings::{check_reply_size, Connection};
+
+use crate::{
+    error::CustomError,
+    evidence_api,
+    mcp::{self, Caller, McpService, Revision, RpcFailure},
+    mcp_store::{self, Admission},
+    mcp_tool_sets::ResolvedToolSet,
+    mcp_tools::{
+        api_problem, custom_problem, kernel_problem, problem_result, structured_result, Record,
+    },
+    state::AppState,
+};
+use munarium_core::KernelError;
+use serde_json::Value;
+use std::{sync::Arc, time::Duration};
+use tokio::time::{timeout_at, Instant};
+
+#[cfg(test)]
+pub(crate) fn test_config() -> Connection {
+    Connection {
+        files: Default::default(),
+        test_channel: None,
+    }
+}
+
+pub(crate) async fn worker_version(state: &AppState) -> Option<String> {
+    state.mcp.settings.compute.as_ref()?.describe().await
+}
+
+fn storage() -> Value {
+    kernel_problem(&KernelError::Storage(
+        "Code Mode authority could not be verified".into(),
+    ))
+}
+fn forbidden(s: &str) -> Value {
+    kernel_problem(&KernelError::Forbidden(s.into()))
+}
+fn unavailable() -> Value {
+    custom_problem(CustomError::mcp_tool_unavailable(
+        "Code Mode is disabled for this tool set or deployment.",
+    ))
+}
+
+struct Request {
+    state: Arc<AppState>,
+    caller: Caller,
+    revision: Revision,
+    rpc_id: Value,
+    admission: Admission,
+    id: String,
+    started: Instant,
+    deadline: Instant,
+}
+
+impl Request {
+    async fn controls(&self) -> Result<(), Value> {
+        let s = &self.state.mcp.settings;
+        let access = &self.caller.access;
+        if !s.enabled
+            || !s.tool_sets_enabled
+            || s.compute.is_none()
+            || !crate::mcp_compute_switch::enabled(&self.state, &access.tenant_id).await
+        {
+            return Err(unavailable());
+        }
+        let set =
+            mcp::resolve_granted_set(&self.state, &self.caller, &self.admission.tool_set, true)
+                .await
+                .map_err(|e| match e {
+                    mcp::SetEntryError::Resolve(crate::mcp_tool_sets::ResolveError::Storage(_)) => {
+                        storage()
+                    }
+                    _ => unavailable(),
+                })?;
+        if !set.tools.contains(&"compute_evidence") {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
+    /// Keep all mutable authority rows stable through the completion write.
+    async fn release_authority(&self, db: &mut sqlx::PgConnection) -> Result<(), Value> {
+        use crate::mcp_tool_sets as sets;
+        use munarium_store_pg::compute;
+        let settings = &self.state.mcp.settings;
+        let a = &self.admission;
+        let name = &a.tool_set;
+        let tenant = &a.tenant_id;
+        let tools = if settings.tool_sets_file.is_some() {
+            sets::resolve_configured(settings, tenant, name, true)
+                .map_err(|_| unavailable())?
+                .tools
+        } else if let Some(set) = sets::builtin(name) {
+            if !compute::lock_builtin(db, tenant, name)
+                .await
+                .map_err(|_| storage())?
+                .unwrap_or_else(|| sets::builtin_default_enabled(name))
+            {
+                return Err(unavailable());
+            }
+            set.tools
+        } else {
+            let raw = compute::lock_tools(db, tenant, name)
+                .await
+                .map_err(|_| storage())?
+                .ok_or_else(unavailable)?;
+            sets::resolve_tool_list(&raw).map_err(|_| unavailable())?
+        };
+        if !tools.contains(&a.tool)
+            || !crate::mcp_compute_switch::enabled_on(&self.state, db, tenant).await
+        {
+            return Err(unavailable());
+        }
+        compute::lock_authority(db, tenant, &a.token_jti)
+            .await
+            .map_err(|_| storage())?;
+        self.credential(db).await
+    }
+
+    async fn credential(&self, db: &mut sqlx::PgConnection) -> Result<(), Value> {
+        let access = &self.caller.access;
+        if access.jti.trim().is_empty() {
+            return Err(forbidden("Code Mode requires a token ID."));
+        }
+        let config = &self.state.config;
+        let claims = config
+            .token_keys
+            .verify(config.token_secret.as_deref(), &self.caller.bearer)
+            .map_err(|e| match e {
+                munarium_access::AccessError::Expired => expired(),
+                _ => forbidden("The credential is no longer valid."),
+            })?;
+        if claims.exp <= chrono::Utc::now().timestamp() {
+            return Err(expired());
+        }
+        let result = if crate::applications::is_application_token(&access.jti) {
+            crate::applications::check_live_on(&self.state, access, db).await
+        } else {
+            let issued_here = access.jti.starts_with("tok-") || access.jti.starts_with("ed-");
+            AppState::lookup_revocation(db, access, issued_here).await
+        };
+        result.map_err(|e| api_problem(crate::rest::promote_auth_error(e)))
+    }
+
+    async fn authorize(&self) -> Result<(), Value> {
+        self.controls().await?;
+        let pool = self
+            .state
+            .pg_pool()
+            .ok_or_else(|| problem::audit(Some(false)))?;
+        let mut db = pool.acquire().await.map_err(|_| storage())?;
+        self.credential(&mut db).await
+    }
+
+    fn record(&self) -> Record<'_> {
+        Record::compute(
+            &self.state,
+            &self.caller,
+            self.admission.form,
+            &self.admission.request_id,
+            self.revision,
+            &self.rpc_id,
+            self.started.into_std(),
+        )
+    }
+
+    fn fits(&self, result: &Value) -> bool {
+        !mcp::finalize_rpc_response(
+            &self.state,
+            self.revision,
+            "tools/call",
+            &self.rpc_id,
+            result.clone(),
+        )
+        .too_large
+    }
+
+    async fn admit(&self) -> Result<(), mcp_store::AdmissionFailure> {
+        mcp_store::admit(&self.state, &self.admission, None)
+            .await
+            .inspect_err(|failure| {
+                self.state.metrics.inc(
+                    "munarium_mcp_audit_refusals_total",
+                    crate::metrics::labels(&[("reason", failure.label())]),
+                );
+            })?;
+        self.state.metrics.inc(
+            "munarium_mcp_admissions_total",
+            crate::metrics::labels(&[("tool", self.admission.tool), ("form", self.admission.form)]),
+        );
+        Ok(())
+    }
+
+    async fn dispatch(&self) -> Result<(), Value> {
+        if !mcp_store::begin_dispatch(&self.state, &self.admission.invocation_id, None)
+            .await
+            .unwrap_or(false)
+        {
+            return Err(problem::audit(Some(false)));
+        }
+        self.state.metrics.inc(
+            "munarium_mcp_dispatches_total",
+            crate::metrics::labels(&[("tool", self.admission.tool)]),
+        );
+        Ok(())
+    }
+
+    fn column_budget(&self, m: &munarium_core::evidence::EvidenceManifest) -> Result<usize, Value> {
+        contract::column_budget(m, self.state.mcp.settings.result_max_bytes, &self.rpc_id)
+    }
+
+    async fn describe(&self, page: Option<(usize, String)>) -> Result<Value, Value> {
+        let invocation = &self.admission.invocation_id;
+        if let Err(failure) = self.admit().await {
+            if matches!(
+                failure,
+                mcp_store::AdmissionFailure::LostAck | mcp_store::AdmissionFailure::Deadline
+            ) {
+                mcp_store::mark_withheld(&self.state, invocation).await;
+            }
+            self.record().metric("refused");
+            return Err(problem::audit(Some(false)));
+        }
+        let result = timeout_at(self.work_deadline(), async {
+            self.dispatch().await?;
+            #[cfg(test)]
+            self.state
+                .mcp
+                .faults
+                .describe_pause
+                .pause_if_enabled()
+                .await;
+            let (artifact, _) = evidence_api::resolve_readable(
+                &self.state,
+                &self.caller.access,
+                &self.id,
+                "manifest",
+                None,
+                None,
+                Some(invocation),
+            )
+            .await
+            .map_err(api_problem)?;
+            let value = contract::describe(
+                &self.id,
+                &artifact.manifest,
+                page,
+                self.column_budget(&artifact.manifest)?,
+            )?;
+            let result = structured_result("projection", value);
+            if !self.fits(&result) {
+                return Err(problem::too_large());
+            }
+            let mut db = self
+                .state
+                .pg_pool()
+                .ok_or_else(storage)?
+                .begin()
+                .await
+                .map_err(|_| storage())?;
+            let now = munarium_store_pg::evidence::lock_for_compute(
+                &mut db,
+                &self.caller.access.tenant_id,
+                &self.id,
+            )
+            .await
+            .map_err(|_| storage())?
+            .ok_or_else(|| custom_problem(CustomError::evidence_expired(&self.id)))?;
+            evidence_api::readable(&now, &self.caller.access).map_err(api_problem)?;
+            if now.manifest.artifact_hash != artifact.manifest.artifact_hash {
+                return Err(problem::mismatch(true));
+            }
+            self.release_authority(&mut db).await?;
+            db.commit().await.map_err(|_| storage())?;
+            Ok(result)
+        })
+        .await
+        .unwrap_or_else(|_| Err(problem::timeout()));
+        let status = result
+            .as_ref()
+            .err()
+            .and_then(|p: &Value| p["status"].as_i64())
+            .unwrap_or(200) as i32;
+        let outcome = if result.is_ok() {
+            "completed"
+        } else {
+            "refused"
+        };
+        mcp_store::record_outcome(
+            &self.state,
+            invocation,
+            false,
+            &mcp_store::Outcome {
+                outcome,
+                http_status: Some(status),
+                ..Default::default()
+            },
+        )
+        .await;
+        self.record().interaction(invocation, status, None);
+        self.record().metric(outcome);
+        result
+    }
+}
+
+pub(crate) async fn call(
+    service: &Arc<McpService>,
+    caller: &Caller,
+    set: &ResolvedToolSet,
+    revision: Revision,
+    rpc_id: &Value,
+    request_id: &str,
+    params: &Value,
+) -> Result<Value, RpcFailure> {
+    let started = Instant::now();
+    let state = &service.state;
+    let refused = |outcome: &str, p: Value| -> Result<Value, RpcFailure> {
+        state.metrics.inc(
+            "munarium_mcp_tool_calls_total",
+            crate::metrics::labels(&[("tool", "compute_evidence"), ("outcome", outcome)]),
+        );
+        Ok(problem_result(p))
+    };
+    let args = match contract::parse(&params["arguments"]) {
+        Ok(a) => a,
+        Err(p) => return refused("invalid", p),
+    };
+    if args.program.is_some() && state.mcp.settings.execution == mcp::Execution::RecoveryOnly {
+        return refused("refused",custom_problem(CustomError::mcp_tool_unavailable(
+            "MUNARIUM_MCP_EXECUTION=recovery-only disables Code Mode runs. Describe is available.")));
+    }
+    let deadline = started + Duration::from_secs(state.mcp.settings.call_deadline_secs.min(15));
+    let request = Request {
+        state: state.clone(),
+        caller: caller.clone(),
+        revision,
+        rpc_id: rpc_id.clone(),
+        id: args.id.into(),
+        started,
+        deadline,
+        admission: Admission {
+            client_name: crate::mcp_tools::client_name(params),
+            invocation_id: format!("mci-{}", uuid::Uuid::now_v7().simple()),
+            tenant_id: caller.access.tenant_id.clone(),
+            uid: caller.access.uid.clone(),
+            token_jti: caller.access.jti.clone(),
+            request_id: request_id.into(),
+            tool: "compute_evidence",
+            protocol_version: revision.as_str(),
+            form: args.operation,
+            instance_id: state.config.instance_id.clone(),
+            tool_set: set.name.clone(),
+            tool_set_version: set.version,
+            tool_set_source: set.source.as_str(),
+        },
+    };
+    let result = timeout_at(deadline, async {
+        if let Err(p) = request.authorize().await {
+            request.record().metric("refused");
+            return Err(p);
+        }
+        if let Some(program) = args.program {
+            request.run(program).await
+        } else {
+            let page = args.page.map(|(offset, hash)| (offset, hash.to_owned()));
+            tokio::spawn(async move { request.describe(page).await })
+                .await
+                .unwrap_or_else(|_| Err(problem::audit(Some(false))))
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err(problem::timeout()));
+    Ok(result.unwrap_or_else(problem_result))
+}
+
+fn expired() -> Value {
+    api_problem(crate::rest::promote_auth_error(
+        KernelError::Unauthenticated(crate::state::TOKEN_EXPIRED_DETAIL.into()),
+    ))
+}

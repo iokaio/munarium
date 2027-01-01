@@ -105,6 +105,7 @@ impl Spec {
                     b"TLS_KEY_FILE"
                         | b"STATIC_TOKEN_FILE"
                         | b"TOKEN_SECRET_FILE"
+                        | b"COMPUTE_KEY_FILE"
                         | b"ARTIFACT_VERIFIER_KEY_FILE"
                 ) =>
             {
@@ -269,6 +270,7 @@ mod tests {
 
     #[test]
     fn rendered_reference_covers_every_registry_entry_in_order() {
+        assert_eq!(catalog::COMPUTE_KEY_FILE.secret_label(), "file contents");
         let markdown = render_reference();
         assert!(markdown.starts_with("# Server settings\n"));
         let mut seen = BTreeSet::new();

@@ -246,6 +246,10 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_MCP` | choice | disabled | no | yes | Enables the optional MCP route. |
 | `MUNARIUM_MCP_TOOL_SETS` | choice | disabled | no | yes | Enables named MCP tool sets and tenant enablement settings. |
 | `MUNARIUM_MCP_TOOL_SETS_FILE` | file path | unset | no | yes | Path to the exclusive MCP tool sets configuration file. |
+| `MUNARIUM_COMPUTE_URL` | URL | unset | no | yes | HTTPS origin of the compute worker in builds with code-mode. Set all four compute settings together or leave them unset. |
+| `MUNARIUM_COMPUTE_CA_FILE` | file path | unset | no | yes | CA certificate file for verifying the compute worker in builds with code-mode. |
+| `MUNARIUM_COMPUTE_CERT_FILE` | file path | unset | no | yes | Client certificate chain for Server to present to the compute worker in builds with code-mode. |
+| `MUNARIUM_COMPUTE_KEY_FILE` | file path | unset | file contents | yes | Private key file for the compute client certificate in builds with code-mode. |
 | `MUNARIUM_MCP_ALLOWED_ORIGINS` | list | unset | no | yes | Browser origins permitted to send MCP requests with an Origin header. |
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | unsigned integer | 0 | no | yes | Maximum concurrent MCP requests within the REST request ceiling. |
 | `MUNARIUM_MCP_PAID_TOOLS` | choice | disabled | no | yes | Controls whether the MCP endpoint offers new paid generation calls. |
