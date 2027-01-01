@@ -134,6 +134,7 @@ def snapshot(root, work, steps):
                     "server/contract",
                     "server/docs/api/errors.md",
                     "server/docs/guides/console-proxy-sign-on.md",
+                    "server/docs/log-events.md",
                     "server/docs/ops/quota-routes.tsv",
                 ],
                 cwd=root,
