@@ -20,6 +20,9 @@ use crate::{KernelError, Result};
 use async_trait::async_trait;
 use sha2::Digest as _;
 
+mod write;
+pub use write::{SourceWrite, SourceWriteError, SourceWriteResult, VerifiedWrite};
+
 /// Deterministic, stable, and derivable client-side without a round trip:
 /// `"src-" + sha256("{tenant}/{path}")[..16]`.
 pub fn source_id(tenant: &str, path: &str) -> String {
@@ -183,6 +186,18 @@ pub trait SourceStore: Send + Sync {
     /// Write bytes at the key's logical path, overwriting whatever was there.
     /// Returns the backend-resolved URI recorded on the source row.
     async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String>;
+
+    /// Start a private write. The default collects up to the declared length,
+    /// borrows a single complete chunk for put, and publishes only on finish.
+    async fn begin_write<'a>(
+        &'a self,
+        key: &'a SourceKey,
+        media_type: &'a str,
+        expected: usize,
+        limit: usize,
+    ) -> SourceWriteResult<Box<dyn SourceWrite<'a> + 'a>> {
+        write::Buffered::begin(self, key, media_type, expected, limit)
+    }
 
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>>;
 

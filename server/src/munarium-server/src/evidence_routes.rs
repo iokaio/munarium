@@ -86,7 +86,7 @@ pub async fn put_bytes(
 ) -> ApiResult<axum::http::StatusCode> {
     let uid = uid_or_anonymous(uid.as_ref());
     let access = evidence_api::evidence_access(&state, &headers, &uid).await?;
-    evidence_api::op_put_bytes(&state, &access, &evidence_id, &q.grant, &body).await?;
+    evidence_api::op_put_bytes(&state, &access, &evidence_id, &q.grant, body).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -324,6 +324,7 @@ pub(crate) mod tests {
 
     const SECRET: &[u8] = b"evidence-plane-test-secret-32-bytes!!";
 
+    mod staged_write;
     mod verified_commit;
 
     mod authority_tests {

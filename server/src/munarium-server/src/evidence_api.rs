@@ -47,7 +47,9 @@ use munarium_core::evidence::{
     DEFAULT_ROW_LIMIT, EVIDENCE_PATH_PREFIX, GRANT_TTL_SECS, INLINE_SEAL_MAX_BYTES,
     MAX_ARTIFACT_BYTES, MAX_ROW_LIMIT, MEDIA_TYPE_CSV,
 };
-use munarium_core::sources::{SourceDigest, SourceKey, SOURCE_WINDOW};
+use munarium_core::sources::{
+    SourceDigest, SourceKey, SourceWriteError, VerifiedWrite, SOURCE_WINDOW,
+};
 use munarium_core::KernelError;
 
 use crate::error::{ApiError, CustomError};
@@ -140,6 +142,34 @@ fn verify_bytes(manifest: &EvidenceManifest, bytes: &[u8]) -> ApiResult<()> {
     Ok(())
 }
 
+/// Keep publication separate so a rejected body never spends a grant.
+async fn stage_bytes<'a>(
+    state: &'a AppState,
+    manifest: &'a EvidenceManifest,
+    key: &'a SourceKey,
+    bytes: bytes::Bytes,
+    limit: usize,
+) -> ApiResult<Box<dyn VerifiedWrite + 'a>> {
+    let actual = bytes.len() as u64;
+    let refusal = |error| match error {
+        SourceWriteError::Length(_) => length_mismatch(manifest, actual),
+        SourceWriteError::Digest(digest) => hash_mismatch(manifest, &digest),
+        SourceWriteError::Store(error) => ApiError::Mesh(error),
+    };
+    let mut stage = state
+        .source_store()
+        .begin_write(
+            key,
+            &manifest.media_type,
+            manifest.bytes_len as usize,
+            limit,
+        )
+        .await
+        .map_err(refusal)?;
+    stage.write_chunk(bytes).await.map_err(refusal)?;
+    stage.verify().map_err(refusal)
+}
+
 /// `POST /v1/evidence` — inline seal, or issue an upload grant.
 pub async fn op_seal(
     state: &AppState,
@@ -183,7 +213,11 @@ pub async fn op_seal(
                     INLINE_SEAL_MAX_BYTES,
                 )));
             }
-            verify_bytes(&manifest, &bytes)?;
+            let key = SourceKey::new(&tenant, &path, trim_hash(&manifest.artifact_hash))
+                .map_err(ApiError::Mesh)?;
+            let len = bytes.len();
+            let ready =
+                stage_bytes(state, &manifest, &key, bytes.into(), INLINE_SEAL_MAX_BYTES).await?;
 
             let now = now_rfc3339();
             let artifact = EvidenceArtifact {
@@ -199,15 +233,10 @@ pub async fn op_seal(
             // committed row pointing at bytes that were never written — a
             // citation that resolves to nothing. This order can leave an
             // orphan blob, which costs storage and lies to nobody.
-            let key = SourceKey::new(&tenant, &path, trim_hash(&manifest.artifact_hash))
-                .map_err(ApiError::Mesh)?;
             if let Some(pool) = state.pg_pool() {
-                munarium_store_pg::quota::renew(pool, &tenant, bytes.len()).await?;
+                munarium_store_pg::quota::renew(pool, &tenant, len).await?;
             }
-            state
-                .source_store()
-                .put(&key, &manifest.media_type, &bytes)
-                .await?;
+            ready.finish().await?;
 
             let SealOutcome {
                 evidence_id,
@@ -310,7 +339,7 @@ pub async fn op_put_bytes(
     access: &munarium_access::AccessCtx,
     evidence_id: &str,
     grant_id: &str,
-    bytes: &[u8],
+    bytes: bytes::Bytes,
 ) -> ApiResult<()> {
     let tenant = &access.tenant_id;
     let evidence = state.evidence();
@@ -330,10 +359,17 @@ pub async fn op_put_bytes(
     // Verify BEFORE spending the grant. A caller who uploads corrupt bytes
     // should be able to retry; burning their single-use grant on a hash
     // mismatch would turn a client-side error into an unrecoverable one.
-    verify_bytes(&artifact.manifest, bytes)?;
+    let key = SourceKey::new(
+        tenant,
+        &artifact.blob_path,
+        trim_hash(&artifact.manifest.artifact_hash),
+    )
+    .map_err(ApiError::Mesh)?;
+    let len = bytes.len();
+    let ready = stage_bytes(state, &artifact.manifest, &key, bytes, MAX_ARTIFACT_BYTES).await?;
 
     // A refusal to allocate the storage copy must not spend a grant.
-    let _store = state.memory.reserve(bytes.len())?;
+    let _store = state.memory.reserve(len)?;
     let spent = evidence
         .consume_grant(tenant, evidence_id, grant_id, &now_rfc3339())
         .await?;
@@ -341,17 +377,8 @@ pub async fn op_put_bytes(
         return Err(ApiError::Custom(CustomError::evidence_grant_invalid()));
     }
 
-    let key = SourceKey::new(
-        tenant,
-        &artifact.blob_path,
-        trim_hash(&artifact.manifest.artifact_hash),
-    )
-    .map_err(ApiError::Mesh)?;
     let ticket = munarium_store_pg::quota::current();
-    state
-        .source_store()
-        .put(&key, &artifact.manifest.media_type, bytes)
-        .await?;
+    ready.finish().await?;
     if let Some(ticket) = ticket {
         crate::quotas::bytes::finish_grant(
             state,

@@ -17,6 +17,7 @@ hex = { workspace = true }
 chrono = { workspace = true }
 regex = { workspace = true }
 async-trait = { workspace = true }
+bytes = { workspace = true }
 jsonschema = { workspace = true }
 base64 = { workspace = true }
 ed25519-dalek = { workspace = true }

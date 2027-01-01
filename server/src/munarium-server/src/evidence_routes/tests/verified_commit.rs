@@ -27,9 +27,15 @@ async fn upload(
     m["artifact_hash"] = sha(bytes).into();
     let seal = op_seal(&state, &access, &m, None).await.unwrap();
     let id = seal.evidence_id;
-    op_put_bytes(&state, &access, &id, &seal.grant.unwrap().grant_id, bytes)
-        .await
-        .unwrap();
+    op_put_bytes(
+        &state,
+        &access,
+        &id,
+        &seal.grant.unwrap().grant_id,
+        bytes::Bytes::copy_from_slice(bytes),
+    )
+    .await
+    .unwrap();
     let artifact = state
         .evidence()
         .get(&access.tenant_id, &id)
@@ -55,6 +61,7 @@ async fn still_pending(state: &AppState, access: &AccessCtx, id: &str) {
 }
 
 async fn check_store(store: Arc<dyn SourceStore>) {
+    super::staged_write::check_store(store.as_ref()).await;
     interruption_and_retry(store.clone()).await;
     for n in [0, SOURCE_WINDOW, 2 * SOURCE_WINDOW + 7] {
         let data = vec![7; n];

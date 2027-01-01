@@ -2396,6 +2396,7 @@ version = "1.6.0"
 dependencies = [
  "async-trait",
  "base64",
+ "bytes",
  "chrono",
  "ed25519-dalek",
  "hex",

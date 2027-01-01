@@ -22,6 +22,33 @@ async fn fixture() -> Option<(PgStore, String, SourceKey)> {
 }
 
 #[tokio::test]
+async fn staged_finish_rechecks_retention_before_replacing_an_original() {
+    let Some((store, tenant, mut key)) = fixture().await else {
+        return;
+    };
+    let pool = store.pool();
+    let raw = Arc::new(PgSourceStore::new(pool.clone()));
+    let guarded = retention::GuardedSources::new(pool.clone(), raw.clone());
+    let mut hash = munarium_core::sources::SourceHasher::default();
+    hash.update(b"new");
+    let munarium_core::sources::SourceDigest::Complete { sha256, .. } = hash.finish(3) else {
+        unreachable!()
+    };
+    key.content_hash = sha256;
+    let mut stage = guarded.begin_write(&key, "text/plain", 3, 3).await.unwrap();
+    stage.write_chunk("new".into()).await.unwrap();
+    let ready = stage.verify().unwrap();
+    retention::change(pool, &tenant, &key.path, "deny")
+        .await
+        .unwrap();
+    let error = ready.finish().await.unwrap_err();
+    assert!(
+        matches!(error, munarium_core::KernelError::InvalidInput(s) if s.starts_with(retention::DENIED_PREFIX))
+    );
+    assert_eq!(raw.get(&key).await.unwrap(), b"fictional original");
+}
+
+#[tokio::test]
 async fn retention_hold_shared_ownership_failure_retry_and_restore_replay() {
     let Some((store, tenant, key)) = fixture().await else {
         return;
