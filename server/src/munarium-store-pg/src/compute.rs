@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Database-clock leases and the transaction that records one run.
-use sqlx::{PgConnection, PgPool};
+//! Record a compute run and its audit data in one transaction.
+use sqlx::PgConnection;
 
 pub mod queue;
 pub mod queue_metrics;
@@ -17,33 +17,9 @@ pub async fn lock_run_admission(db: &mut PgConnection, invocation: &str) -> sqlx
         .map(|_| ())
 }
 
-pub async fn acquire(
-    pool: &PgPool,
-    tenant: &str,
-    jti: &str,
-    id: &str,
-    remaining_ms: i64,
-) -> sqlx::Result<bool> {
-    // Keep a two-second cleanup margin even if the client disconnects.
-    let write = sqlx::query(
-        "INSERT INTO mcp_compute_leases (tenant_id,token_jti,invocation_id,expires_at)
-         VALUES ($1,$2,$3,clock_timestamp()+($4::bigint+2000)*interval '1 millisecond')
-         ON CONFLICT (tenant_id,token_jti) DO UPDATE SET invocation_id=EXCLUDED.invocation_id,
-         expires_at=EXCLUDED.expires_at WHERE mcp_compute_leases.expires_at<=clock_timestamp()",
-    )
-    .bind(tenant)
-    .bind(jti)
-    .bind(id)
-    .bind(remaining_ms)
-    .execute(pool)
-    .await?;
-    Ok(write.rows_affected() == 1)
-}
-
 pub struct Completion<'a> {
     pub invocation: &'a str,
     pub tenant: &'a str,
-    pub token: &'a str,
     pub evidence: &'a str,
     pub artifact_hash: &'a str,
     pub program_sha256: &'a str,
@@ -57,7 +33,6 @@ pub struct Completion<'a> {
     pub outcome: &'a str,
     pub status: i32,
     pub program: Option<&'a [u8]>,
-    pub release: bool,
 }
 
 impl Completion<'_> {
@@ -134,10 +109,6 @@ impl Completion<'_> {
             .bind(program)
             .fetch_one(&mut *db)
             .await?;
-        }
-        if self.release {
-            sqlx::query("DELETE FROM mcp_compute_leases WHERE tenant_id=$1 AND token_jti=$2 AND invocation_id=$3")
-                .bind(self.tenant).bind(self.token).bind(self.invocation).execute(db).await?;
         }
         Ok(())
     }

@@ -127,58 +127,6 @@ async fn a_locked_issuance_row_serializes_revocation_in_both_orders() {
 }
 
 #[tokio::test]
-async fn expired_holder_cannot_drop_a_newer_lease() {
-    use munarium_store_pg::compute::{acquire, Completion};
-    let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
-        return;
-    };
-    let f = example(&url, &worker(), |_| {}).await;
-    let pool = f.pool();
-    let jti = "old-token";
-    let old = "old-invocation";
-    let newer = "newer-invocation";
-    assert!(acquire(pool, TENANT, jti, old, 1000).await.unwrap());
-    assert!(!acquire(pool, TENANT, jti, newer, 1000).await.unwrap());
-    sqlx::query("UPDATE mcp_compute_leases SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND token_jti=$2")
-        .bind(TENANT).bind(jti).execute(pool).await.unwrap();
-    assert!(acquire(pool, TENANT, jti, newer, 1000).await.unwrap());
-    sqlx::query("INSERT INTO mcp_invocations (invocation_id,tenant_id,uid,token_jti,request_id,tool,protocol_version,form,instance_id)
-        VALUES ($1,$2,'reader',$3,'req','compute_evidence','2026-07-28',$4,'old-instance')")
-        .bind(old).bind(TENANT).bind(jti).bind(crate::mcp_tools::compute_operation("run").unwrap()).execute(pool).await.unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    let completion = Completion {
-        invocation: old,
-        tenant: TENANT,
-        token: jti,
-        evidence: &f.id,
-        artifact_hash: HASH,
-        program_sha256: HASH,
-        result_sha256: None,
-        worker: None,
-        fuel: None,
-        peak: None,
-        rows: None,
-        worker_ms: None,
-        elapsed_ms: 1000,
-        outcome: "timeout",
-        status: 504,
-        program: None,
-        release: true,
-    };
-    completion.save(&mut tx).await.unwrap();
-    tx.commit().await.unwrap();
-    let owner: String = sqlx::query_scalar(
-        "SELECT invocation_id FROM mcp_compute_leases WHERE tenant_id=$1 AND token_jti=$2",
-    )
-    .bind(TENANT)
-    .bind(jti)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert_eq!(owner, newer);
-}
-
-#[tokio::test]
 async fn minute_quota_counts_invalid_refused_and_successful_calls_once_each() {
     let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
         return;

@@ -323,7 +323,6 @@ mod tests {
         Completion {
             invocation: "first",
             tenant: "first",
-            token: "token",
             evidence: "e",
             artifact_hash: "a",
             program_sha256: "p",
@@ -337,7 +336,6 @@ mod tests {
             outcome: "refused",
             status: 503,
             program: None,
-            release: false,
         }
         .save(&mut tx)
         .await?;

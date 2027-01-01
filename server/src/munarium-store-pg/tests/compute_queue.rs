@@ -227,6 +227,9 @@ async fn exercise(options: PgConnectOptions) -> sqlx::Result<()> {
     assert_ne!(left?, right?);
     assert!(!first.cleaned(&db).await?);
     assert!(sqlx::query_scalar::<_,bool>("SELECT token_place IS NOT NULL AND place IS NULL FROM cq_run WHERE invocation_id='large'").fetch_one(&db).await?);
+    // Even after expiry the sealed run owns the token until cleanup.
+    prepare(&db, a, "second", "same", "successor").await?;
+    assert_eq!(enqueue(a, "successor").await?, Enqueue::TokenFull);
     assert!(large.cleaned(&db).await?);
     assert!(!large.cleaned(&db).await?);
     assert!(reap(&db, queue, "full", 0).await?);
@@ -255,7 +258,6 @@ async fn exercise(options: PgConnectOptions) -> sqlx::Result<()> {
     Completion {
         invocation: "a",
         tenant: "first",
-        token: "same",
         evidence: "e",
         artifact_hash: "a",
         program_sha256: "p",
@@ -269,7 +271,6 @@ async fn exercise(options: PgConnectOptions) -> sqlx::Result<()> {
         outcome: "completed",
         status: 200,
         program: None,
-        release: false,
     }
     .save(&mut tx)
     .await?;
@@ -382,6 +383,22 @@ async fn exercise(options: PgConnectOptions) -> sqlx::Result<()> {
     );
     assert_eq!(occupied(&db).await?, 2);
     resize(&db).await?;
+
+    // A delayed cleanup for the expired holder cannot release its successor.
+    assert!(a.heartbeat(&db).await?);
+    assert_eq!(enqueue(a, "successor").await?, Enqueue::Waiting);
+    assert!(!large.cleaned(&db).await?);
+    let holder: String = sqlx::query_scalar(
+        "SELECT invocation_id FROM cq_run WHERE queue_id=$1 AND tenant_id='second'
+         AND token_jti='same' AND token_place IS NOT NULL AND place IS NOT NULL",
+    )
+    .bind(queue)
+    .fetch_one(&db)
+    .await?;
+    assert_eq!(holder, "successor");
+    prepare(&db, a, "second", "same", "contender").await?;
+    assert_eq!(enqueue(a, "contender").await?, Enqueue::TokenFull);
+    occupied(&db).await?;
     db.close().await;
     Ok(())
 }

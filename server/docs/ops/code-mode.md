@@ -225,7 +225,7 @@ All connections use protocol 2.
 | Setting | Default and scope |
 |---|---|
 | `MUNARIUM_COMPUTE_QUEUE` | `default` within the deployment environment |
-| `MUNARIUM_COMPUTE_CONNECTIONS` | `16` per worker, including overlapping connections during updates and rotation. Allow two per serving Server including rollout surge. Temporarily allow six per serving Server while older workers offer large runs. |
+| `MUNARIUM_COMPUTE_CONNECTIONS` | `16` per worker, including overlapping connections during updates and rotation. Allow two per serving Server including rollout surge. |
 | `MUNARIUM_COMPUTE_POLICY_REVISION` | `1` for the first [queue policy](#changing-queue-policy) |
 | `MUNARIUM_COMPUTE_QUEUE_LENGTH` | `0` derives the queue length from live Servers times a quarter of each Server's MCP request pool, rounded down with at least one place per Server |
 | `MUNARIUM_COMPUTE_QUEUE_TENANT` | `0` gives each tenant a quarter of the queue, rounded down with at least one place |
@@ -262,13 +262,10 @@ Use the same connection budget on Server and worker. Count the maximum
 serving pods (the autoscaler maximum when enabled) plus rollout surge.
 With one surge pod, 12 Servers need 26 connections per worker and 50
 need 102. The latter adds 172 MiB over the 16-connection floor at 2 MiB
-per extra connection. Keep the higher temporary budget until older
-workers and their draining streams are gone.
+per extra connection.
 
-Upgrade Servers first. New queue workers advertise a 600-second lifetime.
-Server starts replacement at 540 seconds. An absent or zero lifetime and
-an explicit 60 select the older 60-second schedule. Server rejects all
-other values besides 600. Roll back workers first.
+Queue connections last up to 600 seconds. Server starts a replacement
+after 540 seconds so bound runs can finish on the original connection.
 
 Both ends check their identity and trust roots every two seconds. A valid
 change stops new bindings on the affected streams. Redials spread over

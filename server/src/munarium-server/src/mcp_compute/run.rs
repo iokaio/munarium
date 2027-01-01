@@ -420,7 +420,6 @@ impl Run {
         compute::Completion {
             invocation: &a.invocation_id,
             tenant: &a.tenant_id,
-            token: &a.token_jti,
             evidence: &r.id,
             artifact_hash: &self.hash,
             program_sha256: &self.digest,
@@ -437,7 +436,6 @@ impl Run {
             outcome,
             status: status(reply),
             program: keep.then_some(self.source.as_bytes()),
-            release: false,
         }
     }
 }
