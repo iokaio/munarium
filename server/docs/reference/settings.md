@@ -398,6 +398,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `code_mode.wait_ms` | milliseconds | 1 | 30000 | 2147483647 | refused | deployment operator | Longest queue wait before refusing a run |
 | `mcp.turns` | turns | 1 | 5 | 10 | refused | caller | Turns per MCP session page |
 | `report.usage_rows` | rows | 1 | 500 | 500 | refused | caller | Usage groups per page |
+| `report.audit_bytes` | bytes | 1 | 8388608 | none | refused | deployment operator | Audit JSON page with bodies, allowing one larger entry |
 | `report.rows` | rows | 1 | 100 | 1000 | adjusted until 1.8 | caller | Audit report rows |
 | `report.endpoints` | rows | 1 | 20 | 1000 | adjusted until 1.8 | caller | Endpoints report rows |
 | `console.audit_rows` | rows | 1 | 100 | 500 | adjusted | caller | Request audit rows on a console page |
