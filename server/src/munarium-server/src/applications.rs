@@ -1097,11 +1097,12 @@ pub async fn exchange_application_key(
 
 // Always consult the shared issuance row. A change to the owner or a key
 // rotation leaves a fitting token usable. A narrowed ceiling takes effect
-// on the next request, including on another replica.
+// on the next request, including on another replica. Returns the application
+// of the token.
 pub(crate) async fn check_live(
     state: &AppState,
     access: &munarium_access::AccessCtx,
-) -> Result<()> {
+) -> Result<String> {
     let mut db = pool(state)?
         .acquire()
         .await
@@ -1115,7 +1116,7 @@ pub(crate) async fn check_live_on(
     state: &AppState,
     access: &munarium_access::AccessCtx,
     db: &mut PgConnection,
-) -> Result<()> {
+) -> Result<String> {
     let tenant = &access.tenant_id;
     let jti = &access.jti;
     let row = sqlx::query(
@@ -1204,7 +1205,9 @@ pub(crate) async fn check_live_on(
             "token_refused_rights",
         )
     } else {
-        return Ok(());
+        return row
+            .try_get("application_id")
+            .map_err(storage("decode_live_grant"));
     };
     sqlx::query("INSERT INTO application_audit
         (tenant_id,application_id,revision,key_id,jti,signing_id,actor,event,grant_subject,recorded_at,refusal_window)

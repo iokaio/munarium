@@ -260,7 +260,9 @@ impl Request {
             return Err(expired());
         }
         let result = if crate::applications::is_application_token(&access.jti) {
-            crate::applications::check_live_on(&self.state, access, db).await
+            crate::applications::check_live_on(&self.state, access, db)
+                .await
+                .map(drop)
         } else {
             // A verified signature alone cannot establish that this token
             // can be individually revoked. Require its row for every ID.

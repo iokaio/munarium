@@ -533,12 +533,11 @@ async fn count_commands(client: tokio::net::TcpStream, host: String, commands: A
     }
 }
 
-#[tokio::test]
-async fn a_search_and_a_turn_send_few_commands() {
-    let Some(url) = database() else { return };
+/// The address of a database whose commands are counted.
+pub(crate) async fn counted(url: &str) -> (String, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let mut counted = reqwest::Url::parse(&url).unwrap();
+    let mut counted = reqwest::Url::parse(url).unwrap();
     let host = format!(
         "{}:{}",
         counted.host_str().unwrap(),
@@ -554,7 +553,14 @@ async fn a_search_and_a_turn_send_few_commands() {
             tokio::spawn(count_commands(client, host.clone(), total.clone()));
         }
     });
-    let (state, tenant, token) = fixture(counted.into()).await;
+    (counted.into(), commands)
+}
+
+#[tokio::test]
+async fn a_search_and_a_turn_send_few_commands() {
+    let Some(url) = database() else { return };
+    let (url, commands) = counted(&url).await;
+    let (state, tenant, token) = fixture(url).await;
     collection(&state, &tenant, "open", 1).await;
     collection(&state, &tenant, "second", 1).await;
     let session = session(&state, &tenant, &token, "plain", &["open", "second"]).await;

@@ -41,7 +41,7 @@ platform_records.rs 3
 providers_api.rs 2
 quotas.rs 4
 quotas/bytes.rs 20
-quotas/minute.rs 2
+quotas/minute.rs 1
 recovery_epoch.rs 3
 replica_fleet.rs 6
 report_page.rs 2

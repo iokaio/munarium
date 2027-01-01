@@ -272,6 +272,45 @@ async fn quota_reads_of_one_tenant_run_side_by_side() {
     assert_eq!(issued, 128);
 }
 
+/// The check of an application token names the application, so the quota
+/// reads the token once. Nothing of it is kept for the next request.
+#[tokio::test]
+async fn quota_of_an_application_request_reads_its_token_once() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some((_db, url)) = isolated_database().await else {
+        return;
+    };
+    let (url, commands) = crate::request_decisions_tests::counted(&url).await;
+    let tenant = format!("app-reads-{}", uuid::Uuid::new_v4());
+    let (state, token) = crate::application_tests::query_application_at(&tenant, Some(url)).await;
+    state
+        .quotas
+        .configure(&state.config.auth, &crate::state::request_hash(b"admin"))
+        .unwrap();
+    state.fleet.set_environment(&tenant);
+    crate::replica_fleet::beat(&state).await.unwrap();
+    let router = crate::rest::router(state.clone());
+    let set = request(&router, "PUT", "/v1/quotas", "admin", minute(1000, 0)).await;
+    assert_eq!(set.0, 200);
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let mut fewest = usize::MAX;
+    for _ in 0..12 {
+        let before = commands.load(SeqCst);
+        crate::quotas::principal(&state, &headers).await.unwrap();
+        fewest = fewest.min(commands.load(SeqCst) - before);
+    }
+    // The token with its application and grant, and the policies.
+    assert_eq!(fewest, 2);
+
+    sqlx::query("UPDATE access_tokens SET revoked_at=now() WHERE tenant_id=$1")
+        .bind(&tenant)
+        .execute(state.pg_pool().unwrap())
+        .await
+        .unwrap();
+    assert!(crate::quotas::principal(&state, &headers).await.is_err());
+}
+
 #[tokio::test]
 async fn quota_changes_preserve_issued_grants_and_require_current_authority() {
     let Some((_db, tenant, states)) = fixture(1).await else {

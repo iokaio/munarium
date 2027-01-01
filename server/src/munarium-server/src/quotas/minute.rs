@@ -320,12 +320,9 @@ pub(super) async fn identity(
         .map_err(|e| Refusal::Failure(crate::rest::promote_auth_error(e)))?;
     let app = match &principal {
         Principal::Access(a) if crate::applications::is_application_token(&a.jti) => {
-            state
-                .check_revocation(a)
+            crate::applications::check_live(state, a)
                 .await
-                .map_err(|e| Refusal::Failure(crate::rest::promote_auth_error(e)))?;
-            sqlx::query_scalar::<_,String>("SELECT application_id FROM access_tokens WHERE tenant_id=$1 AND jti=$2 AND application_id IS NOT NULL")
-                .bind(&a.tenant_id).bind(&a.jti).fetch_one(database(state)?).await.map_err(storage)?
+                .map_err(|e| Refusal::Failure(crate::rest::promote_auth_error(e)))?
         }
         _ => String::new(),
     };

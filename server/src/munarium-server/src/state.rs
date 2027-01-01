@@ -1962,7 +1962,9 @@ impl AppState {
     pub async fn check_revocation(&self, access: &munarium_access::AccessCtx) -> Result<()> {
         let jti = &access.jti;
         if crate::applications::is_application_token(jti) {
-            return crate::applications::check_live(self, access).await;
+            return crate::applications::check_live(self, access)
+                .await
+                .map(drop);
         }
         if !self.reads_revocation(jti) {
             return Ok(());
