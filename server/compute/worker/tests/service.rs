@@ -325,6 +325,12 @@ async fn hard_memory_limit_and_graceful_shutdown() {
     assert_eq!(success(limited), b"true");
     assert_eq!(success(healthy), b"123");
     assert!(f.children().is_empty());
+    let tables = run(&mut c, b"tables", b"0").await;
+    eprintln!("page tables up to {} bytes", tables.peak_memory_bytes);
+    let failure = failure(tables);
+    assert_eq!(failure.kind(), FailureKind::ProgramLimit);
+    assert_eq!(failure.limit, "memory");
+    assert!(f.children().is_empty());
     let stream = submit(&mut c, open(b"hold", b"42"), b"hold", b"42").await;
     let pid = child(&f).await;
     assert_eq!(unsafe { libc::kill(f.pid() as i32, libc::SIGTERM) }, 0);

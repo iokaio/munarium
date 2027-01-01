@@ -80,6 +80,34 @@ pub fn check(profile: &engine::Profile) {
             io::Error::last_os_error().raw_os_error(),
             Some(libc::ENOMEM)
         );
+        // Neither RLIMIT_DATA nor the resident size counts addresses that are
+        // only read, but each 2 MiB of them costs a page table of 4 KiB.
+        const PART: usize = 64 << 20;
+        let most = profile.address_bytes as usize / PART;
+        let mut parts = Vec::with_capacity(most);
+        while parts.len() < most {
+            let part = libc::mmap(
+                std::ptr::null_mut(),
+                PART,
+                libc::PROT_READ,
+                libc::MAP_ANONYMOUS | libc::MAP_PRIVATE | libc::MAP_NORESERVE,
+                -1,
+                0,
+            );
+            if part == libc::MAP_FAILED {
+                break;
+            }
+            for page in (0..PART).step_by(2 << 20) {
+                part.cast::<u8>().add(page).read_volatile();
+            }
+            parts.push(part);
+        }
+        let error = io::Error::last_os_error().raw_os_error();
+        assert!(parts.len() < most, "no limit for page tables");
+        assert_eq!(error, Some(libc::ENOMEM));
+        for part in parts {
+            assert_eq!(libc::munmap(part, PART), 0);
+        }
     }
 }
 

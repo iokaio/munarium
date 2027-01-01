@@ -101,9 +101,12 @@ Linux enforces a hard 256 MiB data segment limit (`RLIMIT_DATA`) for
 each child. This covers heap and private writable data mappings. The
 worker also sets a stack limit of 8 MiB and sets the soft and hard limits
 equal, preserving stricter inherited limits. These limits do not charge
-shared mappings or file-backed read-only pages to the data segment. The
-parent also samples the resident high-water mark (`VmHWM`) in procfs
-and checks it while a child with a complete response waits to exit.
+shared mappings or file-backed read-only pages to the data segment. The engine
+limits the address space (`RLIMIT_AS`) to 1 GiB. Children took up to 382 MiB of
+it in the tests, and 938 MiB with large tables. The parent also samples the
+resident high-water mark (`VmHWM`) plus the page tables (`VmPTE`) in procfs every
+10 milliseconds and ends a child above 256 MiB. It checks this once more while a
+child with a complete response waits to exit.
 The reported peak is an observation. Budget the container separately
 for both children, the parent and the two input buffers. Core dumps are
 disabled. Linux must provide procfs, `close_range` and seccomp. The worker
@@ -122,7 +125,8 @@ names it and runs nothing.
 | Rows | 100,000 | 1,000,000 |
 | `table_bytes` | 33,554,432 | 268,435,456 |
 | Memory of the guest | 128 MiB | 512 MiB |
-| `RLIMIT_DATA` and resident peak of the child | 256 MiB | 1 GiB |
+| `RLIMIT_DATA`, and resident peak with page tables, of the child | 256 MiB | 1 GiB |
+| `RLIMIT_AS` of the child | 1 GiB | 2 GiB |
 | Time for the child, including startup | 10 seconds | 30 seconds |
 | Time for the request | 15 seconds | 45 seconds |
 | Slots taken | one of two | both |

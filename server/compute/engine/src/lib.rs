@@ -23,6 +23,9 @@ pub struct Profile {
     /// Fixed when the guest is built.
     pub sandbox_bytes: u64,
     pub process_bytes: u64,
+    /// Address space of the process, used or not. Runs took up to 382 MiB of
+    /// it, and large ones 938 MiB.
+    pub address_bytes: u64,
     pub deadline_ms: u64,
 }
 pub static STANDARD: Profile = Profile {
@@ -31,6 +34,7 @@ pub static STANDARD: Profile = Profile {
     table_bytes: MAX_TABLE_BYTES,
     sandbox_bytes: SANDBOX_BYTES,
     process_bytes: PROCESS_BYTES,
+    address_bytes: 1024 * 1024 * 1024,
     deadline_ms: MAX_DEADLINE_MS,
 };
 pub static LARGE: Profile = Profile {
@@ -39,6 +43,7 @@ pub static LARGE: Profile = Profile {
     table_bytes: 256 * 1024 * 1024,
     sandbox_bytes: 512 * 1024 * 1024,
     process_bytes: 1024 * 1024 * 1024,
+    address_bytes: 2048 * 1024 * 1024,
     deadline_ms: 30_000,
 };
 

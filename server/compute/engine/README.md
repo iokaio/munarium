@@ -34,20 +34,26 @@ a fixed seed and 128 MiB of linear memory allocated and touched before input.
 | Interpreter stack | 512 KiB |
 | Wasm stack | 8 MiB on a 12 MiB thread stack |
 | Child memory | 256 MiB |
+| Child address space | 1 GiB |
 | Deadline including preparation | 10 seconds |
 | Base fuel | 1,000,000,000 |
 | Fuel per received CSV byte | 256 |
 | Fuel at maximum size | 9,589,934,592 |
 
 The engine enables no new privileges, disables dumps, closes descriptors above
-1 and sets hard limits on core size, file size, CPU time and data memory.
+1 and sets hard limits on core size, file size, CPU time, data memory and
+address space.
 The container enforces resident memory. The engine waits for both internal
 threads to finish starting before installing a syscall allowlist across all
 three threads. The trial checks the additional seccomp filter on each thread
 before handing over input. The child cannot open a file, create a socket or
 process, or make an executable mapping after preparation. The kernel's limit on
 data memory does not count shared mappings and mappings that grow like a stack,
-so the allowlist refuses both. The handlers for a fault in native code restore
+so the allowlist refuses both. It does not count page tables either, and a page
+that is only read can cost one of 4 KiB. The limit on address space keeps them
+small for one large mapping, but not for single pages that lie far apart. The
+supervisor must therefore count them as well. The handlers for a fault in native
+code restore
 the default action with `rt_sigaction`. That call ends the process, so a fault
 ends the run at once as `compute-unavailable` and not at the deadline. Native
 code gains no call from this. A per-run epoch
@@ -226,6 +232,7 @@ other amounts. An operator has to turn it on. See the
 | Data records | 1,000,000 |
 | Linear memory | 512 MiB |
 | Child memory | 1 GiB |
+| Child address space | 2 GiB |
 | Deadline including preparation | 30 seconds |
 | Fuel at maximum size | 69,719,476,736 |
 

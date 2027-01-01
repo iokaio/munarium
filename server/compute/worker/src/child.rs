@@ -187,6 +187,27 @@ fn stand_in(i: engine::Input, profile: &engine::Profile) -> engine::Outcome {
             std::hint::black_box(&v);
             denied.to_string().into_bytes()
         }
+        "tables" => {
+            // Each 2 MiB of addresses costs a page table of 4 KiB.
+            let len = (profile.process_bytes as usize + (32 << 20)) * 512;
+            // SAFETY: a new mapping of this process, read within its length.
+            unsafe {
+                let start = libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ,
+                    libc::MAP_ANONYMOUS | libc::MAP_PRIVATE | libc::MAP_NORESERVE,
+                    -1,
+                    0,
+                );
+                assert_ne!(start, libc::MAP_FAILED);
+                for page in (0..len).step_by(2 << 20) {
+                    start.cast::<u8>().add(page).read_volatile();
+                }
+            }
+            sleep(Duration::from_millis(300));
+            b"true".to_vec()
+        }
         "descendant" => {
             // Keep one group member alive after its leader exits, with no
             // pipes keeping the RPC open.

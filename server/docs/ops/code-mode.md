@@ -132,7 +132,8 @@ the same paths requires no restart.
 Set a 1 GiB worker container memory limit to cover the supervisor, both
 32 MiB uploads and two children with 256 MiB each for writable private
 data. Each child has an 8 MiB stack limit and core dumps disabled.
-The worker samples the Linux high-water mark (`VmHWM`) during execution.
+The worker samples the Linux high-water mark (`VmHWM`) and the page tables
+(`VmPTE`) during execution.
 Request at least 0.5 CPU per slot, or one CPU for two slots. A slow CPU
 can cause `compute-timeout`. No partial result is returned. On shutdown,
 allow more than 15 seconds for the worker to drain admitted requests and

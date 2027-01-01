@@ -217,17 +217,22 @@ async fn exchange(
 // independently as well, including allocations outside the sandbox.
 async fn observe(pid: i32, peak: &AtomicU64) -> io::Result<()> {
     let status = tokio::fs::read_to_string(format!("/proc/{pid}/status")).await?;
-    let kib = status
-        .lines()
-        .find_map(|l| {
-            l.strip_prefix("VmHWM:")?
-                .split_whitespace()
-                .next()?
-                .parse::<u64>()
-                .ok()
-        })
-        .ok_or(io::ErrorKind::InvalidData)?;
-    peak.fetch_max(kib.saturating_mul(1024), Relaxed);
+    let kib = |name| {
+        status
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix(name)?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .ok_or(io::ErrorKind::InvalidData)
+    };
+    // The container pays for page tables, but no limit of a process counts
+    // them. Pages that are only read can cost a table each.
+    let used = kib("VmHWM:")?.saturating_add(kib("VmPTE:")?);
+    peak.fetch_max(used.saturating_mul(1024), Relaxed);
     Ok(())
 }
 

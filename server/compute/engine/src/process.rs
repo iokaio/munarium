@@ -35,6 +35,9 @@ pub fn restrict(profile: &Profile) -> Result<(), Failure> {
         (libc::RLIMIT_FSIZE, 0),
         (libc::RLIMIT_CPU, profile.deadline_ms / 1000 + 2),
         (libc::RLIMIT_DATA, profile.process_bytes),
+        // No other limit counts the kernel's memory for page tables and for
+        // the record of each mapping. The supervisor counts page tables too.
+        (libc::RLIMIT_AS, profile.address_bytes),
     ] {
         let mut bounds = libc::rlimit {
             rlim_cur: 0,
