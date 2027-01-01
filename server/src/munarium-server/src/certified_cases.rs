@@ -755,7 +755,9 @@ async fn complete_and_truncated_external_tables_always_require_a_fresh_answer() 
 // With two slots, the certified answer and one more request fit exactly.
 #[tokio::test]
 async fn reused_answers_consume_one_request_each() {
-    let url = database!();
+    let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
     for turn in [false, true] {
         let f = Fixture::new(url.clone()).await;
         f.enable().await;
