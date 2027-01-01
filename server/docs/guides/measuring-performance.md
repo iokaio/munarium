@@ -936,6 +936,12 @@ Each window runs verified searches by the busy tenant, the same small
 search by a neighbor and ops health checks beside one kind of large work.
 The five kinds are simultaneous document uploads, queued direct builds,
 long questions with retrieved context, sealed CSV pages and audit pages.
+Before the windows, the runner declares a bulk session at its document
+limit, cancels it and checks the named refusal one document above.
+It completes a separate two-file manifest and retries the first part
+to check that the count stays unchanged. The `bulk_manifest` receipt
+distinguishes the declared total from the files stored.
+
 Uploads use new paths on each iteration. Each build adds a small edition
 marker to the input collection and must commit a new version.
 The suite checks a source is absent before and after an interrupted PUT,

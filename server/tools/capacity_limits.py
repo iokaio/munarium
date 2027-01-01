@@ -45,7 +45,7 @@ cases(
     "invalid-input",
     400,
 )
-cases("upload.bulk_session_documents", "multipart manifest", reason=OPEN["0127"])
+cases("upload.bulk_session_documents", "multipart manifest", "invalid-input", 400)
 cases(
     "quota.ingested_bytes_per_day quota.stored_bytes quota.requests_per_minute",
     "consume tenant allowance",
@@ -184,17 +184,13 @@ cases(
     "direct completion",
     reason="caller value without a compiled maximum",
 )
-cases(
-    "code_mode.program_bytes", "Code Mode program", reason="invalid-input tool error"
-)
+cases("code_mode.program_bytes", "Code Mode program", reason="invalid-input tool error")
 cases(
     "code_mode.table_rows code_mode.table_bytes",
     "Code Mode table",
     reason="evidence-not-computable tool error",
 )
-cases(
-    "code_mode.output_bytes", "Code Mode result", reason="program-limit tool error"
-)
+cases("code_mode.output_bytes", "Code Mode result", reason="program-limit tool error")
 cases("mcp.output_bytes", "MCP response", "result-too-large", 413)
 cases(
     "code_mode.connections",
@@ -870,8 +866,10 @@ PLAN_ONLY = {
             "session turns use neither plain search nor corrections, and token lifetime is not load",
         ),
         (
-            "code_mode.table_rows code_mode.table_bytes code_mode.queue_length "
-            "code_mode.queue_tenant code_mode.token_runs code_mode.wait_ms code_mode.connections",
+            (
+                "code_mode.table_rows code_mode.table_bytes code_mode.queue_length "
+                "code_mode.queue_tenant code_mode.token_runs code_mode.wait_ms code_mode.connections"
+            ),
             "load run has no compute worker",
         ),
         (
@@ -957,6 +955,72 @@ def document_worker(client, tenant, owner, name, body):
         upload(client, tenant, owner, f"load/{ordinal}/{name}", body)
 
     return store
+
+
+def bulk_manifest(tenant, limit):
+    """Separate the declared session bound from the files actually transferred."""
+    import base64
+
+    name = "upload.bulk_session_documents"
+    root = "/v1/ingest/bulk"
+
+    def post(path, body):
+        return tenant.call(tenant.rw, root + path, body)
+
+    def declare(total):
+        return post("/manifest", {"total": total})
+
+    at_limit = declare(limit)
+    try:
+        require(
+            at_limit["status"] == "collecting"
+            and at_limit["total"] == limit
+            and at_limit["received"] == 0,
+            "manifest at limit",
+        )
+    finally:
+        post("/" + at_limit["bulk_id"] + "/cancel", {})
+    try:
+        unexpected = declare(limit + 1)
+    except cap.Problem as exc:
+        named_refusal(name, exc.status, exc.slug, exc.detail)
+    else:
+        post("/" + unexpected["bulk_id"] + "/cancel", {})
+        raise cap.Broken("accepted oversized manifest")
+
+    prefix = "/" + declare(2)["bulk_id"]
+    files = []
+    for part in (1, 2):
+        path = f"manifest/part-{part}.txt"
+        content = f"part {part} of two\n".encode()
+        entry = {"filename": path, "media_type": "text/plain"}
+        files.append(dict(entry, content_base64=base64.b64encode(content).decode()))
+        payload = {
+            "part": part,
+            "files": [dict(entry, sha256=cap.sha(content), bytes_len=len(content))],
+        }
+        progress = post(prefix + "/parts", payload)
+        require(progress["received"] == part, "bulk part count")
+        if part == 1:
+            require(post(prefix + "/parts", payload) == progress, "bulk part replay")
+    require(post(prefix + "/seal", {})["status"] == "open", "manifest seal")
+    needed = tenant.call(tenant.rw, root + prefix + "/needed?limit=2")
+    require(
+        needed["needed"] == [f["filename"] for f in files]
+        and needed.get("next_after") is None,
+        "manifest needed files",
+    )
+    progress = post(prefix + "/chunk", {"files": files})
+    require(progress["failed"] == 0 and progress["pending"] == 0, "bulk chunk")
+    done = post(prefix + "/complete", {})
+    require(done["status"] == "completed" and done["stored"] == 2, "bulk completion")
+    return {
+        "accepted_total": limit,
+        "refused_total": limit + 1,
+        "parts": 2,
+        "replayed": 1,
+        "stored": done["stored"],
+    }
 
 
 def recovery(client, tenant, owner, p):
@@ -1345,6 +1409,13 @@ def run(args, data, server, pairs):
 
         require(query(values["question.bytes"])["hits"], "question at limit")
         boundary(data, "question.bytes", lambda: query(plan["question.bytes"]["above"]))
+        data["stage"] = "bulk manifest"
+        data["bulk_manifest"] = bulk_manifest(
+            busy, values["upload.bulk_session_documents"]
+        )
+        data["open"] = {
+            key: reason for key, reason in data["open"].items() if key != "0127"
+        }
         data["stage"] = "interrupted upload"
         data["recovered"] = recovery(client, busy, owner, p)
         data["stage"] = "generate documents"

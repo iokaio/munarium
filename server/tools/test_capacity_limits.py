@@ -315,7 +315,7 @@ class NegativeControls(unittest.TestCase):
     def test_every_http_expectation(self):
         expected = {
             (400, "invalid-input"): """
-            request.idle_seconds upload.batch_files upload.bulk_documents vocabulary.groups vocabulary.phrases
+            request.idle_seconds upload.batch_files upload.bulk_documents upload.bulk_session_documents vocabulary.groups vocabulary.phrases
             vocabulary.bytes vocabulary.generated_groups vocabulary.sample_documents
             vocabulary.document_chars vocabulary.sample_chars question.bytes query.collections
             query.passages query.context_chars query.candidates query.parallel_indexes query.output_tokens
@@ -353,7 +353,6 @@ class NegativeControls(unittest.TestCase):
             },
         )
         for name, item in (
-            ("upload.bulk_session_documents", "0127"),
             ("evidence.upload_idle_seconds", "114"),
             ("evidence.upload_seconds", "114"),
         ):
@@ -611,3 +610,50 @@ class NegativeControls(unittest.TestCase):
         self.assertTrue(0 <= result <= 100)
         self.assertEqual(suite.limits.host_busy((100, 50), (140, 60)), 75)
         self.assertIsNone(suite.limits.host_busy((100, 50), (100, 50)))
+
+
+class Manifest(unittest.TestCase):
+    def test_declared_limit_and_replayed_part(self):
+        from unittest.mock import Mock
+
+        tenant = Mock()
+        opened = {
+            "bulk_id": "large",
+            "status": "collecting",
+            "total": 100,
+            "received": 0,
+        }
+        refused = cap.Problem(
+            400, "invalid-input", "upload.bulk_session_documents limit 100"
+        )
+        first = {"received": 1}
+        tenant.call.side_effect = [
+            opened,
+            {},
+            refused,
+            {"bulk_id": "small"},
+            first,
+            first,
+            {"received": 2},
+            {"status": "open"},
+            {"needed": ["manifest/part-1.txt", "manifest/part-2.txt"]},
+            {"failed": 0, "pending": 0},
+            {"status": "completed", "stored": 2},
+        ]
+        receipt = suite.limits.bulk_manifest(tenant, 100)
+        self.assertEqual(receipt["stored"], 2)
+        self.assertEqual(receipt["refused_total"], 101)
+        calls = tenant.call.call_args_list
+        self.assertTrue(calls[1].args[1].endswith("/large/cancel"))
+        self.assertEqual(calls[2].args[2], {"total": 101})
+        self.assertEqual(calls[4], calls[5])
+        tenant.call.side_effect = [
+            opened,
+            {},
+            refused,
+            {"bulk_id": "small"},
+            first,
+            {"received": 2},
+        ]
+        with self.assertRaisesRegex(cap.Broken, "bulk part replay"):
+            suite.limits.bulk_manifest(tenant, 100)
