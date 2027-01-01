@@ -78,10 +78,27 @@ LIMITS = {
     "document": "write",
     "lists": "light",
 }
-# Kinds the driver cannot send yet. A receipt names each as not reached.
-UNSENT = {
-    "code_mode": "the driver has no request for this kind",
+# A Code Mode run: one sealed table for each tenant and one program over it.
+# The program counts the rows that are ready, and the runner knows how many.
+COMPUTE = "/mcp/evidence"
+MCP = {
+    "Accept": "application/json, text/event-stream",
+    "MCP-Protocol-Version": "2026-07-28",
+    "Mcp-Method": "tools/call",
+    "Mcp-Name": "compute_evidence",
 }
+# The refusals that say that Code Mode is not offered: the endpoint is not
+# served, the set is not granted or not served, the switch is off.
+OFF = (
+    (404, ""),
+    (403, "mcp-set-not-granted"),
+    (404, "mcp-set-unavailable"),
+    (403, "mcp-tool-unavailable"),
+)
+# The ID of the one call in each request to the tool.
+RPC = 1
+TABLE_ROWS = 1000
+PROGRAM = '(rows) => rows.filter((r) => r.state === "ready").length'
 VARIANTS = (
     "each kind alone",
     "hot tenant and even spread",
@@ -135,7 +152,7 @@ def vary(case, run):
     tenants = case["tenants"]
     if run.startswith("only-"):
         kind = run.removeprefix("only-")
-        if kind in UNSENT or not case["mix"][kind]:
+        if not case["mix"][kind]:
             raise ValueError("the run would send nothing")
         case["mix"] = {k: v if k == kind else 0 for k, v in case["mix"].items()}
     elif run in ("even-tenants", "one-tenant"):
@@ -346,7 +363,6 @@ def load_level(
         count
         for phase in ("sustained", "peak")
         for kind, count in planned(case, phase)[0].items()
-        if kind not in UNSENT
     ):
         raise ValueError("the run would send nothing")
     return case
@@ -405,6 +421,54 @@ class Unstarted(Exception):
 def require(ok, rule):
     if not ok:
         raise Broken(rule)
+
+
+def tool_record(status, data):
+    """The audit record of one tool call: the status it carries, whether
+    there must be one, and the slug of a refusal that the tool returned.
+
+    A call that the endpoint refuses has none. A refusal that the tool returns
+    inside a good answer is recorded with the status of the refusal when the
+    tool had begun its record, and not at all when it refused before that: the
+    switch, the set or the credential. A call that the tool answered has a
+    record with the status of the answer.
+    """
+    if status >= 300:
+        return status, False, None
+    _, inner, slug = tool_reply(data)
+    return (inner, False, slug) if slug else (status, True, None)
+
+
+def tool_reply(data):
+    """The parts of a good HTTP answer to the one tool call of a request: its
+    content, and for a refusal that the tool returned its status and slug.
+    Anything else is no answer to the call and fails with the rule `compute`."""
+    result = data.get("result") if isinstance(data, dict) else None
+    require(
+        isinstance(result, dict)
+        and data.get("jsonrpc") == "2.0"
+        and type(data.get("id")) is int
+        and data["id"] == RPC
+        and "error" not in data
+        and isinstance(result.get("structuredContent"), dict)
+        and type(result.get("isError", False)) is bool,
+        "compute",
+    )
+    content = result["structuredContent"]
+    if not result.get("isError", False):
+        return content, None, None
+    meta = result.get("_meta")
+    slug = meta.get("io.munarium/problem") if isinstance(meta, dict) else None
+    status = content.get("status")
+    require(type(status) is int and isinstance(slug, str) and slug, "compute")
+    return content, status, slug
+
+
+def table(seed, tenant):
+    """The table of a tenant's Code Mode runs, and how many of its rows are ready."""
+    states = ["ready" if n % 3 else "idle" for n in range(TABLE_ROWS)]
+    rows = [f'"orchard{seed}-{tenant}-{n}","{s}"\n' for n, s in enumerate(states)]
+    return ('"station","state"\n' + "".join(rows)).encode(), states.count("ready")
 
 
 ERRORS = ("failed", "timed_out", "quota_refused", "connection_error")
@@ -568,9 +632,16 @@ SEARCH = "/v1.2/search"
 QUERY = "orchard cedar harvest"
 
 
-def audit(call, manager, expected, wait=10, *, lost=None):
+def audit(call, manager, expected, wait=10, *, lost=None, maybe=None):
     # A count alone could substitute another user's interaction for a lost one.
     # With `lost`, records still missing at the deadline are returned in it.
+    # `maybe` holds refusals that need no record: the Server may have refused
+    # before it wrote one. Where the pages read for the others show such a
+    # record, it must agree, and its entry is taken out of `maybe`. Where they
+    # show its admission, the request was admitted: its user must agree, and
+    # its outcome is awaited from then on like that of any other request.
+    # The pages of one pass are counted for both sets as they were at the
+    # start, because the records of refusals fill pages as well.
     # The report is followed by its cursor: the older `before` is a time, and
     # records of one instant that fall on two pages would be skipped by it. It
     # is used only for a Server that offers no cursor. An entry without a status
@@ -578,15 +649,24 @@ def audit(call, manager, expected, wait=10, *, lost=None):
     # request stays awaited. An entry without a request ID is not ours.
     end = clock() + wait
     pending = dict(expected)
-    while pending:
+    pages = (len(pending) + len(maybe or ())) // 100 + 20
+    first = True
+    while pending or first and maybe:
+        first = False
         step = {}
-        for _ in range(len(expected) // 100 + 20):
+        for _ in range(pages):
             page = call(
                 manager, "/v1/reports/audit?" + urlencode(dict(limit=200, **step))
             )
             for row in page["entries"]:
                 key = row.get("request_id")
-                if key in pending and row.get("status") is not None:
+                if maybe and key in maybe:
+                    if row.get("status") is None:
+                        require(maybe[key][0] == row["uid"], "audit")
+                        pending[key] = maybe.pop(key)
+                    else:
+                        require(maybe.pop(key) == (row["uid"], row["status"]), "audit")
+                elif key in pending and row.get("status") is not None:
                     require(pending.pop(key) == (row["uid"], row["status"]), "audit")
             if not pending:
                 break
@@ -624,8 +704,15 @@ class Tenant:
         self.seed = seed
         self.sources = {}
         self.counts = Counter()
-        # The newest citations of hits in the collections every user may read.
-        self.cites = deque(maxlen=64)
+        # Citations of hits in the collections every user may read, one for
+        # each document, in the order in which the run first got them.
+        self.cites = []
+        self.known = set()
+        self.guard = threading.Lock()
+        # The tenant's name at the installation, and its table for Code Mode
+        # runs or the reason why it has none.
+        self.name = None
+        self.table = "the tenant has no table"
 
     def verify(self, hits, env, col, cites=None):
         """The checks of one answer. Its citations go into `cites`, for the
@@ -672,6 +759,14 @@ class Tenant:
             if cites is not None and col != self.cols[-1]:
                 cites.append((col, env["index_version"], n, *self.sources[path]))
 
+    def keep(self, cites):
+        """Keep the citations of an answer that passed, one for each document."""
+        with self.guard:
+            for cite in cites:
+                if cite[:1] + cite[3:4] not in self.known:
+                    self.known.add(cite[:1] + cite[3:4])
+                    self.cites.append(cite)
+
     def search(self, actor, col, pin=None, query=QUERY, *, timed=False):
         body = {"collection": col, "query": query, "top_k": 4}
         if pin:
@@ -684,7 +779,7 @@ class Tenant:
         # A citation is kept only when the whole answer has passed.
         cites = []
         self.verify(hits, env, col, cites)
-        self.cites.extend(cites)
+        self.keep(cites)
         if timed:
             return elapsed
         return env["index_version"], [
@@ -1119,9 +1214,17 @@ class Client:
     def __init__(self, origin, credentials):
         self.origin = origin
         self.pending = [{} for _ in credentials]
+        # Refusals that the Server may have given before it wrote a record,
+        # and what each one was.
+        self.maybe = [{} for _ in credentials]
+        self.named = [{} for _ in credentials]
         self.lock = threading.Lock()
         self.checked = 0
+        # Refusals before the audit record, by slug: those without a request
+        # ID, and those with one of which the pages read showed no record.
+        # `bare` counts the second group alone.
         self.early = Counter()
+        self.bare = Counter()
         self.local = threading.local()
         self.connections = []
 
@@ -1130,10 +1233,22 @@ class Client:
             conn.close()
 
     def call(
-        self, actor, path, body=None, *, yaml=False, timeout=30, method=None, raw=False
+        self,
+        actor,
+        path,
+        body=None,
+        *,
+        yaml=False,
+        timeout=30,
+        method=None,
+        raw=False,
+        more=None,
+        told=None,
     ):
         """One request. `raw` returns the status and the bytes of a good answer
-        and the digest that the Server states for them, in place of parsed JSON."""
+        and the digest that the Server states for them, in place of parsed JSON.
+        `more` adds headers. `told` reads from the status and the answer which
+        status the audit record carries and whether there must be a record."""
         token, uid, idx = actor
         headers = {
             "Authorization": "Bearer " + token,
@@ -1142,6 +1257,7 @@ class Client:
         }
         if body is not None and path.startswith("/v1/versions"):
             headers["Idempotency-Key"] = secrets.token_hex(16)
+        headers.update(more or {})
         conn = getattr(self.local, "conn", None)
         if conn is None:
             self.local.conn = conn = connect(self.origin, timeout)
@@ -1166,21 +1282,40 @@ class Client:
             conn.close()
             raise
         if status >= 300:
+            if not isinstance(data, dict):
+                data = {}
             slug = problem_slug(status, data, response.headers.get_content_type())
             # These exact middleware refusals precede interaction capture.
-            if not record and (
+            before = (
                 (status, slug) == (503, "overloaded")
                 or (status, slug, path) == (401, "token-revoked", SEARCH)
                 or (status, slug, data.get("quota"))
                 == (429, "quota-exceeded", "requests_per_minute")
-            ):
+            )
+            if not record and before:
                 with self.lock:
                     self.early[slug] += 1
                 raise Problem(status, slug)
-        if path.startswith("/v1") and not path.startswith("/v1/reports/audit"):
+        else:
+            before = False
+        # A Server that puts a request ID on every answer puts one on these
+        # refusals too. The same status and slug can also come from a handler,
+        # after the record was begun, so the record is compared if there is one.
+        seen, sure, name = told(status, data) if told else (status, not before, None)
+        name = str(name or (status >= 300 and slug) or status)
+        if path.startswith(("/v1", "/mcp")) and not path.startswith(
+            "/v1/reports/audit"
+        ):
             with self.lock:
-                require(record and record not in self.pending[idx], "audit")
-                self.pending[idx][record] = (uid, status)
+                require(
+                    record
+                    and record not in self.pending[idx]
+                    and record not in self.maybe[idx],
+                    "audit",
+                )
+                (self.pending if sure else self.maybe)[idx][record] = (uid, seen)
+                if not sure:
+                    self.named[idx][record] = name
             trace = getattr(self.local, "trace", None)
             if trace is not None:
                 trace.append((idx, record))
@@ -1192,10 +1327,23 @@ class Client:
             return status, blob, response.getheader("x-content-sha256")
         return data
 
-    def drain(self, manager):
-        expected = self.pending[manager[2]]
-        self.checked += audit(self.call, manager, expected)
+    def drain(self, manager, wait=10, lost=None):
+        """Compare the records of one tenant's requests. Returns the refusals
+        that no page showed a record of, and counts them: only now, after the
+        pages were read, is such a refusal one before the record."""
+        expected, maybe = self.pending[manager[2]], self.maybe[manager[2]]
+        named = self.named[manager[2]]
+        bare = dict(maybe)
+        found = audit(self.call, manager, expected, wait, lost=lost, maybe=bare)
+        self.checked += found - len(lost or ()) + len(maybe) - len(bare)
+        with self.lock:
+            for key in bare:
+                self.early[named[key]] += 1
+                self.bare[named[key]] += 1
         expected.clear()
+        maybe.clear()
+        named.clear()
+        return set(bare)
 
 
 class Level:
@@ -1219,6 +1367,7 @@ class Level:
         self.books = [[] for _ in tenants]
         self.slots = [{} for _ in tenants]
         self.recent = [deque(maxlen=7) for _ in tenants]
+        self.opened = [set() for _ in tenants]
         self.order = {k: [itertools.count() for _ in tenants] for k in KINDS}
         self.numbers = itertools.count(case["documents"])
         # A read takes the session started about five seconds of starts before,
@@ -1305,6 +1454,12 @@ class Level:
         """Fresh user tokens for the run, the sessions that the first closes need
         and a first citation."""
         case = self.case
+        # The searches for citations take as long as they take. They come
+        # first and renew their own token, so that nothing which expires is
+        # made before them.
+        for i, t in enumerate(self.tenants):
+            self.gather(t, i)
+            self.client.drain(t.manager)
         life = 600 + 2 * (case["seconds"] + case["peak_seconds"])
         for i, t in enumerate(self.tenants):
             for n, (_, uid, idx) in enumerate(t.readers):
@@ -1319,11 +1474,153 @@ class Level:
                     },
                 )
                 t.readers[n] = (grant["token"], uid, idx)
+            if case["mix"]["code_mode"]:
+                self.seal(t, i, life)
             for cycle in range(-self.lag, 0):
                 self.start(t, i, cycle)
-            # One search, so that the first original has a citation to open.
-            t.search(t.readers[0], t.cols[0])
             self.client.drain(t.manager)
+
+    def gather(self, t, i):
+        """Citations for the originals of the run, before the windows and
+        outside their counts.
+
+        A window that opened the few documents which the one query of the mix
+        finds would read them from caches. So there is one search for each
+        original that the tenant is planned to open, each with the words of
+        another document, spread over every collection that all users may
+        read, as far as the tenant has documents.
+        """
+        want = sum(
+            self.place(j) == i
+            for phase in ("sustained", "peak")
+            for j in range(planned(self.case, phase)[0]["original"])
+        )
+        if not want:
+            return
+        private = t.cols[-1] + "/"
+        paths = sorted(p for p in t.sources if not p.startswith(private))
+        _, uid, idx = t.readers[0]
+        born = None
+        for path in paths[:: max(1, len(paths) // want)][:want]:
+            if born is None or clock() - born > 1800:
+                grant = t.call(
+                    t.manager,
+                    "/v1/access-tokens",
+                    {
+                        "uid": uid,
+                        "access_level": 0,
+                        "scopes": ["query"],
+                        "ttl_secs": 3600,
+                    },
+                )
+                actor, born = (grant["token"], uid, idx), clock()
+            col, name = path.split("/")
+            n = int(name.split(".")[0])
+            words = f"folio {n:06d} " + sha(f"{t.seed}/{n}/0".encode())
+            t.search(actor, col, query=words)
+            if len(self.client.pending[t.manager[2]]) >= 500:
+                self.client.drain(t.manager)
+
+    def seal(self, t, i, life):
+        """The table of a tenant's Code Mode runs and the token that may run on it.
+
+        Code Mode is a choice of the installation and of each tenant: a worker,
+        the set `evidence` and the tenant's switch. Where the first call says
+        that one of them is missing, the runs of this tenant do not start and
+        the receipt says so. Any other failure of that call ends the run.
+        """
+        if not t.name:
+            t.table = "the tenant's name was not given"
+            return
+        data, ready = table(t.seed, i)
+        digest = "sha256:" + sha(data)
+        column = {"type": "string", "nullable": False}
+        manifest = {
+            "contract_version": "0.1.0",
+            "canon": "canon@1",
+            "tenant": t.name,
+            "kind": "table",
+            "logical_result_hash": digest,
+            "artifact_hash": digest,
+            "bytes_len": len(data),
+            "media_type": "text/csv; charset=utf-8",
+            "source": {
+                "source_id": "fiction",
+                "source_version": 1,
+                "adapter": "postgres",
+            },
+            "versions": {"policy": "capacity@1"},
+            "schema": {
+                "columns": [
+                    dict(column, id="c1", name="station", key=True),
+                    dict(column, id="c2", name="state"),
+                ]
+            },
+            "identity": {"row_id_rule": "keys", "rows": TABLE_ROWS},
+            "completeness": {"truncated": False},
+            "snapshot_vector": [
+                {"source_id": "fiction", "replay_level": "sealed_result"}
+            ],
+            "execution": {
+                "started_at": "2026-11-20T10:00:00Z",
+                "ended_at": "2026-11-20T10:00:01Z",
+            },
+            "authorization_class": {"access_level": 0, "compartments": []},
+        }
+        sealed = t.call(
+            t.rw,
+            "/v1/evidence",
+            {"manifest": manifest, "bytes_base64": base64.b64encode(data).decode()},
+        )
+        require(
+            sealed.get("state") == "committed" and sealed.get("evidence_id"), "evidence"
+        )
+        uid = t.rw[1] + "-compute"
+        grant = t.call(
+            t.manager,
+            "/v1/access-tokens",
+            {
+                "uid": uid,
+                "access_level": 0,
+                "scopes": ["mcp", "evidence_read", "evidence_code"],
+                "mcp_sets": ["evidence"],
+                "ttl_secs": life,
+            },
+        )
+        t.table = (sealed["evidence_id"], digest, ready, (grant["token"], uid, i))
+        try:
+            seen = self.compute(t, "describe")
+        except Problem as e:
+            if (e.status, e.slug) not in OFF:
+                raise
+            t.table = "Code Mode is not offered to the tenant"
+            return
+        require(seen.get("artifact_hash") == digest, "evidence")
+
+    def compute(self, t, mode, **fields):
+        """One call of `compute_evidence`. A refusal that the tool returns is
+        raised like the same refusal of a native route."""
+        evidence, _, _, actor = t.table
+        call = {
+            "jsonrpc": "2.0",
+            "id": RPC,
+            "method": "tools/call",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": MCP[
+                        "MCP-Protocol-Version"
+                    ],
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+                "name": MCP["Mcp-Name"],
+                "arguments": {"mode": mode, "evidence_id": evidence, **fields},
+            },
+        }
+        reply = t.call(actor, COMPUTE, call, timeout=60, more=MCP, told=tool_record)
+        content, status, slug = tool_reply(reply)
+        if slug:
+            raise Problem(status, slug)
+        return content
 
     def close(self):
         for i, t in enumerate(self.tenants):
@@ -1387,6 +1684,8 @@ class Level:
             return slot, True
         if kind == "original" and not self.tenants[i].cites:
             raise Unstarted("no original is cited")
+        if kind == "code_mode" and isinstance(self.tenants[i].table, str):
+            raise Unstarted(self.tenants[i].table)
         cycle, step = divmod(n, 3)
         if kind != "session" or not step:
             return None, False
@@ -1456,7 +1755,7 @@ class Level:
         else:
             require(reply is None, "answer")
         # Kept for the originals only now that the whole turn has passed.
-        t.cites.extend(cites)
+        t.keep(cites)
         return elapsed
 
     def turn_answer(self, t, i, n, held):
@@ -1471,7 +1770,8 @@ class Level:
         )
 
     def original(self, t, i, n, held):
-        """A user opens an original that a search or a turn of this run cited.
+        """A user opens an original that a search or a turn of this run cited,
+        each time the next document that has a citation.
 
         The bytes are the document that was ingested under that number, and
         the digest that the Server states is the cited one. The whole original
@@ -1485,6 +1785,27 @@ class Level:
         require(
             status == 200 and stated == digest and blob == document(t.seed, number),
             "original",
+        )
+        with self.lock:
+            self.opened[i].add((col, source))
+
+    def code_mode(self, t, i, n, held):
+        """One run of the program over the tenant's sealed table.
+
+        The result is the number of ready rows, derived from this table by
+        this program: the reply names both by digest and counts every row.
+        """
+        evidence, digest, ready, _ = t.table
+        got = self.compute(t, "run", artifact_hash=digest, program=PROGRAM)
+        require(
+            got.get("derived") is True
+            and got.get("rows") == TABLE_ROWS
+            and got.get("result") == ready
+            and got.get("evidence_id") == evidence
+            and got.get("artifact_hash") == digest
+            and got.get("program_sha256") == "sha256:" + sha(PROGRAM.encode())
+            and got.get("result_sha256") == "sha256:" + sha(str(ready).encode()),
+            "compute",
         )
 
     def fact_read(self, t, i, n, held):
@@ -1587,21 +1908,24 @@ class Level:
 
     def confirm(self, rows):
         """A request counts as answered with its record only when each one is found."""
-        lost = set()
+        lost, bare = set(), set()
         for t in self.tenants:
             idx = t.manager[2]
-            expected = self.client.pending[idx]
             missing = {}
-            wait = self.patience + len(expected) / 500
-            found = audit(self.client.call, t.manager, expected, wait, lost=missing)
-            self.client.checked += found - len(missing)
+            awaited = len(self.client.pending[idx]) + len(self.client.maybe[idx])
+            wait = self.patience + awaited / 500
+            absent = self.client.drain(t.manager, wait, missing)
             lost.update((idx, key) for key in missing)
-            expected.clear()
+            bare.update((idx, key) for key in absent)
         unrecorded = 0
         for row in rows:
             made = self.proof.get(row["id"], [])
-            row["audited"] = bool(made) and not any(pair in lost for pair in made)
-            unrecorded += bool(made) and not row["audited"]
+            gone = any(pair in lost for pair in made)
+            # A refusal whose record no page showed is not audited, and not lost.
+            row["audited"] = (
+                bool(made) and not gone and not any(pair in bare for pair in made)
+            )
+            unrecorded += gone
         return unrecorded, len(lost)
 
 
@@ -1616,11 +1940,10 @@ def level_scenarios(case, tenants, foreign, fixture, data, client):
         for phase in ("sustained", "peak"):
             data["stage"] = level.phase = phase
             counts, seconds = planned(case, phase)
-            sent = {k: v for k, v in counts.items() if k not in UNSENT}
-            rate = sum(sent.values()) / seconds
+            rate = sum(counts.values()) / seconds
             workers = min(512, max(8, 3 * math.ceil(rate)))
             elapsed, drain = offer_mix(
-                rows, phase, sent, seconds, workers, level.place, level.send
+                rows, phase, counts, seconds, workers, level.place, level.send
             )
             data["phases"][phase] = {
                 "seconds": elapsed,
@@ -1629,6 +1952,12 @@ def level_scenarios(case, tenants, foreign, fixture, data, client):
             }
     finally:
         level.close()
+    # How many documents the run could open and how many it did open. With few
+    # different ones the windows open the same originals again and again.
+    data["originals"] = {
+        "cited": sum(len(t.cites) for t in tenants),
+        "opened": sum(len(seen) for seen in level.opened),
+    }
     data["stage"] = "audit"
     unrecorded, lost = level.confirm(rows)
     data["answered_without_audit"] = unrecorded
@@ -1672,8 +2001,6 @@ def level_grade(case, data):
             reason = None
             if alone and kind != alone:
                 reason = "not part of this run"
-            elif kind in UNSENT:
-                reason = UNSENT[kind]
             elif not counts[kind]:
                 reason = "the rate gives less than one request in the window"
             if reason:
@@ -2202,6 +2529,7 @@ def execute(case, args, data, *, credentials=None, extra=None, scenario=None):
     require(len({p["rw"] for p in creds}) == len(creds), "credentials")
     client = Client(target(args.target, args.allow_host), creds)
     data["pre_capture_refusals"] = client.early
+    data["refusals_without_record"] = client.bare
     ops = target(args.ops, args.allow_host)
     data.update(
         server_sha256=args.server_sha256,
@@ -2238,7 +2566,14 @@ def execute(case, args, data, *, credentials=None, extra=None, scenario=None):
 
 
 def level_execute(case, args, data):
-    execute(case, args, data, scenario=level_scenarios)
+    def named(case, tenants, *rest):
+        # The installation's names of the tenants, which a sealed table carries.
+        prefix = getattr(args, "tenant_prefix", None)
+        for i, tenant in enumerate(tenants):
+            tenant.name = prefix and f"{prefix}{i}"
+        level_scenarios(case, tenants, *rest)
+
+    execute(case, args, data, scenario=named)
 
 
 def main():
@@ -2254,6 +2589,10 @@ def main():
         "--variant",
         choices=sorted(VARIANT_RUNS),
         help="level cases: one run of one of the seven variants",
+    )
+    parser.add_argument(
+        "--tenant-prefix",
+        help="level cases: tenant i is named by this prefix and i; needed for Code Mode",
     )
     parser.add_argument("--seconds", type=int, help="level cases: sustained window")
     parser.add_argument("--peak-seconds", type=int, help="level cases: peak window")

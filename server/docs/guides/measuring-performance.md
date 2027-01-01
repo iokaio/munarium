@@ -1036,8 +1036,14 @@ the audit report by its cursor, so records of one instant are not skipped.
 python server/tools/capacity.py level-small --target http://127.0.0.1:8080 \
   --ops http://127.0.0.1:9090 --server-sha256 "$SERVER_SHA256" \
   --cpus "$CPUS" --memory-mib "$MEMORY_MIB" --postgres 16 --cache warm \
-  --divide 10 --seconds 120 --peak-seconds 60 --output level-small-shape.json
+  --divide 10 --seconds 120 --peak-seconds 60 --tenant-prefix "$TENANT_PREFIX" \
+  --output level-small-shape.json
 ```
+
+`--tenant-prefix` names the tenants for the Code Mode runs: tenant i of the
+credentials is the prefix followed by i, counted from 0. Without it, or on an
+installation that does not offer Code Mode, the Code Mode runs do not start
+and the run misses their rate; the limits below say what they need.
 
 `--divide N` divides the sizes and the rates by N. `--seconds` and
 `--peak-seconds` shorten the two windows. Such a run keeps the ratios of the
@@ -1049,9 +1055,9 @@ A window holds the whole requests that a rate gives: the rate in thousandths,
 times the factor of the window, times its seconds, divided by 1000 and rounded
 down. A kind that gets less than one request is named as not reached. The
 command above offers, in each of its two windows, 4 turns with an answer, 3
-turns without, 15 session requests, 48 searches, 120 fact reads, 8 appends, 1
-document and 18 list requests; with `--divide 100` the turns, the appends and
-the document would get none.
+turns without, 15 session requests, 8 originals, 48 searches, 120 fact reads,
+8 appends, 12 Code Mode runs, 1 document and 18 list requests; with
+`--divide 100` the turns, the appends and the document would get none.
 
 Dividing never goes below two users and two collections for each tenant, one
 document for each collection and one lineage for each tenant. A single lineage
@@ -1074,7 +1080,16 @@ The acceptance is the same for every level:
   same, which is the stricter of the two limits and a choice of the runner.
 - No answered request lacks its audit record, and no check of content fails.
   A record counts when it carries the status of the answer. An admission whose
-  outcome is not recorded by the end of the wait is a missing record. The
+  outcome is not recorded by the end of the wait is a missing record. A
+  refusal needs no record, because a Server may refuse before it writes one:
+  an overload or a minute quota at the door, a Code Mode call that the
+  endpoint refuses, or a refusal that the tool returns inside a good reply.
+  Where the pages that the runner reads for the other records show the record
+  of such a refusal, it must carry the status of the refusal; for the tool
+  that is the status inside the reply, not the HTTP status. Where they show
+  its admission, the request was admitted, and its outcome must follow like
+  that of any other request. The refusals of which those pages held no
+  record are counted in `refusals_without_record`. The
   checks of content: the reply to a session start carries an identifier, and
   the reply to a read or a close names that session, its user and its state; a
   turn names its session and carries an answer only when one was asked for; a
@@ -1087,7 +1102,15 @@ The acceptance is the same for every level:
   last; an append that arrives during the read may be in it or not. The runner remembers at least the newest 1,000 facts of
   each lineage that it wrote for this comparison. An original is answered
   with 200, carries the digest of its citation in `x-content-sha256`, and its
-  bytes are the document that the runner ingested under that path.
+  bytes are the document that the runner ingested under that path. A Code
+  Mode run counts the ready rows of the tenant's table: the reply is marked
+  `derived`, gives that number and the number of rows, and names the table,
+  the program and the result by their digests. A refusal that the tool
+  returns inside a good reply counts like the same refusal of a native
+  route. A reply that does not answer the call fails the check: another
+  call's number, an error member, or a result or refusal of another form.
+  Code Mode runs are held to no time limit of the level; their times are in
+  the receipt.
 
 In the receipt, `level.windows` holds one row for each window and kind with
 `planned`, `offered`, `started`, `succeeded`, the refusals and errors, the
@@ -1107,13 +1130,35 @@ case.
 
 Limits of the present runner:
 
-- It sends nine of the ten kinds. Code Mode runs are named as not reached.
+- It sends all ten kinds. A Code Mode run needs what the installation and
+  the tenant switch on: MCP with tool sets, a worker, the set `evidence` and
+  the tenant's switch ([Operate Code Mode](../ops/code-mode.md)). It also
+  needs `--tenant-prefix`: tenant i of the credentials is named by that
+  prefix and i, because a sealed table carries the name of its tenant.
+  Before the windows the runner seals one table of 1,000 rows for each
+  tenant, issues a token with the set `evidence` and the scopes `mcp`,
+  `evidence_read` and `evidence_code`, and calls `describe`. Where the name
+  is missing, or that call says that Code Mode is not offered, the Code Mode
+  runs of that tenant do not start. They are counted as unavailable with the
+  reason, and the run misses its rate. Not offered means: the endpoint is
+  not served, the set is not granted or not served, or the switch is off.
+  Any other failure of that call ends the run.
 - An original is opened as a search or a turn of the same run cited it: by
-  collection, source, digest and index version. The runner keeps the newest
-  64 citations of a tenant and takes none from the collection that is
+  collection, source, digest and index version. The runner keeps one
+  citation for each document and takes none from the collection that is
   private to one user. It keeps a citation only when the whole answer that
-  carried it has passed its checks. An original with no citation yet does
-  not start.
+  carried it has passed its checks. Before the windows, and outside their
+  counts, it sends one search for each original that a tenant is planned
+  to open, each with words of another document, spread over the
+  collections that all users may read, as far as the tenant has documents.
+  The originals are then opened one document after the other. `originals`
+  in the receipt gives the number of documents with a citation (`cited`)
+  and the number of different documents that were opened (`opened`). A
+  search may return another document than the one whose words it used, so
+  compare `cited` with the originals planned. With few different documents
+  the windows open the same ones again and again, and their times say
+  little about originals that no cache holds. An original with no citation
+  yet does not start.
 - It writes lineages and facts through the API, which is slow at full size.
 - One generator process offers the whole mix with at most 512 threads. That
   is a limit of threads, not a statement about load. A generator that falls
@@ -1191,8 +1236,18 @@ run read `not part of this run` in both windows. A variant run never sets
   overhead. It has no objective.
 - Match captured request IDs, users and statuses to paged audit reports with
   a ten-second drain allowance per batch. Report reads used for this check
-  and responses before capture are excluded. `pre_capture_refusals` counts
-  early overload, revoked search and minute quota responses without an ID.
+  and responses before capture are excluded. `pre_capture_refusals` counts,
+  by slug, the refusals before the audit record: early overload, revoked
+  search and minute quota responses without a request ID, and the refusals
+  with a request ID of which the audit pages that were read held no record.
+  `refusals_without_record` counts the second group alone. A Server that
+  puts a request ID on every response has only that group. A refusal with a
+  record is an ordinary audited response with its status; a record with
+  another status fails the check. One limit: 503 `overloaded` can also come
+  from inside a request, after capture. The driver accepts a missing record
+  for it as well, so a lost record of exactly this refusal is not found
+  here; the Server's own tests cover that. An unusually high
+  `refusals_without_record` is the sign to look for.
   Rising dropped or failed-insert
   counters also fail the check. Keep the replica isolated to attribute them.
 

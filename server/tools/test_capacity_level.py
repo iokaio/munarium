@@ -9,6 +9,7 @@ not measurements of a Server.
 import base64
 import contextlib
 import json
+import re
 import tempfile
 import threading
 import time
@@ -32,6 +33,7 @@ class StandIn(ThreadingHTTPServer):
         self,
         *,
         refuse_search=0,
+        refusal_ids=False,
         fail_append=0,
         unrecorded_read=0,
         pending_read=0,
@@ -39,10 +41,17 @@ class StandIn(ThreadingHTTPServer):
         wrong_session=0,
         damaged_original=0,
         partial_original=0,
+        wrong_result=0,
+        busy_worker=0,
+        busy_record=503,
+        other_reply=(0, 1),
+        odd_reply=(0, ""),
+        no_code_mode="",
     ):
         super().__init__(("127.0.0.1", 0), Handler)
         self.faults = {
             "search": refuse_search,
+            "ids": refusal_ids,
             "append": fail_append,
             "read": unrecorded_read,
             "pending": pending_read,
@@ -50,11 +59,20 @@ class StandIn(ThreadingHTTPServer):
             "turn": wrong_session,
             "original": damaged_original,
             "partial": partial_original,
+            "compute": wrong_result,
+            "busy": busy_worker,
+            "record": busy_record,
+            "reply": other_reply,
+            "odd": odd_reply,
+            "offer": no_code_mode,
         }
         self.lock = threading.Lock()
         self.log = {}
         self.records = []
-        self.seen = {"search": 0, "append": 0, "read": 0, "turn": 0, "original": 0}
+        self.seen = dict.fromkeys(
+            ("search", "append", "read", "turn", "original", "compute"), 0
+        )
+        self.tables = {}
         self.refused = 0
         self.documents = {}
         self.facts = {}
@@ -80,8 +98,17 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(
-        self, status, data, *, record=True, content="application/json", digest=None
+        self,
+        status,
+        data,
+        *,
+        record=True,
+        content="application/json",
+        digest=None,
+        noted=None,
     ):
+        """`record` None sends no request ID and False an ID without a record.
+        `noted` is the status of the record where it is not the HTTP status."""
         server = self.server
         raw = data if isinstance(data, bytes) else json.dumps(data).encode()
         self.send_response(status)
@@ -99,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
                 if record == "pending":
                     server.note(request_id=request, uid=uid)
                 elif record:
-                    server.note(request_id=request, uid=uid, status=status)
+                    server.note(request_id=request, uid=uid, status=noted or status)
             self.send_header("x-munarium-request-id", request)
         self.end_headers()
         self.wfile.write(raw)
@@ -108,8 +135,38 @@ class Handler(BaseHTTPRequestHandler):
         body = {"type": PROBLEM + slug, "status": status}
         self.reply(status, body, record=record, content="application/problem+json")
 
-    def passage(self, col):
-        number, source, digest, text, _ = self.server.documents[col][0]
+    def tool(self, content, *, number=1, record=True, noted=None):
+        """The reply of an MCP tool: a result, or a refusal inside a good reply.
+        A refusal that the tool recorded is recorded with its own status."""
+        result = {"structuredContent": content}
+        if "type" in content:
+            slug = content["type"].removeprefix(PROBLEM)
+            result.update(isError=True, _meta={"io.munarium/problem": slug})
+            noted = noted or content["status"]
+        reply = {"jsonrpc": "2.0", "id": number, "result": result}
+        self.reply(200, reply, record=record, noted=noted)
+
+    def odd(self, kind):
+        """A good HTTP reply that is no answer to the call."""
+        refusal = {"type": PROBLEM + "overloaded", "status": 503}
+        meta = {"io.munarium/problem": "overloaded"}
+        result = {"isError": True, "structuredContent": refusal, "_meta": meta}
+        if kind == "list":
+            return self.reply(200, [{"jsonrpc": "2.0", "id": 1, "result": result}])
+        if kind == "content":
+            result["structuredContent"] = ["busy"]
+        elif kind == "meta":
+            result["_meta"] = ["overloaded"]
+        elif kind == "flag":
+            result["isError"] = "yes"
+        self.reply(200, {"jsonrpc": "2.0", "id": 1, "result": result}, noted=503)
+
+    def passage(self, col, query=""):
+        # The document that the query names by its folio, else the first.
+        rows = self.server.documents[col]
+        asked = re.search(r"folio (\d+)", query)
+        found = [r for r in rows if asked and r[0] == int(asked[1])]
+        number, source, digest, text, _ = (found or rows)[0]
         hit = {
             "source_id": source,
             "source_path": f"{col}/{number}.txt",
@@ -202,13 +259,71 @@ class Handler(BaseHTTPRequestHandler):
             if server.faults["search"] and n % server.faults["search"] == 0:
                 with server.lock:
                     server.refused += 1
-                return self.problem(503, "overloaded", record=None)
-            hit, envelope = self.passage(body["collection"])
+                # Refused before the record: without a request ID by an older
+                # Server, with one and still without a record by a newer one.
+                # A record with another status is a wrong record.
+                ids = server.faults["ids"]
+                if ids == "other":
+                    return self.reply(
+                        503,
+                        {"type": PROBLEM + "overloaded", "status": 503},
+                        content="application/problem+json",
+                        noted=200,
+                    )
+                return self.problem(503, "overloaded", record=False if ids else None)
+            hit, envelope = self.passage(body["collection"], body["query"])
             self.reply(200, {"hits": [hit], "envelope": envelope})
         elif path == "/v1/access-tokens":
             with server.lock:
                 n = len(server.log)
             self.reply(200, {"token": f"token-{n}", "jti": f"jti-{n}"})
+        elif path == "/v1/evidence":
+            data = base64.b64decode(body["bytes_base64"])
+            with server.lock:
+                made = f"evidence-{len(server.tables)}"
+                server.tables[made] = (body["manifest"]["artifact_hash"], data)
+            self.reply(201, {"state": "committed", "evidence_id": made})
+        elif path == cap.COMPUTE:
+            # What a Server refuses before the tool's record has a request
+            # ID and no record.
+            offer = server.faults["offer"]
+            if offer == "endpoint":
+                return self.reply(404, b"", record=False, content="text/plain")
+            if offer == "set":
+                return self.problem(404, "mcp-set-unavailable", record=False)
+            if offer == "switch":
+                refusal = {"type": PROBLEM + "mcp-tool-unavailable", "status": 403}
+                return self.tool(refusal, record=False)
+            asked = body["params"]["arguments"]
+            if offer == "evidence":
+                return self.tool({"type": PROBLEM + "not-found", "status": 404})
+            digest, data = server.tables[asked["evidence_id"]]
+            if asked["mode"] == "describe":
+                return self.tool({"artifact_hash": digest})
+            n = server.number("compute")
+            if n == server.faults["busy"]:
+                # Refused by the queue, after the record was begun.
+                refusal = {"type": PROBLEM + "overloaded", "status": 503}
+                return self.tool(refusal, noted=server.faults["record"])
+            if n == server.faults["odd"][0]:
+                return self.odd(server.faults["odd"][1])
+            rows = data.decode().splitlines()[1:]
+            ready = sum(row.endswith('"ready"') for row in rows)
+            ready += n == server.faults["compute"]
+            self.tool(
+                number=server.faults["reply"][1]
+                if n == server.faults["reply"][0]
+                else 1,
+                content={
+                    "derived": True,
+                    "rows": len(rows),
+                    "result": ready,
+                    "evidence_id": asked["evidence_id"],
+                    "artifact_hash": asked["artifact_hash"],
+                    "program_sha256": "sha256:" + cap.sha(asked["program"].encode()),
+                    "result_sha256": "sha256:" + cap.sha(str(ready).encode()),
+                },
+            )
         elif path == "/v1/versions":
             with server.lock:
                 version = f"v{len(server.facts)}"
@@ -337,8 +452,10 @@ def small(seconds, peak_seconds, tenants=1, variant=None):
 class Run:
     """One short run of a level case against the stand-in, with its receipt."""
 
-    def __init__(self, case, settings=None, **faults):
+    def __init__(self, case, settings=None, named=True, documents=1, **faults):
         self.levels = []
+        self.documents = documents
+        self.named_tenants = named
         self.settings = settings
         outer = self
 
@@ -363,7 +480,7 @@ class Run:
     def drive(self, case, args, data):
         origin = cap.target(f"http://127.0.0.1:{self.server.server_port}", None)
         pairs = [{"rw": f"rw{i}", "mgmt": f"mgmt{i}"} for i in range(case["tenants"])]
-        client = cap.Client(origin, pairs)
+        self.client = client = cap.Client(origin, pairs)
         fixture = types.SimpleNamespace(answer=self.server.answer)
         with contextlib.closing(client):
             tenants = []
@@ -377,8 +494,12 @@ class Run:
                     [(f"token{i}{k}", f"user{i}{k}", i) for k in range(4)],
                     case["seed"],
                 )
+                if self.named_tenants:
+                    tenant.name = f"tenant{i}"
                 for j, col in enumerate(cols):
                     tenant.ingest(col, 10 * i + j)
+                    for d in range(1, self.documents):
+                        tenant.ingest(col, 1000 + 100 * i + 10 * j + d)
                 self.server.public[cols[0]] = cols[:-1]
                 tenants.append(tenant)
             data["fixture"] = {"largest_collection": 10}
@@ -506,7 +627,6 @@ class Cases(unittest.TestCase):
             rest = {k: v for k, v in case.items() if k not in ("variant", changed)}
             self.assertEqual(rest, {k: v for k, v in like.items() if k != changed})
         for name, run, divide in (
-            ("level-medium", "only-code_mode", 1),
             ("level-medium", "servers-16", 1),
             ("level-medium", "both", 1),
             ("level-small", "even-tenants", 1),
@@ -682,6 +802,58 @@ class Cases(unittest.TestCase):
         }
         cap.audit(call, None, expected, 0)
         self.assertEqual(asked, ["", "before=7"])
+
+    def test_a_result_behind_pages_of_recorded_refusals_is_found(self):
+        # 4,000 refusals with their records are newer than the one result.
+        refusals = {f"x{n}": ("u", 503) for n in range(4000)}
+        rows = [{"request_id": k, "uid": "u", "status": 503} for k in refusals]
+        rows.append({"request_id": "a", "uid": "u", "status": 200})
+
+        def call(manager, path):
+            at = int(path.partition("cursor=")[2] or 0)
+            page = {"entries": rows[at : at + 200]}
+            if at + 200 < len(rows):
+                page["next_cursor"] = str(at + 200)
+            return page
+
+        maybe = dict(refusals)
+        self.assertEqual(cap.audit(call, None, {"a": ("u", 200)}, 0, maybe=maybe), 1)
+        self.assertEqual(maybe, {})
+        # Without its record the result is missing, however many pages there are.
+        del rows[-1]
+        lost = {}
+        cap.audit(call, None, {"a": ("u", 200)}, 0, lost=lost, maybe=dict(refusals))
+        self.assertEqual(lost, {"a": ("u", 200)})
+
+    def test_an_admission_seen_for_a_refusal_is_awaited(self):
+        admission = {"request_id": "x", "uid": "u"}
+        rows = [{"request_id": "a", "uid": "u", "status": 200}, admission]
+        call = lambda manager, path: {"entries": rows}
+        expected = {"a": ("u", 200)}
+        # Unseen, the refusal needs no record.
+        lost, maybe = {}, {"y": ("u", 503)}
+        cap.audit(call, None, expected, 0, lost=lost, maybe=maybe)
+        self.assertEqual((lost, maybe), ({}, {"y": ("u", 503)}))
+        # Its admission was seen and no outcome came: it is missing.
+        lost, maybe = {}, {"x": ("u", 503)}
+        cap.audit(call, None, expected, 0, lost=lost, maybe=maybe)
+        self.assertEqual((lost, maybe), ({"x": ("u", 503)}, {}))
+        # The outcome that the caller was told confirms it, another fails.
+        admission["status"] = 503
+        lost, maybe = {}, {"x": ("u", 503)}
+        cap.audit(call, None, expected, 0, lost=lost, maybe=maybe)
+        self.assertEqual((lost, maybe), ({}, {}))
+        admission["status"] = 200
+        with self.assertRaises(cap.Broken):
+            cap.audit(call, None, expected, 0, lost={}, maybe={"x": ("u", 503)})
+        # An admission under another user is a wrong record at once.
+        del admission["status"]
+        with self.assertRaises(cap.Broken):
+            cap.audit(call, None, expected, 0, lost={}, maybe={"x": ("v", 503)})
+        # With nothing else to look for, the newest page is still read.
+        lost, maybe = {}, {"x": ("u", 503)}
+        cap.audit(call, None, {}, 0, lost=lost, maybe=maybe)
+        self.assertEqual((lost, maybe), ({"x": ("u", 503)}, {}))
 
     def test_a_session_in_use_is_not_closed_and_a_closing_one_gets_no_turn(self):
         level = cap.Level(small(1, 1), [None], None, None)
@@ -870,7 +1042,8 @@ class Citations(unittest.TestCase):
         tenant, (first, _) = self.tenant, self.hits
         second = dict(first, chunk_id="chunk-9")
         bad = dict(second, text="another text")
-        for last, kept in ((bad, 0), (second, 2)):
+        # Two hits of one document leave one citation: one for each document.
+        for last, kept in ((bad, 0), (second, 1)):
             self.replies = [
                 {"hits": [first, last], "envelope": self.envelope(first, last)}
             ]
@@ -925,12 +1098,11 @@ class ShortRuns(unittest.TestCase):
         for phase, counts in expected.items():
             for kind, planned in counts.items():
                 stats = level["windows"][phase][kind]
-                sent = 0 if kind in cap.UNSENT else planned
                 with self.subTest(phase=phase, kind=kind):
                     self.assertEqual(stats["planned"], planned)
-                    self.assertEqual(stats["offered"], sent)
-                    self.assertEqual(stats["succeeded"], sent)
-                    self.assertEqual(stats["completed"], sent)
+                    self.assertEqual(stats["offered"], planned)
+                    self.assertEqual(stats["succeeded"], planned)
+                    self.assertEqual(stats["completed"], planned)
         # Each row made exactly the requests the stand-in logged as answered.
         proof = run.levels[0].proof
         made = [request for row in receipt["raw"] for _, request in proof[row["id"]]]
@@ -938,8 +1110,16 @@ class ShortRuns(unittest.TestCase):
         self.assertTrue(all(server.log[request][1] == 200 for request in made))
         self.assertEqual(
             server.seen,
-            # One search more than the windows hold: it gives the first citation.
-            {"search": 65, "append": 11, "read": 160, "turn": 10, "original": 11},
+            # Two searches more than the windows hold: before the windows, one
+            # for each of the two documents that all users may read.
+            {
+                "search": 66,
+                "append": 11,
+                "read": 160,
+                "turn": 10,
+                "original": 11,
+                "compute": 16,
+            },
         )
         # Records of one instant fall on two pages, and some are not ours.
         self.assertGreater(len(server.records), 400)
@@ -963,8 +1143,6 @@ class ShortRuns(unittest.TestCase):
         )
         self.assertEqual(receipt["answered_without_audit"], 0)
         # What was not reached is named, item by item.
-        for kind in cap.UNSENT:
-            self.assertEqual(len(run.named(what="kind", kind=kind)), 2)
         # In the mix a kind is left out for its own reason: no request for
         # it yet, or a rate that gives no whole request in the window.
         self.assertEqual(
@@ -974,10 +1152,7 @@ class ShortRuns(unittest.TestCase):
             ],
             [("peak", "the rate gives less than one request in the window")],
         )
-        self.assertEqual(
-            {e["reason"] for e in run.named(what="kind", kind="code_mode")},
-            set(cap.UNSENT.values()),
-        )
+        self.assertFalse(run.named(kind="code_mode"))
         self.assertEqual(
             [e["variant"] for e in run.named(what="variant")], list(cap.VARIANTS)
         )
@@ -985,7 +1160,7 @@ class ShortRuns(unittest.TestCase):
         self.assertTrue(run.named(what="duration"))
         for what in ("rate", "not started", "unavailable", "size"):
             self.assertFalse(run.named(what=what), what)
-        self.assertEqual(receipt["unoffered"], 10 + 6)
+        self.assertEqual(receipt["unoffered"], 0)
 
     def test_a_variant_run_is_named_and_is_not_the_level(self):
         run = Run(small(3, 1, variant="only-search"))
@@ -998,7 +1173,7 @@ class ShortRuns(unittest.TestCase):
         self.assertEqual(len(receipt["raw"]), 12 + 8)
         self.assertEqual(
             server.seen,
-            {"search": 21, "append": 0, "read": 0, "turn": 0, "original": 0},
+            dict.fromkeys(server.seen, 0) | {"search": 20},
         )
         named = {e["variant"]: e for e in run.named(what="variant")}
         self.assertEqual(list(named), list(cap.VARIANTS))
@@ -1062,7 +1237,8 @@ class ShortRuns(unittest.TestCase):
         refused = [r for r in searches if r["outcome"] == "refused"]
         self.assertEqual(len(searches), 16 + 16)
         self.assertEqual(len(refused), server.refused)
-        self.assertEqual(server.refused, 32 // 5)
+        # Every fifth search is refused; four were sent before the windows.
+        self.assertEqual(server.refused, (4 + 32) // 5)
         failed = [r for r in run.rows(kind="append") if r["outcome"] == "failed"]
         self.assertEqual([r["status"] for r in failed], [500])
         self.assertTrue(failed[0]["audited"])
@@ -1077,7 +1253,7 @@ class ShortRuns(unittest.TestCase):
         self.assertEqual(
             total,
             {
-                "search": len(searches) - 6,
+                "search": len(searches) - 7,
                 "append": len(run.rows(kind="append")) - 1,
                 "fact_read": len(reads) - 2,
             },
@@ -1128,6 +1304,157 @@ class ShortRuns(unittest.TestCase):
             len(run.rows(kind="original")) - 2,
         )
         self.assertTrue(run.named(what="rate", kind="original"))
+
+    def test_a_code_mode_run_with_another_result_fails(self):
+        run = Run(small(3, 1), wrong_result=2)
+        receipt = run.receipt
+        self.assertEqual((run.exit, receipt["failure"]), (1, "compute"))
+        runs = run.rows(kind="code_mode")
+        wrong = [r for r in runs if "rule" in r]
+        self.assertEqual(
+            [(r["rule"], r["outcome"]) for r in wrong], [("compute", "failed")]
+        )
+        windows = receipt["level"]["windows"]
+        self.assertEqual(
+            sum(windows[p]["code_mode"]["succeeded"] for p in windows), len(runs) - 1
+        )
+
+    def test_a_reply_to_another_call_is_not_a_code_mode_run(self):
+        # The result and its digests are right; the reply names another call,
+        # or the call by a value that only compares equal to its number.
+        for number in (2, True, 1.0, "1"):
+            with self.subTest(number=number):
+                run = Run(small(3, 1), other_reply=(2, number))
+                self.assertEqual((run.exit, run.receipt["failure"]), (1, "compute"))
+                wrong = [r for r in run.rows(kind="code_mode") if "rule" in r]
+                self.assertEqual(
+                    [(r["rule"], r["outcome"]) for r in wrong], [("compute", "failed")]
+                )
+
+    def test_a_reply_that_is_no_answer_fails_with_a_receipt(self):
+        # A list in place of the reply, of the refusal or of its slug, and a
+        # flag that is no truth value.
+        for kind in ("list", "content", "meta", "flag"):
+            with self.subTest(kind=kind):
+                run = Run(small(3, 1), odd_reply=(2, kind))
+                self.assertEqual((run.exit, run.receipt["failure"]), (1, "compute"))
+                wrong = [r for r in run.rows(kind="code_mode") if "rule" in r]
+                self.assertEqual(
+                    [(r["rule"], r["outcome"]) for r in wrong], [("compute", "failed")]
+                )
+
+    def test_a_refusal_of_the_tool_is_a_refusal_and_not_a_success(self):
+        # The queue refuses inside a good answer: HTTP 200, the refusal 503,
+        # and the tool's record carries 503.
+        run = Run(small(3, 1), busy_worker=2)
+        receipt = run.receipt
+        self.assertNotIn("failure", receipt)
+        self.assertEqual(receipt["objectives"]["lost_audit"], "met")
+        runs = run.rows(kind="code_mode")
+        refused = [r for r in runs if r["outcome"] == "refused"]
+        self.assertEqual(
+            [(r["status"], r["slug"]) for r in refused], [(503, "overloaded")]
+        )
+        self.assertTrue(refused[0]["audited"])
+        # It has its record, so it is no refusal before the record.
+        self.assertFalse(run.client.early)
+        self.assertEqual(run.server.seen["compute"], len(runs))
+        windows = receipt["level"]["windows"]
+        self.assertEqual(
+            sum(windows[p]["code_mode"]["succeeded"] for p in windows), len(runs) - 1
+        )
+        self.assertTrue(run.named(what="rate", kind="code_mode"))
+
+    def test_a_refusal_of_the_tool_recorded_as_done_fails(self):
+        run = Run(small(3, 1), busy_worker=2, busy_record=200)
+        self.assertEqual((run.exit, run.receipt["failure"]), (1, "audit"))
+
+    def test_a_refusal_before_the_record_needs_no_record(self):
+        # A Server that puts a request ID on every answer refuses a search
+        # before it writes a record. The refusal is counted, not audited, and
+        # nothing is lost.
+        run = Run(small(4, 2), refuse_search=5, refusal_ids=True)
+        receipt = run.receipt
+        self.assertNotIn("failure", receipt)
+        self.assertEqual(receipt["objectives"]["lost_audit"], "met")
+        self.assertEqual(receipt["answered_without_audit"], 0)
+        refused = run.rows(kind="search", outcome="refused")
+        self.assertEqual(len(refused), run.server.refused)
+        self.assertTrue(refused)
+        self.assertEqual({r["audited"] for r in refused}, {False})
+        # Counted as refusals before the record once the pages were read.
+        count = {"overloaded": len(refused)}
+        self.assertEqual((run.client.early, run.client.bare), (count, count))
+
+    def test_a_refusal_at_the_door_with_another_record_fails(self):
+        run = Run(small(4, 2), refuse_search=5, refusal_ids="other")
+        self.assertEqual((run.exit, run.receipt["failure"]), (1, "audit"))
+        self.assertFalse(run.client.bare)
+
+    def test_a_refusal_without_a_request_id_is_counted_at_once(self):
+        run = Run(small(4, 2), refuse_search=5)
+        self.assertNotIn("failure", run.receipt)
+        refused = run.rows(kind="search", outcome="refused")
+        self.assertEqual(run.client.early, {"overloaded": len(refused)})
+        self.assertFalse(run.client.bare)
+
+    def test_another_failure_of_the_first_code_mode_call_ends_the_run(self):
+        # The table is not found: that does not say that Code Mode is off.
+        run = Run(small(3, 1), no_code_mode="evidence")
+        self.assertEqual(
+            (run.exit, run.receipt["failure"], run.receipt["status"]), (1, "http", 404)
+        )
+        self.assertFalse(run.rows(kind="code_mode"))
+
+    def test_code_mode_that_is_not_offered_is_not_sent_and_misses_the_rate(self):
+        # A Server without the endpoint answers 404. One with it refuses the
+        # set at the endpoint and the switch inside a good answer. All three
+        # have a request ID and no record.
+        for reason, how in (
+            ("Code Mode is not offered to the tenant", {"no_code_mode": "endpoint"}),
+            ("Code Mode is not offered to the tenant", {"no_code_mode": "set"}),
+            ("Code Mode is not offered to the tenant", {"no_code_mode": "switch"}),
+            ("the tenant's name was not given", {"named": False}),
+        ):
+            with self.subTest(reason=reason, how=how):
+                run = Run(small(3, 1), **how)
+                receipt = run.receipt
+                # The mix was not carried, so the run misses its rate. Nothing
+                # else failed: no check of content and no audit record.
+                self.assertEqual((run.exit, receipt["state"]), (1, "failed"))
+                self.assertNotIn("failure", receipt)
+                goals = receipt["objectives"]
+                self.assertEqual(goals["success_per_mille"], "missed")
+                self.assertEqual(goals["failed_assertions"], "met")
+                self.assertEqual(goals["lost_audit"], "met")
+                self.assertEqual(
+                    {e["kind"] for e in run.named(what="rate")}, {"code_mode"}
+                )
+                runs = run.rows(kind="code_mode")
+                self.assertEqual({r.get("unavailable") for r in runs}, {reason})
+                self.assertEqual(run.server.seen["compute"], 0)
+                self.assertEqual(
+                    len(run.named(what="unavailable", kind="code_mode")), 2
+                )
+                self.assertFalse(receipt["level"]["shown"])
+                # The other kinds were sent and counted as before.
+                originals = run.rows(kind="original", outcome="completed")
+                self.assertEqual(run.server.seen["original"], len(originals))
+                self.assertTrue(originals)
+
+    def test_the_originals_of_a_run_are_spread_over_the_documents(self):
+        # Four documents in each of the two collections that all users may
+        # read; the mix itself only ever finds the first of each.
+        run = Run(small(10, 3), documents=4)
+        receipt = run.receipt
+        self.assertEqual((run.exit, receipt["state"]), (0, "complete"))
+        originals = run.rows(kind="original")
+        self.assertEqual(len(originals), 7 + 4)
+        self.assertEqual(receipt["originals"], {"cited": 8, "opened": 8})
+        paths = [p for p, status in run.server.log.values() if "/originals/" in p]
+        self.assertEqual((len(paths), len(set(paths))), (11, 8))
+        # The searches that gave the citations are outside the windows.
+        self.assertEqual(run.server.seen["search"], len(run.rows(kind="search")) + 8)
 
     def test_an_original_without_a_citation_is_not_started(self):
         level = cap.Level.__new__(cap.Level)
