@@ -89,15 +89,52 @@ pub async fn authorize_publication(
     let access =
         crate::rest::data_plane_access(&state, &headers, &uid, munarium_access::SCOPE_QUERY)
             .await?;
+    let (publication, snapshot, target) =
+        resolve_publication(&state, &access, &id, &publication_id, &query).await?;
+    // Re-read both authorization and policy after resolving the original.
+    recheck(&state, &headers, &uid, &[snapshot], &[target]).await?;
+    state
+        .retrieval_for(&access.tenant_id)?
+        .assert_sources_readable(std::slice::from_ref(&publication.source_id))
+        .await?;
+    Ok(Json(publication))
+}
+
+/// As [`authorize_publication`] for a caller whose token this request has just
+/// looked up. The token is not looked up again.
+pub(crate) async fn publication_for(
+    state: &Arc<AppState>,
+    access: &munarium_access::AccessCtx,
+    id: &str,
+    publication_id: &str,
+    query: &PublicationDate,
+) -> Result<Publication, ApiError> {
+    let (publication, snapshot, target) =
+        resolve_publication(state, access, id, publication_id, query).await?;
+    recheck_as(state, access, &[snapshot], &[target]).await?;
+    state
+        .retrieval_for(&access.tenant_id)?
+        .assert_sources_readable(std::slice::from_ref(&publication.source_id))
+        .await?;
+    Ok(publication)
+}
+
+async fn resolve_publication(
+    state: &Arc<AppState>,
+    access: &munarium_access::AccessCtx,
+    id: &str,
+    publication_id: &str,
+    query: &PublicationDate,
+) -> Result<(Publication, Snapshot, Target), ApiError> {
     let hidden = || KernelError::NotFound {
         kind: "publication",
-        id: publication_id.clone(),
+        id: publication_id.to_owned(),
     };
-    let info = governance_api::collection(&state, &access.tenant_id, &id).await?;
+    let info = governance_api::collection(state, &access.tenant_id, id).await?;
     if info.status != "active" || !access.permits(info.access_level, &info.compartments) {
         return Err(hidden().into());
     }
-    let policy = governance_api::load(&state, &access.tenant_id, &info.id)
+    let policy = governance_api::load(state, &access.tenant_id, &info.id)
         .await?
         .ok_or_else(hidden)?;
     let today = Utc::now().date_naive();
@@ -124,16 +161,15 @@ pub async fn authorize_publication(
         .cloned()
         .ok_or_else(hidden)?;
     let member =
-        governance_api::collection(&state, &access.tenant_id, &publication.collection).await?;
+        governance_api::collection(state, &access.tenant_id, &publication.collection).await?;
     if member.status != "active"
         || member.access_level > info.access_level
         || member.access_level > access.level
     {
         return Err(hidden().into());
     }
-    // Re-read both authorization and policy after resolving the original.
     let snapshot = Snapshot {
-        vocabulary_revision: crate::vocabulary_api::revision(&state, &access.tenant_id, &info.id)
+        vocabulary_revision: crate::vocabulary_api::revision(state, &access.tenant_id, &info.id)
             .await?,
         info: info.clone(),
         policy: Some(policy),
@@ -144,12 +180,7 @@ pub async fn authorize_publication(
         publication: Some(publication.clone()),
         lexical_domain: String::new(),
     };
-    recheck(&state, &headers, &uid, &[snapshot], &[target]).await?;
-    state
-        .retrieval_for(&access.tenant_id)?
-        .assert_sources_readable(std::slice::from_ref(&publication.source_id))
-        .await?;
-    Ok(Json(publication))
+    Ok((publication, snapshot, target))
 }
 struct Snapshot {
     info: CollectionInfo,
@@ -197,6 +228,16 @@ async fn recheck(
 ) -> Result<(), ApiError> {
     let access =
         crate::rest::data_plane_access(state, headers, uid, munarium_access::SCOPE_QUERY).await?;
+    recheck_as(state, &access, snapshots, targets).await
+}
+
+/// [`recheck`] without the look-up of the token.
+async fn recheck_as(
+    state: &Arc<AppState>,
+    access: &munarium_access::AccessCtx,
+    snapshots: &[Snapshot],
+    targets: &[Target],
+) -> Result<(), ApiError> {
     for snapshot in snapshots {
         let info = governance_api::collection(state, &access.tenant_id, &snapshot.info.id).await?;
         if info.status != "active"

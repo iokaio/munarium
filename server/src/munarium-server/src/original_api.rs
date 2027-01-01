@@ -81,17 +81,10 @@ impl Pin {
     async fn authorize(
         &self,
         state: &Arc<AppState>,
-        headers: &HeaderMap,
-        uid: &str,
-        tenant: &str,
+        access: &munarium_access::AccessCtx,
         resolved: &mut Option<Authority>,
     ) -> Result<(Authority, SourceInfo), ApiError> {
-        let access =
-            crate::rest::data_plane_access(state, headers, uid, munarium_access::SCOPE_QUERY)
-                .await?;
-        if access.tenant_id != tenant {
-            return Err(hidden());
-        }
+        let tenant = access.tenant_id.as_str();
         let pool = crate::runbooks_api::pool(state)?;
         let retrieval = state.retrieval_for(tenant)?;
         // A policy on the member may govern other documents. Count only
@@ -162,14 +155,14 @@ impl Pin {
             if publication.state == "withdrawn" {
                 return Err(expired());
             }
-            let authorized = query_api::authorize_publication(
-                State(state.clone()),
-                headers.clone(),
-                Some(Extension(Uid(uid.to_owned()))),
-                Path((parent.clone(), publication.id.clone())),
-                Query(query_api::PublicationDate {
+            let authorized = query_api::publication_for(
+                state,
+                access,
+                parent,
+                &publication.id,
+                &query_api::PublicationDate {
                     effective_on: self.query.effective_on.clone(),
-                }),
+                },
             )
             .await
             .map_err(|e| match e {
@@ -180,8 +173,7 @@ impl Pin {
                     hidden()
                 }
                 other => other,
-            })?
-            .0;
+            })?;
             if &authorized != publication {
                 return Err(hidden());
             }
@@ -267,12 +259,11 @@ impl Pin {
         state: &Arc<AppState>,
         headers: &HeaderMap,
         uid: &str,
-        tenant: &str,
+        access: &munarium_access::AccessCtx,
         resolved: &mut Option<Authority>,
     ) -> Result<Response, ApiError> {
-        let (before, source) = self
-            .authorize(state, headers, uid, tenant, resolved)
-            .await?;
+        let tenant = access.tenant_id.as_str();
+        let (before, source) = self.authorize(state, access, resolved).await?;
         let len = source.bytes_len;
         let mut ranges = headers.get_all("range").iter();
         let range = match (ranges.next(), self.query.range.as_deref()) {
@@ -302,9 +293,16 @@ impl Pin {
             &state.download_disk,
         )
         .await?;
-        let (after, current) = self
-            .authorize(state, headers, uid, tenant, &mut None)
-            .await?;
+        // The whole document was read and hashed since the first decision, which
+        // can take minutes. A withdrawn token, a lost permission, a withdrawn
+        // publication or a retention decision made in between applies here.
+        let access =
+            crate::rest::data_plane_access(state, headers, uid, munarium_access::SCOPE_QUERY)
+                .await?;
+        if access.tenant_id != tenant {
+            return Err(hidden());
+        }
+        let (after, current) = self.authorize(state, &access, &mut None).await?;
         if before != after || current.filename != source.filename || current.bytes_len != len {
             return Err(hidden());
         }
@@ -365,7 +363,7 @@ pub async fn download_original(
     };
     let mut resolved = None;
     let result = pin
-        .prepare(&state, &headers, &uid, &access.tenant_id, &mut resolved)
+        .prepare(&state, &headers, &uid, &access, &mut resolved)
         .await;
     let authority = resolved.as_ref();
     let outcome = match &result {

@@ -28,6 +28,7 @@ async fn fixture(url: String) -> (Arc<AppState>, String, String) {
     let mut config = crate::providers_api::usage_tests::test_config(Some(url), auth, false);
     config.token_secret = Some(vec![7; 32]);
     config.token_revocation_check = true;
+    config.source_store = crate::config::SourceStoreConfig::Pg;
     let state = AppState::new(config).await.unwrap();
     let (status, issued) = send(
         &state,
@@ -668,6 +669,62 @@ async fn turns_at_once_get_one_number_each() {
     .await
     .unwrap();
     assert_eq!(kept, (9, true));
+}
+
+/// A token withdrawn while the whole document is read gets no part of it.
+#[tokio::test]
+async fn a_download_decides_again_after_the_document_is_read() {
+    let Some(url) = database() else { return };
+    let (state, tenant, token) = fixture(url).await;
+    let (id, index) = collection(&state, &tenant, "open", 1).await;
+    let pool = state.pg_pool().unwrap();
+    let (source, hash): (String, String) =
+        sqlx::query_as("SELECT source_id, content_hash FROM sources WHERE tenant_id=$1")
+            .bind(&tenant)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let path = format!("/v1.2/collections/{id}/originals/{source}/{hash}?index_version={index}");
+    let download = || {
+        let request = axum::http::Request::get(&path)
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        crate::rest::router(state.clone()).oneshot(request)
+    };
+    assert_eq!(download().await.unwrap().status(), 200);
+
+    assert_eq!(state.source_store().backend_id(), "pg");
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE source_blobs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let waiting = tokio::spawn(download());
+    loop {
+        let reads: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                            WHERE datname=current_database()
+                              AND cardinality(pg_blocking_pids(pid)) > 0
+                              AND query LIKE 'SELECT src.total%')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if reads {
+            break;
+        }
+        assert!(!waiting.is_finished());
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    execute(
+        &state,
+        "UPDATE access_tokens SET revoked_at=now() WHERE tenant_id=$1",
+        &tenant,
+    )
+    .await;
+    held.commit().await.unwrap();
+    assert_eq!(waiting.await.unwrap().unwrap().status(), 401);
 }
 
 /// The pages of a session hold the same turns as the whole, over REST and gRPC.
