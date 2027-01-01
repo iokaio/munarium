@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, net::SocketAddr, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::{TcpSocket, TcpStream},
     process::{Child, Command},
     sync::mpsc,
     time::{sleep, timeout},
@@ -64,6 +64,19 @@ pub struct Fixture {
     pub process: Child,
     pub rpc: SocketAddr,
     pub ops: SocketAddr,
+    /// Keep both ports for the worker. See `reserve`.
+    _ports: [TcpSocket; 2],
+}
+
+/// A free port that stays taken for everybody but the worker. This socket never
+/// listens, and both set `SO_REUSEADDR`, so the worker can bind the same port. A
+/// listener that is closed first does not do: a process that another test starts
+/// at that moment still holds a copy of it, and the worker then stops.
+fn reserve() -> TcpSocket {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(true).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    socket
 }
 
 impl Fixture {
@@ -73,7 +86,15 @@ impl Fixture {
     pub async fn with_cleanup_delay(delay: u64) -> Self {
         let mut f = Self::spawn(&[("COMPUTE_TEST_CLEANUP_MS", &delay.to_string())]);
         timeout(GUARD, async {
-            while TcpStream::connect(f.ops).await.is_err() {
+            // An accepted connection does not show that the worker serves. The
+            // kernel completes it while the worker still hashes its own
+            // executable, which takes seconds in a debug build. No limit of a
+            // test may include that.
+            while !f
+                .try_get("ready")
+                .await
+                .is_ok_and(|answer| answer.starts_with("HTTP/1.1 200"))
+            {
                 assert!(
                     f.process.try_wait().unwrap().is_none(),
                     "worker stopped at startup"
@@ -82,7 +103,7 @@ impl Fixture {
             }
         })
         .await
-        .unwrap();
+        .expect("the worker must become ready within 30 seconds");
         f
     }
     /// Starts the worker without waiting. An entry replaces a default setting.
@@ -93,9 +114,8 @@ impl Fixture {
         for (name, text) in [("ca", &ca.pem), ("cert", &cert), ("key", &key)] {
             fs::write(dir.path().join(name), text).unwrap()
         }
-        let bind = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let (a, b) = (bind(), bind());
-        let (rpc, ops) = (a.local_addr().unwrap(), b.local_addr().unwrap());
+        let ports = [reserve(), reserve()];
+        let [rpc, ops] = ports.each_ref().map(|port| port.local_addr().unwrap());
         let log = fs::File::create(dir.path().join("logs")).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_worker"));
         command
@@ -114,7 +134,6 @@ impl Fixture {
         for (key, _) in extra.iter().filter(|(_, value)| *value == UNSET) {
             command.env_remove(key);
         }
-        drop((a, b));
         let process = command.spawn().unwrap();
         Self {
             ca,
@@ -122,20 +141,23 @@ impl Fixture {
             process,
             rpc,
             ops,
+            _ports: ports,
         }
     }
 
     pub async fn get(&self, path: &str) -> String {
-        let mut tcp = TcpStream::connect(self.ops).await.unwrap();
+        self.try_get(path).await.unwrap()
+    }
+    async fn try_get(&self, path: &str) -> std::io::Result<String> {
+        let mut tcp = TcpStream::connect(self.ops).await?;
         tcp.write_all(
             format!("GET /{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
                 .as_bytes(),
         )
-        .await
-        .unwrap();
+        .await?;
         let mut data = String::new();
-        tcp.read_to_string(&mut data).await.unwrap();
-        data
+        tcp.read_to_string(&mut data).await?;
+        Ok(data)
     }
     pub fn connect(&self, name: &str, client: Option<Identity>) -> Client {
         ComputeClient::new(self.endpoint(name, client).connect_lazy())

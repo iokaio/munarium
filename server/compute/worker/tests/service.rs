@@ -622,7 +622,8 @@ async fn connect(f: &Fixture, attempts: &mut u32) -> Client {
         }
     })
     .await
-    .expect("a new connection within 2 seconds")
+    // One attempt: the worker did not answer. Several: it removed them or ended.
+    .unwrap_or_else(|_| panic!("no new connection within 2 seconds, {attempts} attempts"))
 }
 
 async fn server_gets_through(count: usize, first: &[u8]) {

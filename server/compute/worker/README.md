@@ -20,6 +20,8 @@ The unauthenticated operations listener defaults to `127.0.0.1:9091`.
 Keep `COMPUTE_OPS` on loopback. The commands `worker live` and
 `worker ready` query `/live` and `/ready`. The `/metrics` endpoint
 reports capacity, outcomes and the last failure codes.
+At startup the worker first hashes its own executable, and `/ready` answers only
+after that. Send Server to a worker only once it is ready.
 A busy service remains ready and refuses excess work immediately.
 
 ## Connections before the certificate is checked
