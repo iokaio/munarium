@@ -49,6 +49,12 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.2 (unreleased)
 
+- A slow log reader no longer holds up requests. The 1 MiB log queue
+  discards the oldest waiting lines when full. A line larger than the queue
+  is dropped whole. Check `munarium_log_dropped_lines_total` on the ops
+  listener for losses. A warning reports the gap when output resumes.
+  Shutdown waits at most 250 ms for outstanding lines.
+
 - Server, Matrix and Lens accept and return `x-munarium-request-id` and
   [W3C trace context](../docs/reference/telemetry-profile.md#following-a-request).
   Each service starts a new trace unless `MUNARIUM_TRACE_TRUST_INBOUND=true`.

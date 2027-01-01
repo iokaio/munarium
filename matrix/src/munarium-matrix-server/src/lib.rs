@@ -139,6 +139,7 @@ pub async fn run() {
         std::process::exit(2);
     }
     logging::init();
+    let _drain = logging::output::Drain;
 
     if let Some(warning) =
         retired_admin_warning(std::env::var("MUNARIUM_MATRIX_ADMIN").ok().as_deref())
@@ -151,14 +152,14 @@ pub async fn run() {
         Ok(c) => c,
         Err(e) => {
             tracing::error!(event.name = logging::CONFIG, error = %e, "config error");
-            std::process::exit(2);
+            logging::output::exit(2);
         }
     };
     let export = match audit_export::Export::load(&config).await {
         Ok(export) => export,
         Err(reason) => {
             tracing::error!(reason, "invalid MUNARIUM_MATRIX_AUDIT_EXPORT_FILE");
-            std::process::exit(2);
+            logging::output::exit(2);
         }
     };
     tracing::info!(
@@ -179,12 +180,12 @@ pub async fn run() {
         Ok(s) => s,
         Err(e) => {
             tracing::error!(event.name = logging::DATABASE, error = %e, "startup error: database");
-            std::process::exit(1);
+            logging::output::exit(1);
         }
     };
     if let Err(e) = store.migrate().await {
         tracing::error!(error = %e, "startup error: migrations");
-        std::process::exit(1);
+        logging::output::exit(1);
     }
     tracing::info!("store ready (schema matrix)");
 
@@ -231,7 +232,7 @@ pub async fn run() {
             verdict = %verdict,
             "startup error: major server version mismatch — the wire contract differs"
         );
-        std::process::exit(1);
+        logging::output::exit(1);
     }
     match verdict {
         compat::Compatibility::MajorMismatch => unreachable!("handled by is_fatal above"),
@@ -284,7 +285,7 @@ pub async fn run() {
         Ok(l) => l,
         Err(e) => {
             tracing::error!(error = %e, addr = %rest_addr, "startup error: REST bind");
-            std::process::exit(1);
+            logging::output::exit(1);
         }
     };
     let rest_tls = match &state.config.transport.listener {
@@ -321,7 +322,7 @@ pub async fn run() {
             Ok(a) => Some(a),
             Err(e) => {
                 tracing::error!(error = %e, addr = %addr, "startup error: MUNARIUM_MATRIX_GRPC_ADDR does not parse");
-                std::process::exit(1);
+                logging::output::exit(1);
             }
         },
     };
@@ -349,7 +350,7 @@ pub async fn run() {
                         .map(|c| c.to_string())
                         .unwrap_or_default();
                     tracing::error!(error = %e, cause = %cause, addr = %addr, "startup error: gRPC plane");
-                    std::process::exit(1);
+                    logging::output::exit(1);
                 }
             });
         } else {
@@ -396,7 +397,7 @@ pub async fn run() {
 
     if let Err(e) = served {
         tracing::error!(error = %e, "REST plane stopped");
-        std::process::exit(1);
+        logging::output::exit(1);
     }
 
     // The REST plane has drained. Give the role loops their window to finish

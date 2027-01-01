@@ -272,6 +272,7 @@ async fn serve() {
     }
 
     init_logging();
+    let _drain = logging::output::Drain;
     let (config, listeners) = configure();
     if run_command(&config).await {
         return;
@@ -284,14 +285,14 @@ async fn serve() {
     .await
     .unwrap_or_else(|message| {
         eprintln!("config error: {message}");
-        std::process::exit(2)
+        logging::output::exit(2)
     });
     let state = AppState::new_with_admission(config, admission)
         .await
         .unwrap_or_else(|e| startup_failure(e));
     match listeners.run(&state, grpc_socket, export).await {
         Ok(false) => {}
-        Ok(true) => std::process::exit(1),
+        Ok(true) => logging::output::exit(1),
         Err(e) => startup_failure(e),
     }
 }
@@ -324,14 +325,14 @@ fn configure() -> (Config, Listeners) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("config error: {e}");
-                std::process::exit(2);
+                logging::output::exit(2);
             }
         };
         let loaded = match transport.load() {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("config error: {e}");
-                std::process::exit(2);
+                logging::output::exit(2);
             }
         };
         (Some(transport), loaded)
@@ -341,7 +342,7 @@ fn configure() -> (Config, Listeners) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("config error: {e}");
-            std::process::exit(2);
+            logging::output::exit(2);
         }
     };
     let bootstrap = if transport.is_some() {
@@ -372,7 +373,7 @@ fn configure() -> (Config, Listeners) {
     // AppState reads it again when it builds the extractor registry.
     if let Err(e) = config::pdf_extraction_from_env() {
         eprintln!("config error: {e}");
-        std::process::exit(2);
+        logging::output::exit(2);
     }
     // The console login (ClearView U10). `legacy` is the v1.4 default; the
     // switch is an explicit operator decision (docs/design/console-sessions.md).
@@ -399,7 +400,7 @@ fn configure() -> (Config, Listeners) {
         }
         Err(e) => {
             eprintln!("config error: {e}");
-            std::process::exit(2);
+            logging::output::exit(2);
         }
     }
     // The MCP endpoint (ClearView A1-A9). Off unless MUNARIUM_MCP=enabled;
@@ -415,7 +416,7 @@ fn configure() -> (Config, Listeners) {
         Ok(_) => {}
         Err(e) => {
             eprintln!("config error: {e}");
-            std::process::exit(2);
+            logging::output::exit(2);
         }
     }
     tracing::info!(?config.store, http = %config.http_addr, grpc = ?config.grpc_addr, instance = %config.instance_id, "starting");
@@ -434,12 +435,12 @@ fn configure() -> (Config, Listeners) {
 async fn run_command(config: &Config) -> bool {
     if std::env::args().nth(1).as_deref() == Some("artifact-damage") {
         let args: Vec<String> = std::env::args().skip(2).collect();
-        std::process::exit(artifact_damage::run(config, &args).await);
+        logging::output::exit(artifact_damage::run(config, &args).await);
     }
 
     if std::env::args().nth(1).as_deref() == Some("console-fleet") {
         let args: Vec<String> = std::env::args().skip(2).collect();
-        std::process::exit(replica_fleet::run(config, &args).await);
+        logging::output::exit(replica_fleet::run(config, &args).await);
     }
 
     if std::env::args().nth(1).as_deref() == Some("platform-enroll") {
@@ -490,7 +491,7 @@ impl Listeners {
                 Ok(s) => Some(s),
                 Err(e) => {
                     eprintln!("config error: MUNARIUM_GRPC_ADDR '{addr}' does not parse: {e}");
-                    std::process::exit(2);
+                    logging::output::exit(2);
                 }
             },
             None => None,
@@ -503,7 +504,7 @@ impl Listeners {
             Ok(a) => a,
             Err(e) => {
                 eprintln!("config error: {e}");
-                std::process::exit(2);
+                logging::output::exit(2);
             }
         };
         if admission != admission::AdmissionConfig::legacy(config.max_concurrency) {
@@ -812,7 +813,7 @@ async fn drain(state: &Arc<AppState>, tasks: Planes, shutdown: Shutdown) -> bool
 /// Configuration errors keep exit status 2 (P15/R32).
 fn startup_failure(message: impl std::fmt::Display) -> ! {
     eprintln!("startup error: {message}");
-    std::process::exit(1);
+    logging::output::exit(1);
 }
 
 /// Resolve on ANY shutdown request the platform can send. Until 2026-08-17

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Local implementation of the telemetry profile. Audit records never use this formatter.
+pub(crate) mod output;
 use ring::{
     hmac,
     rand::{SecureRandom, SystemRandom},
@@ -100,10 +101,12 @@ pub(crate) fn init() {
         Tenants::Plain
     };
     let _ = TENANTS.set(tenants);
+    let log = Log::new(json);
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .json()
-        .event_format(Log::new(json))
+        .with_writer(output::writer(&log))
+        .event_format(log)
         .try_init();
     for (setting, accepted, fallback) in warnings {
         tracing::warn!(
@@ -272,6 +275,7 @@ macro_rules! events {
 }
 
 events! {
+    LOG_LOSS, "matrix.logging.dropped", "WARN", "Log output resumed after lines were dropped.", "Check the log reader and munarium_matrix_log_dropped_lines_total on the ops listener.";
     LOG_FALLBACK, "matrix.configuration.log_fallback", "WARN", "A log setting is invalid.", "Check the named setting and its accepted values. Invalid tenant redaction enables hashing.";
     PROBLEM, "matrix.request.refused", "INFO", "A request returned a problem code.", "Use the request ID and error.code to find the relevant API guidance.";
     ALIAS_IGNORED, "matrix.configuration.alias_ignored", "WARN", "Both names for a log setting are present.", "The common name wins. Remove the alias when possible.";
@@ -322,6 +326,7 @@ mod tests {
         const TENANT: &str = "fictional-tenant-84";
         if env::var_os("PROFILE_TENANT_CHILD").is_some() {
             init();
+            let _drain = output::Drain;
             tracing::info!(tenant = TENANT, "first");
             tracing::info!(tenant_id = TENANT, "second");
             return;

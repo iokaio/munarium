@@ -5,6 +5,7 @@ Generated from the event definitions in the Matrix logging module. Match alerts 
 
 | Code | Level | Meaning | Action |
 |---|---|---|---|
+| `matrix.logging.dropped` | WARN | Log output resumed after lines were dropped. | Check the log reader and munarium_matrix_log_dropped_lines_total on the ops listener. |
 | `matrix.configuration.log_fallback` | WARN | A log setting is invalid. | Check the named setting and its accepted values. Invalid tenant redaction enables hashing. |
 | `matrix.request.refused` | INFO | A request returned a problem code. | Use the request ID and error.code to find the relevant API guidance. |
 | `matrix.configuration.alias_ignored` | WARN | Both names for a log setting are present. | The common name wins. Remove the alias when possible. |

@@ -66,6 +66,7 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     ("munarium_audit_export_stored_batches", "gauge", "Pending durable audit batches per configured slot."),
     ("munarium_audit_export_failure", "gauge", "Current audit export failure by bounded class and slot."),
     ("munarium_vocabulary_truncations_total", "counter", "Questions with matching vocabulary terms omitted at the addition limit."),
+    ("munarium_log_dropped_lines_total", "counter", "Log lines discarded by the queue or lost on output since process start."),
     ("munarium_limit_refusals_total", "counter", "Refused operations by compiled limit name on this process."),
     (
         "munarium_console_signin_refused_total",
@@ -648,6 +649,12 @@ pub fn render_with(
     out.push_str(&format!(
         "munarium_build_info{{version=\"{}\"}} 1\n",
         env!("CARGO_PKG_VERSION")
+    ));
+
+    help_type_once(&mut out, "munarium_log_dropped_lines_total", &mut emitted);
+    out.push_str(&format!(
+        "munarium_log_dropped_lines_total {}\n",
+        crate::logging::output::dropped()
     ));
 
     help_type_once(&mut out, "munarium_limit_refusals_total", &mut emitted);

@@ -122,6 +122,13 @@ impl Metrics {
             "munarium_matrix_build_info{{version=\"{version}\",role=\"{role}\"}} 1\n"
         ));
 
+        out.push_str("# HELP munarium_matrix_log_dropped_lines_total Log lines discarded by the queue or lost on output since process start.\n");
+        out.push_str("# TYPE munarium_matrix_log_dropped_lines_total counter\n");
+        out.push_str(&format!(
+            "munarium_matrix_log_dropped_lines_total {}\n",
+            crate::logging::output::dropped()
+        ));
+
         out.push_str("# HELP munarium_matrix_inflight_requests Requests currently being served.\n");
         out.push_str("# TYPE munarium_matrix_inflight_requests gauge\n");
         out.push_str(&format!(

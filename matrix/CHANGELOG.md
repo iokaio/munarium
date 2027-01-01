@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A slow log reader no longer holds up requests. The 1 MiB log queue
+  discards the oldest waiting lines when full. A line larger than the queue
+  is dropped whole. Check `munarium_matrix_log_dropped_lines_total` on the ops
+  listener for losses. A warning reports the gap when output resumes.
+  Shutdown waits at most 250 ms for outstanding lines.
+
 - Workers report throttled source responses before retries in
   `munarium_matrix_source_throttles_total`, completed pass sizes in
   `munarium_matrix_source_pass_bytes` and the age of the newest document

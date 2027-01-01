@@ -637,3 +637,84 @@ async fn telemetry_profile_user_attribution_stays_in_audit() {
         assert!(!crate::metrics::render(&state).contains(marker));
     }
 }
+
+// The parent never reads its child's stdout. Use a separate process so a
+// regression has a deadline and cannot hold the rest of the suite open.
+#[tokio::test]
+async fn telemetry_profile_unread_log_pipe() {
+    use std::{
+        env,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    const CHILD: &str = "PROFILE_UNREAD_PIPE_CHILD";
+    if env::var_os(CHILD).is_some() {
+        crate::logging::init();
+        let config = crate::providers_api::usage_tests::test_config(
+            None,
+            crate::config::AuthMode::Disabled,
+            false,
+        );
+        let state = crate::state::AppState::new(config).await.unwrap();
+        let app = crate::rest::router(state.clone());
+        let line = "x".repeat(32 * 1024);
+        for _ in 0..96 {
+            tracing::info!(%line,"fill output");
+        }
+        let get = |url| Request::get(url).body(Body::empty()).unwrap();
+        assert_eq!(
+            app.clone().oneshot(get("/healthz")).await.unwrap().status(),
+            200
+        );
+        let reply = app.oneshot(get("/v1/sessions/fixture")).await.unwrap();
+        assert!(reply.status().is_client_error());
+        assert!(reply.headers().contains_key("traceparent"));
+        let scrape = crate::ops::router(state)
+            .oneshot(get("/metrics"))
+            .await
+            .unwrap();
+        assert_eq!(scrape.status(), 200);
+        let bytes = axum::body::to_bytes(scrape.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let dropped = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .find_map(|s| s.strip_prefix("munarium_log_dropped_lines_total "))
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        assert!(dropped > 0);
+        tracing::error!("last diagnostic");
+        // The sentinel also proves the subprocess actually ran this test.
+        crate::logging::output::exit(42);
+    }
+
+    let mut cmd = Command::new(env::current_exe().unwrap());
+    cmd.env_clear();
+    for name in ["SystemRoot", "TEMP", "TMP", "TMPDIR"] {
+        if let Some(value) = env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
+    let mut child = cmd
+        .args(["telemetry_profile_unread_log_pipe", "--nocapture"])
+        .env(CHILD, "1")
+        .env("MUNARIUM_LOG_FORMAT", "json")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(42));
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(15) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("unread output held a request or shutdown");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

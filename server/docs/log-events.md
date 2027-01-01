@@ -5,6 +5,7 @@ Generated from the event definitions in the Server logging module. Match alerts 
 
 | Code | Level | Meaning | Action |
 |---|---|---|---|
+| `server.logging.dropped` | WARN | Log output resumed after lines were dropped. | Check the log reader and munarium_log_dropped_lines_total on the ops listener. |
 | `server.configuration.log_fallback` | WARN | A log setting is invalid. | Check the named setting and its accepted values. Invalid tenant redaction enables hashing. |
 | `server.request.refused` | INFO | A request returned a problem code. | Use the request ID and error.code to find the relevant API guidance. |
 | `server.configuration.unknown` | WARN | Server ignored an unknown setting. | Check the spelling against the settings reference and restart. |
