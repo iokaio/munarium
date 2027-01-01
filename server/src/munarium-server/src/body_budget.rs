@@ -25,6 +25,8 @@ pub struct Budget {
     pub limit: u64,
     pub default: u64,
     pub source: &'static str,
+    /// Memory limit of the container, where one was found.
+    pub container: Option<u64>,
     // Keep the exact total even beyond the range of the exported gauges.
     // No guard crosses an await or a buffer allocation.
     usage: Mutex<Usage>,
@@ -64,7 +66,13 @@ impl Budget {
             _ if container.is_some() => (default, "upgrade_floor"),
             _ => (default, "default"),
         };
-        Ok(Self::pool(Limit::RequestMemory, limit, default, source))
+        Ok(Self::pool(
+            Limit::RequestMemory,
+            limit,
+            default,
+            source,
+            container,
+        ))
     }
 
     pub fn disk(configured: Option<&str>) -> Result<Arc<Self>, String> {
@@ -79,15 +87,28 @@ impl Budget {
             }
             None => (default, "default"),
         };
-        Ok(Self::pool(Limit::DownloadDisk, limit, default, source))
+        Ok(Self::pool(
+            Limit::DownloadDisk,
+            limit,
+            default,
+            source,
+            None,
+        ))
     }
 
-    fn pool(resource: Limit, limit: u64, default: u64, source: &'static str) -> Arc<Self> {
+    fn pool(
+        resource: Limit,
+        limit: u64,
+        default: u64,
+        source: &'static str,
+        container: Option<u64>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             resource,
             limit,
             default,
             source,
+            container,
             usage: Mutex::default(),
             build_bytes: 0.into(),
             build_wait_ns: 0.into(),

@@ -427,6 +427,12 @@ class BundleValidationDto(_Model):
     warns: UInt64
 
 
+class CacheUse(_Model):
+    cache: str
+    limit_bytes: UInt64
+    used_bytes: UInt64
+
+
 class CapabilityObservation(_Model):
     id: str
     observed_at: str
@@ -1470,6 +1476,14 @@ class MaxTokensResponse(_Model):
     updated_at: str | None = None
 
 
+class MemoryPlan(_Model):
+    caches: list[CacheUse]
+    container_bytes: UInt64 | None = None
+    fits: bool | None = None
+    planned_bytes: UInt64
+    request_bytes: UInt64
+
+
 class ModelComparison(_Model):
     model: str
     reason: str | None = None
@@ -2032,6 +2046,7 @@ class ScaleReport(_Model):
     builder_enabled: bool
     db_pool: DbPoolUsage | None = None
     instance_id: str
+    memory: MemoryPlan
     next_cursor: str | None = None
     observed_replicas: UInt32 | None = None
     replica_count: UInt32

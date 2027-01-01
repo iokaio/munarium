@@ -522,6 +522,17 @@ public final class OpenApiModels {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record CacheUse(
+            @JsonProperty("cache") String cache,
+            @JsonProperty("limit_bytes") BigInteger limitBytes,
+            @JsonProperty("used_bytes") BigInteger usedBytes) {
+        public CacheUse {
+            checkUnsigned(limitBytes);
+            checkUnsigned(usedBytes);
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record CapabilityObservation(
             @JsonProperty("id") String id,
             @JsonProperty("observed_at") String observedAt,
@@ -1738,6 +1749,20 @@ public final class OpenApiModels {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record MemoryPlan(
+            @JsonProperty("caches") List<CacheUse> caches,
+            @JsonProperty("container_bytes") BigInteger containerBytes,
+            @JsonProperty("fits") Boolean fits,
+            @JsonProperty("planned_bytes") BigInteger plannedBytes,
+            @JsonProperty("request_bytes") BigInteger requestBytes) {
+        public MemoryPlan {
+            checkUnsigned(containerBytes);
+            checkUnsigned(plannedBytes);
+            checkUnsigned(requestBytes);
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record ModelComparison(
             @JsonProperty("model") String model,
             @JsonProperty("reason") String reason,
@@ -2429,6 +2454,7 @@ public final class OpenApiModels {
             @JsonProperty("builder_enabled") Boolean builderEnabled,
             @JsonProperty("db_pool") DbPoolUsage dbPool,
             @JsonProperty("instance_id") String instanceId,
+            @JsonProperty("memory") MemoryPlan memory,
             @JsonProperty("next_cursor") String nextCursor,
             @JsonProperty("observed_replicas") Long observedReplicas,
             @JsonProperty("replica_count") Long replicaCount,

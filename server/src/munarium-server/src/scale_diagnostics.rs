@@ -175,6 +175,8 @@ pub struct ScaleReport {
     pub admission: Vec<AdmissionPoolUsage>,
     /// The caller's tenant only. `/metrics` carries the all-tenant backlog.
     pub build_queue: BuildQueueReport,
+    /// Request memory and caches of this process against its container.
+    pub memory: crate::memory_plan::MemoryPlan,
     /// The live replicas and the warning when they exceed `replica_count`.
     pub replica_membership: ReplicaMembership,
 }
@@ -341,6 +343,7 @@ pub async fn op_scale_report(state: &AppState, tenant: &str) -> ScaleReport {
         db_pool: db_pool_usage(state),
         admission: admission_usage(state),
         build_queue: queue_report(queue),
+        memory: crate::memory_plan::MemoryPlan::of(state),
         replica_membership: membership,
     }
 }
@@ -418,6 +421,17 @@ pub fn health_section(report: &ScaleReport) -> String {
         ),
         None => ("n/a".into(), "memory store: no SQL pool".into()),
     };
+    let mib = |bytes: u64| format!("{} MiB", bytes.div_ceil(1024 * 1024));
+    let caches = &report.memory.caches;
+    let cache_value = format!(
+        "{} / {}",
+        mib(caches.iter().map(|c| c.used_bytes).sum()),
+        mib(caches.iter().map(|c| c.limit_bytes).sum())
+    );
+    let cache_sub = match report.memory.container_bytes {
+        Some(bytes) => format!("kept / most; container has {}", mib(bytes)),
+        None => "kept / most; no container limit found".into(),
+    };
     let mut note = String::new();
     // An empty queue has no oldest job: the tile shows a dash at number size
     // and says so in its caption, never a phrase in the number's place.
@@ -471,6 +485,12 @@ pub fn health_section(report: &ScaleReport) -> String {
             m.replicas.len(),
             report.replica_count,
             report.replica_count
+        ));
+    }
+    if let Some(warning) = report.memory.warning() {
+        note.push_str(&format!(
+            r#"<div class="notice" role="alert">warning: {}.</div>"#,
+            esc(&warning)
         ));
     }
     if m.mcp_generation_policy_mismatch == Some(true) {
@@ -530,7 +550,7 @@ pub fn health_section(report: &ScaleReport) -> String {
         })
         .collect();
     format!(
-        r#"<h2>replicas, pools and queue</h2><div class="tiles">{}{}{}{}{}{}</div>{note}
+        r#"<h2>replicas, pools and queue</h2><div class="tiles">{}{}{}{}{}{}{}</div>{note}
 {members}<div class="card">{}</div>
 <div class="notice">Configured count is this process's <code>MUNARIUM_REPLICA_COUNT</code>, the provider-limit divisor. Live replicas are the unexpired heartbeats in deployment environment <code>{}</code>; a v1.4 process writes none and is not counted, so fewer live than configured is expected while v1.4 processes still run. The build queue counts this tenant's jobs; <code>/metrics</code> carries every tenant's. Read the same data from <code>GET /v1/reports/scale</code>.</div>"#,
         tile("replicas", &live_value, &live_sub),
@@ -544,6 +564,7 @@ pub fn health_section(report: &ScaleReport) -> String {
             &report.instance_id
         ),
         tile("db pool", &pool_value, &pool_sub),
+        tile("caches", &cache_value, &cache_sub),
         tile("jobs pending", &pending, "this tenant"),
         tile("jobs running", &running, "this tenant"),
         tile("oldest pending", &age, age_sub),
@@ -578,6 +599,13 @@ mod tests {
                 in_use: 5,
             }],
             build_queue: queue_report(queue),
+            memory: crate::memory_plan::MemoryPlan {
+                container_bytes: Some(2 << 30),
+                request_bytes: 1 << 30,
+                caches: Vec::new(),
+                planned_bytes: 1 << 30,
+                fits: Some(true),
+            },
             replica_membership: membership,
         }
     }
@@ -683,6 +711,12 @@ mod tests {
         let html = health_section(&r);
         assert!(
             html.contains("2 / 2") && !html.contains("warning:"),
+            "{html}"
+        );
+        r.memory.fits = Some(false);
+        let html = health_section(&r);
+        assert!(
+            html.contains("warning: request memory and caches"),
             "{html}"
         );
 

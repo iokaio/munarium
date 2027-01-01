@@ -103,7 +103,7 @@ async fn deterministic_governance_trace() {
         let request = serde_json::from_value(serde_json::json!({"claim_type":"fact", "subject":"subject-3", "key":"value", "value":"conflict"})).unwrap();
         let result = crate::service::append_events(
             &store,
-            &munarium_shapes::ShapeRegistry::default(),
+            &munarium_shapes::ShapeRegistry::new(1 << 20),
             "fixture",
             &version,
             &[request],
@@ -192,7 +192,7 @@ async fn governance_baseline() {
             let adapter_growing_ns = start.elapsed().as_nanos();
             let governed = store();
             let governed_version = governed.create_version(None, None).await.unwrap();
-            let shapes = munarium_shapes::ShapeRegistry::default();
+            let shapes = munarium_shapes::ShapeRegistry::new(1 << 20);
             let start = Instant::now();
             for request in requests {
                 black_box(

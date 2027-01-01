@@ -119,6 +119,7 @@ mod mcp_set_policy;
 mod mcp_store;
 mod mcp_tool_sets;
 mod mcp_tools;
+mod memory_plan;
 mod metadata_filter;
 mod metrics;
 mod middleware;

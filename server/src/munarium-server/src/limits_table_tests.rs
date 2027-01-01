@@ -229,7 +229,11 @@ fn proof(limit: Limit) -> Proof {
         SampleCharacters => Send(|n| vocabulary(100, n.div_ceil(100), 1)),
         EmbeddingCache => Test(
             "server/src/limits_table_tests.rs",
-            "embedding_cache_stays_within_its_limit",
+            "embedding_cache_keeps_the_latest_answers_within_its_bytes",
+        ),
+        ValidationCache => Test(
+            "shapes/src/lib.rs",
+            "validation_results_stay_within_the_cache_bytes",
         ),
         QuestionBytes => Send(|n| {
             send(
@@ -626,21 +630,61 @@ async fn grpc_callers_get_the_notice_of_the_rest_route_once() {
     );
 }
 
-#[tokio::test]
-async fn embedding_cache_stays_within_its_limit() {
-    let state = test_state_with_auth(None, AuthMode::Disabled).await;
-    let reply = munarium_core::provider::EmbeddingResponse {
-        vectors: vec![],
-        dimensions: 0,
-        request_hash: String::new(),
+#[test]
+fn embedding_cache_keeps_the_latest_answers_within_its_bytes() {
+    const VECTOR: usize = 256 * 1024;
+    let answer = |n: usize| munarium_core::provider::EmbeddingResponse {
+        vectors: vec![vec![n as f32; VECTOR]; 4],
+        dimensions: VECTOR,
+        request_hash: n.to_string(),
     };
-    let most = Limit::EmbeddingCache.max() as usize;
-    for i in 0..=most {
-        state
-            .providers
-            .cache_embedding("t", &i.to_string(), &reply)
-            .await;
-        assert!(state.providers.embedding_entries().unwrap() <= most);
+    // Each answer takes 4 MiB, so 16 MiB hold three of them with their names.
+    let most = 16 * 1024 * 1024;
+    let providers = crate::providers_api::ProviderRegistry::new(most);
+    for n in 0..8 {
+        providers.cache_embedding("t", &n.to_string(), &answer(n));
+        assert!(providers.cached_embeddings().1 <= most);
+        // The first answer stays in use all the time.
+        assert!(providers.cached_embedding("t", "0").is_some(), "{n}");
+    }
+    let kept: Vec<_> = (0..8)
+        .filter(|n| providers.cached_embedding("t", &n.to_string()).is_some())
+        .collect();
+    assert_eq!(kept, [0, 6, 7]);
+    let found = providers.cached_embedding("t", "7").unwrap();
+    assert_eq!(
+        (found.request_hash.as_str(), found.vectors[3][9]),
+        ("7", 7.0)
+    );
+    assert!(providers.cached_embedding("other", "7").is_none());
+}
+
+/// The cache sizes come from their settings, and every report shows them.
+#[tokio::test]
+async fn cache_sizes_are_in_the_limits_and_in_the_scale_report() {
+    let state = test_state_with_auth(None, AuthMode::Disabled).await;
+    let report = crate::settings::limits::report(&state, "t").await.unwrap();
+    let plan = crate::memory_plan::MemoryPlan::of(&state);
+    for (name, cache, size) in [
+        (
+            "embedding.cache_bytes",
+            "embedding",
+            state.cache_sizes.embeddings,
+        ),
+        (
+            "validation.cache_bytes",
+            "validation",
+            state.cache_sizes.validations,
+        ),
+    ] {
+        let row = report.limits.iter().find(|row| row.name == name).unwrap();
+        assert_eq!(
+            (row.value, row.default),
+            (Some(size.limit), Some(size.default))
+        );
+        assert_eq!(row.source, size.source);
+        let shown = plan.caches.iter().find(|c| c.cache == cache).unwrap();
+        assert_eq!((shown.limit_bytes, shown.used_bytes), (size.limit, 0));
     }
 }
 

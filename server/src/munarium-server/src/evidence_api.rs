@@ -681,7 +681,7 @@ struct CachedTables {
 }
 
 const CSV_CACHE_ENTRIES: usize = 16;
-const CSV_CACHE_BYTES: usize = MAX_ARTIFACT_BYTES + 32 * 1024 * 1024;
+pub(crate) const CSV_CACHE_BYTES: usize = MAX_ARTIFACT_BYTES + 32 * 1024 * 1024;
 
 impl CachedTables {
     fn get(&mut self, key: &SourceKey) -> Option<Arc<VerifiedCsvTable>> {

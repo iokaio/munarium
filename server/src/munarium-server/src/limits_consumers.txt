@@ -20,7 +20,7 @@ docintel-az/lib.rs DocIntel
 retrieval-pg/direct.rs BuildMemory BuildSources BuildDisk
 server/vocabulary_api/index.rs VocabularyAdditions
 server/vocabulary_api.rs VocabularyGroups VocabularyPhrases VocabularyBytes GeneratedGroups SampleDocuments SampleDocumentChars SampleCharacters
-server/providers_api.rs EmbeddingCache CompleteRequestTokens
+server/providers_api.rs CompleteRequestTokens
 server/query_api.rs QuestionBytes QueryCollections
 server/answers_api.rs QuestionBytes AnswerSources AnswerSourceBytes AnswerCitations AnswerBytes
 server/search_v12.rs QuestionBytes
@@ -43,3 +43,4 @@ server/service.rs RegateAttempts
 server/sessions_api.rs RegateAttempts ContextChars
 server/multi_collection.rs ComparisonBytes ComparisonPairs ComparisonQuote
 server/admission.rs OrdinaryRequests ControlReserve HeavyRequests
+server/memory_plan.rs EmbeddingCache ValidationCache

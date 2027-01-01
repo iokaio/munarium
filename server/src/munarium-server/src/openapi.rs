@@ -472,6 +472,8 @@ impl Modify for SecurityAddon {
         munarium_api_types::EvidenceLayerStatsDto,
         munarium_api_types::MatrixReportResponse,
         crate::scale_diagnostics::ScaleReport,
+        crate::memory_plan::MemoryPlan,
+        crate::memory_plan::CacheUse,
         crate::scale_diagnostics::DbPoolUsage,
         crate::scale_diagnostics::AdmissionPoolUsage,
         crate::scale_diagnostics::BuildQueueReport,

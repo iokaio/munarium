@@ -7,6 +7,7 @@ license.workspace = true
 description = "Shape registry: schema-driven data shapes. Validation at the command gate — a violation is a policy rejection with citation (shape.schema-violation), recorded like every gate finding. Shapes are data, not code."
 
 [dependencies]
+munarium-core = { path = "../munarium-core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_saphyr = { workspace = true }

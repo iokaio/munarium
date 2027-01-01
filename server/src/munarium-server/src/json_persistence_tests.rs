@@ -196,7 +196,7 @@ async fn json_feature_pg_ledger_reopens_from_validated_dto() {
         assert_eq!(text_request.evidence, request.evidence);
         let result = crate::service::append_events(
             store.as_ref(),
-            &munarium_shapes::ShapeRegistry::default(),
+            &munarium_shapes::ShapeRegistry::new(1 << 20),
             &tenant,
             &version,
             &[request],

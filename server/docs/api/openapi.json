@@ -10779,6 +10779,33 @@
           }
         }
       },
+      "CacheUse": {
+        "type": "object",
+        "description": "One cache of this process.",
+        "required": [
+          "cache",
+          "limit_bytes",
+          "used_bytes"
+        ],
+        "properties": {
+          "cache": {
+            "type": "string",
+            "description": "`embedding`, `evidence` or `validation`, as in `munarium_cache_bytes`."
+          },
+          "limit_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The most bytes this cache keeps.",
+            "minimum": 0
+          },
+          "used_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes kept now.",
+            "minimum": 0
+          }
+        }
+      },
       "CapabilityObservation": {
         "type": "object",
         "required": [
@@ -15393,6 +15420,52 @@
         ],
         "description": "`GET /v1/max-tokens`, and what `POST /v1/max-tokens` answers with: the\neffective budgets (flattened, so a GET body round-trips into a POST) plus\nwhere they come from."
       },
+      "MemoryPlan": {
+        "type": "object",
+        "description": "Request memory and caches of this process against its container.",
+        "required": [
+          "request_bytes",
+          "caches",
+          "planned_bytes"
+        ],
+        "properties": {
+          "caches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CacheUse"
+            },
+            "description": "The caches, each with its own limit."
+          },
+          "container_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The memory limit of the container. Null when none was found.",
+            "minimum": 0
+          },
+          "fits": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether that is less than the container's limit, which also has to\nhold the program and its working memory. Null without a limit."
+          },
+          "planned_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Request memory and all caches when each is full.",
+            "minimum": 0
+          },
+          "request_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The pool for large requests and replies, `request.memory_bytes`.",
+            "minimum": 0
+          }
+        }
+      },
       "ModelComparison": {
         "type": "object",
         "required": [
@@ -17822,6 +17895,7 @@
           "builder_enabled",
           "admission",
           "build_queue",
+          "memory",
           "replica_membership"
         ],
         "properties": {
@@ -17854,6 +17928,10 @@
           "instance_id": {
             "type": "string",
             "description": "The replica that answered: `MUNARIUM_INSTANCE_ID`, else the host name."
+          },
+          "memory": {
+            "$ref": "#/components/schemas/MemoryPlan",
+            "description": "Request memory and caches of this process against its container."
           },
           "next_cursor": {
             "type": [

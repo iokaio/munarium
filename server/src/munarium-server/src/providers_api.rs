@@ -10,6 +10,7 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use munarium_api_types as dto;
+use munarium_core::byte_lru::ByteLru;
 use munarium_core::provider::{CompletionRequest, EmbeddingRequest, ModelProvider};
 use munarium_core::{KernelError, Result};
 use munarium_proto::mmp::v1 as pb;
@@ -156,7 +157,6 @@ pub struct ProviderEntry {
     pub budget: RateBudget,
 }
 
-#[derive(Default)]
 pub struct ProviderRegistry {
     entries: RwLock<HashMap<(String, String), Arc<ProviderEntry>>>,
     /// tenant -> last table load. Entries older than MUNARIUM_REGISTRY_TTL_SECS
@@ -174,14 +174,23 @@ pub struct ProviderRegistry {
     /// the chunker changed. In-memory demo posture (table-backed documented);
     /// per-process on purpose: it is a pure cache, so N replicas just mean N
     /// cold caches.
-    embed_cache: Mutex<HashMap<(String, String), munarium_core::provider::EmbeddingResponse>>,
+    /// The bytes kept are `embedding.cache_bytes`.
+    embed_cache: std::sync::Mutex<EmbeddingCache>,
 }
 
-/// Ceiling on `embed_cache` entries before it is reset. At ~1536 floats per
-/// vector this is on the order of 60 MiB, which is a cache and not a leak.
-const EMBED_CACHE_MAX_ENTRIES: usize = munarium_limits::Limit::EmbeddingCache.max() as usize;
+type EmbeddingCache = ByteLru<(String, String), Arc<munarium_core::provider::EmbeddingResponse>>;
 
 impl ProviderRegistry {
+    pub fn new(cache_bytes: usize) -> Self {
+        Self {
+            entries: Default::default(),
+            loaded: Default::default(),
+            yaml_hashes: Default::default(),
+            defaults: Default::default(),
+            embed_cache: std::sync::Mutex::new(ByteLru::new(cache_bytes)),
+        }
+    }
+
     pub async fn apply(&self, state: &AppState, tenant: &str, yaml: &str) -> Result<String> {
         let doc = parse_provider_config(yaml).map_err(KernelError::InvalidInput)?;
         doc.spec
@@ -423,38 +432,46 @@ impl ProviderRegistry {
         Ok(entries)
     }
 
-    pub(crate) fn embedding_entries(&self) -> Option<usize> {
-        self.embed_cache.try_lock().ok().map(|cache| cache.len())
+    // One map operation at a time, so a recovered lock is never half updated.
+    fn embeddings(&self) -> std::sync::MutexGuard<'_, EmbeddingCache> {
+        self.embed_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub async fn cached_embedding(
+    /// Embedding responses kept now, and the bytes charged for them.
+    pub(crate) fn cached_embeddings(&self) -> (usize, usize) {
+        let cache = self.embeddings();
+        (cache.len(), cache.bytes())
+    }
+
+    pub fn cached_embedding(
         &self,
         tenant: &str,
         hash: &str,
     ) -> Option<munarium_core::provider::EmbeddingResponse> {
-        self.embed_cache
-            .lock()
-            .await
-            .get(&(tenant.to_string(), hash.to_string()))
-            .cloned()
+        let key = (tenant.to_string(), hash.to_string());
+        let found = self.embeddings().get(&key).cloned();
+        found.map(|response| (*response).clone())
     }
 
-    pub async fn cache_embedding(
+    pub fn cache_embedding(
         &self,
         tenant: &str,
         hash: &str,
         resp: &munarium_core::provider::EmbeddingResponse,
     ) {
-        let mut cache = self.embed_cache.lock().await;
-        // Bounded. Each entry holds full float vectors, nothing evicted, and
-        // the server is deployed: distinct embed requests moved process RSS
-        // monotonically until a restart. A whole-cache reset at the ceiling
-        // is crude but honest for a pure cache — N cold caches were already
-        // the documented posture across replicas.
-        if cache.len() >= EMBED_CACHE_MAX_ENTRIES {
-            cache.clear();
-        }
-        cache.insert((tenant.to_string(), hash.to_string()), resp.clone());
+        let key = (tenant.to_string(), hash.to_string());
+        let size = tenant.len()
+            + hash.len()
+            + resp.request_hash.len()
+            + resp
+                .vectors
+                .iter()
+                .map(|v| std::mem::size_of_val(v) + std::mem::size_of_val(v.as_slice()))
+                .sum::<usize>();
+        let response = Arc::new(resp.clone());
+        self.embeddings().insert(key, response, size);
     }
 }
 
@@ -816,7 +833,7 @@ pub async fn op_embed(
         "model": model, "inputs": inputs,
     }));
     let started = std::time::Instant::now();
-    let (out, cache_hit) = match state.providers.cached_embedding(tenant, &pre_hash).await {
+    let (out, cache_hit) = match state.providers.cached_embedding(tenant, &pre_hash) {
         Some(hit) => (hit, true),
         None => {
             let result = crate::money_api::capture(
@@ -851,10 +868,7 @@ pub async fn op_embed(
                 started.elapsed().as_secs_f64(),
             );
             let fresh = result?;
-            state
-                .providers
-                .cache_embedding(tenant, &pre_hash, &fresh)
-                .await;
+            state.providers.cache_embedding(tenant, &pre_hash, &fresh);
             (fresh, false)
         }
     };

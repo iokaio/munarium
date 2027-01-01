@@ -503,6 +503,14 @@ public sealed record BundleValidationDto
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record CacheUse
+{
+    [JsonPropertyName("cache")] public required string Cache { get; init; }
+    [JsonPropertyName("limit_bytes")] public required ulong LimitBytes { get; init; }
+    [JsonPropertyName("used_bytes")] public required ulong UsedBytes { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record CapabilityObservation
 {
     [JsonPropertyName("id")] public required string Id { get; init; }
@@ -1804,6 +1812,16 @@ public sealed record MaxTokensResponse
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record MemoryPlan
+{
+    [JsonPropertyName("caches")] public required List<CacheUse> Caches { get; init; }
+    [JsonPropertyName("container_bytes")] public ulong? ContainerBytes { get; init; }
+    [JsonPropertyName("fits")] public bool? Fits { get; init; }
+    [JsonPropertyName("planned_bytes")] public required ulong PlannedBytes { get; init; }
+    [JsonPropertyName("request_bytes")] public required ulong RequestBytes { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record ModelComparison
 {
     [JsonPropertyName("model")] public required string Model { get; init; }
@@ -2503,6 +2521,7 @@ public sealed record ScaleReport
     [JsonPropertyName("builder_enabled")] public required bool BuilderEnabled { get; init; }
     [JsonPropertyName("db_pool")] public DbPoolUsage? DbPool { get; init; }
     [JsonPropertyName("instance_id")] public required string InstanceId { get; init; }
+    [JsonPropertyName("memory")] public required MemoryPlan Memory { get; init; }
     [JsonPropertyName("next_cursor")] public string? NextCursor { get; init; }
     [JsonPropertyName("observed_replicas")] public uint? ObservedReplicas { get; init; }
     [JsonPropertyName("replica_count")] public required uint ReplicaCount { get; init; }
@@ -3189,6 +3208,7 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(BulkStatusResponse))]
 [JsonSerializable(typeof(BundleToolDto))]
 [JsonSerializable(typeof(BundleValidationDto))]
+[JsonSerializable(typeof(CacheUse))]
 [JsonSerializable(typeof(CapabilityObservation))]
 [JsonSerializable(typeof(CapabilityReport))]
 [JsonSerializable(typeof(CertificationDto))]
@@ -3318,6 +3338,7 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(MatrixReportResponse))]
 [JsonSerializable(typeof(MaxTokensBudgets))]
 [JsonSerializable(typeof(MaxTokensResponse))]
+[JsonSerializable(typeof(MemoryPlan))]
 [JsonSerializable(typeof(ModelComparison))]
 [JsonSerializable(typeof(ModelContextDto))]
 [JsonSerializable(typeof(ModelOverrideDto))]

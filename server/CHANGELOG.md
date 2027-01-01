@@ -7,6 +7,14 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- The caches for embedding responses and shape validation now have a limit in
+  bytes, set by `MUNARIUM_EMBEDDING_CACHE_BYTES` and
+  `MUNARIUM_VALIDATION_CACHE_BYTES`. Validation results were never removed
+  before, and embedding responses were counted without regard to their size.
+  The [scale report](docs/ops/admission.md#memory-for-large-requests-and-replies)
+  and the Health page compare request memory and caches with the memory limit
+  of the container, and warn if they do not fit.
+
 - Collection queries now lock only the partitions they need. Previously
   PostgreSQL could report `out of shared memory` on a server with many
   collections, even during a search in one collection. In a single session

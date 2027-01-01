@@ -643,6 +643,15 @@ pub struct BundleValidationDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheUse {
+    pub cache: String,
+    pub limit_bytes: u64,
+    pub used_bytes: u64,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapabilityObservation {
     pub id: String,
     pub observed_at: String,
@@ -2284,6 +2293,19 @@ pub struct MaxTokensResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryPlan {
+    pub caches: Vec<CacheUse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fits: Option<bool>,
+    pub planned_bytes: u64,
+    pub request_bytes: u64,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelComparison {
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3155,6 +3177,7 @@ pub struct ScaleReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub db_pool: Option<DbPoolUsage>,
     pub instance_id: String,
+    pub memory: MemoryPlan,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

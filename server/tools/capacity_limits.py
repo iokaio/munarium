@@ -99,7 +99,11 @@ cases(
     400,
 )
 cases("vocabulary.additions", "expand vocabulary", reason="truncated expansion")
-cases("embedding.cache_entries", "embedding cache", reason="eviction")
+cases(
+    "embedding.cache_bytes validation.cache_bytes",
+    "fill the cache",
+    reason="eviction, no independent compiled maximum",
+)
 cases("question.bytes", "search text", "invalid-input", 400)
 cases("session.comparison_bytes", "multi-collection completion", "provider-error", 502)
 cases(

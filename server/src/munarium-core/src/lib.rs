@@ -33,6 +33,7 @@
 
 pub mod artifact_verifier;
 pub mod budget;
+pub mod byte_lru;
 pub mod chrono_gate;
 pub mod composer;
 pub mod counters;

@@ -818,15 +818,18 @@ fn render_waits_and_caches(
     ));
 
     let (rows, bytes) = state.evidence_rows.occupancy();
+    let embeddings = state.providers.cached_embeddings();
+    let validations = state.shapes.cached();
     let parts = state.datastore_parts();
     let l1 = parts.map(|p| p.cache.occupancy());
     let entries = "munarium_cache_entries";
     help_type_once(out, entries, emitted);
     for (cache, count) in [
-        ("embedding", state.providers.embedding_entries()),
+        ("embedding", Some(embeddings.0)),
         ("evidence", Some(rows)),
         ("l0", parts.map(|p| p.l0.len())),
         ("l1", l1.map(|(count, _)| count)),
+        ("validation", Some(validations.0)),
     ] {
         if let Some(value) = count {
             out.push_str(&format!("{entries}{{cache=\"{cache}\"}} {value}\n"));
@@ -834,7 +837,13 @@ fn render_waits_and_caches(
     }
     let size = "munarium_cache_bytes";
     help_type_once(out, size, emitted);
-    out.push_str(&format!("{size}{{cache=\"evidence\"}} {bytes}\n"));
+    for (cache, bytes) in [
+        ("embedding", embeddings.1),
+        ("evidence", bytes),
+        ("validation", validations.1),
+    ] {
+        out.push_str(&format!("{size}{{cache=\"{cache}\"}} {bytes}\n"));
+    }
     if let Some((_, value)) = l1 {
         out.push_str(&format!("{size}{{cache=\"l1\"}} {value}\n"));
     }
@@ -1591,7 +1600,8 @@ mod tests {
         }
         assert!(before.contains("munarium_cache_entries{cache=\"embedding\"} 0\n"));
         assert!(before.contains("munarium_cache_bytes{cache=\"evidence\"} 0\n"));
-        assert!(!before.contains("munarium_cache_bytes{cache=\"embedding\"}"));
+        assert!(before.contains("munarium_cache_bytes{cache=\"embedding\"} 0\n"));
+        assert!(before.contains("munarium_cache_bytes{cache=\"validation\"} 0\n"));
         assert!(!before.contains("munarium_cache_entries{cache=\"l1\"}"));
         let one = munarium_core::provider::EmbeddingResponse {
             vectors: vec![vec![1.0]],
@@ -1601,8 +1611,7 @@ mod tests {
         for _ in 0..2 {
             state
                 .providers
-                .cache_embedding("private-tenant", "private-hash", &one)
-                .await;
+                .cache_embedding("private-tenant", "private-hash", &one);
         }
         let after = render(&state);
         assert!(after.contains("munarium_cache_entries{cache=\"embedding\"} 1\n"));

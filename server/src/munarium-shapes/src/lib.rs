@@ -26,6 +26,7 @@
 
 pub mod validate;
 
+use munarium_core::byte_lru::ByteLru;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 use std::collections::HashMap;
@@ -300,7 +301,6 @@ pub fn parse_shape(yaml: &str) -> Result<Shape, String> {
 }
 
 /// Per-tenant shape registry with a (shape_ref, body_hash) validation cache.
-#[derive(Default)]
 pub struct ShapeRegistry {
     shapes: RwLock<ShapeMap>,
     cache: Mutex<ValidationCache>,
@@ -336,7 +336,7 @@ impl Shape {
 }
 
 type ShapeMap = HashMap<(String, String), std::sync::Arc<Shape>>;
-type ValidationCache = HashMap<(String, String), Result<(), String>>;
+type ValidationCache = ByteLru<(String, String), Result<(), String>>;
 
 // The registry holds immutable `Arc<Shape>` values and the cache settled
 // validation outcomes; every critical section is one map operation, so neither
@@ -344,6 +344,20 @@ type ValidationCache = HashMap<(String, String), Result<(), String>>;
 // held) is recovered rather than turning every later lookup into a panic
 // (P15/R32).
 impl ShapeRegistry {
+    /// `cache_bytes` bounds the kept validation results. Zero keeps none.
+    pub fn new(cache_bytes: usize) -> Self {
+        Self {
+            shapes: RwLock::default(),
+            cache: Mutex::new(ByteLru::new(cache_bytes)),
+        }
+    }
+
+    /// Validation results kept now, and the bytes charged for them.
+    pub fn cached(&self) -> (usize, usize) {
+        let cache = self.cache();
+        (cache.len(), cache.bytes())
+    }
+
     fn shapes_read(&self) -> RwLockReadGuard<'_, ShapeMap> {
         self.shapes.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -429,7 +443,10 @@ impl ShapeRegistry {
             return (revision, hit.clone());
         }
         let outcome = validator.validate(body).map_err(|err| format!("{err}"));
-        self.cache().insert(cache_key, outcome.clone());
+        // A refusal quotes the submitted value, so its text is charged too.
+        let size =
+            cache_key.0.len() + cache_key.1.len() + outcome.as_ref().err().map_or(0, String::len);
+        self.cache().insert(cache_key, outcome.clone(), size);
         (revision, outcome)
     }
 }
@@ -474,7 +491,7 @@ spec:
         // P15/R32: `.expect("registry lock")` / `.expect("cache lock")` turned
         // one panic while a guard was held into a panic on every later shape
         // lookup and claim validation.
-        let reg = std::sync::Arc::new(ShapeRegistry::default());
+        let reg = std::sync::Arc::new(ShapeRegistry::new(1 << 20));
         reg.apply("t1", SHAPE).expect("apply");
         let held = reg.clone();
         let _ = std::thread::spawn(move || {
@@ -497,8 +514,27 @@ spec:
     }
 
     #[test]
+    fn validation_results_stay_within_the_cache_bytes() {
+        const LIMIT: usize = 256 * 1024;
+        let reg = ShapeRegistry::new(LIMIT);
+        reg.apply("t1", SHAPE).expect("apply");
+        // A refusal quotes the value, which makes large entries.
+        let value = |n: usize| serde_json::json!({"subject": format!("{n:04000}"), "key": "k"});
+        for n in 0..500 {
+            assert!(reg.validate("t1", "contract-clauses@1", &value(n)).is_err());
+        }
+        let kept = reg.cache().len();
+        assert!((1..500).contains(&kept), "{kept} of 500 results kept");
+        assert!(reg.cached().1 <= LIMIT);
+        // What left the cache is checked again with the same result.
+        let first = reg.validate("t1", "contract-clauses@1", &value(0));
+        assert_eq!(first, reg.validate("t1", "contract-clauses@1", &value(0)));
+        assert!(ShapeRegistry::new(0).cached() == (0, 0));
+    }
+
+    #[test]
     fn parse_apply_validate() {
-        let reg = ShapeRegistry::default();
+        let reg = ShapeRegistry::new(1 << 20);
         let shape = reg.apply("t1", SHAPE).expect("apply");
         assert_eq!(shape.shape_ref(), "contract-clauses@1");
 
@@ -534,7 +570,7 @@ spec:
 
     #[test]
     fn validation_receipt_matches_the_content_that_was_evaluated() {
-        let reg = ShapeRegistry::default();
+        let reg = ShapeRegistry::new(1 << 20);
         let a = reg.apply("a", SHAPE).unwrap();
         let b = reg
             .apply("b", &SHAPE.replace("minLength: 1", "minLength: 2"))
@@ -550,7 +586,7 @@ spec:
 
     #[test]
     fn same_version_different_content_rejected() {
-        let reg = ShapeRegistry::default();
+        let reg = ShapeRegistry::new(1 << 20);
         reg.apply("t1", SHAPE).unwrap();
         let mutated = SHAPE.replace("minLength: 1", "minLength: 2");
         let err = reg.apply("t1", &mutated).unwrap_err();

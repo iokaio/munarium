@@ -220,6 +220,7 @@ pub struct AppState {
     pub admission: crate::admission::Admission,
     pub(crate) quotas: crate::quotas::Quotas,
     pub memory: Arc<crate::body_budget::Budget>,
+    pub(crate) cache_sizes: crate::memory_plan::CacheSizes,
     /// Selected ranges staged for verified originals, across both listeners.
     pub download_disk: Arc<crate::body_budget::Budget>,
     /// Set by main's shutdown watcher the moment a stop signal fires; both
@@ -1180,6 +1181,8 @@ impl AppState {
         let (matrix, memory) = Matrix::initialize(&config)?;
         let extraction = Extraction::initialize(&config, extraction_reuse, defaults, memory.limit)?;
         let admission = crate::admission::Admission::new(admission);
+        let cache_sizes = crate::memory_plan::CacheSizes::from_env(memory.limit)
+            .map_err(KernelError::InvalidInput)?;
         let inference_settings =
             crate::inference::InferenceSettings::from_env().map_err(KernelError::InvalidInput)?;
         let settings = crate::dashboard::StartupSettings::capture(
@@ -1266,9 +1269,9 @@ impl AppState {
             ledger,
             answer_limits,
             curation,
-            shapes: munarium_shapes::ShapeRegistry::default(),
+            shapes: munarium_shapes::ShapeRegistry::new(cache_sizes.validations.bytes()),
             shapes_loaded: Mutex::new(HashMap::new()),
-            providers: crate::providers_api::ProviderRegistry::default(),
+            providers: crate::providers_api::ProviderRegistry::new(cache_sizes.embeddings.bytes()),
             max_tokens: crate::max_tokens_api::MaxTokensRegistry::default(),
             interactions_tx,
             documents,
@@ -1277,6 +1280,7 @@ impl AppState {
             retrieval,
             metrics,
             memory,
+            cache_sizes,
             download_disk,
             admission,
             inference_concurrency,
@@ -1290,6 +1294,9 @@ impl AppState {
             boot_secret,
         });
 
+        if let Some(warning) = crate::memory_plan::MemoryPlan::of(&state).warning() {
+            tracing::warn!("{warning}");
+        }
         state.retrieval.start(&state);
         Documents::start(&state);
         #[cfg(feature = "code-mode")]
