@@ -56,7 +56,8 @@ instead. It sets both addresses.
 
 ## Choose the sizes
 
-Every Server opens up to `MUNARIUM_DB_MAX_CONNS` connections to PgBouncer, one
+Every Server opens up to `MUNARIUM_DB_MAX_CONNS` connections to PgBouncer, by
+default [four for each processor](clustering.md#pool-math), one
 for its heartbeat, one more while it executes runbooks, and one for each
 [audit export](audit-export.md) destination plus one. For 50 Servers with 40
 connections each, that is about 2,200.

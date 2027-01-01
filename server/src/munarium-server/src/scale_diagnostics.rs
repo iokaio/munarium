@@ -191,6 +191,9 @@ pub struct ScaleReport {
     pub build_queue: BuildQueueReport,
     /// Request memory and caches of this process against its container.
     pub memory: crate::memory_plan::MemoryPlan,
+    /// How this process was sized at startup, and whether the connections of
+    /// all planned Servers fit into the database. Null if it was not sized.
+    pub sizing: Option<crate::sizing::Sizing>,
     /// The live replicas and the warning when they exceed `replica_count`.
     pub replica_membership: ReplicaMembership,
 }
@@ -389,6 +392,7 @@ pub async fn op_scale_report(state: &AppState, tenant: &str) -> ScaleReport {
         admission: admission_usage(state),
         build_queue: queue_report(queue),
         memory: crate::memory_plan::MemoryPlan::of(state),
+        sizing: state.sizing.get().cloned(),
         replica_membership: membership,
     }
 }
@@ -531,7 +535,9 @@ pub fn health_section(report: &ScaleReport) -> String {
             report.replica_count
         ));
     }
-    if let Some(warning) = report.memory.warning() {
+    let connections = report.sizing.as_ref().and_then(|s| s.database.as_ref());
+    let connections = connections.and_then(crate::sizing::ConnectionPlan::warning);
+    for warning in [report.memory.warning(), connections].into_iter().flatten() {
         note.push_str(&format!(
             r#"<div class="notice" role="alert">warning: {}.</div>"#,
             esc(&warning)
@@ -667,6 +673,7 @@ mod tests {
                 planned_bytes: 1 << 30,
                 fits: Some(true),
             },
+            sizing: None,
             replica_membership: membership,
         }
     }

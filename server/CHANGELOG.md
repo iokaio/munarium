@@ -24,6 +24,26 @@ for registry availability, digests and public signing instructions. The detailed
   0145 briefly holds ledger writes. During a rolling update, older instances
   still number in the old way until they stop.
 
+- Server now works out its [database connections](docs/ops/clustering.md#pool-math)
+  and [request slots](docs/ops/admission.md#settings) from the processors, the
+  memory and what the database permits. Values that you set stay as they are.
+  Without `MUNARIUM_REPLICA_COUNT` a Server keeps its 10 connections, unless the
+  database permits fewer.
+  `GET /v1/reports/scale` and the Health page warn if all planned Servers need more
+  connections than the database permits. Server 1.8 will refuse to start then.
+
+- Heavy requests such as builds, runs and answers now get at most three quarters
+  of the request slots, so that they cannot shut out short ones. Set
+  `MUNARIUM_HEAVY_CONCURRENCY=0` for the earlier behavior. Nothing
+  changes if you set any of the three settings for slots.
+
+- A request that waits too long for a database connection now fails with 503
+  [`database-busy`](docs/api/errors.md#problem-database-busy) instead of 500
+  `storage-error`.
+
+- The default of `MUNARIUM_REQUEST_MEMORY_BYTES` is no longer larger than the
+  container. This changes only containers below 1 GiB.
+
 - Many Servers can now share fewer database sessions through
   [PgBouncer in transaction mode](docs/ops/connection-pooler.md). The new
   setting `MUNARIUM_DATABASE_DIRECT_URL` names PostgreSQL itself for migrations.

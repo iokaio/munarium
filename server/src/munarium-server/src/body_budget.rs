@@ -56,7 +56,9 @@ impl Budget {
 
     pub fn new(container: Option<u64>, configured: Option<&str>) -> Result<Arc<Self>, String> {
         let fallback = Limit::RequestMemory.default_value();
-        let default = container.map_or(fallback, |bytes| (bytes / 2).max(fallback));
+        // Never more than the container has, and never less than earlier
+        // releases gave a container of 1 GiB or more.
+        let default = container.map_or(fallback, |bytes| (bytes / 2).max(fallback.min(bytes)));
         let (limit, source) = match configured {
             Some(v) if !v.trim().is_empty() => {
                 let n = v
@@ -66,7 +68,7 @@ impl Budget {
                 Limit::RequestMemory.check(n)?;
                 (n, "environment")
             }
-            _ if container.is_some() && default > fallback => (default, "container"),
+            _ if container.is_some_and(|bytes| bytes / 2 >= default) => (default, "container"),
             _ if container.is_some() => (default, "upgrade_floor"),
             _ => (default, "default"),
         };

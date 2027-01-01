@@ -10,6 +10,8 @@ use sqlx::{
 };
 use std::{future::Future, time::Duration};
 
+/// Connections of the pool below.
+pub const CONNECTIONS: u32 = 1;
 /// Longest time that one statement may hold the connection.
 pub const STATEMENT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest wait for the connection: another statement and a new connection.
@@ -19,7 +21,7 @@ const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
 /// opens with the first use, stays open and is replaced after an interruption.
 pub fn pool(main: &PgPool) -> PgPool {
     PgPoolOptions::new()
-        .max_connections(1)
+        .max_connections(CONNECTIONS)
         .acquire_timeout(ACQUIRE_TIMEOUT)
         .idle_timeout(None)
         .max_lifetime(None)

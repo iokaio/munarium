@@ -178,7 +178,33 @@ N_instances × (MUNARIUM_DB_MAX_CONNS + 2)
 ```
 
 Each instance keeps one connection outside the pool for its heartbeat.
-With more Servers than this allows, connect them [through PgBouncer](connection-pooler.md).
+Each [audit export](audit-export.md) destination needs one more connection on
+every Server, plus one for all of them.
+
+If `MUNARIUM_DB_MAX_CONNS` is not set, Server chooses it at startup. It reads how
+many connections PostgreSQL permits, by `max_connections` or by a limit of the
+role or the database:
+
+- Without `MUNARIUM_REPLICA_COUNT` it takes 10, as before.
+- With it, Server takes four for each processor and at least 10. All Servers
+  together use at most 80 % of what is permitted, also during a rolling update
+  with a quarter more Servers.
+- If 10 for each Server do not fit, it takes fewer, down to 2.
+
+Set `MUNARIUM_REPLICA_COUNT` to the largest number of Servers you allow, for
+example the maximum of an autoscaler. A pool is not resized later.
+
+Server never changes a value that you set. If the planned connections do not
+fit, Server 1.7.0 starts and warns in its log, on the Health page and in
+`sizing.database` of `GET /v1/reports/scale`. Server 1.8 refuses to start
+if they do not fit even without a rolling update. If the database permits fewer than
+2 connections, Server refuses to start now.
+
+With more Servers than the database permits, connect them [through PgBouncer](connection-pooler.md).
+Server then compares nothing, because PgBouncer shares the sessions.
+
+A request that gets no connection within 30 seconds fails with
+[`database-busy`](../api/errors.md#problem-database-busy).
 
 Runbook executions take their connections from the pool. One more connection
 renews the [leases](#diagnosing-a-crash-orphaned-run) of all runs of a Server

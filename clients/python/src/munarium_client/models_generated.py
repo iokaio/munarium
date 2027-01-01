@@ -676,6 +676,23 @@ class ConflictSideDto(_Model):
     quote: str
 
 
+class ConnectionPlan(_Model):
+    fits: bool | None = None
+    other_connections: list[ConnectionUse]
+    permitted_connections: UInt32 | None = None
+    planned_connections: UInt32
+    planned_servers: UInt32
+    pool_connections: UInt32
+    pool_source: str
+    through_pooler: bool
+    update_connections: UInt32
+
+
+class ConnectionUse(_Model):
+    connections: UInt32
+    part: str
+
+
 class ConsoleAction(_Model):
     action: str
     at: str
@@ -2069,6 +2086,7 @@ class ScaleReport(_Model):
     observed_replicas: UInt32 | None = None
     replica_count: UInt32
     replica_membership: ReplicaMembership
+    sizing: Sizing | None = None
     version: str
 
 
@@ -2185,6 +2203,13 @@ class SessionsReportResponse(_Model):
     bucket_seconds: int
     buckets: list[SessionsBucket]
     window: str
+
+
+class Sizing(_Model):
+    database: ConnectionPlan | None = None
+    processors: UInt32
+    requests_per_plane: UInt64
+    requests_source: str
 
 
 class SkippedCollectionDto(_Model):

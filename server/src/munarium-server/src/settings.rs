@@ -216,6 +216,11 @@ impl<T> Setting<T> {
     pub(crate) fn read(&self) -> Result<T, String> {
         (self.parse)(self.spec, &self.spec.text())
     }
+
+    /// For a default that is worked out later, with the value until then.
+    pub(crate) fn read_or(&self, default: &str) -> Result<T, String> {
+        (self.parse)(self.spec, &self.spec.text_or(default))
+    }
 }
 
 fn parse_number<T: FromStr>(spec: Spec, input: &str) -> Result<T, String>

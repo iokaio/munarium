@@ -164,6 +164,7 @@ mod sessions_api;
 mod settings;
 mod shadow_plane;
 mod sign_in_settings;
+mod sizing;
 mod source_retention_api;
 mod state;
 mod statement_support;
@@ -302,11 +303,10 @@ async fn serve() {
 
     init_logging();
     let _drain = logging::output::Drain;
-    let (config, listeners) = configure();
+    let (mut config, listeners) = configure();
     if run_command(&config).await {
         return;
     }
-    let (grpc_socket, admission) = Listeners::validate(&config);
     let export = audit_export::Export::load(
         &config.outbound,
         config.store == config::StoreKind::Postgres,
@@ -316,9 +316,18 @@ async fn serve() {
         eprintln!("config error: {message}");
         logging::output::exit(2)
     });
+    let connections = export.as_ref().map_or(0, audit_export::Export::connections);
+    let sizing = sizing::Sizing::resolve(&mut config, connections)
+        .await
+        .unwrap_or_else(|message| {
+            eprintln!("config error: {message}");
+            logging::output::exit(2)
+        });
+    let (grpc_socket, admission) = Listeners::validate(&config);
     let state = AppState::new_with_admission(config, admission)
         .await
         .unwrap_or_else(|e| startup_failure(e));
+    let _ = state.sizing.set(sizing);
     match listeners.run(&state, grpc_socket, export).await {
         Ok(false) => {}
         Ok(true) => logging::output::exit(1),

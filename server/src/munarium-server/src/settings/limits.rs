@@ -94,6 +94,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
     let spool = state.spool_limits();
     let mcp = &state.mcp;
     let cfg = &state.config;
+    let sizing = state.sizing.get();
     let (filter_values, filter_bytes) =
         crate::metadata_filter::limits().map_err(KernelError::InvalidInput)?;
     let limits = Limit::ALL
@@ -252,9 +253,16 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 }
                 ControlReserve => Some(state.admission.rest.config.control_reserve as u64),
                 HeavyRequests => Some(state.admission.rest.config.heavy_limit as u64),
-                PlaneRequests => Some(state.admission.rest.config.ceiling as u64),
+                PlaneRequests => {
+                    source = sizing.map_or(source, |s| s.requests_source);
+                    Some(state.admission.rest.config.ceiling as u64)
+                }
                 TokenTtl => Some(cfg.token_ttl_secs),
-                DatabaseConnections => state.pg_pool().map(|_| cfg.db_max_conns.into()),
+                DatabaseConnections => {
+                    let plan = sizing.and_then(|s| s.database.as_ref());
+                    source = plan.map_or(source, |plan| plan.pool_source);
+                    state.pg_pool().map(|_| cfg.db_max_conns.into())
+                }
                 QueryTokens | SelectedCollections => {
                     source = "explicit_policy";
                     None

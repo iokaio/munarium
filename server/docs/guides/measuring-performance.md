@@ -109,7 +109,7 @@ The fixed registry in [metrics.rs](../../src/munarium-server/src/metrics.rs) emi
 | `munarium_admission_requests_total`, `munarium_admission_waits_total`, `munarium_admission_wait_seconds_total` | Permit attempts, waits and cumulative pending seconds by `queue` (`inference` or `evidence`) | Includes waits that time out. Immediate grants add no time. HTTP and gRPC slot checks shed excess work immediately. |
 | `munarium_direct_build_memory_wait_seconds_total` | Cumulative seconds from a direct builder's first failed reservation until grant or withdrawal | Includes time between attempts. Compare with `munarium_direct_build_memory_waits_total`. An immediate grant adds no time. |
 | `munarium_cache_entries`, `munarium_cache_bytes` | Current entry counts and known resident payload bytes by `cache` | Every cache reports both. The bytes of `l0` are what open Datastore indexes keep in memory, without mapped files. Datastore tiers are absent when inactive. A busy embedding map can omit its count. Sizes exclude allocator overhead and evicted entries still held by readers. |
-| `munarium_db_pool_max_connections` | Configured `MUNARIUM_DB_MAX_CONNS` | Compare busy connections with it; the sum across pods is the database budget |
+| `munarium_db_pool_max_connections` | The pool for requests, set or chosen at startup | Compare busy connections with it; the sum across pods is the database budget |
 | `munarium_replica_count` | Configured `MUNARIUM_REPLICA_COUNT` | Compare with the number of live scrape targets; the Server does not observe membership |
 | `munarium_index_build_jobs{state}`, `munarium_index_build_oldest_pending_seconds`, `munarium_index_build_queue_up` | Open durable build jobs (all tenants) and oldest pending age, read per scrape | Every replica reports the same shared queue, so take the max, not the sum. `up` 0 means the read failed or exceeded 2 s, and the counts are absent |
 | `munarium_interactions_queue_depth` | Pending audit records | A sustained rise signals the writer is falling behind |
@@ -660,9 +660,9 @@ and provider refusal semantics, rather than creating synchronized retry bursts.
 
 | Control | Implemented behavior | How to tune and validate |
 |---|---|---|
-| `MUNARIUM_MAX_CONCURRENCY` | Default 512, minimum 1; separate REST/gRPC ceilings per replica | Raise only if CPU, memory, pool and downstream capacity have headroom; count 503 overload and stream lifetimes |
-| `MUNARIUM_CONTROL_RESERVE` / `MUNARIUM_HEAVY_CONCURRENCY` | Default 0 (off); carved out of, and bounded inside, each plane's ceiling ([admission classes](../ops/admission.md)) | No production sizes are recommended yet. Measure `munarium_admission_slots_in_use` and `munarium_admission_shed_total` by class before and after enabling |
-| `MUNARIUM_DB_MAX_CONNS` | Default 10, minimum 2; SQLx pool per replica | Include all API/worker instances, locks, admin/monitoring and migration connections in the database budget |
+| `MUNARIUM_MAX_CONCURRENCY` | Default 128 for each processor, at least 512; separate REST/gRPC ceilings per replica | Raise only if CPU, memory, pool and downstream capacity have headroom; count 503 overload and stream lifetimes |
+| `MUNARIUM_CONTROL_RESERVE` / `MUNARIUM_HEAVY_CONCURRENCY` | Defaults 0 (off) and three quarters of the ceiling; carved out of, and bounded inside, each plane's ceiling ([admission classes](../ops/admission.md)) | Measure `munarium_admission_slots_in_use` and `munarium_admission_shed_total` by class before and after enabling |
+| `MUNARIUM_DB_MAX_CONNS` | Default [from the processors and the database](../ops/clustering.md#pool-math), minimum 2; SQLx pool per replica | Include all API/worker instances, locks, admin/monitoring and migration connections in the database budget |
 | `MUNARIUM_REPLICA_COUNT` | Default 1; enables shared-store validation | Set to the intended participating replica count; it does not start replicas or discover autoscaling changes |
 | `MUNARIUM_REGISTRY_TTL_SECS` | Default 15 seconds | Measure configuration convergence after rollout; 0 is load-once behavior and unsuitable for changing multi-replica registries |
 | `MUNARIUM_SHUTDOWN_GRACE_SECS` | Default 20 seconds | Coordinate drain/readiness and orchestrator termination grace; test long builds and streams explicitly |

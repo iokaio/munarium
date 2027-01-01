@@ -443,6 +443,7 @@ fn container_default_and_override_are_explicit() {
     for (container, configured, limit, source) in [
         (None, None, gib, "default"),
         (Some(gib), None, gib, "upgrade_floor"),
+        (Some(gib / 2), None, gib / 2, "upgrade_floor"),
         (Some(8 * gib), None, 4 * gib, "container"),
         (Some(8 * gib), Some("12345678"), 12345678, "environment"),
     ] {

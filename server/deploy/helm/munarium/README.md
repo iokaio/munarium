@@ -320,11 +320,12 @@ autoscaler acts. Let such a tool ignore `spec.replicas` of the Deployment.
 
 **Database connections.** Each Server process has its own pool and one
 connection for its heartbeat. One more connection renews all its runbook leases
-and opens only while a run executes. With the default pool of 10, allow up to
-12 connections per process. The installation notes count the serving pods at
-their maximum, the builders and the extra
-pods of an update. PostgreSQL's `max_connections` must be higher than that sum
-([pool math](../../../docs/ops/clustering.md#pool-math)).
+and opens only while a run executes. Server chooses the size of the pool from its
+processors and from what PostgreSQL permits, unless `MUNARIUM_DB_MAX_CONNS` is set
+([pool math](../../../docs/ops/clustering.md#pool-math)). Allow at least
+12 connections per process, for a pool of 10. The installation notes add them up
+for the serving pods at their maximum, the builders and the extra
+pods of an update. PostgreSQL's `max_connections` must be higher than that sum.
 
 **Disruption budget.** It applies to planned disruptions such as a node drain,
 not to updates, which follow `strategy`. With one serving pod,

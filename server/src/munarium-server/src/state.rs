@@ -168,6 +168,8 @@ async fn store_ready(pool: Option<&sqlx::PgPool>) -> bool {
 pub struct AppState {
     pub(crate) grant_policies: std::sync::OnceLock<crate::applications::Policies>,
     pub(crate) workers: crate::lifecycle::Workers,
+    /// How this process was sized. Empty where no startup sized it.
+    pub(crate) sizing: std::sync::OnceLock<crate::sizing::Sizing>,
     pub config: Config,
     pub installation: crate::recovery_epoch::Installation,
     pub(crate) audit_bytes: usize,
@@ -1315,6 +1317,7 @@ impl AppState {
                 .map(std::sync::OnceLock::from)
                 .unwrap_or_default(),
             workers,
+            sizing: Default::default(),
             installation,
             quotas: Default::default(),
             platform,

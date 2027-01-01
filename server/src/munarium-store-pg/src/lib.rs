@@ -63,6 +63,7 @@ pub mod attempts;
 pub mod audit_refusals;
 pub mod budget;
 pub mod bulk;
+pub mod capacity;
 pub mod compute;
 pub mod console_approvals;
 pub mod console_sign_in;

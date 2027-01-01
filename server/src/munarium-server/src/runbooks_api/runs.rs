@@ -31,6 +31,8 @@ const RENEW_EVERY: Duration = Duration::from_secs(5);
 const STATEMENT: Duration = Duration::from_secs(5);
 /// How long a checkpoint waits for a database that does not answer.
 const PATIENCE: Duration = Duration::from_secs(45);
+/// Connections beside the pool for requests, counted in `crate::sizing`.
+pub(crate) const CONNECTIONS: u32 = 1;
 const LOOK_EVERY: Duration = Duration::from_secs(15);
 /// Continuations that may end without a completed step. The next one fails
 /// the run instead of repeating the step.
@@ -48,7 +50,7 @@ pub(crate) struct RunLeases {
 impl RunLeases {
     pub(crate) fn new(pool: Option<&PgPool>) -> Self {
         let renewals = pool.map(|pool| {
-            munarium_store_pg::session::beside(pool, 1)
+            munarium_store_pg::session::beside(pool, CONNECTIONS)
                 .acquire_timeout(STATEMENT)
                 .idle_timeout(4 * RENEW_EVERY)
                 .connect_lazy_with((*pool.connect_options()).clone())

@@ -8,7 +8,7 @@ is shed at once with 503 `overloaded` and `Retry-After: 1` on REST, or
 readiness, metrics, the console and the unversioned pages are never admitted or
 shed.
 
-This page describes the opt-in work classes added for ClearView R7/B3
+This page describes the work classes added for ClearView R7/B3
 ([design](../design/airk-analysis.md#r7), [route inventory](../design/phase3-inventory.md#b3-t2-classification-proposed)).
 
 [Tenant and application quotas](quotas.md) share an allowance across
@@ -21,12 +21,18 @@ that passes its quota check can still be shed at admission.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MUNARIUM_MAX_CONCURRENCY` | `512` | Every class together, per plane per instance. Unchanged from v1.4. |
+| `MUNARIUM_MAX_CONCURRENCY` | 128 for each processor, at least `512` | Every class together, per plane per instance. |
 | `MUNARIUM_CONTROL_RESERVE` | `0` (off) | Slots per plane carved out of the ceiling for control operations. The ordinary capacity becomes `MUNARIUM_MAX_CONCURRENCY - MUNARIUM_CONTROL_RESERVE`. |
-| `MUNARIUM_HEAVY_CONCURRENCY` | `0` (off) | Heavy requests in flight per plane. Heavy work also holds an ordinary slot, so the bound sits inside the ordinary capacity. |
+| `MUNARIUM_HEAVY_CONCURRENCY` | Three quarters of the ceiling if none of the three is set, otherwise `0` (off) | Heavy requests in flight per plane. Heavy work also holds an ordinary slot, so the bound sits inside the ordinary capacity. |
 
-With neither setting there is one pool per plane, sized `MUNARIUM_MAX_CONCURRENCY`,
-exactly as in v1.4. A v1.4 configuration with a one-slot ceiling stays valid.
+The default ceiling also stays within the [audit memory](#memory-for-large-requests-and-replies),
+at 68 KiB for each request on both planes. 128 MiB allow 963 slots per plane,
+so more processors need more request memory as well.
+
+If you set any of the three, Server changes none of them. With
+`MUNARIUM_MAX_CONCURRENCY` alone there is one pool per plane of that size.
+Before 1.7.0 heavy requests could take every slot. Set
+`MUNARIUM_HEAVY_CONCURRENCY=0` to allow that again.
 
 Startup fails with a `config error:` line and exit status 2 when:
 
@@ -36,8 +42,8 @@ Startup fails with a `config error:` line and exit status 2 when:
 - `MUNARIUM_HEAVY_CONCURRENCY` exceeds the ordinary capacity.
 - Either value is not a non-negative integer. An empty value means 0.
 
-The same values apply to each plane separately. No production sizes are
-recommended yet; measure before enabling. The settings are read once at startup.
+The same values apply to each plane separately. The defaults are a starting
+point, so measure with your own load. The settings are read once at startup.
 Server has no live reconfiguration, so a limit is never lowered under in-flight
 work. A restart applies a new value to new requests.
 
@@ -47,8 +53,8 @@ work. A restart applies a new value to new requests.
    and the declared length before trying an ordinary slot. Bodyless REST
    requests still try the ordinary slot first. The gRPC bridge uses one
    REST slot for its mapped operation.
-2. A heavy request needs a heavy token as well when `MUNARIUM_HEAVY_CONCURRENCY` is
-   set. Without one it is shed even if ordinary slots are free. Heavy work never
+2. A heavy request needs a heavy token as well unless `MUNARIUM_HEAVY_CONCURRENCY`
+   is 0. Without one it is shed even if ordinary slots are free. Heavy work never
    uses the reserve.
 3. A control request that finds no ordinary slot, on a plane with a reserve,
    authenticates and checks the role its own handler requires. Only when that
@@ -110,6 +116,7 @@ its smaller 4 MiB limit. The pool never changes a completed Matrix operation
 into an admission refusal.
 
 The default is half the finite Linux cgroup memory limit, with a 1 GiB floor.
+In a container below 1 GiB the floor is the container's whole limit.
 Server uses 1 GiB when the limit is unavailable. The `request.memory_bytes`
 row of [GET /v1/limits](../api/rest.md#server-limits) shows the effective
 default, value and source (`container`, `upgrade_floor`, `default` or `environment`).
@@ -157,8 +164,8 @@ transport buffers as well as this pool. Ordinary buffers up to 2 MiB use
 their own working allowance. At 512 slots per plane a single such buffer
 per occupied slot can total 1 GiB per plane. Health checks never use the
 large pool. The public sign-in form has a separate 65536-byte ceiling.
-A container smaller than the floor requires an explicit setting and may
-need lower concurrency. For example, with 4 GiB available and 3 GiB needed
+In a container below 2 GiB the default leaves little for the rest, so set
+the pool yourself and consider lower concurrency. For example, with 4 GiB available and 3 GiB needed
 for other work and headroom, set `MUNARIUM_REQUEST_MEMORY_BYTES=1073741824`.
 Check [reserved bytes and refusals](../observability.md) under real load.
 These counters measure buffer reservations. They exclude allocator overhead,

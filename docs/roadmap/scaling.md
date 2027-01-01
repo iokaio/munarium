@@ -70,7 +70,9 @@ collection or document count is established here.
   The chart's replica count includes its builder group; its
   bare default omits that setting. Follow the
   [replica-count rules](../../server/deploy/helm/munarium/README.md#replica-count-and-provider-limits).
-- **Size admission with the database.** Tune `MUNARIUM_DB_MAX_CONNS`,
+- **Size admission with the database.** Server derives defaults from its processors,
+  its memory and what the database permits, and reports whether all planned
+  Servers fit. Tune `MUNARIUM_DB_MAX_CONNS`,
   `MUNARIUM_MAX_CONCURRENCY`, `MUNARIUM_HEAVY_CONCURRENCY` and
   `MUNARIUM_CONTROL_RESERVE` from measured waits and memory. Raising them
   together without a connection budget can move overload into PostgreSQL.

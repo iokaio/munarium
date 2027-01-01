@@ -819,6 +819,35 @@ public final class OpenApiModels {
             @JsonProperty("quote") String quote) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ConnectionPlan(
+            @JsonProperty("fits") Boolean fits,
+            @JsonProperty("other_connections") List<ConnectionUse> otherConnections,
+            @JsonProperty("permitted_connections") Long permittedConnections,
+            @JsonProperty("planned_connections") Long plannedConnections,
+            @JsonProperty("planned_servers") Long plannedServers,
+            @JsonProperty("pool_connections") Long poolConnections,
+            @JsonProperty("pool_source") String poolSource,
+            @JsonProperty("through_pooler") Boolean throughPooler,
+            @JsonProperty("update_connections") Long updateConnections) {
+        public ConnectionPlan {
+            checkUnsigned(permittedConnections);
+            checkUnsigned(plannedConnections);
+            checkUnsigned(plannedServers);
+            checkUnsigned(poolConnections);
+            checkUnsigned(updateConnections);
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ConnectionUse(
+            @JsonProperty("connections") Long connections,
+            @JsonProperty("part") String part) {
+        public ConnectionUse {
+            checkUnsigned(connections);
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record ConsoleAction(
             @JsonProperty("action") String action,
             @JsonProperty("at") String at,
@@ -2478,6 +2507,7 @@ public final class OpenApiModels {
             @JsonProperty("observed_replicas") Long observedReplicas,
             @JsonProperty("replica_count") Long replicaCount,
             @JsonProperty("replica_membership") ReplicaMembership replicaMembership,
+            @JsonProperty("sizing") Sizing sizing,
             @JsonProperty("version") String version) {
         public ScaleReport {
             checkUnsigned(observedReplicas);
@@ -2630,6 +2660,18 @@ public final class OpenApiModels {
             @JsonProperty("bucket_seconds") Long bucketSeconds,
             @JsonProperty("buckets") List<SessionsBucket> buckets,
             @JsonProperty("window") String window) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Sizing(
+            @JsonProperty("database") ConnectionPlan database,
+            @JsonProperty("processors") Long processors,
+            @JsonProperty("requests_per_plane") BigInteger requestsPerPlane,
+            @JsonProperty("requests_source") String requestsSource) {
+        public Sizing {
+            checkUnsigned(processors);
+            checkUnsigned(requestsPerPlane);
+        }
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record SkippedCollectionDto(

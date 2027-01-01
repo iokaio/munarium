@@ -23,7 +23,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_DATABASE_URL` | connection string | unset | yes | yes | Connection URI for the PostgreSQL store. |
 | `MUNARIUM_DATABASE_DIRECT_URL` | connection string | unset | yes | yes | Connection URI that reaches PostgreSQL itself. Set it if `MUNARIUM_DATABASE_URL` is a transaction pooler such as PgBouncer. Migrations and maintenance commands use it. |
 | `MUNARIUM_RECOVERY_WITNESS` | text | unset | yes | yes | Independent installation UUID and last recovery epoch, separated by a colon. Missing or mismatched values leave continuity unknown. |
-| `MUNARIUM_DB_MAX_CONNS` | unsigned integer | 10 | no | yes | Connection pool limit per Server process. |
+| `MUNARIUM_DB_MAX_CONNS` | unsigned integer | 10. Four per processor if MUNARIUM_REPLICA_COUNT is set. Less if the database permits less | no | yes | Database connections for requests per Server process. A value that was set is never changed. |
 | `MUNARIUM_PG_INDEX_BUILD_METRICS` | boolean | false | no | yes | Enables PostgreSQL index-build phase metrics. |
 
 ## Listeners
@@ -98,15 +98,15 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_METADATA_FILTER_MAX_VALUES` | unsigned integer | 16 | no | yes | Maximum entries per metadata filter list. |
 | `MUNARIUM_METADATA_FILTER_MAX_VALUE_BYTES` | bytes | 1024 | no | yes | Maximum UTF-8 bytes per metadata filter value. |
 | `MUNARIUM_DOWNLOAD_DISK_BYTES` | bytes | 137438953472 | no | yes | Shared temporary disk budget per process. Counts original download ranges, native REST evidence uploads and Code Mode tables from PostgreSQL until each staging file closes. |
-| `MUNARIUM_REQUEST_MEMORY_BYTES` | bytes | half the container memory limit, minimum 1 GiB | no | yes | Process pool for large requests, replies and spooled direct builds. Builds may use up to half. Defaults to 1 GiB without a container limit. |
+| `MUNARIUM_REQUEST_MEMORY_BYTES` | bytes | half the container memory limit, minimum 1 GiB or the whole limit if that is smaller | no | yes | Process pool for large requests, replies and spooled direct builds. Builds may use up to half. Defaults to 1 GiB without a container limit. |
 | `MUNARIUM_AUDIT_MEMORY_BYTES` | bytes | one eighth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 128 MiB | no | yes | Memory per process for audit records from the start of their requests until they are written. A request without room for its record is refused before it starts. |
 | `MUNARIUM_EMBEDDING_CACHE_BYTES` | bytes | one eighth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 64 MiB | no | yes | Memory per process for embedding responses that may be asked for again. The response unused for longest leaves first. Zero keeps none. |
 | `MUNARIUM_EVIDENCE_CACHE_BYTES` | bytes | one quarter of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 288 MiB | no | yes | Memory per process for verified evidence tables, so that further pages need no new read. The table unused for longest leaves first. Zero keeps none. |
 | `MUNARIUM_VALIDATION_CACHE_BYTES` | bytes | one sixty-fourth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 8 MiB | no | yes | Memory per process for the results of shape validation. The result unused for longest leaves first. Zero keeps none. |
 | `MUNARIUM_REQUEST_IDLE_SECS` | seconds | 60 | no | yes | Time Server waits for the next part of a REST, gRPC, MCP or console request body. A body that stops for longer is refused. One that keeps arriving may take as long as it needs. Minimum 1. |
-| `MUNARIUM_MAX_CONCURRENCY` | unsigned integer | 512 | no | yes | Total in-flight request slots per Server plane. |
+| `MUNARIUM_MAX_CONCURRENCY` | unsigned integer | 128 per processor within the audit memory, minimum 512 | no | yes | Total in-flight request slots per Server plane. |
 | `MUNARIUM_CONTROL_RESERVE` | unsigned integer | 0 | no | yes | Request slots reserved within each plane for designated control operations. |
-| `MUNARIUM_HEAVY_CONCURRENCY` | unsigned integer | 0 | no | yes | Maximum in-flight heavy requests within each plane's ordinary slots. |
+| `MUNARIUM_HEAVY_CONCURRENCY` | unsigned integer | three quarters of MUNARIUM_MAX_CONCURRENCY if no setting for request slots is set, otherwise 0 | no | yes | Maximum in-flight heavy requests within each plane's ordinary slots. Zero turns the bound off. |
 | `MUNARIUM_BULK_SESSION_DOCUMENTS` | unsigned integer | 1000000 | no | yes | Maximum documents declared at open for a multipart bulk upload. Range 1 to 1,000,000. The one-request manifest limit stays at 100,000. |
 | `MUNARIUM_ANSWER_MAX_SOURCES` | unsigned integer | 32 | no | yes | Maximum supplied passages for a checked answer. |
 | `MUNARIUM_ANSWER_MAX_SOURCE_BYTES` | bytes | 100000 | no | yes | Maximum combined UTF-8 bytes of supplied passage text. |

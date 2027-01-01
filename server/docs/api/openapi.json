@@ -11943,6 +11943,95 @@
           }
         }
       },
+      "ConnectionPlan": {
+        "type": "object",
+        "description": "Connections of the whole installation against what the database permits.",
+        "required": [
+          "through_pooler",
+          "pool_connections",
+          "pool_source",
+          "other_connections",
+          "planned_servers",
+          "planned_connections",
+          "update_connections"
+        ],
+        "properties": {
+          "fits": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether `update_connections` is permitted. Null if that is unknown."
+          },
+          "other_connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectionUse"
+            },
+            "description": "Connections this process can open beside that pool."
+          },
+          "permitted_connections": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Connections that PostgreSQL permits this role in this database. Null\nbehind a transaction pooler, which shares them out, or if the value\ncould not be read.",
+            "minimum": 0
+          },
+          "planned_connections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "What that many Servers can open together.",
+            "minimum": 0
+          },
+          "planned_servers": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`MUNARIUM_REPLICA_COUNT`: the most Servers the deployer permits.",
+            "minimum": 0
+          },
+          "pool_connections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Connections for requests in this process, `database.connections`.",
+            "minimum": 0
+          },
+          "pool_source": {
+            "type": "string",
+            "description": "`environment`, `processors`, `database` or `default`."
+          },
+          "through_pooler": {
+            "type": "boolean",
+            "description": "Whether Server reaches the database through a transaction pooler."
+          },
+          "update_connections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The same during a rolling update, when old and new Servers overlap.",
+            "minimum": 0
+          }
+        }
+      },
+      "ConnectionUse": {
+        "type": "object",
+        "description": "Connections that one part of a process can open.",
+        "required": [
+          "part",
+          "connections"
+        ],
+        "properties": {
+          "connections": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "part": {
+            "type": "string",
+            "description": "`heartbeat`, `run_leases` or `audit_export`."
+          }
+        }
+      },
       "ConsoleAction": {
         "type": "object",
         "required": [
@@ -18070,6 +18159,17 @@
             "$ref": "#/components/schemas/ReplicaMembership",
             "description": "The live replicas and the warning when they exceed `replica_count`."
           },
+          "sizing": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Sizing",
+                "description": "How this process was sized at startup, and whether the connections of\nall planned Servers fit into the database. Null if it was not sized."
+              }
+            ]
+          },
           "version": {
             "type": "string",
             "description": "Server version of this process."
@@ -18617,6 +18717,44 @@
           "warn",
           "block"
         ]
+      },
+      "Sizing": {
+        "type": "object",
+        "description": "How this process was sized at startup.",
+        "required": [
+          "processors",
+          "requests_per_plane",
+          "requests_source"
+        ],
+        "properties": {
+          "database": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ConnectionPlan",
+                "description": "Null on the memory store."
+              }
+            ]
+          },
+          "processors": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Processors this process may use.",
+            "minimum": 0
+          },
+          "requests_per_plane": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Requests at once on each of REST and gRPC, `requests.plane`.",
+            "minimum": 0
+          },
+          "requests_source": {
+            "type": "string",
+            "description": "`environment`, `processors`, `audit_memory` or `default`."
+          }
+        }
       },
       "SkippedCollectionDto": {
         "type": "object",

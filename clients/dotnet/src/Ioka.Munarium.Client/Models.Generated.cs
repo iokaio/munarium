@@ -810,6 +810,27 @@ public sealed record ConflictSideDto
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record ConnectionPlan
+{
+    [JsonPropertyName("fits")] public bool? Fits { get; init; }
+    [JsonPropertyName("other_connections")] public required List<ConnectionUse> OtherConnections { get; init; }
+    [JsonPropertyName("permitted_connections")] public uint? PermittedConnections { get; init; }
+    [JsonPropertyName("planned_connections")] public required uint PlannedConnections { get; init; }
+    [JsonPropertyName("planned_servers")] public required uint PlannedServers { get; init; }
+    [JsonPropertyName("pool_connections")] public required uint PoolConnections { get; init; }
+    [JsonPropertyName("pool_source")] public required string PoolSource { get; init; }
+    [JsonPropertyName("through_pooler")] public required bool ThroughPooler { get; init; }
+    [JsonPropertyName("update_connections")] public required uint UpdateConnections { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
+public sealed record ConnectionUse
+{
+    [JsonPropertyName("connections")] public required uint Connections { get; init; }
+    [JsonPropertyName("part")] public required string Part { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record ConsoleAction
 {
     [JsonPropertyName("action")] public required string Action { get; init; }
@@ -2546,6 +2567,7 @@ public sealed record ScaleReport
     [JsonPropertyName("observed_replicas")] public uint? ObservedReplicas { get; init; }
     [JsonPropertyName("replica_count")] public required uint ReplicaCount { get; init; }
     [JsonPropertyName("replica_membership")] public required ReplicaMembership ReplicaMembership { get; init; }
+    [JsonPropertyName("sizing")] public Sizing? Sizing { get; init; }
     [JsonPropertyName("version")] public required string Version { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
@@ -2690,6 +2712,15 @@ public sealed record SessionsReportResponse
     [JsonPropertyName("bucket_seconds")] public required long BucketSeconds { get; init; }
     [JsonPropertyName("buckets")] public required List<SessionsBucket> Buckets { get; init; }
     [JsonPropertyName("window")] public required string Window { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
+public sealed record Sizing
+{
+    [JsonPropertyName("database")] public ConnectionPlan? Database { get; init; }
+    [JsonPropertyName("processors")] public required uint Processors { get; init; }
+    [JsonPropertyName("requests_per_plane")] public required ulong RequestsPerPlane { get; init; }
+    [JsonPropertyName("requests_source")] public required string RequestsSource { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
@@ -3258,6 +3289,8 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(ComponentVersions))]
 [JsonSerializable(typeof(ComposedContextDto))]
 [JsonSerializable(typeof(ConflictSideDto))]
+[JsonSerializable(typeof(ConnectionPlan))]
+[JsonSerializable(typeof(ConnectionUse))]
 [JsonSerializable(typeof(ConsoleAction))]
 [JsonSerializable(typeof(CostResponse))]
 [JsonSerializable(typeof(CostRow))]
@@ -3444,6 +3477,7 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(SessionTurnDto))]
 [JsonSerializable(typeof(SessionsBucket))]
 [JsonSerializable(typeof(SessionsReportResponse))]
+[JsonSerializable(typeof(Sizing))]
 [JsonSerializable(typeof(SkippedCollectionDto))]
 [JsonSerializable(typeof(SourceInfoDto))]
 [JsonSerializable(typeof(SourceReference))]

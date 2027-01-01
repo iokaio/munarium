@@ -1401,6 +1401,7 @@ class ScalingTests(unittest.TestCase):
         self.assertIn("Up to 3 Server processes", default)
         self.assertIn("at most 36 connections together.", default)
         self.assertIn("one connection for its heartbeat", default)
+        self.assertIn("Server chooses a larger pool", default)
         self.assertIn("One more connection renews all its leases and is open only while a run executes.", default)
         self.assertNotIn("one more for each runbook execution", default)
         # Six serving pods and a quarter more in an update, one builder and one more.

@@ -34,7 +34,7 @@ settings! {
         DATABASE_URL: ConnectionString, UNSET, Secret, "Connection URI for the PostgreSQL store.";
         DATABASE_DIRECT_URL: ConnectionString, UNSET, Secret, "Connection URI that reaches PostgreSQL itself. Set it if `MUNARIUM_DATABASE_URL` is a transaction pooler such as PgBouncer. Migrations and maintenance commands use it.";
         RECOVERY_WITNESS: Text, UNSET, Secret, "Independent installation UUID and last recovery epoch, separated by a colon. Missing or mismatched values leave continuity unknown.";
-        DB_MAX_CONNS: UnsignedInteger, munarium_limits::Limit::DatabaseConnections.default_text(), Value, "Connection pool limit per Server process.";
+        DB_MAX_CONNS: UnsignedInteger, "10. Four per processor if MUNARIUM_REPLICA_COUNT is set. Less if the database permits less", Value, "Database connections for requests per Server process. A value that was set is never changed.";
         PG_INDEX_BUILD_METRICS: Boolean, "false", Value, "Enables PostgreSQL index-build phase metrics.";
     }
     "Listeners" => {
@@ -91,15 +91,15 @@ settings! {
         METADATA_FILTER_MAX_VALUES: UnsignedInteger, munarium_limits::Limit::FilterValues.default_text(), Value, "Maximum entries per metadata filter list.";
         METADATA_FILTER_MAX_VALUE_BYTES: Bytes, munarium_limits::Limit::FilterValueBytes.default_text(), Value, "Maximum UTF-8 bytes per metadata filter value.";
         DOWNLOAD_DISK_BYTES: Bytes, munarium_limits::Limit::DownloadDisk.default_text(), Value, "Shared temporary disk budget per process. Counts original download ranges, native REST evidence uploads and Code Mode tables from PostgreSQL until each staging file closes.";
-        REQUEST_MEMORY_BYTES: Bytes, "half the container memory limit, minimum 1 GiB", Value, "Process pool for large requests, replies and spooled direct builds. Builds may use up to half. Defaults to 1 GiB without a container limit.";
+        REQUEST_MEMORY_BYTES: Bytes, "half the container memory limit, minimum 1 GiB or the whole limit if that is smaller", Value, "Process pool for large requests, replies and spooled direct builds. Builds may use up to half. Defaults to 1 GiB without a container limit.";
         AUDIT_MEMORY_BYTES: Bytes, "one eighth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 128 MiB", Value, "Memory per process for audit records from the start of their requests until they are written. A request without room for its record is refused before it starts.";
         EMBEDDING_CACHE_BYTES: Bytes, "one eighth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 64 MiB", Value, "Memory per process for embedding responses that may be asked for again. The response unused for longest leaves first. Zero keeps none.";
         EVIDENCE_CACHE_BYTES: Bytes, "one quarter of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 288 MiB", Value, "Memory per process for verified evidence tables, so that further pages need no new read. The table unused for longest leaves first. Zero keeps none.";
         VALIDATION_CACHE_BYTES: Bytes, "one sixty-fourth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 8 MiB", Value, "Memory per process for the results of shape validation. The result unused for longest leaves first. Zero keeps none.";
         REQUEST_IDLE_SECS: Seconds, munarium_limits::Limit::RequestIdle.default_text(), Value, "Time Server waits for the next part of a REST, gRPC, MCP or console request body. A body that stops for longer is refused. One that keeps arriving may take as long as it needs. Minimum 1.";
-        MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::PlaneRequests.default_text(), Value, "Total in-flight request slots per Server plane.";
+        MAX_CONCURRENCY: UnsignedInteger, "128 per processor within the audit memory, minimum 512", Value, "Total in-flight request slots per Server plane.";
         CONTROL_RESERVE: UnsignedInteger, munarium_limits::Limit::ControlReserve.default_text(), Value, "Request slots reserved within each plane for designated control operations.";
-        HEAVY_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::HeavyRequests.default_text(), Value, "Maximum in-flight heavy requests within each plane's ordinary slots.";
+        HEAVY_CONCURRENCY: UnsignedInteger, "three quarters of MUNARIUM_MAX_CONCURRENCY if no setting for request slots is set, otherwise 0", Value, "Maximum in-flight heavy requests within each plane's ordinary slots. Zero turns the bound off.";
         BULK_SESSION_DOCUMENTS: UnsignedInteger, munarium_limits::Limit::BulkSessionDocuments.default_text(), Value, "Maximum documents declared at open for a multipart bulk upload. Range 1 to 1,000,000. The one-request manifest limit stays at 100,000.";
         ANSWER_MAX_SOURCES: UnsignedInteger, munarium_limits::Limit::AnswerSources.default_text(), Value, "Maximum supplied passages for a checked answer.";
         ANSWER_MAX_SOURCE_BYTES: Bytes, munarium_limits::Limit::AnswerSourceBytes.default_text(), Value, "Maximum combined UTF-8 bytes of supplied passage text.";

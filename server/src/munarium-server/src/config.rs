@@ -1111,7 +1111,8 @@ pub(crate) fn resolve_secret(reference: &str) -> Result<String, String> {
 /// while other work holds connections; a pool of 1 deadlocks writers
 /// against anything else (the store-pg lib.rs locked_head note).
 fn parse_db_max_conns() -> Result<u32, String> {
-    let n: u32 = values::DB_MAX_CONNS.read()?;
+    let n: u32 =
+        values::DB_MAX_CONNS.read_or(munarium_limits::Limit::DatabaseConnections.default_text())?;
     check_db_max_conns(n)?;
     Ok(n)
 }
@@ -1172,7 +1173,8 @@ fn resolve_instance_id() -> String {
 /// config error, not "unlimited" — it would refuse every request, and a
 /// server that starts only to shed everything is a half-started process.
 fn parse_max_concurrency() -> Result<usize, String> {
-    let n: usize = values::MAX_CONCURRENCY.read()?;
+    let n: usize =
+        values::MAX_CONCURRENCY.read_or(munarium_limits::Limit::PlaneRequests.default_text())?;
     munarium_limits::Limit::PlaneRequests
         .check(n as u64)
         .map_err(|e| {

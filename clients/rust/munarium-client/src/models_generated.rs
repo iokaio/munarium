@@ -1035,6 +1035,31 @@ pub struct ConflictSideDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionPlan {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fits: Option<bool>,
+    pub other_connections: Vec<ConnectionUse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permitted_connections: Option<u32>,
+    pub planned_connections: u32,
+    pub planned_servers: u32,
+    pub pool_connections: u32,
+    pub pool_source: String,
+    pub through_pooler: bool,
+    pub update_connections: u32,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionUse {
+    pub connections: u32,
+    pub part: String,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConsoleAction {
     pub action: String,
     pub at: String,
@@ -3217,6 +3242,8 @@ pub struct ScaleReport {
     pub observed_replicas: Option<u32>,
     pub replica_count: u32,
     pub replica_membership: ReplicaMembership,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sizing: Option<Sizing>,
     pub version: String,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
@@ -3402,6 +3429,17 @@ pub struct SessionsReportResponse {
     pub bucket_seconds: i64,
     pub buckets: Vec<SessionsBucket>,
     pub window: String,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Sizing {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database: Option<ConnectionPlan>,
+    pub processors: u32,
+    pub requests_per_plane: u64,
+    pub requests_source: String,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }

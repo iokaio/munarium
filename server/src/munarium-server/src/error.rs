@@ -47,6 +47,7 @@ pub(crate) fn retry_hint(slug: &str) -> Option<(bool, &'static str)> {
         | "daily-cap-reached"
         | "run-locked"
         | "issuer-keys-unavailable"
+        | "database-busy"
         | "datastore-unavailable"
         | "inference-stage-unavailable"
         | "compute-unavailable"
@@ -620,6 +621,25 @@ fn mcp_generation_error(e: &KernelError) -> Option<CustomError> {
     }
 }
 
+/// No connection became free in time. The Server and the database work, they
+/// only have more to do than the pool allows.
+fn database_busy(e: &KernelError) -> Option<CustomError> {
+    let KernelError::Storage(message) = e else {
+        return None;
+    };
+    message
+        .contains("pool timed out while waiting for an open connection")
+        .then(|| CustomError {
+            slug: "database-busy",
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: tonic::Code::Unavailable,
+            title: "no database connection became free in time",
+            detail: "every database connection of this Server was in use for too long; \
+                     repeat later, or raise MUNARIUM_DB_MAX_CONNS or add Servers"
+                .into(),
+        })
+}
+
 fn source_denied(e: &KernelError) -> Option<CustomError> {
     let KernelError::InvalidInput(message) = e else {
         return None;
@@ -690,6 +710,7 @@ fn daily_cap_detail(e: &KernelError) -> Option<&str> {
 fn retry_after(slug: &str) -> Option<u64> {
     match slug {
         "overloaded" => Some(1),
+        "database-busy" => Some(5),
         "daily-cap-reached" => Some(seconds_to_next_utc_midnight(chrono::Utc::now())),
         "rate-limited" | "extraction-deferred" | "mcp-allowance-exhausted" => Some(60),
         _ => None,
@@ -760,6 +781,7 @@ pub(crate) fn problem_slug(e: &KernelError) -> &'static str {
         .or_else(|| inference_refusal(e))
         .or_else(|| inference_not_qualified(e))
         .or_else(|| source_denied(e))
+        .or_else(|| database_busy(e))
         .map(|c| c.slug)
         .or_else(|| run_locked_detail(e).map(|_| "run-locked"))
         .or_else(|| daily_cap_detail(e).map(|_| "daily-cap-reached"))
@@ -776,7 +798,7 @@ pub fn to_problem(e: &KernelError) -> (StatusCode, Problem) {
     if let Some(error) = inference_refusal(e).or_else(|| inference_not_qualified(e)) {
         return error.to_problem();
     }
-    if let Some(error) = source_denied(e) {
+    if let Some(error) = source_denied(e).or_else(|| database_busy(e)) {
         return error.to_problem();
     }
     if let Some(detail) = run_locked_detail(e) {
@@ -934,7 +956,7 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
     if let Some(error) = mcp_generation_error(e) {
         return error.to_status();
     }
-    if let Some(error) = source_denied(e) {
+    if let Some(error) = source_denied(e).or_else(|| database_busy(e)) {
         return error.to_status();
     }
     use tonic::Code;
@@ -1040,6 +1062,24 @@ pub fn to_status(e: &KernelError) -> tonic::Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The store passes the text of sqlx on, so this also finds a new text.
+    #[test]
+    fn a_pool_without_a_free_connection_is_busy_and_not_broken() {
+        let busy = KernelError::Storage(sqlx::Error::PoolTimedOut.to_string());
+        let (status, problem) = to_problem(&busy);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            problem.problem_type.ends_with("database-busy"),
+            "{}",
+            problem.problem_type
+        );
+        assert_eq!(to_status(&busy).code(), tonic::Code::Unavailable);
+        assert_eq!(
+            problem_slug(&KernelError::Storage("other".into())),
+            "storage-error"
+        );
+    }
 
     /// A value whose serialization fails, standing in for a future DTO whose
     /// Serialize impl can refuse (a map with non-string keys, say).

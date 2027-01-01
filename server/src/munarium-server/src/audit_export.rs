@@ -255,9 +255,14 @@ impl Export {
         })
     }
 
+    /// Connections beside the pool for requests, counted in `crate::sizing`.
+    pub fn connections(&self) -> u32 {
+        self.destinations.len() as u32 + 1
+    }
+
     pub fn start(self, state: &crate::state::AppState) -> Result<(), &'static str> {
         let serving = state.pg_pool().ok_or("audit export requires PostgreSQL")?;
-        let pool = munarium_store_pg::session::beside(serving, self.destinations.len() as u32 + 1)
+        let pool = munarium_store_pg::session::beside(serving, self.connections())
             .acquire_timeout(Duration::from_secs(3))
             .connect_lazy_with((*serving.connect_options()).clone());
         state
