@@ -753,6 +753,9 @@ async fn preview(
         Ok(admin) => admin,
         Err(response) => return private_preview(response),
     };
+    if !admin.custom_action_allowed("mcp.tool-set.preview") {
+        return private_preview(StatusCode::FORBIDDEN.into_response());
+    }
     let Form(form) = match form {
         Ok(form) => form,
         Err(_) => return private_preview(StatusCode::BAD_REQUEST.into_response()),

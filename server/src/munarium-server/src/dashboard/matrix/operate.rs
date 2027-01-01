@@ -324,7 +324,8 @@ impl Available<'_> {
     pub(super) fn target(&self, target: &str) -> String {
         let mut html = String::new();
         for &action in self.actions {
-            if (action.tier() == Tier::C && !self.conditional)
+            if !self.admin.custom_action_allowed(action.key())
+                || (action.tier() == Tier::C && !self.conditional)
                 || (action.decision() && !self.decision_ids)
             {
                 continue;
@@ -631,6 +632,9 @@ pub(super) async fn submit(
         Ok(page) => page,
         Err(response) => return response,
     };
+    if !page.admin.custom_action_allowed(action.key()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let sign_in = page.admin.operator.as_ref().map_or(
         if page.admin.bootstrap {
             SignInKind::Bootstrap

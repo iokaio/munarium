@@ -118,7 +118,10 @@ on the page to find the reason in the Server log. Before a tenant is known,
 Server counts the refusal and writes a redacted event without a tenant.
 
 Session idle and absolute limits apply after sign-in. Server keeps the identity
-fields needed to apply the mapping again. Replace the mapping with a valid
+fields needed to apply the [current role mapping](console-proxy-sign-on.md#custom-console-roles)
+on each request. File changes apply to live sessions. Group and directory role
+changes require a new sign-in because the stored claims come from sign-in.
+Replace the mapping with a valid
 file to withdraw a grant. A malformed update leaves the last valid map in
 force. Revoke a session on **Console sessions** to end that handle across
 replicas. Sign out ends the local session first. If discovery supplies an

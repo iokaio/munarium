@@ -52,6 +52,7 @@ mod direct;
 #[cfg(test)]
 mod html_checks;
 mod inference;
+pub(crate) mod permissions;
 mod reviews;
 pub(crate) use inference::InferenceStatusCache;
 mod inventory;
@@ -121,23 +122,17 @@ impl AdminCtx {
     /// signed in with the `view` role. Every action form renders as a note
     /// and every action POST is refused ([`states::check_tier_a`]).
     pub(crate) fn read_only(&self) -> bool {
-        self.view_only
-            || self
-                .operator
-                .as_ref()
-                .is_some_and(|o| o.role == ConsoleRole::View)
+        self.view_only || self.operator.as_ref().is_some_and(|o| o.role.read_only())
     }
 }
 
-/// The console role a sign-in grants. A static token grants `mgmt`; `view`
-/// exists only for proxy sign-on.
-// 1.6.0 foundations (unit S-01): constructed by proxy sign-on (S-06)
-// and read by the Matrix client (S-08); remove once they are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// Only named console identities can hold a custom set. A shared
+/// management token retains the existing management role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConsoleRole {
     Mgmt,
     View,
+    Custom(permissions::Permissions),
 }
 
 impl ConsoleRole {
@@ -145,6 +140,7 @@ impl ConsoleRole {
         match self {
             ConsoleRole::Mgmt => "mgmt",
             ConsoleRole::View => "view",
+            ConsoleRole::Custom(_) => "custom",
         }
     }
 }
@@ -1240,6 +1236,35 @@ async fn proxy_session_response(
     operator_token: Option<Secret>,
     new_handle: Option<String>,
 ) -> Response {
+    let mut operator = operator;
+    let mut landing_page = None;
+    if let Some(person) = &mut operator {
+        // A restricted operator may have no overview grant. Keep the new
+        // session cookie and send the browser to its first visible page.
+        if matches!(request.uri().path(), "/admin" | "/admin/")
+            && request.method() == axum::http::Method::GET
+            && !person.role.can_read("/admin")
+        {
+            landing_page = NAV
+                .iter()
+                .flat_map(|g| g.pages)
+                .find(|p| person.role.can_read(p.href));
+        }
+        if landing_page.is_none() && !person.role.authorize(&request) {
+            let response = proxy_sign_in_document(
+                StatusCode::FORBIDDEN,
+                "<p>This console role does not permit this request.</p>",
+            );
+            return scoped_signin_refusal(
+                state,
+                &live.tenant,
+                Some(person),
+                "permission_required",
+                response,
+            )
+            .await;
+        }
+    }
     let admin = AdminCtx {
         csrf: derive_token(
             &live.binding_secret,
@@ -1265,7 +1290,9 @@ async fn proxy_session_response(
         operator_token,
     };
     let settings = &state.console.settings;
-    let mut response = if request.uri().path() == "/admin/login" {
+    let mut response = if let Some(page) = landing_page {
+        Redirect::to(page.href).into_response()
+    } else if request.uri().path() == "/admin/login" {
         Redirect::to("/admin").into_response()
     } else {
         PROXY_ADMIN.scope(admin, next.run(request)).await
@@ -1648,8 +1675,8 @@ fn nav(active: &str, admin: &AdminCtx, legacy_matrix: bool) -> String {
     let current_group = current.map(|(g, _)| g.label);
     let groups: String = NAV
         .iter()
-        .map(|g| {
-            let first = &g.pages[0];
+        .filter_map(|g| {
+            let first = g.pages.iter().find(|p| admin.can_read(p.href))?;
             let in_group = current_group == Some(g.label);
             let attrs = match (
                 in_group,
@@ -1659,7 +1686,10 @@ fn nav(active: &str, admin: &AdminCtx, legacy_matrix: bool) -> String {
                 (true, false) => r#" class="active""#,
                 _ => "",
             };
-            format!(r#"<a href="{}"{attrs}>{}</a>"#, first.href, g.label)
+            Some(format!(
+                r#"<a href="{}"{attrs}>{}</a>"#,
+                first.href, g.label
+            ))
         })
         .collect();
     // The badge marks any read-only request.
@@ -1673,6 +1703,7 @@ fn nav(active: &str, admin: &AdminCtx, legacy_matrix: bool) -> String {
             let tabs: String = g
                 .pages
                 .iter()
+                .filter(|p| admin.can_read(p.href))
                 .map(|p| {
                     let attrs = if p.name == active {
                         r#" class="active" aria-current="page""#
@@ -2085,6 +2116,8 @@ pub(crate) fn action(admin: &AdminCtx, form: String) -> String {
     {
         r#"<span class="viewonly">your console role is view — actions need the mgmt role</span>"#
             .into()
+    } else if admin.operator.as_ref().is_some_and(|o| o.role.read_only()) {
+        r#"<span class="viewonly">your console role permits reading this page only</span>"#.into()
     } else if admin.view_only {
         r#"<span class="viewonly">view-only passthrough — actions are available on the server's own /admin (mgmt login)</span>"#.into()
     } else {
@@ -7614,6 +7647,279 @@ operators:
         let response = proxy_request(state, path, Some(&token), None, None).await;
         assert_eq!(response.status(), StatusCode::OK);
         response
+    }
+
+    fn selector_grants(tenant: &str) -> String {
+        r#"
+version: 1
+roles:
+  - {name: auditor, permissions: [audit.read]}
+  - {name: desk, permissions: [tokens.read]}
+  - {name: observer, permissions: [traffic.read]}
+  - {name: support, permissions: [sessions.read]}
+  - {name: platform, permissions: [platform.read]}
+operators:
+  - {match: {subject: observer}, tenant: example, server: observer}
+  - {match: {group: audit}, tenant: example, server: auditor}
+  - {match: {role: desk}, tenant: example, server: desk}
+  - {match: {oid: staff-1}, tenant: example, server: support}
+  - {match: {group: absent}, tenant: example, server: platform}
+"#
+        .replace("tenant: example", &format!("tenant: {tenant}"))
+    }
+
+    #[tokio::test]
+    async fn custom_roles_apply_all_selectors_and_check_multi_action_routes() {
+        let issuer = Issuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operators.yaml");
+        let rules = selector_grants("a");
+        std::fs::write(&path, &rules).unwrap();
+        let state = proxy_test_state(&issuer, test_config(static_auth()), &path, false).await;
+        let mut claims = issuer.claims("observer");
+        claims["oid"] = serde_json::json!("staff-1");
+        claims["roles"] = serde_json::json!(["desk"]);
+        claims["groups"] = serde_json::json!(["audit"]);
+        let token = issuer.sign(&claims, "issuer-key");
+        let resp = proxy_memory_sign_in(&state, &issuer, "/admin/audit", claims).await;
+        let handle = cookie_set(&resp, SESSION_COOKIE).unwrap();
+        for url in ["/admin/tokens", "/admin/traffic", "/admin/sessions"] {
+            assert_eq!(
+                proxy_request(&state, url, Some(&token), Some(&handle), None)
+                    .await
+                    .status(),
+                StatusCode::OK,
+                "{url}"
+            );
+        }
+        std::fs::write(&path,rules.replace("[audit.read]", "[matrix.read, matrix.source.sync, retrieval.read, inference.enroll, review.change]")).unwrap();
+        for url in [
+            "/admin/reviews/flag-1",
+            "/admin/collections/example/actions/rollback",
+            "/admin/matrix/actions/promote/sample",
+        ] {
+            assert_eq!(
+                proxy_request(
+                    &state,
+                    url,
+                    Some(&token),
+                    Some(&handle),
+                    Some("_csrf=stale")
+                )
+                .await
+                .status(),
+                StatusCode::FORBIDDEN,
+                "{url}"
+            );
+        }
+        assert!(audit_rows(&state, "a", "review.change").await.is_empty());
+        assert_eq!(
+            audit_rows(&state, "a", "inference.rollback").await[0]
+                .refusal_code
+                .as_deref(),
+            Some("permission_required")
+        );
+        assert!(audit_rows(&state, "a", "matrix.mapping.promote")
+            .await
+            .is_empty());
+        std::fs::write(
+            &path,
+            rules
+                .replace("group: audit", "group: absent")
+                .replace("role: desk", "role: absent")
+                .replace("oid: staff-1", "oid: absent")
+                .replace("[traffic.read]", "[]"),
+        )
+        .unwrap();
+        assert_eq!(
+            proxy_request(&state, "/admin/traffic", Some(&token), Some(&handle), None)
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn custom_roles_follow_current_mapping_and_forwarded_groups() {
+        let issuer = Issuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operators.yaml");
+        let rules = r#"
+version: 1
+roles:
+  - name: auditor
+    permissions: [audit.read]
+  - name: issuer
+    permissions: [tokens.read, token.issue]
+operators:
+  - match: {subject: alice}
+    tenant: a
+    server: auditor
+  - match: {group: issuers}
+    tenant: a
+    server: issuer
+"#;
+        std::fs::write(&path, rules).unwrap();
+        let state = proxy_test_state(&issuer, test_config(static_auth()), &path, false).await;
+        let mut claims = issuer.claims("alice");
+        let reader = issuer.sign(&claims, "issuer-key");
+        claims["groups"] = serde_json::json!(["issuers"]);
+        let writer = issuer.sign(&claims, "issuer-key");
+        let response = proxy_memory_sign_in(&state, &issuer, "/admin/audit", claims).await;
+        let handle = cookie_set(&response, SESSION_COOKIE).unwrap();
+        let page = body_string(response).await;
+        let home = proxy_request(&state, "/admin", Some(&reader), Some(&handle), None).await;
+        assert_eq!(home.status(), StatusCode::SEE_OTHER);
+        assert_eq!(home.headers()["location"], "/admin/audit");
+        assert!(page.contains("href=\"/admin/tokens\""));
+        assert!(!page.contains("href=\"/admin/operators\""));
+        for (token, url, expected) in [
+            (&writer, "/admin/tokens", StatusCode::OK),
+            (&writer, "/admin/settings", StatusCode::FORBIDDEN),
+            (&reader, "/admin/tokens", StatusCode::FORBIDDEN),
+            (&reader, "/admin/audit", StatusCode::OK),
+        ] {
+            let response = proxy_request(&state, url, Some(token), Some(&handle), None).await;
+            assert_eq!(response.status(), expected, "{url}");
+        }
+        for (path, status) in [
+            ("/admin/audit", StatusCode::OK),
+            ("/admin/settings", StatusCode::FORBIDDEN),
+        ] {
+            let head = axum::http::Request::head(path)
+                .header("cookie", format!("{SESSION_COOKIE}={handle}"))
+                .header("authorization", format!("Bearer {writer}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            assert_eq!(send(&state, head).await.status(), status);
+        }
+        let request = |form| {
+            proxy_request(
+                &state,
+                "/admin/tokens/issue",
+                Some(&writer),
+                Some(&handle),
+                Some(form),
+            )
+        };
+        let review = body_string(
+            proxy_request(&state, TOKEN_REVIEW, Some(&writer), Some(&handle), None).await,
+        )
+        .await;
+        let confirmation = token_confirmation(&review, &csrf_in(&review).unwrap());
+        let _ = request("_csrf=stale").await;
+        assert_eq!(
+            audit_rows(&state, "a", "token.issue").await[0]
+                .refusal_code
+                .as_deref(),
+            Some("csrf")
+        );
+        std::fs::write(
+            &path,
+            rules.replace("tokens.read, token.issue", "token.issue"),
+        )
+        .unwrap();
+        assert_eq!(request(&confirmation).await.status(), StatusCode::FORBIDDEN);
+        std::fs::write(
+            &path,
+            rules.replace("tokens.read, token.issue", "tokens.read"),
+        )
+        .unwrap();
+        assert_eq!(request(&confirmation).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            proxy_request(&state, "/admin/tokens", Some(&writer), Some(&handle), None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(audit_rows(&state, "a", "token.issue").await.len(), 1);
+        std::fs::write(&path, rules).unwrap();
+        let body = body_string(request(&confirmation).await).await;
+        assert!(body.contains("token minted"));
+    }
+
+    #[tokio::test]
+    async fn custom_roles_follow_built_in_changes_on_the_same_handle() {
+        let issuer = Issuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operators.yaml");
+        std::fs::write(&path, PROXY_TEST_MAPPING).unwrap();
+        let state = proxy_test_state(&issuer, test_config(static_auth()), &path, false).await;
+        let claims = issuer.claims("alice");
+        let token = issuer.sign(&claims, "issuer-key");
+        let response = proxy_memory_sign_in(&state, &issuer, "/admin/operators", claims).await;
+        let handle = cookie_set(&response, SESSION_COOKIE).unwrap();
+        std::fs::write(
+            &path,
+            PROXY_TEST_MAPPING.replace("server: mgmt", "server: view"),
+        )
+        .unwrap();
+        let page = proxy_request(
+            &state,
+            "/admin/operators",
+            Some(&token),
+            Some(&handle),
+            None,
+        )
+        .await;
+        assert_eq!(page.status(), StatusCode::OK);
+        assert!(body_string(page).await.contains("view-only"));
+        assert_eq!(
+            crate::console_sessions::list(&state, "s06-a")
+                .await
+                .unwrap()[0]
+                .role,
+            "view"
+        );
+        std::fs::write(&path, PROXY_TEST_MAPPING).unwrap();
+        let page = proxy_request(
+            &state,
+            "/admin/operators",
+            Some(&token),
+            Some(&handle),
+            None,
+        )
+        .await;
+        assert_eq!(page.status(), StatusCode::OK);
+        assert!(body_string(page).await.contains("role mgmt"));
+        let sessions = crate::console_sessions::list(&state, "s06-a")
+            .await
+            .unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].role, "mgmt");
+    }
+
+    #[tokio::test]
+    async fn custom_roles_check_the_action_without_the_page() {
+        let issuer = Issuer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operators.yaml");
+        std::fs::write(&path, "version: 1\nroles:\n  - {name: reviewer, permissions: [reviews.read, review.change]}\noperators:\n  - {match: {subject: alice}, tenant: t, server: reviewer}\n").unwrap();
+        let state = proxy_test_state(&issuer, test_config(static_auth()), &path, false).await;
+        let claims = serde_json::from_value(issuer.claims("alice")).unwrap();
+        let (_, operator) = state
+            .console
+            .proxy
+            .as_ref()
+            .unwrap()
+            .mapping
+            .resolve(&claims)
+            .await
+            .unwrap();
+        let admin = ctx_with(Some(operator));
+        let mut ran = false;
+        let result =
+            console_audit::record_action(&state, &admin, ServerAction::TokenIssue, async {
+                ran = true;
+                Completion::Ok.respond(StatusCode::OK.into_response())
+            })
+            .await;
+        assert_eq!(result.status(), StatusCode::FORBIDDEN);
+        assert!(!ran);
+        assert_eq!(
+            audit_rows(&state, "t", "token.issue").await[0].outcome,
+            "refused"
+        );
     }
 
     #[tokio::test]

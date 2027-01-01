@@ -203,6 +203,9 @@ enum Matcher {
 #[serde(deny_unknown_fields)]
 struct MapFile {
     version: u32,
+    /// Server alone interprets console permissions in a shared map.
+    #[serde(default, rename = "roles")]
+    _server_roles: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     operators: Vec<RuleFile>,
 }
@@ -1628,6 +1631,24 @@ operators:
                 .unwrap_err(),
             OperatorRefusal::NotMapped
         );
+    }
+
+    #[test]
+    fn shared_console_roles_do_not_grant_matrix_roles() {
+        let yaml = "version: 1\nroles: [{name: reviewer, permissions: [reviews.read, review.change]}]\noperators:\n  - {match: {subject: a}, tenant: t, server: reviewer}\n  - {match: {subject: b}, tenant: t, server: reviewer, matrix: [ro]}";
+        let map = OperatorMap::parse(yaml).unwrap();
+        assert_eq!(map.matrix_rules(), 1);
+        let claims_for = |subject| {
+            Claims::from_map(serde_json::json!({"sub":subject}).as_object().unwrap()).unwrap()
+        };
+        assert_eq!(
+            map.resolve(ISSUER, &claims_for("a")),
+            Err(MapRefusal::NotMapped)
+        );
+        let grant = map.resolve(ISSUER, &claims_for("b")).unwrap();
+        assert_eq!(grant.tenant, "t");
+        assert_eq!(grant.roles, BTreeSet::from(["ro".to_owned()]));
+        assert!(OperatorMap::parse(&yaml.replace("roles:", "rolse:")).is_err());
     }
 
     #[test]

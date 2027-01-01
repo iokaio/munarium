@@ -481,7 +481,17 @@ pub(crate) async fn record_action(
                 .into_response();
         }
     };
-    let (completion, response) = run.await;
+    // Check the concrete action, including the operation selected by a
+    // multi-action form. A rejected future must never be polled.
+    let (completion, response) = if !matches!(
+        action,
+        ServerAction::SignOut | ServerAction::McpToolSetAttempt
+    ) && !admin.custom_action_allowed(action.fields().0)
+    {
+        Completion::Refused("permission_required").respond(StatusCode::FORBIDDEN.into_response())
+    } else {
+        run.await
+    };
     attempt.finish_response(state, completion, response).await
 }
 

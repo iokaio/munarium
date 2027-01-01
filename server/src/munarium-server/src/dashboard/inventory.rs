@@ -1501,7 +1501,7 @@ pub(super) fn issue_form_for_test() -> String {
 
 pub(super) fn render_token_list(admin: &super::AdminCtx, tokens: &[dto::TokenInfoDto]) -> String {
     let rows = tokens.iter().map(|t| {
-        let revoke = if t.revoked_at.is_none() {
+        let revoke = if t.revoked_at.is_none() && admin.custom_action_allowed("token.revoke") {
             action(
                 admin,
                 format!(
@@ -1604,10 +1604,14 @@ pub(super) async fn tokens(
         "Revocation is recorded but NOT enforced at verify time (MUNARIUM_TOKEN_REVOCATION_CHECK is off): a revoked token keeps working until it expires."
     };
     // One task per view (U8): the list is the page; issuing is its own page.
-    let issue = action(
-        &admin,
-        r#"<a class="button" href="/admin/tokens/issue">issue a token</a>"#.into(),
-    );
+    let issue = if admin.custom_action_allowed("token.issue") {
+        action(
+            &admin,
+            r#"<a class="button" href="/admin/tokens/issue">issue a token</a>"#.into(),
+        )
+    } else {
+        String::new()
+    };
     let body = format!(
         r#"<h2>issued tokens</h2><div class="legend">{filter}</div><div class="card">{list}</div>
 <div class="notice">{enforcement}</div>"#

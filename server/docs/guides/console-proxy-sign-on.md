@@ -79,6 +79,71 @@ The ID token must carry a numeric `exp`. It may omit `nbf`, but an `nbf`
 that is present must be a number. Server allows 60 seconds of clock
 difference for both.
 
+## Custom console roles
+
+Add `roles` to the version 1 operator file. Map each subject, directory
+object, group or directory role to a built-in or custom Server role. For
+example, members of the audit team can read the audit trail. Those who also
+belong to the token team can review and issue tokens in the same tenant.
+
+```yaml
+version: 1
+roles:
+  - name: auditor
+    permissions: [audit.read]
+  - name: issuer
+    permissions: [tokens.read, token.issue]
+operators:
+  - match: {group: audit-team}
+    tenant: example
+    server: auditor
+  - match: {group: token-team}
+    tenant: example
+    server: issuer
+```
+
+Every matching rule contributes its permissions. All matching Server grants
+must name the same tenant. A role with an empty list grants nothing.
+Server rejects a blank, duplicate or reserved role name, an unknown permission
+or an unknown Server role at startup. Names are case-sensitive. Reserve
+`view` and `mgmt` for the built-ins and `ro` and `rw` for API credentials.
+`view` grants all reads and no changes. `mgmt` grants all reads and actions.
+API credentials retain their existing roles. Matrix reads its own `matrix`
+grants independently. Upgrade Matrix before sharing a file that contains
+`roles` with it, or mount a separate file without that section on older versions.
+
+Grant the read permission for a page **and** the action permission to submit
+a change. Existing checks still apply, including the separate same-tenant
+`rw` credential where required. A view-only proxy can only reduce access.
+The console uses the same read permission for a page, its details, reviews
+and refreshes. A link to another area still requires that area's permission.
+
+| Read permission | Pages | Action permissions |
+|---|---|---|
+| `overview.read` | Overview and needs attention | None |
+| `reviews.read` | Review queue and item history | `review.change` |
+| `traffic.read` | Traffic, endpoints and usage | None |
+| `retrieval.read` | Collections, tiered storage and build jobs | `collection.index.activate`, `inference.enroll`, `inference.rollback` |
+| `sessions.read` | Conversation sessions and turns | None |
+| `runbooks.read` | Runbooks, shapes, chronology rules and runs | `run.step.approve` |
+| `inference.read` | Inference endpoints, bindings and providers | `inference.check`, `inference.probe` |
+| `tokens.read` | Capability tokens | `token.issue`, `token.revoke` |
+| `audit.read` | Audit trail, console actions and gate findings | None |
+| `mcp.read` | MCP activity and whole-table reads | None |
+| `tool-sets.read` | MCP tool sets and history | `mcp.tool-set.preview`, `mcp.tool-set.create`, `mcp.tool-set.update`, `mcp.tool-set.enable`, `mcp.tool-set.disable`, `mcp.tool-set.retire` |
+| `console-sessions.read` | Console sessions | `console-session.revoke` |
+| `operators.read` | Operator identities and mapping rules | None |
+| `platform.read` | Health and settings | None |
+| `matrix.read` | Matrix status, sources, documents, jobs, journal, verification, mappings, registry and authoring | `matrix.source.probe`, `matrix.source.introspect`, `matrix.source.sync`, `matrix.docsource.sync`, `matrix.querydoc.run`, `matrix.docsource.reset-pass`, `matrix.denial.acknowledge`, `matrix.verify`, `matrix.mapping.run`, `matrix.mapping.promote`, `matrix.mapping.demote`, `matrix.mapping.rollback`, `matrix.asset.validate`, `matrix.asset.export`, `matrix.asset.apply` |
+
+Server checks the file on each request. A proxy group change takes effect
+when the proxy forwards a token with the updated claims. Direct OIDC uses
+the claims saved at sign-in until the person signs in again. Revoke the
+session to require a new sign-in. Shared credentials have no directory
+claims. The console labels a combined custom grant `custom`. Session storage
+uses the `view` class for custom grants and keeps no permission list. The
+current mapping determines what the person can do.
+
 ## Proxy and Server both serve HTTPS
 
 Send the console's public traffic through oauth2-proxy. Set

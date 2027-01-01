@@ -142,6 +142,9 @@ async fn start(
     decision: Option<(&str, Option<&str>)>,
 ) -> Result<Attempt, Response> {
     let admin = &page.admin;
+    if !page.admin.custom_action_allowed(action.key()) {
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
     match console_audit::begin(
         state,
         &admin.tenant,

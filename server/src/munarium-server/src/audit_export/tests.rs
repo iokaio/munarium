@@ -1087,6 +1087,10 @@ fn recorded_console_keys_are_listed() {
         for word in part.split('"').skip(1).step_by(2) {
             if word.contains('.') || word.starts_with("sign-") {
                 assert!(known_action(word), "unlisted action {word}");
+                assert!(
+                    crate::dashboard::permissions::classified_action(word),
+                    "unclassified console action {word}"
+                );
                 n += 1;
             }
         }

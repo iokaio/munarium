@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The shared Server/Matrix operator mapping format and Server's reload policy.
 
-use crate::config::{ServerRole, StaticRole};
+use crate::config::StaticRole;
 use crate::console_oidc::Claims;
 use crate::dashboard::{ConsoleRole, Operator, SignInKind};
 use crate::state::TenantCtx;
@@ -47,7 +47,9 @@ struct Rule {
     selector: Selector,
     issuer: Option<String>,
     tenant: String,
-    server: Option<ConsoleRole>,
+    server: Option<String>,
+    #[serde(skip)]
+    grant: Option<ConsoleRole>,
     #[serde(default)]
     matrix: Vec<String>,
     note: Option<String>,
@@ -55,8 +57,17 @@ struct Rule {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RoleDefinition {
+    name: String,
+    permissions: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Mapping {
     version: u32,
+    #[serde(default)]
+    roles: Vec<RoleDefinition>,
     #[serde(default)]
     operators: Vec<Rule>,
 }
@@ -84,7 +95,27 @@ impl Mapping {
         if map.version != 1 {
             return None;
         }
+        let mut roles = std::collections::BTreeMap::from([
+            ("view", ConsoleRole::View),
+            ("mgmt", ConsoleRole::Mgmt),
+        ]);
+        for definition in &map.roles {
+            let name = definition.name.as_str();
+            if name.is_empty()
+                || name.trim() != name
+                || name.chars().any(char::is_control)
+                || matches!(name, "ro" | "rw")
+                || roles
+                    .insert(name, ConsoleRole::named(&definition.permissions)?)
+                    .is_some()
+            {
+                return None;
+            }
+        }
         for rule in &mut map.operators {
+            if let Some(name) = rule.server.as_deref() {
+                rule.grant = Some(*roles.get(name)?);
+            }
             rule.tenant = rule.tenant.trim().to_owned();
             if rule.tenant.is_empty()
                 || rule.selector.parts().1.trim().is_empty()
@@ -97,9 +128,9 @@ impl Mapping {
     }
 
     fn resolve(&self, claims: &Claims) -> Result<(TenantCtx, Operator), MappingRefusal> {
-        let mut grant = None;
+        let mut grant: Option<(&str, ConsoleRole)> = None;
         for rule in &self.operators {
-            let Some(role) = rule.server else { continue };
+            let Some(role) = rule.grant else { continue };
             if rule
                 .issuer
                 .as_deref()
@@ -112,8 +143,8 @@ impl Mapping {
                 Some((tenant, _)) if tenant != rule.tenant => {
                     return Err(MappingRefusal::Ambiguous)
                 }
-                Some((tenant, ConsoleRole::Mgmt)) => (tenant, ConsoleRole::Mgmt),
-                _ => (rule.tenant.as_str(), role),
+                Some((tenant, current)) => (tenant, current.union(role)),
+                None => (rule.tenant.as_str(), role),
             });
         }
         let (tenant, role) = grant.ok_or(if claims.groups_overage() {
@@ -123,10 +154,7 @@ impl Mapping {
         })?;
         let ctx = TenantCtx {
             tenant_id: tenant.to_owned(),
-            role: match role {
-                ConsoleRole::Mgmt => ServerRole::Mgmt,
-                ConsoleRole::View => ServerRole::View,
-            },
+            role: role.server_role(),
             disabled_mode: false,
         };
         let display = claims.display();
@@ -247,7 +275,7 @@ impl IdentityMap {
                 vec![
                     format!("{key}: {value}"),
                     rule.issuer.clone().unwrap_or_default(),
-                    rule.server.map_or("", ConsoleRole::as_str).to_owned(),
+                    rule.server.clone().unwrap_or_default(),
                     rule.note.clone().unwrap_or_default(),
                 ]
             })
@@ -259,6 +287,7 @@ impl IdentityMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ServerRole;
     use serde_json::json;
 
     const MAP: &str = r#"
@@ -288,6 +317,116 @@ operators:
         fields.entry("sub").or_insert(json!("unmapped"));
         fields.entry("iat").or_insert(json!(1));
         serde_json::from_value(json!(fields)).unwrap()
+    }
+
+    const CUSTOM: &str = r#"
+version: 1
+roles:
+  - name: auditor
+    permissions: [audit.read]
+  - name: issuer
+    permissions: [tokens.read, token.issue]
+operators:
+  - match: {subject: local-a}
+    tenant: a
+    server: auditor
+  - match: {group: issuers}
+    tenant: a
+    server: issuer
+  - match: {oid: other}
+    tenant: b
+    server: auditor
+"#;
+
+    #[test]
+    fn custom_roles_load_and_keep_one_tenant() {
+        let map = Mapping::parse(CUSTOM.as_bytes()).expect("valid named console roles");
+        let (tenant, _) = map
+            .resolve(&claims(json!({"sub":"local-a","groups":["issuers"]})))
+            .unwrap();
+        assert_eq!(tenant.tenant_id, "a");
+        assert_eq!(tenant.role, ServerRole::View);
+        assert_eq!(
+            map.resolve(&claims(json!({"sub":"local-a","oid":"other"})))
+                .err(),
+            Some(MappingRefusal::Ambiguous)
+        );
+    }
+
+    #[tokio::test]
+    async fn custom_roles_add_subject_group_directory_role_and_oid_grants() {
+        let extended = format!(
+            "{CUSTOM}
+  - match: {{role: desk}}
+    tenant: a
+    server: analyst
+  - match: {{oid: stable}}
+    tenant: a
+    server: helper
+"
+        )
+        .replace(
+            "operators:",
+            "  - {name: analyst, permissions: [sessions.read]}
+  - {name: helper, permissions: [reviews.read]}
+operators:",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operators.yaml");
+        std::fs::write(&path, &extended).unwrap();
+        let map = IdentityMap::open(path.clone()).unwrap();
+        let fields = claims(
+            json!({"sub":"local-a", "groups":["issuers"], "roles":["desk"], "oid":"stable"}),
+        );
+        let (_, op) = map.resolve(&fields).await.unwrap();
+        let expected = ConsoleRole::named(
+            &[
+                "audit.read",
+                "tokens.read",
+                "token.issue",
+                "sessions.read",
+                "reviews.read",
+            ]
+            .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(op.role, expected);
+        std::fs::write(&path, extended.replace("audit.read", "unknown.read")).unwrap();
+        assert_eq!(map.resolve(&fields).await.unwrap().1.role, expected);
+        assert!(map.reload_failed().await);
+        let mut overage = claims(json!({"sub":"local-a", "groups":["issuers"], "hasgroups":true}));
+        assert_eq!(
+            map.resolve(&overage).await.unwrap().1.role,
+            ConsoleRole::named(&["audit.read".to_string()]).unwrap()
+        );
+        overage.sub = "unmapped".into();
+        assert_eq!(
+            map.resolve(&overage).await.err(),
+            Some(MappingRefusal::GroupsOverage)
+        );
+    }
+
+    #[test]
+    fn custom_roles_reject_invalid_configuration_at_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operators.yaml");
+        for bad in [
+            CUSTOM.replace("tokens.read, token.issue", "token.unknown"),
+            CUSTOM.replace("tokens.read, token.issue", "unknown.read"),
+            CUSTOM.replace("server: issuer", "server: unknown"),
+            CUSTOM
+                .replace("name: issuer", "name: auditor")
+                .replace("server: issuer", "server: auditor"),
+            CUSTOM.replace("issuer", "view"),
+            CUSTOM.replace("issuer", "mgmt"),
+            CUSTOM.replace("issuer", "rw"),
+            CUSTOM.replace("issuer", "ro"),
+            CUSTOM.replace("audit.read", "' '"),
+            CUSTOM.replace("name: issuer", "name: ' '"),
+        ] {
+            std::fs::write(&path, &bad).unwrap();
+            assert!(IdentityMap::open(path.clone()).is_err(), "{bad}");
+        }
     }
 
     #[tokio::test]

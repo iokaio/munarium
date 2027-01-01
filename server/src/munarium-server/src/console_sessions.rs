@@ -1081,6 +1081,12 @@ async fn resolve_bound(
     let digest = handle_digest(handle);
     let touch = using == Use::Active;
     let expected = if proxy.is_some() { "proxy" } else { "token" };
+    // A named session binds the identity, not a snapshot of its permissions.
+    // Reject inconsistent callers and malformed stored roles. Token sessions
+    // still require an exact credential and role match below.
+    if proxy.is_some_and(|(ctx, op)| ctx.role != op.role.server_role()) {
+        return Ok(None);
+    }
     let identity = proxy.map(|(ctx, op)| {
         (
             ctx.tenant_id.as_str(),
@@ -1092,13 +1098,14 @@ async fn resolve_bound(
     let predicate = format!(
         "handle_digest = $1 AND {PG_LIVE} AND {} AND auth_kind = $5
          AND EXISTS (SELECT FROM console_oidc_identities i WHERE i.session_id = console_sessions.session_id) = $10
-         AND ($5 = 'token' OR (tenant_id = $6 AND role = $7 AND issuer = $8 AND subject = $9))",
+         AND ($5 = 'token' OR (tenant_id = $6 AND role IN ('view', 'mgmt')
+              AND $7::text IN ('view', 'mgmt') AND issuer = $8 AND subject = $9))",
         pg_current_epoch(4, true)
     );
     let found: Option<(String, String, String, String, String, bool)> = match state.pg_pool() {
         Some(pool) => sqlx::query_as(&if touch {
             format!(
-                "UPDATE console_sessions SET last_seen_at = now()
+                "UPDATE console_sessions SET last_seen_at = now(), role = COALESCE($7, role)
                   WHERE {predicate}
               RETURNING session_id, tenant_id, role, credential_digest, binding_secret, COALESCE(bootstrap, false)"
             )
@@ -1128,16 +1135,18 @@ async fn resolve_bound(
                 Some(s)
                     if live_at(&s.record, now, &sessions.settings)
                         && s.record.auth_kind == expected
-                        && identity.is_none_or(|(tenant, role, issuer, subject)| {
+                        && identity.is_none_or(|(tenant, _, issuer, subject)| {
                             s.record.tenant_id == tenant
-                                && crate::config::ServerRole::parse_persisted(&s.record.role)
-                                    == Some(role)
+                                && matches!(s.record.role.as_str(), "view" | "mgmt")
                                 && s.record.issuer.as_deref() == Some(issuer)
                                 && s.record.subject.as_deref() == Some(subject)
                         }) =>
                 {
                     if touch {
                         s.record.last_seen_at = now;
+                        if let Some((_, role, _, _)) = identity {
+                            s.record.role = role.as_str().to_owned();
+                        }
                     }
                     Some((
                         s.record.session_id.clone(),

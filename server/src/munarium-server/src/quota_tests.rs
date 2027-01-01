@@ -388,6 +388,7 @@ async fn every_registered_operation_has_one_quota_decision() {
         include_str!("dashboard/mod.rs"),
         include_str!("dashboard/mcp_tool_sets.rs"),
         include_str!("dashboard/attention.rs"),
+        include_str!("dashboard/reviews.rs"),
         include_str!("dashboard/matrix/mod.rs"),
         include_str!("dashboard/matrix/author.rs"),
         include_str!("dashboard/inference.rs"),
