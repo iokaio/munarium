@@ -339,6 +339,98 @@ async fn limits_follow_the_callers_budget() {
     }
 }
 
+/// Compare the raw PUT and the whole JSON request, framing included.
+/// A rejected replacement must leave the original object intact.
+#[tokio::test]
+#[ignore = "256 MiB uploads and a disposable PostgreSQL database"]
+async fn upload_at_the_document_limit() {
+    use base64::Engine as _;
+    use munarium_core::sources::SourceKey;
+    use sha2::{Digest, Sha256};
+
+    let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("private database");
+    for framed in [false, true] {
+        let tenant = format!("upload-{}", uuid::Uuid::new_v4());
+        let auth = AuthMode::Static(vec![("write".into(), tenant.clone(), StaticRole::Rw)]);
+        let state = test_state_with_auth(Some(url.clone()), auth).await;
+        let router = crate::rest::router(state.clone());
+        // Leave 96 bytes of the request for JSON and trailing whitespace.
+        let length = if framed { 201_326_520 } else { 268_435_456 };
+        let mut stored = None;
+        for size in [268_435_456, 268_435_457] {
+            let mut file = vec![b'x'; if framed { length } else { size }];
+            file[0] = if size == 268_435_456 { b'a' } else { b'b' };
+            let end = file.len();
+            file[end - 6..].copy_from_slice(b"Harbor");
+            let digest = format!("{:x}", Sha256::digest(&file));
+            let (request, payload) = if framed {
+                let mut json = String::with_capacity(size);
+                json.push_str(
+                    r#"{"filename":"lake.txt","media_type":"text/plain","content_base64":""#,
+                );
+                base64::engine::general_purpose::STANDARD.encode_string(&file, &mut json);
+                drop(file);
+                json.push_str("\"}");
+                let mut bytes = json.into_bytes();
+                assert!(bytes.len() <= size);
+                bytes.resize(size, b' ');
+                (
+                    Request::post("/v1/ingest").header("content-type", "application/json"),
+                    bytes,
+                )
+            } else {
+                (
+                    Request::put("/v1/sources")
+                        .header("x-filename", "lake.txt")
+                        .header("content-type", "text/plain")
+                        .header("x-content-sha256", &digest),
+                    file,
+                )
+            };
+            let response = router
+                .clone()
+                .oneshot(
+                    request
+                        .header("authorization", "Bearer write")
+                        .header("x-munarium-uid", "writer")
+                        .body(Body::from(payload))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            eprintln!("framed={framed} body={size} status={status}");
+            if size == 268_435_456 {
+                assert_eq!(status, StatusCode::OK, "{body}");
+                if framed {
+                    assert_eq!(body["sha256"], digest);
+                } else {
+                    assert_eq!(body["bytes_len"], size);
+                    assert_eq!(body["content_hash"], digest);
+                }
+                stored = Some(SourceKey::new(&tenant, "lake.txt", &digest).unwrap());
+            } else {
+                assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+                for expected in ["upload.bytes", "268435456", "268435457"] {
+                    assert!(
+                        body["detail"].as_str().unwrap().contains(expected),
+                        "{body}"
+                    );
+                }
+            }
+        }
+        let key = stored.unwrap();
+        let bytes = state.source_store().get(&key).await.unwrap();
+        assert_eq!(bytes.len(), length);
+        assert!(bytes.ends_with(b"Harbor"));
+        let pg = state.retrieval_for(&tenant).unwrap();
+        let info = pg.source_info(&key.source_id()).await.unwrap();
+        assert_eq!(info.content_hash, format!("{:x}", Sha256::digest(&bytes)));
+    }
+}
+
 #[tokio::test]
 async fn limits_table_reports_the_body_limit_the_handler_enforces() {
     let state = test_state_with_auth(

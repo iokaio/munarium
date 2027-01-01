@@ -701,6 +701,9 @@ mod tests {
     use crate::ExtractionStatus;
     use std::io::Write;
 
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    mod file_limits;
+
     fn extract(media: &str, path: &str, bytes: &[u8]) -> Located {
         if let Some(format) = WorkbookFormat::from_extension(path.rsplit('.').next().unwrap_or(""))
         {

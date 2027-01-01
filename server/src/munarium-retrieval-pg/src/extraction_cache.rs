@@ -663,6 +663,113 @@ mod tests {
         );
     }
 
+    /// Exercise both passes through the collection reader, including the
+    /// successful extraction returned when a cache write is too large.
+    #[tokio::test]
+    #[ignore = "full-size extractions with disposable PostgreSQL"]
+    async fn full_cache_values_and_one_over() {
+        #[derive(Default)]
+        struct Read {
+            hit: bool,
+            extracted: bool,
+        }
+        impl SourceReadMetrics for Read {
+            fn cache_lookup(&mut self) {}
+            fn fetch(&mut self) {}
+            fn fetched(&mut self, _: usize) {}
+            fn extract(&mut self) {
+                self.extracted = true;
+            }
+            fn cache_hit(&mut self) {
+                self.hit = true;
+            }
+        }
+
+        let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("private database");
+        let tenant = format!("lake-{}", uuid::Uuid::new_v4());
+        let db = munarium_store_pg::PgStore::connect(&url, &tenant)
+            .await
+            .unwrap();
+        let pg = PgRetrieval::new(db.pool().clone(), &tenant)
+            .with_exact_spans(64)
+            .with_extraction_reuse(true);
+        let collection = pg
+            .ensure_collection("harbor", "para", 0, &[], None)
+            .await
+            .unwrap()
+            .id;
+        let exclusions = RetentionExclusions::new();
+        // The last rows cross a power of ten, adding one byte each to the
+        // serialized row number. Verify the final length with the real encoder.
+        for (larger, text_bytes, coordinate_bytes, cells, gap, shift) in [
+            (false, 16_777_216, 1_048_576, 12_167, 90_000, 72),
+            (true, 134_217_728, 16_777_216, 186_806, 900_000, 61),
+        ] {
+            let pg = pg.clone().with_cache_defaults(larger);
+            for (ext, media) in [("txt", "text/plain"), ("csv", "text/csv")] {
+                for extra in [0, 1] {
+                    let filename = format!("lake-{larger}-{extra}.{ext}");
+                    let input = if ext == "txt" {
+                        vec![b'x'; text_bytes + extra]
+                    } else {
+                        let tail = shift + extra;
+                        let mut csv = b"x\n".repeat(cells - tail);
+                        csv.resize(csv.len() + gap, b'\n');
+                        csv.extend(b"x\n".repeat(tail));
+                        csv
+                    };
+                    let (source_id, content_hash, _) = pg
+                        .put_source("", media, &filename, Some("para"), &input)
+                        .await
+                        .unwrap();
+                    drop(input);
+                    pg.bind_source(&collection, &source_id, None).await.unwrap();
+                    let source = PreparedSource {
+                        source_id,
+                        filename,
+                        content_hash,
+                        media_type: media.into(),
+                    };
+                    for pass in 1..=2 {
+                        let mut read = Read::default();
+                        let result = pg
+                            .read_collection_extraction(
+                                (&collection, &exclusions),
+                                &source,
+                                None,
+                                None,
+                                &mut read,
+                            )
+                            .await
+                            .unwrap();
+                        assert_eq!(result.extracted.status, ExtractionStatus::Ok);
+                        assert!(!result.partial);
+                        if ext == "txt" {
+                            assert_eq!(result.extracted.text.len(), text_bytes + extra);
+                            assert!(result.extracted.text.bytes().all(|b| b == b'x'));
+                        } else {
+                            let mut record = Vec::new();
+                            write_coordinates(&mut record, &result).unwrap();
+                            assert_eq!(record.len(), coordinate_bytes + extra);
+                            assert_eq!(result.extracted.text, "x\n".repeat(cells).trim_end());
+                            let Coordinates::Cells(spans) = result.coordinates else {
+                                panic!("missing CSV coordinates")
+                            };
+                            assert_eq!(spans.len(), cells);
+                            assert_eq!(spans.last().unwrap().row as usize, cells + gap);
+                        }
+                        let expected_hit = pass == 2 && extra == 0;
+                        eprintln!(
+                            "larger={larger} {ext} extra={extra} pass={pass} hit={}",
+                            read.hit
+                        );
+                        assert_eq!((read.hit, read.extracted), (expected_hit, !expected_hit));
+                    }
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn larger_cache_hit_reserves_before_fetch_and_retries() {
         let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
