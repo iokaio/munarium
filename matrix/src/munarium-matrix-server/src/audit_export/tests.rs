@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+mod syslog;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -212,7 +213,7 @@ fn gauges_use_only_slots_and_closed_reasons() {
     };
     metrics
         .audit
-        .set(vec![Arc::new(Mutex::new(status))])
+        .set(vec![(Form::Https, Arc::new(Mutex::new(status)))])
         .unwrap();
     let text = metrics.render("control", "1");
     assert!(text.contains("audit_export_pending{slot=\"1\"} 1"));
@@ -229,9 +230,7 @@ async fn otlp_requires_the_pinned_logs_address_and_credential() {
     let mut https = dest.clone();
     https["form"] = json!("https");
     assert!(parse(https, &tls).await.is_ok());
-    let unsupported =
-        json!({"name":"logs","form":"syslog","address":"syslog://example.org","enterprise":32473});
-    assert!(parse(unsupported, &tls).await.is_err());
+
     let parsed = parse(dest.clone(), &tls).await.unwrap();
     assert_eq!(
         parsed.slots[0].stream.definition,

@@ -71,6 +71,57 @@ gap records from the rejected count, bounded by the batch size. A
 rejected gap alone creates no further gap. A failed attempt to send the
 next batch retains the failure. A full acknowledgment clears it.
 
+## Enable syslog over TLS
+
+Use a separate name and replace the example `32473` with your
+[private enterprise number](https://www.rfc-editor.org/rfc/rfc9371#section-3)
+from 1 through 4294967294.
+
+```json
+{
+  "version": 1,
+  "destinations": [{
+    "name": "security-log",
+    "form": "syslog",
+    "address": "syslog://logs.example:6514",
+    "enterprise": 32473,
+    "client_certificate": "/run/secrets/log-client.crt",
+    "client_key": "/run/secrets/log-client.key"
+  }]
+}
+```
+
+Use a DNS name, IPv4 address or bracketed IPv6 address. The port defaults
+to 6514. Omit the path, query, fragment, user information and `credential`.
+TLS and host name verification are mandatory, including on loopback.
+Matrix uses the public roots plus `MUNARIUM_MATRIX_CA_BUNDLE_FILE`.
+Only syslog takes `enterprise`, `client_certificate` and `client_key`.
+The enterprise number is pinned along with the address. For mutual TLS,
+supply both PEM file paths, with the client certificate first in its
+chain and its unencrypted private key in a separate file. Limit each
+file to 64 KiB, restrict access and rotate them together. Matrix reads
+them at startup and on every attempt. Omit both to use server
+authentication alone.
+
+One TLS connection carries one batch of
+[RFC 5424 messages](https://www.rfc-editor.org/rfc/rfc5424#section-6)
+with [RFC 5425 framing](https://www.rfc-editor.org/rfc/rfc5425#section-4).
+Read the decimal octet count, one space and that many message octets
+(up to 2048). Structured data `munarium@<enterprise>` carries `number`,
+one-based `position`, `total`, `previous` and `hash`. Decode the base64
+message bodies in position order and join the bytes to recover the
+exact HTTPS document described below. Each slice is 1200 bytes except
+possibly the last. The frame timestamp is the first event time when
+representable, otherwise `-`. Check every position and verify the
+document's number, previous hash and digest against the frames.
+
+**Sent means written to the TLS connection.** Syslog has no application
+receipt. Matrix flushes the frames and sends a TLS close notification.
+A clean close or 250 ms of silence counts as sent. If a connection error
+is observed during the attempt, Matrix retries from the first byte of
+the first frame. A failure after the local write can still go undetected.
+Deduplicate repeats and monitor the receiver for missing batches.
+
 ## Check batches
 
 For the HTTPS form, Matrix posts one JSON document with `version` 1, `number` starting at
@@ -139,6 +190,7 @@ has been observed.
 | `munarium_matrix_audit_export_pending` | One stored batch awaits delivery |
 | `munarium_matrix_audit_export_lag_seconds` | Age of the oldest observed pending position |
 | `munarium_matrix_audit_export_last_success_seconds` | Last receiver acknowledgment in Unix seconds |
+| `munarium_matrix_audit_export_last_write_seconds` | Syslog only. Last write in Unix seconds. The acknowledgment gauge stays zero for this form. |
 | `munarium_matrix_audit_export_failure` | One on failure, with a bounded `reason` label |
 
 A rising `munarium_matrix_audit_export_cleanup_failures_total` calls for

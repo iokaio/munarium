@@ -42,6 +42,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "tls1
 # Transport security (1.6.0): the REST and gRPC listeners terminate TLS with
 # rustls on the ring provider. Default features off: they pull aws-lc-rs.
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
 rustls-pki-types = { version = "1", features = ["std"] }
 # --- workspace crates -------------------------------------------------------
 munarium-matrix-types = { path = "src/munarium-matrix-types" }

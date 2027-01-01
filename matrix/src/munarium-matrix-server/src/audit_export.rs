@@ -18,6 +18,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+mod syslog;
 #[cfg(test)]
 mod tests;
 
@@ -34,7 +35,14 @@ struct Destination {
     name: String,
     form: Form,
     address: String,
-    credential: Credential,
+    #[serde(default, deserialize_with = "explicit")]
+    credential: Option<Credential>,
+    #[serde(default, deserialize_with = "explicit")]
+    enterprise: Option<u32>,
+    #[serde(default, deserialize_with = "explicit")]
+    client_certificate: Option<String>,
+    #[serde(default, deserialize_with = "explicit")]
+    client_key: Option<String>,
     #[serde(default, deserialize_with = "explicit")]
     tenants: Option<Vec<String>>,
 }
@@ -88,8 +96,14 @@ impl Credential {
 
 struct Slot {
     stream: Stream,
-    address: String,
-    credential: Credential,
+    transport: Transport,
+}
+enum Transport {
+    Http {
+        address: String,
+        credential: Credential,
+    },
+    Syslog(Box<syslog::Endpoint>),
 }
 
 pub(crate) struct Export {
@@ -139,46 +153,64 @@ impl Export {
                 list.sort();
                 list.dedup();
             }
-            let form = match dest.form {
-                Form::Https => "https",
-                Form::Otlp => "otlp",
-            };
-            let bad =
-                "audit destination requires HTTPS without user information, query or fragment \
-                (optional TLS permits loopback HTTP)";
-            let url = reqwest::Url::parse(&dest.address).map_err(|_| bad)?;
-            let loopback = url.host_str().is_some_and(|s| {
-                s.trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-            });
-            if !url.has_host()
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.query().is_some()
-                || url.fragment().is_some()
-                || !(url.scheme() == "https"
-                    || (url.scheme() == "http"
-                        && loopback
-                        && policy.policy() == OutboundPolicy::Optional))
-            {
-                return Err(bad);
-            }
+            let (definition, transport) = if dest.form == Form::Syslog {
+                let endpoint = syslog::Endpoint::configure(&mut dest, policy).await?;
+                (
+                    json!(["syslog", dest.address, dest.tenants, dest.enterprise]),
+                    Transport::Syslog(Box::new(endpoint)),
+                )
+            } else {
+                if dest.enterprise.is_some()
+                    || dest.client_certificate.is_some()
+                    || dest.client_key.is_some()
+                {
+                    return Err("syslog fields on an HTTP destination");
+                }
 
-            dest.credential
-                .read()
-                .await
-                .map_err(|_| "missing or invalid audit credential")?;
-            let address = url.to_string();
+                let bad =
+                    "audit destination requires HTTPS without user information, query or fragment \
+                (optional TLS permits loopback HTTP)";
+                let url = reqwest::Url::parse(&dest.address).map_err(|_| bad)?;
+                let loopback = url.host_str().is_some_and(|s| {
+                    s.trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+                });
+                if !url.has_host()
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                    || !(url.scheme() == "https"
+                        || (url.scheme() == "http"
+                            && loopback
+                            && policy.policy() == OutboundPolicy::Optional))
+                {
+                    return Err(bad);
+                }
+
+                let credential = dest.credential.ok_or("missing audit credential")?;
+                credential
+                    .read()
+                    .await
+                    .map_err(|_| "missing or invalid audit credential")?;
+                let address = url.to_string();
+                (
+                    json!([dest.form, address, dest.tenants]),
+                    Transport::Http {
+                        address,
+                        credential,
+                    },
+                )
+            };
             slots.push(Slot {
                 stream: Stream {
                     form: dest.form,
                     name: dest.name,
-                    definition: json!([form, address, dest.tenants]).to_string(),
+                    definition: definition.to_string(),
                     tenants: dest.tenants,
                 },
-                address,
-                credential: dest.credential,
+                transport,
             });
         }
         let client = policy
@@ -222,9 +254,15 @@ async fn deliver(
     bytes: &[u8],
     wait: &mut Option<u64>,
 ) -> Result<i64, &'static str> {
-    let auth = dest.credential.read().await?;
+    let (address, auth) = match &dest.transport {
+        Transport::Syslog(endpoint) => return endpoint.send(bytes).await,
+        Transport::Http {
+            address,
+            credential,
+        } => (address, credential.read().await?),
+    };
     let mut response = client
-        .post(&dest.address)
+        .post(address)
         .header(reqwest::header::AUTHORIZATION, auth)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(bytes.to_owned())
@@ -363,12 +401,15 @@ pub(crate) fn spawn(
         .max_connections(count as u32 + 1)
         .acquire_timeout(Duration::from_secs(3))
         .connect_lazy_with((*state.store.pool().connect_options()).clone());
-    let statuses = state
-        .metrics
-        .audit
-        .get_or_init(|| (0..count).map(|_| Arc::default()).collect());
+    let statuses = state.metrics.audit.get_or_init(|| {
+        export
+            .iter()
+            .flat_map(|e| &e.slots)
+            .map(|s| (s.stream.form, Arc::default()))
+            .collect()
+    });
     if let Some(export) = export {
-        for (slot, status) in export.slots.into_iter().zip(statuses) {
+        for (slot, (_, status)) in export.slots.into_iter().zip(statuses) {
             let (state, pool, client, status) = (
                 state.clone(),
                 pool.clone(),
@@ -409,7 +450,7 @@ pub(crate) fn spawn(
     }));
 }
 
-pub(crate) type Gauges = std::sync::OnceLock<Vec<Arc<Mutex<Status>>>>;
+pub(crate) type Gauges = std::sync::OnceLock<Vec<(Form, Arc<Mutex<Status>>)>>;
 
 pub(crate) fn render(gauges: &Gauges, out: &mut String) {
     let Some(slots) = gauges.get().filter(|s| !s.is_empty()) else {
@@ -417,17 +458,33 @@ pub(crate) fn render(gauges: &Gauges, out: &mut String) {
     };
     let snapshot: Vec<_> = slots
         .iter()
-        .map(|s| s.lock().expect("audit status").clone())
+        .map(|(_, s)| s.lock().expect("audit status").clone())
         .collect();
     let now = Utc::now();
-    for metric in ["lag_seconds", "pending", "last_success_seconds", "failure"] {
+    for metric in [
+        "lag_seconds",
+        "pending",
+        "last_success_seconds",
+        "last_write_seconds",
+        "failure",
+    ] {
         let name = format!("munarium_matrix_audit_export_{metric}");
+        if metric == "last_write_seconds" {
+            if !slots.iter().any(|(form, _)| *form == Form::Syslog) {
+                continue;
+            }
+            out.push_str(&format!("# HELP {name} Last syslog write to the TLS connection in Unix seconds. No receiver acknowledgment.\n"));
+        }
         out.push_str(&format!("# TYPE {name} gauge\n"));
         for (i, status) in snapshot.iter().enumerate() {
             let slot = i + 1;
             let value = match metric {
                 "pending" => i64::from(status.pending),
-                "last_success_seconds" => status.last_success.map_or(0, |t| t.timestamp()),
+                "last_write_seconds" if slots[i].0 != Form::Syslog => continue,
+                "last_success_seconds" if slots[i].0 == Form::Syslog => 0,
+                "last_success_seconds" | "last_write_seconds" => {
+                    status.last_success.map_or(0, |t| t.timestamp())
+                }
                 "lag_seconds" => status.oldest.map_or(0, |t| (now - t).num_seconds().max(0)),
                 _ => {
                     let reason = match status.failure.as_deref() {

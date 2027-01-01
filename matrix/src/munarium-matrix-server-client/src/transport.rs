@@ -75,6 +75,11 @@ impl OutboundTls {
         }
     }
 
+    /// Extra DER trust anchors for clients that use TLS directly.
+    pub fn extra_anchors(&self) -> &[Vec<u8>] {
+        &self.anchors
+    }
+
     pub fn policy(&self) -> OutboundPolicy {
         self.policy
     }

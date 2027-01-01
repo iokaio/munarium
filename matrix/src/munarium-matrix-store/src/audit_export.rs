@@ -11,11 +11,12 @@ mod tests;
 
 type Result<T> = std::result::Result<T, sqlx::Error>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Form {
     Https,
     Otlp,
+    Syslog,
 }
 
 pub struct Stream {
@@ -108,7 +109,7 @@ impl Event {
 fn encode(form: Form, number: i64, previous: &str, records: &[Value]) -> (Vec<u8>, String) {
     let build = |hash: &str| {
         let doc = match form {
-            Form::Https => {
+            Form::Https | Form::Syslog => {
                 json!({"version":1,"number":number,"previous":previous,"hash":hash,"records":records})
             }
             Form::Otlp => {
