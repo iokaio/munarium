@@ -245,21 +245,28 @@ Add-ValidationStep 'one' {
         self.run_fixture("function Invoke-ValidationCommand { 'test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out;' }; Add-ValidationStep 'one' { Invoke-ValidationCargoTests @('test','absent-filter') }", 1, "semantic_failure")
 
     def test_forced_termination_leaves_incomplete_receipt(self):
-        script = self.script("Add-ValidationStep 'one' { Start-Sleep -Seconds 120 }")
+        # Reading the receipt during startup can block its replacement on Windows.
+        started = self.root / "started.txt"
+        script = self.script(
+            "Add-ValidationStep 'one' { "
+            "[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'started.txt'), ''); "
+            "Start-Sleep -Seconds 120 }"
+        )
         process = subprocess.Popen([PWSH, "-NoProfile", "-File", str(script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            deadline = time.monotonic() + 30  # guards only against a fixture that never starts
+            deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
-                if self.receipt.exists():
-                    r = json.loads(self.receipt.read_text())
-                    if r["steps"] and r["steps"][0]["started_at"]:
-                        break
+                if process.poll() is not None:
+                    self.fail(f"fixture exited before termination with code {process.returncode}")
+                if started.exists():
+                    break
                 time.sleep(0.05)
             else:
                 self.fail("fixture did not start")
             process.kill()
             process.wait(timeout=10)
             r = json.loads(self.receipt.read_text())
+            self.assertTrue(r["steps"][0]["started_at"])
             self.assertFalse(r["completed"])
             self.assertEqual(r["steps"][0]["outcome"], "not_run")
             with self.assertRaisesRegex(ValueError, "incomplete_receipt"):
