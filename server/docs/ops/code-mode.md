@@ -101,6 +101,34 @@ those rows. Treat output as untrusted data. Keep it out of governed figures.
 Check `coverage` for excluded rows, denied columns and masking. A null field
 means the manifest did not say. A truncated table is refused.
 
+### Check what the table can answer
+
+A program can return a correct number for a question the table cannot
+answer. Adding up charges tells you how much was billed. It cannot tell
+you how much customers paid. Server cannot detect a missing business
+meaning. Check the declarations, the source and the period before relying
+on a result. A zero may mean that no rows matched.
+
+A successful run can include an optional `calendar` field alongside
+`result`. The worker builds it from the authorized table while checking
+the CSV, independently of the rows the program uses. It leaves the result
+and its hash unchanged. Each entry in `calendar.columns` identifies a
+declared date column by its zero-based `column` position. Under `years`,
+each `year` lists the distinct `months` observed, numbered 1 through 12.
+`missing` counts nulls and `invalid` counts other values that are not
+valid dates in `YYYY-MM-DD` form, including empty strings.
+
+The summary covers at most the first four date columns and the first
+eight distinct years encountered in each. `overflow` marks a column with
+more years. `calendar.incomplete` is true if a date column or year was
+omitted or any reported column has missing or invalid dates. Even a full
+list only describes observations in this table. A month with one row
+does not establish that the whole month was supplied.
+
+The summary can be absent when the table has no declared dates, the
+worker predates this feature or the existing size limits leave too little
+room. Treat absent coverage as unknown.
+
 ## Install the worker
 
 For Kubernetes, follow the [Helm instructions for the compute worker](../../deploy/helm/munarium/README.md#compute-worker).

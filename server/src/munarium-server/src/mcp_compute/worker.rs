@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The private worker protocol. No caller credentials or storage access.
+mod calendar;
 use super::{contract::OUTPUT_BYTES, Connection};
 use munarium_compute_wire::{
     self as wire,
@@ -24,6 +25,7 @@ pub(super) fn columns_fit(m: &EvidenceManifest) -> bool {
         return false;
     }
     let meta = v1::Open {
+        date_columns: Vec::new(),
         protocol_version: wire::PROTOCOL_VERSION,
         run_id: "0".repeat(36),
         profile: wire::STANDARD.into(),
@@ -479,7 +481,8 @@ impl Request {
             .artifact_hash
             .strip_prefix("sha256:")
             .ok_or_else(|| problem::mismatch(false))?;
-        let open = v1::Open {
+        let mut open = v1::Open {
+            date_columns: Vec::new(),
             protocol_version: wire::PROTOCOL_VERSION,
             run_id: self.admission.invocation_id.clone(),
             profile: profile.into(),
@@ -496,6 +499,7 @@ impl Request {
                 .as_millis() as u64,
         };
 
+        calendar::request(m, &mut open);
         Ok(open)
     }
 
@@ -607,6 +611,7 @@ impl Request {
             return Err(problem::unavailable());
         }
         let valid = wire::validate_done(open, &done);
+        let dates = calendar::summary(m, open, &done);
         let outcome = done.outcome.take();
         let rows = done.rows_read;
         progress.done = Some(done);
@@ -636,11 +641,9 @@ impl Request {
             "program_sha256":contract::sha(source),"result_sha256":contract::sha(&bytes),
             "worker":progress.worker,"invocation_id":self.admission.invocation_id});
         value["result"] = result.0;
-        let response = super::structured_result("derived", value);
-        if !self.fits(&response) {
-            return Err(problem::too_large());
-        }
-        Ok(response)
+        let spare = (open.output_bytes as usize).saturating_sub(bytes.len());
+        calendar::envelope(value, dates, spare, |response| self.fits(response))
+            .ok_or_else(problem::too_large)
     }
 }
 

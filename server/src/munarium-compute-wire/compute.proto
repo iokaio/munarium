@@ -49,6 +49,7 @@ message Open {
   repeated Column columns = 9;
   uint64 output_bytes = 10;
   uint64 deadline_ms = 11; // Remaining from call entry, capped by the profile.
+  repeated uint32 date_columns = 12; // Optional sorted zero-based ordinals.
 }
 
 // Send Open alone. After Admitted, send nonempty program chunks, then table
@@ -83,6 +84,18 @@ message Failure {
   optional uint32 column = 5;
   string reason = 6;
 }
+// Observations from the validated CSV, independent of the guest result.
+message CalendarYear {
+  uint32 year = 1;
+  uint32 months = 2; // January is the least significant bit.
+}
+message DateCoverage {
+  uint32 column = 1;
+  uint64 missing = 2;
+  uint64 invalid = 3;
+  repeated CalendarYear years = 4;
+  bool overflow = 5;
+}
 message Done {
   oneof outcome {
     bytes canonical_json = 1;
@@ -94,6 +107,7 @@ message Done {
   uint64 run_micros = 6;
   uint64 total_micros = 7;
   bytes worker_sha256 = 8;
+  repeated DateCoverage dates = 9;
 }
 enum FailureKind {
   FAILURE_KIND_UNSPECIFIED = 0;

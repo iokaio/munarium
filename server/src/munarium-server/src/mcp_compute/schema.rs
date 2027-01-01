@@ -35,6 +35,19 @@ pub(crate) fn output_schema(settings: &crate::mcp::McpSettings) -> Value {
     common["worker"] = digest.clone();
     common["program_sha256"] = digest.clone();
     common["result_sha256"] = digest;
+    let count = json!({"type":"integer","minimum":0});
+    let year = json!({"type":"object","additionalProperties":false,
+        "required":["year","months"],"properties":{
+        "year":{"type":"integer","minimum":0,"maximum":9999},
+        "months":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,
+        "items":{"type":"integer","minimum":1,"maximum":12}}}});
+    let observed = json!({"type":"object","additionalProperties":false,
+        "required":["column","missing","invalid","overflow","years"],
+        "properties":{"column":count,"missing":count,"invalid":count,"overflow":{"type":"boolean"},
+        "years":{"type":"array","maxItems":munarium_core::evidence_csv::calendar::MAX_DATE_YEARS,"items":year}}});
+    common["calendar"] = json!({"type":"object","additionalProperties":false,
+        "required":["incomplete","columns"],"properties":{"incomplete":{"type":"boolean"},
+        "columns":{"type":"array","minItems":1,"maxItems":munarium_core::evidence_csv::calendar::MAX_DATE_COLUMNS,"items":observed}}});
     common["invocation_id"] = json!({"type":"string"});
     json!({"type":"object","oneOf":[
         {"type":"object","properties":describe,"additionalProperties":false,

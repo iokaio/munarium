@@ -207,7 +207,15 @@ mod runtime;
 
 #[cfg(target_os = "linux")]
 pub fn run(input: Input) -> Outcome {
-    runtime::run(input)
+    run_with_calendar(input, Default::default()).0
+}
+
+#[cfg(target_os = "linux")]
+pub use munarium_core::evidence_csv::calendar::Calendar;
+
+#[cfg(target_os = "linux")]
+pub fn run_with_calendar(input: Input, calendar: Calendar) -> (Outcome, Calendar) {
+    runtime::run(input, calendar)
 }
 
 #[cfg(not(target_os = "linux"))]

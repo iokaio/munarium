@@ -273,3 +273,23 @@ async fn worked_example() {
     );
     fixture.stop().await;
 }
+
+#[tokio::test]
+async fn calendar_comes_from_the_artifact_even_when_the_guest_reads_nothing() {
+    let mut f = Fixture::start().await;
+    let mut c = f.client();
+    let program = b"rows => 0";
+    let table = b"day\n2024-03-01\n\n2024-02-30\n";
+    let mut o = open(program, table);
+    o.columns[0].name = "day".into();
+    o.expected_rows = Some(3);
+    o.date_columns.push(0);
+    let done = finish(submit(&mut c, o.clone(), program, table).await).await;
+    validate_done(&o, &done).unwrap();
+    assert_eq!(done.outcome, Some(Outcome::CanonicalJson(b"0".to_vec())));
+    assert_eq!(done.dates.len(), 1);
+    let d = &done.dates[0];
+    assert_eq!((d.column, d.missing, d.invalid), (0, 1, 1));
+    assert_eq!((d.years[0].year, d.years[0].months), (2024, 4));
+    f.stop().await;
+}

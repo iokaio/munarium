@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
+pub mod calendar;
+use calendar::Calendar;
+
 /// A validated CSV artifact with a byte offset every 64 data records. Sparse
 /// offsets keep even a table of single-byte NULL records cheap to index.
 pub struct VerifiedCsvTable {
@@ -117,6 +120,16 @@ pub fn index_csv(
     columns: &[&str],
     max_rows: usize,
 ) -> Result<(String, Vec<u32>), CsvIndexError> {
+    index_csv_with_calendar(bytes, columns, max_rows, &mut Calendar::default())
+}
+
+/// Use observations only after successful validation of the entire artifact.
+pub fn index_csv_with_calendar(
+    bytes: Vec<u8>,
+    columns: &[&str],
+    max_rows: usize,
+    calendar: &mut Calendar,
+) -> Result<(String, Vec<u32>), CsvIndexError> {
     use CsvIndexError::{HeaderMismatch, Malformed, TooManyRows};
     let text = String::from_utf8(bytes).map_err(|_| Malformed)?;
     if text.is_empty() || text.len() > u32::MAX as usize {
@@ -147,7 +160,7 @@ pub fn index_csv(
         if offsets.len() > max_rows {
             return Err(TooManyRows);
         }
-        pos = parse_record(&text, pos, width, None).map_err(|_| Malformed)?;
+        pos = parse_observed(&text, pos, width, None, Some(calendar)).map_err(|_| Malformed)?;
         offsets.push(pos as u32);
     }
     Ok((text, offsets))
@@ -158,9 +171,19 @@ pub fn index_csv(
 /// field is NULL, independent of how any other field is written.
 fn parse_record(
     text: &str,
+    pos: usize,
+    width: usize,
+    out: Option<&mut Vec<Option<String>>>,
+) -> Result<usize, String> {
+    parse_observed(text, pos, width, out, None)
+}
+
+fn parse_observed(
+    text: &str,
     mut pos: usize,
     width: usize,
     mut out: Option<&mut Vec<Option<String>>>,
+    mut calendar: Option<&mut Calendar>,
 ) -> Result<usize, String> {
     let bytes = text.as_bytes();
     let mut fields = 0;
@@ -190,6 +213,9 @@ fn parse_record(
             }
             (start, pos)
         };
+        if let Some(calendar) = calendar.as_deref_mut() {
+            calendar.observe(fields, (quoted || start != end).then(|| &text[start..end]));
+        }
         if let Some(cells) = out.as_deref_mut() {
             let field = &text[start..end];
             let value = if quoted {

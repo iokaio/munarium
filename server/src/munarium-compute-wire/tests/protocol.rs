@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 fn open() -> Open {
     Open {
+        date_columns: Vec::new(),
         protocol_version: PROTOCOL_VERSION,
         run_id: "run".into(),
         profile: STANDARD.into(),

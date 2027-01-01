@@ -97,6 +97,7 @@ fn ticket() -> (Membership, Pull, Bind) {
 
 fn open() -> Open {
     Open {
+        date_columns: Vec::new(),
         protocol_version: 2,
         run_id: "r".into(),
         profile: STANDARD.into(),

@@ -208,6 +208,7 @@ impl Fixture {
 
 pub fn open(program: &[u8], table: &[u8]) -> Open {
     Open {
+        date_columns: Vec::new(),
         protocol_version: PROTOCOL_VERSION,
         run_id: "sensitive-id".into(),
         profile: STANDARD.into(),

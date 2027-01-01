@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use munarium_core::evidence_csv::{index_csv, CsvIndexError};
+use munarium_core::evidence_csv::{calendar::Calendar, index_csv_with_calendar, CsvIndexError};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::sync::{mpsc, Mutex};
@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use wasmtime::{Engine, Instance, Memory, Module, Store, Trap, TypedFunc};
 
 struct Prepared {
-    request: mpsc::SyncSender<Input>,
-    executor: std::thread::JoinHandle<Outcome>,
+    request: mpsc::SyncSender<(Input, Calendar)>,
+    executor: std::thread::JoinHandle<(Outcome, Calendar)>,
 }
 
 static CHILD: Mutex<Option<Prepared>> = Mutex::new(None);
@@ -108,12 +108,12 @@ pub(super) fn prepare(profile: &'static Profile) -> Result<(), Failure> {
         .stack_size(12 * 1024 * 1024)
         .spawn(move || {
             if ready.send(()).is_err() {
-                return refused();
+                return (refused(), Calendar::default());
             }
             drop(ready);
             match incoming.recv() {
-                Ok(input) => execute_once(child, input),
-                Err(_) => refused(),
+                Ok((input, mut dates)) => (execute_once(child, input, &mut dates), dates),
+                Err(_) => (refused(), Calendar::default()),
             }
         })
         .map_err(|_| unavailable())?;
@@ -193,17 +193,20 @@ fn refused() -> Outcome {
     }
 }
 
-pub(super) fn run(input: Input) -> Outcome {
+pub(super) fn run(input: Input, calendar: Calendar) -> (Outcome, Calendar) {
     let Some(prepared) = CHILD.lock().ok().and_then(|mut slot| slot.take()) else {
-        return refused();
+        return (refused(), Calendar::default());
     };
-    if prepared.request.send(input).is_err() {
-        return refused();
+    if prepared.request.send((input, calendar)).is_err() {
+        return (refused(), Calendar::default());
     }
-    prepared.executor.join().unwrap_or_else(|_| refused())
+    prepared
+        .executor
+        .join()
+        .unwrap_or_else(|_| (refused(), Calendar::default()))
 }
 
-fn execute_once(mut child: Child, input: Input) -> Outcome {
+fn execute_once(mut child: Child, input: Input, dates: &mut Calendar) -> Outcome {
     let mut out = refused();
     out.peak_memory_bytes = child.profile.sandbox_bytes;
     let deadline = Duration::from_millis(input.limits.deadline_ms.min(child.profile.deadline_ms));
@@ -220,7 +223,7 @@ fn execute_once(mut child: Child, input: Input) -> Outcome {
     if child.store.set_fuel(budget).is_err() {
         return out;
     }
-    out.result = child.eval(input, &mut out.rows_read);
+    out.result = child.eval(input, &mut out.rows_read, dates);
     out.fuel_used = budget.saturating_sub(child.store.get_fuel().unwrap_or(0));
     if child.start.elapsed() >= deadline {
         out.result = Err(timeout());
@@ -229,7 +232,12 @@ fn execute_once(mut child: Child, input: Input) -> Outcome {
 }
 
 impl Child {
-    fn eval(&mut self, input: Input, rows: &mut u64) -> Result<Vec<u8>, Failure> {
+    fn eval(
+        &mut self,
+        input: Input,
+        rows: &mut u64,
+        dates: &mut Calendar,
+    ) -> Result<Vec<u8>, Failure> {
         use FailureKind::*;
         let Input {
             table,
@@ -292,21 +300,23 @@ impl Child {
             ));
         }
         let (text, offsets) =
-            index_csv(table, &names, self.profile.rows as usize).map_err(|e| match e {
-                CsvIndexError::Malformed => failure(
-                    EvidenceNotComputable,
-                    "Malformed CSV",
-                    Some(Reason::MalformedCsv),
-                    None,
-                ),
-                CsvIndexError::HeaderMismatch => failure(
-                    EvidenceIncomplete,
-                    "Header differs from the manifest",
-                    Some(Reason::HeaderMismatch),
-                    None,
-                ),
-                CsvIndexError::TooManyRows => too_many_rows(self.profile),
-            })?;
+            index_csv_with_calendar(table, &names, self.profile.rows as usize, dates).map_err(
+                |e| match e {
+                    CsvIndexError::Malformed => failure(
+                        EvidenceNotComputable,
+                        "Malformed CSV",
+                        Some(Reason::MalformedCsv),
+                        None,
+                    ),
+                    CsvIndexError::HeaderMismatch => failure(
+                        EvidenceIncomplete,
+                        "Header differs from the manifest",
+                        Some(Reason::HeaderMismatch),
+                        None,
+                    ),
+                    CsvIndexError::TooManyRows => too_many_rows(self.profile),
+                },
+            )?;
         *rows = (offsets.len() - 1) as u64;
         if expected_rows.is_some_and(|n| n != *rows) {
             return Err(failure(

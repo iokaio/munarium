@@ -37,6 +37,7 @@ const ROUTE: &str = "/mcp/evidence";
 fn worker() -> FakeWorker {
     let mut fake = FakeWorker::default();
     fake.done = Some(Done {
+        dates: Vec::new(),
         outcome: Some(Outcome::CanonicalJson(br#"{"east":1,"west":2}"#.to_vec())),
         fuel_used: 123,
         peak_memory_bytes: 456,

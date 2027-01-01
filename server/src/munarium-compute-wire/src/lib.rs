@@ -47,6 +47,8 @@ redact!(
     v1::Refused,
     v1::Failure,
     v1::Done,
+    v1::CalendarYear,
+    v1::DateCoverage,
     v1::done::Outcome,
     v2::Hello,
     v2::Demand,

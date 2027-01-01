@@ -45,6 +45,14 @@ pub fn run(profile: &str) -> io::Result<()> {
             ..Default::default()
         });
     };
+    #[cfg(not(feature = "test-engine"))]
+    let calendar = engine::Calendar::new(&open.date_columns)
+        .filter(|_| {
+            open.date_columns
+                .iter()
+                .all(|&id| (id as usize) < open.columns.len())
+        })
+        .ok_or(io::ErrorKind::InvalidData)?;
     let input = engine::Input {
         program,
         table,
@@ -71,10 +79,37 @@ pub fn run(profile: &str) -> io::Result<()> {
         },
     };
     #[cfg(not(feature = "test-engine"))]
-    let answer = engine::run(input);
+    let (answer, calendar) = engine::run_with_calendar(input, calendar);
+    #[cfg(not(feature = "test-engine"))]
+    let dates = if answer.result.is_ok() {
+        use munarium_compute_wire::v1::{CalendarYear, DateCoverage};
+        calendar
+            .into_columns()
+            .into_iter()
+            .map(|c| DateCoverage {
+                column: c.column,
+                missing: c.missing,
+                invalid: c.invalid,
+                overflow: c.overflow,
+                years: c
+                    .years
+                    .into_iter()
+                    .map(|(year, months)| CalendarYear {
+                        year,
+                        months: months.into(),
+                    })
+                    .collect(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    #[cfg(feature = "test-engine")]
+    let dates = Vec::new();
     #[cfg(feature = "test-engine")]
     let answer = stand_in(input, profile);
     respond(Done {
+        dates,
         outcome: Some(match answer.result {
             Ok(json) => Outcome::CanonicalJson(json),
             Err(e) => Outcome::Failure(convert(e)),
