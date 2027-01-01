@@ -967,7 +967,7 @@ class TemporaryDiskTests(unittest.TestCase):
         return pods
 
     def test_every_server_pod_can_write_to_tmp_within_its_limit(self):
-        for args in ([], self.BARE, ["--set", "downloadDiskBytes=1"],
+        for args in ([], self.BARE, ["--set", "downloadDiskBytes=67108864"],
                      ["--set", "downloadDiskBytes=549755813888"],
                      ["--set", "builder.staging.sizeLimit=8Gi"],
                      [*self.BARE, "--set", "builder.staging.sizeLimit=64Mi"]):
@@ -979,6 +979,8 @@ class TemporaryDiskTests(unittest.TestCase):
         alone = deployment(*self.BARE)
         self.assertEqual(alone.count("mountPath"), 1)
         self.assertEqual(temporary_disk_gaps(alone), [])
+        smallest = deployment("--set", "downloadDiskBytes=1")
+        self.assertEqual(temporary_disk_gaps(smallest), [])
 
     def test_a_missing_or_unsuitable_part_is_found(self):
         for doc in self.servers(*BUILDER).values():
