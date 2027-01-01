@@ -578,7 +578,7 @@ async fn fleet_recheck_uses_current_heartbeat_expiry() {
     };
     let mut tx = state.pg_pool().unwrap().begin().await.unwrap();
     let large = groups(201, 2);
-    check_fleet(&state, &mut tx, &large).await.unwrap();
+    check_fleet(&state.fleet, &mut tx, &large).await.unwrap();
     // Expiry falls after BEGIN but before the second check, with no sleep.
     sqlx::query(
         "UPDATE server_replica_heartbeats SET expires_at=now()+interval '1 microsecond'
@@ -588,7 +588,9 @@ async fn fleet_recheck_uses_current_heartbeat_expiry() {
     .execute(&mut *tx)
     .await
     .unwrap();
-    let error = check_fleet(&state, &mut tx, &large).await.unwrap_err();
+    let error = check_fleet(&state.fleet, &mut tx, &large)
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("vocabulary.groups"));
     tx.rollback().await.unwrap();
 }

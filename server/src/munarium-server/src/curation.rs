@@ -25,7 +25,14 @@ use store::Store;
 #[derive(Clone)]
 pub(crate) struct GrpcRequest;
 
+/// The curation records, their limits and what a write checks with them.
 pub(crate) struct Records {
+    /// Absent with the memory store, which keeps the records in `memory`.
+    pool: Option<sqlx::PgPool>,
+    idempotency: Arc<crate::idempotency::Records>,
+    fleet: Arc<crate::replica_fleet::FleetIdentity>,
+    /// A session without use for this long has expired. Zero means never.
+    session_idle_ttl_secs: u64,
     pub(crate) certified_max_records: usize,
     pub(crate) max_records: usize,
     pub(crate) text_bytes: usize,
@@ -51,7 +58,12 @@ pub(crate) fn check_limits(
 }
 
 impl Records {
-    pub(crate) fn from_env() -> Result<Self> {
+    pub(crate) fn from_env(
+        pool: Option<sqlx::PgPool>,
+        idempotency: Arc<crate::idempotency::Records>,
+        fleet: Arc<crate::replica_fleet::FleetIdentity>,
+        session_idle_ttl_secs: u64,
+    ) -> Result<Self> {
         use crate::settings::values;
         let certified_max_records = values::CERTIFIED_MAX_RECORDS
             .read()
@@ -73,6 +85,10 @@ impl Records {
         )
         .map_err(KernelError::InvalidInput)?;
         Ok(Self {
+            pool,
+            idempotency,
+            fleet,
+            session_idle_ttl_secs,
             certified_max_records,
             max_records,
             text_bytes,
@@ -281,7 +297,7 @@ async fn create(
     let plane = if grpc { "grpc" } else { "rest" };
     let hash = format!("{plane}:curation:{}", crate::state::request_hash(&body));
     Ok(Json(
-        store::append(state, &access, key, &hash, input).await?,
+        state.curation.append(&access, key, &hash, input).await?,
     ))
 }
 
@@ -339,7 +355,7 @@ async fn list(
     if after < 0 || !(1..=100).contains(&limit) {
         return Err(invalid("after must be nonnegative and limit must be 1 to 100").into());
     }
-    let mut store = Store::open(state, &access.tenant_id, false).await?;
+    let mut store = Store::open(&state.curation, &access.tenant_id, false).await?;
     Ok(Json(store.page(&access, scope, after, limit).await?))
 }
 

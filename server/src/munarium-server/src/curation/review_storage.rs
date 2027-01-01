@@ -4,6 +4,7 @@ use munarium_core::{
     storage::StoredFinding,
     types::{Claim, ClaimStatus},
 };
+use munarium_store_mem::MemStore;
 use sqlx::types::Json as DbJson;
 use std::collections::HashMap;
 
@@ -114,7 +115,7 @@ fn key(id: &str) -> Option<(&str, i64, &str)> {
 
 async fn select(
     tx: &mut Transaction<'_, Postgres>,
-    state: &AppState,
+    session_idle_ttl_secs: u64,
     q: &Selection<'_>,
     w: Option<&Write<'_>>,
 ) -> Result<Vec<Row>> {
@@ -176,7 +177,7 @@ async fn select(
             .bind(&f.assignee)
             .bind(w.and_then(|v| v.change.superseding_claim.as_deref()))
             .bind(w.and_then(|v| v.change.vocabulary_revision))
-            .bind(state.config.session_idle_ttl_secs as f64)
+            .bind(session_idle_ttl_secs as f64)
             .bind(&findings)
             .bind(&records)
             .bind(&certifications)
@@ -191,20 +192,18 @@ async fn select(
     Ok(result)
 }
 
+/// `ledger` holds the claims and findings of the tenant with the memory store.
 pub(super) async fn run(
-    state: &AppState,
+    records: &Records,
+    ledger: Option<Arc<MemStore>>,
     q: &Selection<'_>,
     w: Option<&Write<'_>>,
 ) -> Result<Outcome> {
     let tenant = &q.reviewer.access.tenant_id;
-    match Store::open(state, tenant, w.is_some()).await? {
+    match Store::open(records, tenant, w.is_some()).await? {
         Store::Mem(mut mem) => {
             let t = mem.tenants.entry(tenant.clone()).or_default();
-            if let Some(ledger) = state
-                .review_ledger(tenant)
-                .await
-                .filter(|_| q.reviewer.lineage)
-            {
+            if let Some(ledger) = ledger.filter(|_| q.reviewer.lineage) {
                 ledger
                     .with_review_ledger(|claims, findings| memory(t, q, w, claims, findings))
                     .await
@@ -214,7 +213,7 @@ pub(super) async fn run(
         }
         Store::Pg(mut tx) => {
             let r = q.reviewer;
-            let rows = select(&mut tx, state, q, w).await?;
+            let rows = select(&mut tx, records.session_idle_ttl_secs, q, w).await?;
             let mut out = Outcome::default();
             for row in rows {
                 let verified = row.verified;

@@ -314,12 +314,12 @@ pub async fn known_replicas<'e, E: sqlx::PgExecutor<'e>>(
 /// index lack the capability, and a build that has it never starts without,
 /// so this needs no lock against Servers that join.
 pub(crate) async fn vocabulary_obstacle<'e>(
-    state: &AppState,
+    fleet: &FleetIdentity,
     db: impl sqlx::PgExecutor<'e>,
 ) -> Result<Option<String>> {
-    Ok(known_replicas(db, &state.fleet.environment())
+    Ok(known_replicas(db, &fleet.environment())
         .await?
-        .obstacle(&state.fleet.replica_id, CAP_VOCABULARY))
+        .obstacle(&fleet.replica_id, CAP_VOCABULARY))
 }
 
 /// Why an index must stay in one artifact, or `None`.

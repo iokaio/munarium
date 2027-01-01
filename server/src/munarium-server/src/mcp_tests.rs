@@ -11608,7 +11608,11 @@ async fn lifecycle_heartbeat_preserves_policy_and_expires_after_drain() {
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while vocabulary_obstacle(&state, pool).await.unwrap().is_some() {
+        while vocabulary_obstacle(&state.fleet, pool)
+            .await
+            .unwrap()
+            .is_some()
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -11665,9 +11669,12 @@ async fn lifecycle_heartbeat_preserves_policy_and_expires_after_drain() {
         let live = live_replicas(&next).await.unwrap();
         assert_eq!(live.len(), 1, "{live:?}");
         assert_eq!(live[0].replica_id, next.fleet.replica_id);
-        assert_eq!(vocabulary_obstacle(&next, pool).await.unwrap(), None);
+        assert_eq!(vocabulary_obstacle(&next.fleet, pool).await.unwrap(), None);
     }
-    assert!(vocabulary_obstacle(&state, pool).await.unwrap().is_some());
+    assert!(vocabulary_obstacle(&state.fleet, pool)
+        .await
+        .unwrap()
+        .is_some());
 }
 
 #[tokio::test]

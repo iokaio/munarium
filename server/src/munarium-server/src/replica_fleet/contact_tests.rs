@@ -100,7 +100,7 @@ async fn more_replicas_than_configured_do_not_hold_back_a_change() {
     for (i, state) in all.iter().enumerate() {
         let (code, reply) = set(state, minute(100, i as i64)).await;
         assert_eq!(code, 200, "{reply}");
-        assert_eq!(vocabulary_obstacle(state, pool).await.unwrap(), None);
+        assert_eq!(vocabulary_obstacle(&state.fleet, pool).await.unwrap(), None);
     }
     assert_eq!(defaults_refusals(pool, &tenant, 3).await, json!([]));
     // The number that the operator states is still compared.
@@ -127,7 +127,7 @@ async fn a_silent_replica_holds_back_changes_until_it_returns_or_is_confirmed() 
     let (code, reply) = set(&a, minute(100, 0)).await;
     assert_eq!(code, 400);
     assert!(reply.contains(&id), "{reply}");
-    let obstacle = vocabulary_obstacle(&a, pool).await.unwrap().unwrap();
+    let obstacle = vocabulary_obstacle(&a.fleet, pool).await.unwrap().unwrap();
     assert!(obstacle.contains(&id), "{obstacle}");
     let refusals = defaults_refusals(pool, &tenant, 1).await.to_string();
     assert!(refusals.contains(&id), "{refusals}");

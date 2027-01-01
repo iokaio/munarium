@@ -11,7 +11,16 @@ use serde_json::Value;
 
 #[path = "review_storage.rs"]
 pub(super) mod storage;
-use storage::run;
+
+/// With the memory store the claims and findings are in the ledger of the tenant.
+async fn run(
+    state: &AppState,
+    q: &Selection<'_>,
+    w: Option<&Write<'_>>,
+) -> Result<storage::Outcome> {
+    let ledger = state.review_ledger(&q.reviewer.access.tenant_id).await;
+    storage::run(&state.curation, ledger, q, w).await
+}
 
 pub(crate) struct Reviewer {
     pub access: AccessCtx,

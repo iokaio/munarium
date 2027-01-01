@@ -95,9 +95,9 @@ fn db(operation: &'static str) -> impl FnOnce(sqlx::Error) -> KernelError {
 }
 
 impl<'a> Store<'a> {
-    pub(super) async fn open(state: &'a AppState, tenant: &str, write: bool) -> Result<Self> {
-        let Some(pool) = state.pg_pool() else {
-            return Ok(Self::Mem(state.curation.memory.lock().await));
+    pub(super) async fn open(records: &'a Records, tenant: &str, write: bool) -> Result<Self> {
+        let Some(pool) = &records.pool else {
+            return Ok(Self::Mem(records.memory.lock().await));
         };
         let mut tx = pool.begin().await.map_err(db("begin"))?;
         if write {
@@ -292,13 +292,13 @@ impl<'a> Store<'a> {
 
     async fn replay(
         &mut self,
-        state: &AppState,
+        records: &Records,
         tenant: &str,
         key: &str,
         hash: &str,
     ) -> Result<Option<CurationRecord>> {
         let receipt = match self {
-            Self::Mem(_) => state.idempotency.check(tenant, key, hash).await?,
+            Self::Mem(_) => records.idempotency.check(tenant, key, hash).await?,
             Self::Pg(tx) => {
                 sqlx::query(
                     "SELECT pg_advisory_xact_lock(
@@ -367,7 +367,7 @@ impl<'a> Store<'a> {
 
     async fn save(
         self,
-        state: &AppState,
+        records: &Records,
         tenant: &str,
         key: &str,
         hash: &str,
@@ -377,7 +377,7 @@ impl<'a> Store<'a> {
         match self {
             Self::Mem(mut mem) => {
                 let t = mem.tenants.get_mut(tenant).ok_or_else(storage)?;
-                state.idempotency.store(tenant, key, hash, &id).await;
+                records.idempotency.store(tenant, key, hash, &id).await;
                 t.last_id = r.id;
                 t.records.insert(r.id, r.clone());
             }
@@ -612,51 +612,53 @@ impl Store<'_> {
     }
 }
 
-pub(super) async fn append(
-    state: &AppState,
-    a: &AccessCtx,
-    key: &str,
-    hash: &str,
-    input: Submission,
-) -> Result<CurationRecord> {
-    let tenant = &a.tenant_id;
-    let mut store = Store::open(state, tenant, true).await?;
-    if let Some(record) = store.replay(state, tenant, key, hash).await? {
-        if record.author != a.uid || !store.visible(a, &record, false).await? {
+impl Records {
+    pub(super) async fn append(
+        &self,
+        a: &AccessCtx,
+        key: &str,
+        hash: &str,
+        input: Submission,
+    ) -> Result<CurationRecord> {
+        let tenant = &a.tenant_id;
+        let mut store = Store::open(self, tenant, true).await?;
+        if let Some(record) = store.replay(self, tenant, key, hash).await? {
+            if record.author != a.uid || !store.visible(a, &record, false).await? {
+                return Err(missing());
+            }
+            return Ok(record);
+        }
+        if let (Store::Pg(tx), Submission::Vocabulary(proposal)) = (&mut store, &input) {
+            crate::vocabulary_api::check_fleet(&self.fleet, tx, &proposal.groups).await?;
+        }
+        let content = store.snapshot(a, input).await?;
+        if let Some(RecordLink::Corrects(id) | RecordLink::Withdraws(id)) = content.link() {
+            let prior = store.find(tenant, *id).await?;
+            if prior.author != a.uid || !content.same_target(&prior.content) {
+                return Err(missing());
+            }
+        }
+        let mut record = CurationRecord {
+            id: 0,
+            author: a.uid.clone(),
+            // The data plane binds the verified token subject to the supplied uid.
+            // Static callers carry no token ID and assert their own names.
+            author_kind: if a.jti.is_empty() {
+                IdentityKind::Asserted
+            } else {
+                IdentityKind::Capability
+            },
+            created_at: chrono::Utc::now().to_rfc3339(),
+            content,
+        };
+        if !store.visible(a, &record, true).await? {
             return Err(missing());
         }
-        return Ok(record);
-    }
-    if let (Store::Pg(tx), Submission::Vocabulary(proposal)) = (&mut store, &input) {
-        crate::vocabulary_api::check_fleet(state, tx, &proposal.groups).await?;
-    }
-    let content = store.snapshot(a, input).await?;
-    if let Some(RecordLink::Corrects(id) | RecordLink::Withdraws(id)) = content.link() {
-        let prior = store.find(tenant, *id).await?;
-        if prior.author != a.uid || !content.same_target(&prior.content) {
-            return Err(missing());
+        record.id = store.reserve(a, self.max_records).await?;
+        if serde_json::to_vec(&record).map_err(|_| storage())?.len() > self.record_bytes {
+            return Err(invalid("stored record exceeds the byte limit"));
         }
+        store.save(self, tenant, key, hash, &record).await?;
+        Ok(record)
     }
-    let mut record = CurationRecord {
-        id: 0,
-        author: a.uid.clone(),
-        // The data plane binds the verified token subject to the supplied uid.
-        // Static callers carry no token ID and assert their own names.
-        author_kind: if a.jti.is_empty() {
-            IdentityKind::Asserted
-        } else {
-            IdentityKind::Capability
-        },
-        created_at: chrono::Utc::now().to_rfc3339(),
-        content,
-    };
-    if !store.visible(a, &record, true).await? {
-        return Err(missing());
-    }
-    record.id = store.reserve(a, state.curation.max_records).await?;
-    if serde_json::to_vec(&record).map_err(|_| storage())?.len() > state.curation.record_bytes {
-        return Err(invalid("stored record exceeds the byte limit"));
-    }
-    store.save(state, tenant, key, hash, &record).await?;
-    Ok(record)
 }

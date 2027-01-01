@@ -194,7 +194,7 @@ pub struct AppState {
     pub(crate) tokens: crate::capability_tokens::CapabilityTokens,
     /// Interaction capture: the bounded channel to the writer task.
     pub interactions_tx: crate::interactions::InteractionSender,
-    pub idempotency: crate::idempotency::Records,
+    pub idempotency: Arc<crate::idempotency::Records>,
     documents: Documents,
     pub(crate) evidence_tables: Arc<crate::evidence_tables::EvidenceTables>,
     pub(crate) extraction: Extraction,
@@ -1217,7 +1217,7 @@ impl AppState {
         let admission = crate::admission::Admission::new(admission);
         let audit_memory =
             crate::memory_plan::audit_pool(memory.limit).map_err(KernelError::InvalidInput)?;
-        let idempotency = crate::idempotency::Records::new(ledger.pg_pool().cloned());
+        let idempotency = Arc::new(crate::idempotency::Records::new(ledger.pg_pool().cloned()));
         let interactions_tx = crate::interactions::start(
             &workers,
             ledger.pg_pool().cloned(),
@@ -1289,7 +1289,6 @@ impl AppState {
             config.registry_ttl_secs,
         );
         let answer_limits = crate::answers_api::AnswerLimits::from_env()?;
-        let curation = crate::curation::Records::from_env()?;
         let statement_support = crate::statement_support::Settings::parse(
             &crate::settings::STATEMENT_SUPPORT_LIMITS.text_or(""),
         )
@@ -1307,6 +1306,12 @@ impl AppState {
             documents.sources.clone(),
             fleet.clone(),
         ));
+        let curation = crate::curation::Records::from_env(
+            ledger.pg_pool().cloned(),
+            idempotency.clone(),
+            fleet.clone(),
+            config.session_idle_ttl_secs,
+        )?;
         // Two v4 UUIDs (244 random bits), here as in migration 0136.
         let boot_secret = match ledger.pg_pool() {
             Some(pool) => munarium_store_pg::form_key::load(pool).await?,

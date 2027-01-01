@@ -731,7 +731,7 @@ async fn database_failure_logs_only_operation_and_class() {
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
     let err = Store::Pg(tx)
-        .save(&f.state, &f.tenant, "failed", "dummy", &record)
+        .save(&f.state.curation, &f.tenant, "failed", "dummy", &record)
         .await
         .unwrap_err();
     let (status, problem) = crate::error::to_problem(&err);

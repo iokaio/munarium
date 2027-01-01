@@ -217,7 +217,7 @@ pub(crate) const LEGACY_GROUPS: u64 = 200;
 pub(crate) const LEGACY_PHRASES: u64 = 12;
 
 pub(crate) async fn check_fleet(
-    state: &AppState,
+    fleet: &crate::replica_fleet::FleetIdentity,
     db: &mut sqlx::PgConnection,
     groups: &[Vec<String>],
 ) -> Result<()> {
@@ -229,7 +229,7 @@ pub(crate) async fn check_fleet(
     } else {
         return Ok(());
     };
-    if let Some(obstacle) = crate::replica_fleet::vocabulary_obstacle(state, db).await? {
+    if let Some(obstacle) = crate::replica_fleet::vocabulary_obstacle(fleet, db).await? {
         return Err(KernelError::InvalidInput(format!(
             "{} until every running replica supports indexed vocabulary: {obstacle}",
             limit.refusal(bound, Some(size as u64))
@@ -305,7 +305,7 @@ async fn save_edit(
     let mut tx = pool.begin().await.map_err(storage)?;
     index::lock_active(&mut tx, tenant, collection).await?;
     if needs_fleet {
-        check_fleet(state, &mut tx, &value.groups).await?;
+        check_fleet(&state.fleet, &mut tx, &value.groups).await?;
     }
     let json = sqlx::types::Json(value);
     let revision: Option<i64> = if expected == 0 {
@@ -319,7 +319,7 @@ async fn save_edit(
     let revision = revision.ok_or_else(|| invalid("vocabulary changed; reload before updating"))?;
     index::build(&mut tx, tenant, collection, revision, value).await?;
     if needs_fleet {
-        check_fleet(state, &mut tx, &value.groups).await?;
+        check_fleet(&state.fleet, &mut tx, &value.groups).await?;
     }
     tx.commit().await.map_err(storage)?;
     Ok(Vocabulary {
@@ -702,14 +702,14 @@ async fn generate(
         value.groups=generated.groups;value.origin="generated".into();value.status="ready".into();value.sampled_sources=chosen.clone();value.corpus_fingerprint=fingerprint;
         let mut tx=crate::runbooks_api::pool(state)?.begin().await.map_err(storage)?;
         index::lock_active(&mut tx,tenant,collection).await?;
-        check_fleet(state,&mut tx,&value.groups).await?;
+        check_fleet(&state.fleet,&mut tx,&value.groups).await?;
         let next:Option<i64>=sqlx::query_scalar("UPDATE collection_vocabularies SET vocabulary=$4,revision=revision+1,lease_id=NULL,lease_until=NULL
             WHERE tenant_id=$1 AND collection_id=$2 AND revision=$3 AND lease_id=$5 RETURNING revision")
             .bind(tenant).bind(collection).bind(revision).bind(crate::error::to_json(&value,"collection vocabulary")?).bind(&lease)
             .fetch_optional(&mut *tx).await.map_err(storage)?;
         value.revision=next.ok_or_else(|| invalid("vocabulary changed during generation; result discarded"))?;
         index::build(&mut tx,tenant,collection,value.revision,&value).await?;
-        check_fleet(state,&mut tx,&value.groups).await?;
+        check_fleet(&state.fleet,&mut tx,&value.groups).await?;
         tx.commit().await.map_err(storage)?;
         Ok(value)
     }.await;
