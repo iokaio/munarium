@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [features]
 # Experimental until containment review and client qualification pass.
-code-mode = ["dep:munarium-compute-wire", "dep:h2"]
+code-mode = ["dep:munarium-compute-wire", "dep:h2", "dep:futures-util"]
 # Qualification only: tests must establish compatibility before production use.
 json-arbitrary-precision = ["serde_json/arbitrary_precision"]
 # The approximate vector engine, forwarded down to munarium-datastore. Off by
@@ -22,6 +22,8 @@ json-arbitrary-precision = ["serde_json/arbitrary_precision"]
 vector-diskann = ["munarium-retrieval/vector-diskann"]
 
 [dependencies]
+# Catch a panic in the owned run future before replying to the caller.
+futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 munarium-compute-wire = { path = "../munarium-compute-wire", optional = true }
 # Inspect the HTTP/2 shutdown reason behind a tonic status before Run.
 h2 = { version = "0.4", optional = true }

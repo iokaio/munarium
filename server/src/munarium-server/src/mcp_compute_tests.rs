@@ -55,6 +55,15 @@ struct Example {
 }
 
 async fn example(url: &str, fake: &FakeWorker, edit: impl FnOnce(&mut McpSettings)) -> Example {
+    example_pool(url, fake, 1, edit).await
+}
+
+async fn example_pool(
+    url: &str,
+    fake: &FakeWorker,
+    connections: u32,
+    edit: impl FnOnce(&mut McpSettings),
+) -> Example {
     let mut cfg = config(Some(url.into()), TENANT, "code-mode");
     let der =
         ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
@@ -65,7 +74,7 @@ async fn example(url: &str, fake: &FakeWorker, edit: impl FnOnce(&mut McpSetting
     )
     .unwrap();
     cfg.token_revocation_check = false;
-    cfg.db_max_conns = 1;
+    cfg.db_max_conns = connections;
     cfg.source_store = SourceStoreConfig::Pg;
     cfg.instance_id = format!("code-{}", uuid::Uuid::new_v4().simple());
     let mut settings = McpSettings {

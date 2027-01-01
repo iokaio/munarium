@@ -204,8 +204,9 @@ delete migration-history rows. See the [verified rollback record](../../CONTAINE
 Sessions opened after the restore point are absent. Token issuance and
 revocation records written after that point
 are lost. A signed, unexpired token can still verify: the optional deny-list
-rejects recorded revocations, not unknown token IDs. Restore the required
-revocation state before admitting callers. Runbook applications after the restore
+rejects recorded revocations, not unknown token IDs. Code Mode also checks
+issuance and refuses a token if the restore lost its issuance record.
+Restore the required revocation state before admitting callers. Runbook applications after the restore
 point must be re-applied from their version-controlled definitions. Database
 rows and partitions removed by the [index-deletion runbook](index-deletion-runbook.md)
 after the restore point may exist again and require the approved removal to be

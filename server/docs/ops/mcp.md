@@ -441,7 +441,9 @@ renewal never replays an interrupted tool call.
 `POST /v1/access-tokens/{jti}/revoke`. Revocation stops the next MCP request
 by default. Only HS256 tokens can remain valid until expiry when
 `MUNARIUM_TOKEN_REVOCATION_CHECK=false`. Code Mode checks revocation
-independently on entry and before release.
+independently on entry and before release. Use a Server-issued token for
+`compute_evidence`. A missing issuance record returns `forbidden` in both
+modes.
 
 ## Tools
 

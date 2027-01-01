@@ -1870,7 +1870,7 @@ impl AppState {
         Self::lookup_revocation(pool, access, false).await
     }
 
-    /// Code Mode requires a row for Server-issued tokens even when general checks are disabled.
+    /// Code Mode requires an issuance row for every token even when general checks are disabled.
     pub(crate) async fn lookup_revocation<'a>(
         pool: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
         access: &munarium_access::AccessCtx,

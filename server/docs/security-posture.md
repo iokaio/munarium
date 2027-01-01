@@ -265,7 +265,10 @@ Its security properties, each covered by a named test in `mcp_tests.rs`:
   inaccessible keys alike. Receipts hold no bodies, transcripts, answers or
   evidence.
 - **Residual risks.** `mcp` is not a confinement: the same token's `query`
-  scope works on native routes. MCP applies the same revocation rules as the native routes. Tool results are untrusted content
+  scope works on native routes. MCP applies the native revocation rules.
+  In addition, both modes of `compute_evidence` require a Server-issued token
+  and check revocation even when the general HS256 check is disabled.
+  A missing issuance record returns `forbidden`. Tool results are untrusted content
   for the agent's model; prompt-injection resistance belongs to the client.
   The generation policy file is trusted configuration; protect it like other
   deployment secrets' configuration. Real-client interoperability is not yet

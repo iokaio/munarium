@@ -34,14 +34,27 @@ fn signed(id: &str, ttl: u64) -> String {
     munarium_access::mint(SECRET, &claims).unwrap()
 }
 
+async fn record_token(f: &mut Example, id: &str, ttl: u64) {
+    f.token = signed(id, ttl);
+    sqlx::query("INSERT INTO access_tokens (tenant_id,jti,uid,access_level,scopes,issued_by,expires_at)
+        VALUES ($1,$2,'reader',0,'{mcp,evidence_read,evidence_code}','broker',now()+$3*interval '1 second')")
+        .bind(TENANT).bind(id).bind(ttl as f64).execute(f.pool()).await.unwrap();
+}
+
 #[tokio::test]
-async fn issuance_required_for_server_tokens_and_revocation_always_checked() {
+async fn issuance_required_for_all_compute_tokens_and_revocation_always_checked() {
     let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
         return;
     };
     let fake = worker();
     let mut f = example(&url, &fake, |_| {}).await;
-    for id in ["", "  ", "tok-unrecorded", "ed-unrecorded"] {
+    for id in [
+        "",
+        "  ",
+        "tok-unrecorded",
+        "ed-unrecorded",
+        "external-broker",
+    ] {
         f.token = if id.starts_with("ed-") {
             f.signed_issuance(id)
         } else {
@@ -60,7 +73,21 @@ async fn issuance_required_for_server_tokens_and_revocation_always_checked() {
         );
     }
     assert_eq!(fake.table_bytes(), 0);
-    f.token = signed("external-broker", 3600);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mcp_invocations")
+            .fetch_one(f.pool())
+            .await
+            .unwrap(),
+        0
+    );
+    record_token(&mut f, "external-broker", 3600).await;
+    assert!(f
+        .call(
+            Revision::Modern,
+            json!({"mode":"describe","evidence_id":f.id})
+        )
+        .await["structuredContent"]["artifact_hash"]
+        .is_string());
     assert_eq!(f.run().await["structuredContent"]["derived"], true);
     f.revoke().await;
     assert_eq!(problem_slug(&f.run().await), "token-revoked");
@@ -72,6 +99,7 @@ async fn release_rechecks_authority_for_results_and_private_failure_text() {
     for (action, expected) in [
         ("revoke", "token-revoked"),
         ("delete", "forbidden"),
+        ("delete-external", "forbidden"),
         ("switch", "mcp-tool-unavailable"),
         ("set", "mcp-tool-unavailable"),
         ("class", "evidence-forbidden"),
@@ -93,7 +121,9 @@ async fn release_rechecks_authority_for_results_and_private_failure_text() {
         }
         let mut f = example(&url, &fake, |_| {}).await;
         if action == "expire" {
-            f.token = signed("external", 2)
+            record_token(&mut f, "external", 2).await;
+        } else if action == "delete-external" {
+            record_token(&mut f, "external", 3600).await;
         }
         let change = async {
             tokio::time::timeout(Duration::from_secs(6), pause.wait())
@@ -101,7 +131,7 @@ async fn release_rechecks_authority_for_results_and_private_failure_text() {
                 .expect("expected upload");
             match action {
                 "revoke" => f.revoke().await,
-                "delete" => {
+                "delete" | "delete-external" => {
                     sqlx::query("DELETE FROM access_tokens WHERE tenant_id=$1")
                         .bind(TENANT)
                         .execute(f.pool())
@@ -368,6 +398,129 @@ async fn file_set_and_live_switch_gate_release_on_one_connection() {
             assert!(has_completion(&f, "withheld").await);
         }
     }
+}
+
+#[tokio::test]
+async fn admission_still_committing_gets_one_completion_before_reply() {
+    let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let fake = worker();
+    let f = example_pool(&url, &fake, 3, |s| s.audit_deadline_ms = 100).await;
+    // Do not rely on checkout of the first connection to wait for COMMIT.
+    let first = f.pool().acquire().await.unwrap();
+    let second = f.pool().acquire().await.unwrap();
+    drop((first, second));
+    sqlx::raw_sql(
+        "CREATE FUNCTION delay_admission() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        PERFORM pg_sleep(0.3); RETURN NULL; END $$;
+        CREATE CONSTRAINT TRIGGER delay_admission AFTER INSERT ON mcp_invocations
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION delay_admission();",
+    )
+    .execute(f.pool())
+    .await
+    .unwrap();
+    assert_eq!(problem_slug(&f.run().await), "mcp-audit-unavailable");
+    assert_eq!(fake.table_bytes(), 0);
+    let n:i64=sqlx::query_scalar("SELECT count(*) FROM mcp_invocations i
+        JOIN mcp_compute_completions c USING(tenant_id, invocation_id)
+        WHERE i.form='compute_run' AND i.outcome IN ('refused','withheld') AND c.result_sha256 IS NULL")
+        .fetch_one(f.pool()).await.unwrap();
+    assert_eq!(n, 1);
+}
+
+#[tokio::test]
+async fn failed_admission_creates_no_orphan_and_unwritable_completion_never_releases() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let fake = worker();
+    let f = example(&url, &fake, |_| {}).await;
+    f.app.mcp.faults.fail_before_commit.store(true, SeqCst);
+    assert_eq!(problem_slug(&f.run().await), "mcp-audit-unavailable");
+    assert_eq!(fake.table_bytes(), 0);
+    let counts = || async {
+        sqlx::query_as::<_,(i64,i64)>("SELECT (SELECT count(*) FROM mcp_invocations), (SELECT count(*) FROM mcp_compute_completions)")
+            .fetch_one(f.pool()).await.unwrap()
+    };
+    assert_eq!(counts().await, (0, 0));
+    f.app.mcp.faults.fail_before_commit.store(false, SeqCst);
+    sqlx::query("ALTER TABLE mcp_compute_completions ADD CONSTRAINT unavailable CHECK(false)")
+        .execute(f.pool())
+        .await
+        .unwrap();
+    let r = f.run().await;
+    assert_eq!(problem_slug(&r), "mcp-audit-unavailable");
+    assert!(r["structuredContent"].get("result").is_none());
+    assert_eq!(counts().await, (1, 0));
+    f.app.interactions_tx.flush(&f.app.metrics).await;
+    let rows: (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(i.invocation_id)
+        FROM interactions a LEFT JOIN mcp_invocations i ON i.tenant_id=a.tenant_id
+          AND i.invocation_id=a.request->>'invocation_id'
+        WHERE a.plane='mcp' AND a.method='tools/call compute_evidence'",
+    )
+    .fetch_one(f.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows, (1, 1));
+}
+
+async fn completion_before_reply(fault: &str) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let fake = worker();
+    let f = example(&url, &fake, |s| s.call_deadline_secs = 1).await;
+    let faults = &f.app.mcp.faults;
+    if fault == "panic" {
+        faults.panic_compute.store(true, SeqCst);
+    } else {
+        faults.lose_compute_ack.store(true, SeqCst);
+        if fault == "deadline" {
+            faults.stall_compute_fallback.store(true, SeqCst);
+        } else {
+            faults.fail_compute_fallback.store(true, SeqCst);
+        }
+    }
+    let reply = f.run().await;
+    assert!(reply["structuredContent"].get("result").is_none());
+    let check = || async {
+        let rows: Vec<(String,String,bool)> = sqlx::query_as(
+            "SELECT coalesce(i.outcome,'missing'), coalesce(c.outcome,'missing'), c.result_sha256 IS NULL FROM mcp_invocations i
+             LEFT JOIN mcp_compute_completions c USING (tenant_id, invocation_id) WHERE i.form='compute_run'"
+        ).fetch_all(f.pool()).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "withheld");
+        assert!(matches!(rows[0].1.as_str(), "withheld" | "timeout"));
+        assert!(rows[0].2);
+        rows
+    };
+    let initial = check().await;
+    if fault == "deadline" {
+        assert!(!faults.stall_compute_fallback.load(SeqCst));
+        tokio::time::sleep(Duration::from_millis(1400)).await;
+        assert_eq!(check().await, initial);
+    }
+    assert!(matches!(
+        problem_slug(&reply).as_str(),
+        "mcp-audit-unavailable" | "compute-timeout"
+    ));
+}
+
+#[tokio::test]
+async fn completion_before_reply_after_panic() {
+    completion_before_reply("panic").await;
+}
+#[tokio::test]
+async fn completion_before_reply_after_transient_failure() {
+    completion_before_reply("retry").await;
+}
+#[tokio::test]
+async fn completion_before_reply_on_deadline() {
+    completion_before_reply("deadline").await;
 }
 
 #[tokio::test]

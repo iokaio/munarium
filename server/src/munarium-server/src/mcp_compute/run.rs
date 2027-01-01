@@ -2,8 +2,10 @@
 //! One owned task per request. Losing the client drops both worker streams
 //! but never drops an admission commit or the subsequent completion write.
 use super::*;
+use futures_util::FutureExt;
 use munarium_core::evidence::{EvidenceArtifact, EvidenceState};
 use munarium_store_pg::{compute, evidence};
+use std::panic::AssertUnwindSafe;
 use tokio::sync::oneshot;
 
 type Reply = Result<Value, Value>;
@@ -14,6 +16,7 @@ struct Run {
     source: String,
     digest: String,
     progress: worker::Progress,
+    admitted: bool,
 }
 
 /// Part of even a one-second call, for the release transaction.
@@ -32,6 +35,7 @@ impl Request {
             source: program.source.into(),
             digest: contract::sha(program.source.as_bytes()),
             progress: Default::default(),
+            admitted: false,
         };
         tokio::spawn(run.drive(tx));
         rx.await.unwrap_or_else(|_| Err(problem::audit(None)))
@@ -43,6 +47,15 @@ impl Run {
         let r = &self.request;
         let a = &r.admission;
         r.dispatch().await?;
+        #[cfg(test)]
+        assert!(
+            !r.state
+                .mcp
+                .faults
+                .panic_compute
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "test panic after compute admission"
+        );
         let (artifact, _) = evidence_api::resolve_readable(
             &r.state,
             &r.caller.access,
@@ -99,26 +112,52 @@ impl Run {
     }
 
     async fn drive(mut self, mut tx: oneshot::Sender<Reply>) {
+        // Drop the failed future and its transaction before recovery. This
+        // task owns the only sender, even when the request has been dropped.
+        let attempt = AssertUnwindSafe(self.finish(&mut tx)).catch_unwind().await;
+        let (reply, outcome) = match attempt {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(problem)) => self.recover(&tx, problem).await,
+            Err(_) => {
+                tracing::error!(invocation=%self.request.admission.invocation_id, "Code Mode run panicked");
+                self.recover(&tx, self.audit()).await
+            }
+        };
+        let r = &self.request;
+        if self.admitted {
+            r.record()
+                .interaction(&r.admission.invocation_id, status(&reply), None);
+        }
+        r.record().metric(outcome);
+        let _ = tx.send(reply);
+    }
+
+    async fn finish(
+        &mut self,
+        tx: &mut oneshot::Sender<Reply>,
+    ) -> Result<(Reply, &'static str), Value> {
         let deadline = self.request.deadline.clone();
         let admission = timeout_at(self.request.work_deadline(), self.request.admit()).await;
         let mut reply = match admission {
-            Ok(Ok(())) => tokio::select! {
-                biased;
-                _=tx.closed()=>Err(problem::timeout()),
-                _=deadline.near(RESERVE)=>Err(problem::timeout()),
-                answer=self.work()=>answer,
-            },
+            Ok(Ok(())) => {
+                self.admitted = true;
+                tokio::select! {
+                    biased;
+                    _=tx.closed()=>Err(problem::timeout()),
+                    _=deadline.near(RESERVE)=>Err(problem::timeout()),
+                    answer=self.work()=>answer,
+                }
+            }
+            // Neither path issued COMMIT. There cannot be an invocation
+            // to complete. A lost acknowledgement or deadline is different.
             Ok(Err(
                 mcp_store::AdmissionFailure::NoStore | mcp_store::AdmissionFailure::Store(_),
             )) => {
-                self.request.record().metric("refused");
-                let _ = tx.send(Err(problem::audit(Some(false))));
-                return;
+                return Ok((Err(problem::audit(Some(false))), "refused"));
             }
             Ok(Err(_)) => Err(problem::audit(Some(false))),
             Err(_) => Err(problem::timeout()),
         };
-        let r = &self.request;
         let mut outcome = if tx.is_closed() {
             "cancelled"
         } else if reply.is_ok() {
@@ -130,31 +169,51 @@ impl Run {
         } else {
             "refused"
         };
-        let result = timeout_at(
-            r.deadline.at() - Duration::from_millis(40),
-            self.complete(&tx, &mut reply, &mut outcome),
+        timeout_at(
+            deadline.at() - Duration::from_millis(80),
+            self.complete(tx, &mut reply, &mut outcome),
         )
-        .await;
-        if let Err(failure) = result.unwrap_or_else(|_| Err(problem::timeout())) {
-            // A failed authority query can abort its transaction. Record the
-            // denial separately. The primary key also guards lost commit acks.
-            reply = Err(failure);
-            outcome = if tx.is_closed() {
-                "cancelled"
-            } else if status(&reply) == 504 {
-                "timeout"
-            } else {
-                "withheld"
-            };
-            if self.fallback(&reply, outcome).await.is_err() {
-                tracing::error!(invocation=%r.admission.invocation_id,"Code Mode completion could not be confirmed");
-                reply = Err(self.audit());
+        .await
+        .map_err(|_| problem::timeout())??;
+        self.admitted = true;
+        Ok((reply, outcome))
+    }
+
+    async fn recover(
+        &mut self,
+        tx: &oneshot::Sender<Reply>,
+        failure: Value,
+    ) -> (Reply, &'static str) {
+        let reply = Err(failure);
+        let outcome = if tx.is_closed() {
+            "cancelled"
+        } else if status(&reply) == 504 {
+            "timeout"
+        } else {
+            "withheld"
+        };
+        // Repeat only the idempotent audit write. Reserve half the recovery
+        // window for a second attempt if the first one stalls.
+        let now = Instant::now();
+        let end = self.request.deadline.at().min(now + Duration::from_secs(1));
+        let first = now + end.saturating_duration_since(now) / 2;
+        for limit in [first, end] {
+            if Instant::now() >= limit {
+                break;
+            }
+            if matches!(
+                timeout_at(limit, self.fallback(&reply, outcome)).await,
+                Ok(Ok(()))
+            ) {
+                self.admitted = true;
+                return (reply, outcome);
+            }
+            if limit < end {
+                tokio::time::sleep_until(end.min(Instant::now() + Duration::from_millis(10))).await;
             }
         }
-        r.record()
-            .interaction(&r.admission.invocation_id, status(&reply), None);
-        r.record().metric(outcome);
-        let _ = tx.send(reply);
+        tracing::error!(invocation=%self.request.admission.invocation_id,"Code Mode completion could not be confirmed");
+        (Err(self.audit()), "withheld")
     }
 
     fn audit(&self) -> Value {
@@ -167,6 +226,25 @@ impl Run {
         })
     }
 
+    async fn completion_tx(&self) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Value> {
+        let r = &self.request;
+        let mut db = r
+            .state
+            .pg_pool()
+            .ok_or_else(storage)?
+            .begin()
+            .await
+            .map_err(|_| self.audit())?;
+        if !self.admitted {
+            // Wait for an uncertain admission commit before looking for its
+            // row. A row lock suffices for an uncertain completion commit.
+            mcp_store::lock_run_admission(&mut db, &r.admission.invocation_id)
+                .await
+                .map_err(|_| self.audit())?;
+        }
+        Ok(db)
+    }
+
     async fn complete(
         &self,
         tx: &oneshot::Sender<Reply>,
@@ -175,13 +253,7 @@ impl Run {
     ) -> Result<(), Value> {
         let r = &self.request;
         let a = &r.admission;
-        let mut db = r
-            .state
-            .pg_pool()
-            .ok_or_else(storage)?
-            .begin()
-            .await
-            .map_err(|_| self.audit())?;
+        let mut db = self.completion_tx().await?;
         let mut keep = false;
         if self.progress.sent {
             let artifact = evidence::lock_for_compute(&mut db, &a.tenant_id, &r.id)
@@ -250,8 +322,18 @@ impl Run {
     }
 
     async fn fallback(&self, reply: &Reply, outcome: &str) -> Result<(), ()> {
-        let r = &self.request;
-        let mut db = r.state.pg_pool().ok_or(())?.begin().await.map_err(|_| ())?;
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::SeqCst;
+            let faults = &self.request.state.mcp.faults;
+            if faults.fail_compute_fallback.swap(false, SeqCst) {
+                return Err(());
+            }
+            if faults.stall_compute_fallback.swap(false, SeqCst) {
+                tokio::time::sleep(Duration::from_millis(1300)).await;
+            }
+        }
+        let mut db = self.completion_tx().await.map_err(|_| ())?;
         let record = self.record(reply, outcome, false);
         if !record.withhold_unconfirmed(&mut db).await.map_err(|_| ())? {
             record.save(&mut db).await.map_err(|_| ())?;

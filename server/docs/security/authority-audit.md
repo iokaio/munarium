@@ -45,12 +45,10 @@ JWT revocation is opt-in through `MUNARIUM_TOKEN_REVOCATION_CHECK`. In PostgreSQ
 mode it checks `(tenant_id, jti)` for a non-null `revoked_at`. An unrecorded token
 id is not a denial, and an empty token id does not trigger the helper's lookup.
 Code Mode always checks revocation at entry to the tool and before release.
-It refuses blank token IDs, missing PostgreSQL and lookup failures. Server-issued
-HS256 (tok-) and Ed25519 (ed-) tokens require an issuance record, as do
-application tokens (app-) and delegated grants (grant-). Only an externally
-issued token outside these namespaces can pass a successful lookup with no
-row. Such a token cannot be withdrawn individually and remains valid until
-expiry or withdrawal of its signing key. Application and delegated grant
+It refuses blank token IDs, missing PostgreSQL and lookup failures. Both
+`describe` and `run` require the Server issuance record for the tenant and
+token ID, including IDs outside the usual Server namespaces. A valid
+signature without that record is insufficient. Application and delegated grant
 tokens cannot use Code Mode because they cannot carry the required named
 tool set claim.
 

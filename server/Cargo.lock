@@ -2600,6 +2600,7 @@ dependencies = [
  "caseless",
  "chrono",
  "ed25519-dalek",
+ "futures-util",
  "h2",
  "hex",
  "hickory-resolver",

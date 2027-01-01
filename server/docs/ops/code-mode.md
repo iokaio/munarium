@@ -218,7 +218,9 @@ Both modes require the installation, switch, set grant and scopes. These
 also govern listing. A call adds the fifth control, access to the specific
 evidence. Always check the actual credential and tenant. Code Mode checks
 revocation on entry and before release even if the deployment has disabled
-the ordinary revocation check.
+the ordinary revocation check. Use a token issued by Server through
+`POST /v1/access-tokens`. If its issuance record is missing, both
+`describe` and `run` return `forbidden`, regardless of the token ID prefix.
 
 ### File-managed tenants
 
@@ -314,9 +316,28 @@ Every admitted run writes a new invocation, even when the client repeats
 the same program. The read-only and idempotent hints describe its effect
 on evidence. Server never retries the program on its own. Each committed
 run invocation requires one completion, even on cancellation, refusal,
-failure or a withheld result. A crash can leave an invocation without a
-completion. Server withholds the result if it cannot commit completion.
-Only a released result has a result digest.
+failure or a withheld result. Server returns no result if it cannot confirm
+completion. A crash or a storage failure can leave a run without a completion.
+If PostgreSQL commits but the acknowledgement is lost and the store stays
+unavailable, a completion can retain a digest for a result the caller never
+received. A digest alone cannot prove delivery.
+
+`describe` records the invocation and attempts to update its outcome. It
+does not run a program or write a run completion. A failed outcome update
+can leave the invocation without an outcome even when the caller received
+the description.
+
+To find runs missing a completion, check the invocation ID in the Server
+log against PostgreSQL. Exclude runs still in progress. For example, after
+a minute, inspect these IDs for the affected tenant before repeating a run.
+
+```sql
+SELECT i.invocation_id, i.admitted_at
+FROM mcp_invocations i
+LEFT JOIN mcp_compute_completions c USING (tenant_id, invocation_id)
+WHERE i.tenant_id = $1 AND i.tool = 'compute_evidence' AND i.form = 'compute_run'
+  AND i.admitted_at < now() - interval '1 minute' AND c.invocation_id IS NULL;
+```
 
 If the program was sent and the evidence is still committed at completion,
 Server stores the program separately from audit metadata as a record of

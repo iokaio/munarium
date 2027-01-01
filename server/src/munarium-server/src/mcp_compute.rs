@@ -185,8 +185,9 @@ impl Request {
         let result = if crate::applications::is_application_token(&access.jti) {
             crate::applications::check_live_on(&self.state, access, db).await
         } else {
-            let issued_here = access.jti.starts_with("tok-") || access.jti.starts_with("ed-");
-            AppState::lookup_revocation(db, access, issued_here).await
+            // A verified signature alone cannot establish that this token
+            // can be individually revoked. Require its row for every ID.
+            AppState::lookup_revocation(db, access, true).await
         };
         result.map_err(|e| api_problem(crate::rest::promote_auth_error(e)))
     }
@@ -412,24 +413,27 @@ pub(crate) async fn call(
             tool_set_source: set.source.as_str(),
         },
     };
-    let answer = async {
-        if let Err(p) = request.authorize().await {
+    // A run owns its deadline through completion. Returning from a second
+    // timer here could race a commit and leave a digest for a withheld result.
+    let result = match timeout_at(deadline.first, request.authorize()).await {
+        Err(_) => Err(problem::timeout()),
+        Ok(Err(p)) => {
             request.record().metric("refused");
-            return Err(p);
+            Err(p)
         }
-        if let Some(program) = args.program {
-            request.run(program).await
-        } else {
-            let page = args.page.map(|(offset, hash)| (offset, hash.to_owned()));
-            tokio::spawn(async move { request.describe(page).await })
-                .await
-                .unwrap_or_else(|_| Err(problem::audit(Some(false))))
+        Ok(Ok(())) => {
+            if let Some(program) = args.program {
+                request.run(program).await
+            } else {
+                let page = args.page.map(|(offset, hash)| (offset, hash.to_owned()));
+                let task = tokio::spawn(async move { request.describe(page).await });
+                match timeout_at(deadline.first, task).await {
+                    Ok(Ok(result)) => result,
+                    Ok(Err(_)) => Err(problem::audit(Some(false))),
+                    Err(_) => Err(problem::timeout()),
+                }
+            }
         }
-    };
-    let result = tokio::select! {
-        biased;
-        result=answer=>result,
-        _=deadline.near(Duration::ZERO)=>Err(problem::timeout()),
     };
     Ok(result.unwrap_or_else(problem_result))
 }

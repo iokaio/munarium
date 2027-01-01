@@ -26,6 +26,12 @@ pub struct Faults {
     #[cfg(feature = "code-mode")]
     pub lose_compute_ack: std::sync::atomic::AtomicBool,
     #[cfg(feature = "code-mode")]
+    pub panic_compute: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "code-mode")]
+    pub fail_compute_fallback: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "code-mode")]
+    pub stall_compute_fallback: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "code-mode")]
     pub describe_pause: SessionPause,
     pub delay_ms: std::sync::atomic::AtomicU64,
     pub fail_session_checkpoint: std::sync::atomic::AtomicBool,
@@ -181,11 +187,30 @@ pub struct OperationRow {
     pub result_too_large: bool,
 }
 
+/// A COMMIT can still be in flight when admission times out. A row lock
+/// cannot see an uncommitted INSERT. Serialize recovery with that transaction
+/// and read the invocation in the next statement, with a fresh snapshot.
+#[cfg(feature = "code-mode")]
+pub(crate) async fn lock_run_admission(
+    db: &mut sqlx::PgConnection,
+    invocation: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('mcp-run/' || $1, 0))")
+        .bind(invocation)
+        .execute(db)
+        .await
+        .map(|_| ())
+}
+
 async fn insert_admission(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     a: &Admission,
     original: Option<&str>,
 ) -> std::result::Result<(), sqlx::Error> {
+    #[cfg(feature = "code-mode")]
+    if a.form == "compute_run" {
+        lock_run_admission(tx, &a.invocation_id).await?;
+    }
     sqlx::query(
         "INSERT INTO mcp_invocations
             (invocation_id, tenant_id, uid, token_jti, request_id, tool, protocol_version,
