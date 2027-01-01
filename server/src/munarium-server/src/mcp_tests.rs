@@ -1976,11 +1976,26 @@ async fn code_mode_evidence_set_is_opt_in_and_scope_filtered() {
     assert_eq!(schema["properties"]["program"]["maxLength"], 8192);
     assert_eq!(schema["properties"]["column_offset"]["minimum"], 0);
     assert_eq!(schema["properties"]["column_offset"]["type"], "integer");
+    assert_eq!(schema.as_object().unwrap().len(), 4);
+    assert_eq!(schema["type"], "object");
     assert_eq!(
-        schema["oneOf"][0]["oneOf"][1]["required"],
-        json!(["column_offset", "artifact_hash"])
+        schema["properties"]["mode"]["enum"],
+        json!(["describe", "run"])
     );
-    assert_eq!(schema["oneOf"][1]["maxProperties"], 4);
+    for (field, words) in [
+        ("mode", &["describe", "run", "artifact_hash", "program"][..]),
+        (
+            "column_offset",
+            &["describe", "artifact_hash", "next_column_offset"][..],
+        ),
+        ("artifact_hash", &["column_offset", "program", "run"][..]),
+        ("program", &["run only"][..]),
+    ] {
+        let detail = schema["properties"][field]["description"].as_str().unwrap();
+        for word in words {
+            assert!(detail.contains(word), "{field}: {word}");
+        }
+    }
     assert_eq!(
         entry["outputSchema"]["oneOf"][0]["properties"]["total_columns"]["minimum"],
         0
@@ -1989,7 +2004,6 @@ async fn code_mode_evidence_set_is_opt_in_and_scope_filtered() {
         entry["outputSchema"]["oneOf"][0]["properties"]["next_column_offset"]["minimum"],
         1
     );
-    assert_eq!(schema["oneOf"].as_array().unwrap().len(), 2);
     assert!(entry["outputSchema"].is_object());
 }
 

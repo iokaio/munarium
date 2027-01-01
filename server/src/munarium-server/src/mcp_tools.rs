@@ -488,19 +488,14 @@ fn input_schema(spec: &ToolSpec, offer: Offer) -> Value {
         return json!({
             "type": "object",
             "properties": {
-                "mode": {"type":"string", "enum":["describe", "run"]},
+                "mode": {"type":"string", "enum":["describe", "run"], "description":"For the first describe page send only mode and evidence_id. For run add artifact_hash and program."},
                 "evidence_id": {"type":"string", "minLength":1, "maxLength":COMPUTE_ID_BYTES, "description":"1 to 256 UTF-8 bytes."},
-                "column_offset":{"type":"integer","minimum":0,"description":"For another page of declarations, use next_column_offset and the artifact_hash from the previous page."},
-                "artifact_hash": {"type":"string", "pattern":"^sha256:[0-9a-f]{64}$", "minLength":71, "maxLength":71},
-                "program": {"type":"string", "minLength":1, "maxLength":COMPUTE_PROGRAM_BYTES, "description":"One synchronous JavaScript arrow function, at most 8192 UTF-8 bytes."}
+                "column_offset":{"type":"integer","minimum":0,"description":"For another describe page send column_offset and artifact_hash together. Use next_column_offset from the previous page. Omit for run."},
+                "artifact_hash": {"type":"string", "pattern":"^sha256:[0-9a-f]{64}$", "minLength":71, "maxLength":71, "description":"Required with program for run or with column_offset for another describe page. Copy the hash from describe."},
+                "program": {"type":"string", "minLength":1, "maxLength":COMPUTE_PROGRAM_BYTES, "description":"Required for run only. Supply one synchronous JavaScript arrow function of 1 to 8192 UTF-8 bytes."}
             },
             "required":["mode","evidence_id"],
-            "additionalProperties":false,
-            "oneOf":[
-                {"properties":{"mode":{"const":"describe"}}, "maxProperties":4,
-                 "oneOf":[{"maxProperties":2},{"required":["column_offset","artifact_hash"]}]},
-                {"properties":{"mode":{"const":"run"}}, "required":["artifact_hash","program"], "maxProperties":4}
-            ]
+            "additionalProperties":false
         });
     }
     let mut properties = Map::new();

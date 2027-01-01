@@ -54,7 +54,16 @@ fn classify(error: &(dyn std::error::Error + 'static)) -> ConnectFailure {
         if e.is::<tokio_rustls::rustls::Error>() {
             return ConnectFailure::Permanent;
         }
-        if let Some(io) = e.downcast_ref::<std::io::Error>() {
+        // Tonic maps HTTP/2 NO_ERROR to Internal even when a worker is
+        // draining its connections. Retry only the closed stream here.
+        let http2 = e.downcast_ref::<h2::Error>();
+        if http2.is_some_and(|err| err.reason() == Some(h2::Reason::NO_ERROR)) {
+            return ConnectFailure::Closed;
+        }
+        if let Some(io) = e
+            .downcast_ref::<std::io::Error>()
+            .or_else(|| http2.and_then(h2::Error::get_io))
+        {
             match io.kind() {
                 ErrorKind::ConnectionRefused
                 | ErrorKind::ConnectionAborted
@@ -459,6 +468,15 @@ impl Request {
 mod tests {
     use super::*;
     use v1::{done::Outcome, run_reply::Frame, FailureKind};
+
+    #[test]
+    fn shutdown_during_describe_is_retryable_but_protocol_errors_are_not() {
+        let status =
+            |reason: h2::Reason| tonic::Status::from_error(Box::new(h2::Error::from(reason)));
+        assert!(classify(&status(h2::Reason::NO_ERROR)) == ConnectFailure::Closed);
+        assert!(classify(&status(h2::Reason::PROTOCOL_ERROR)) == ConnectFailure::Permanent);
+    }
+
     #[tokio::test]
     async fn terminal_frame_is_unique_bound_to_admission_and_can_explain_a_closed_upload() {
         let mut progress = Progress::default();

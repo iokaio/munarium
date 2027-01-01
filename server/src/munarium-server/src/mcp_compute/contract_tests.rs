@@ -185,3 +185,49 @@ fn paging_reserves_space_for_the_coverage_and_large_request_ids() {
     assert!(redacted < budget - 47000);
     assert!(column_budget(&m, 8192, &json!(1)).is_err());
 }
+
+#[test]
+fn compute_input_forms_guide_callers_on_every_field_combination() {
+    let empty = json!({"mode":"run","evidence_id":"ev","artifact_hash":sha(b"csv"),"program":""});
+    let p = parse(&empty).err().unwrap();
+    assert!(p["type"].as_str().unwrap().ends_with("program-invalid"));
+    for mode in ["describe", "run"] {
+        for mask in 0..8 {
+            let mut a = json!({"mode":mode,"evidence_id":"ev"});
+            for (i, (key, value)) in [
+                ("artifact_hash", json!(sha(b"csv"))),
+                ("program", json!("rows => rows.length")),
+                ("column_offset", json!(0)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if mask & (1 << i) != 0 {
+                    a[key] = value;
+                }
+            }
+            if matches!((mode, mask), ("describe", 0 | 5) | ("run", 3)) {
+                assert!(parse(&a).is_ok());
+            } else {
+                let p = parse(&a).err().expect("incompatible fields");
+                assert!(p["type"].as_str().unwrap().ends_with("invalid-input"));
+                let detail = p["detail"].as_str().unwrap();
+                if mode == "run" && mask & 1 == 0 {
+                    assert!(detail.contains("from describe"));
+                }
+                if mode == "describe" && mask & 2 != 0 {
+                    assert!(detail.contains("Only run accepts program"));
+                }
+                assert!(detail.contains("artifact_hash"), "{mode} {mask}: {detail}");
+                assert!(
+                    detail.contains(if mode == "run" {
+                        "program"
+                    } else {
+                        "column_offset"
+                    }),
+                    "{mode} {mask}: {detail}"
+                );
+            }
+        }
+    }
+}

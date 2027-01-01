@@ -105,6 +105,30 @@ async fn reconnect_before_describe_but_never_retry_configuration_or_incompatibil
 }
 
 #[tokio::test]
+async fn a_client_certificate_rejected_by_the_worker_is_not_retried() {
+    let listener = Listener::start(worker(), 0).await;
+    let other = rcgen::generate_simple_self_signed(vec!["munarium-server".into()]).unwrap();
+    std::fs::write(listener.files.path().join("client.pem"), other.cert.pem()).unwrap();
+    std::fs::write(
+        listener.files.path().join("client.key"),
+        other.signing_key.serialize_pem(),
+    )
+    .unwrap();
+    assert!(listener.connection.describe().await.is_none());
+    assert_eq!(listener.attempts(), 1);
+}
+
+#[tokio::test]
+async fn repeatedly_closed_connections_share_one_describe_deadline() {
+    let listener = Listener::start(worker(), usize::MAX).await;
+    let before = tokio::time::Instant::now();
+    assert!(listener.connection.describe().await.is_none());
+    // Exclude database admission, completion and fixture setup from this check.
+    assert!(before.elapsed() < std::time::Duration::from_secs(4));
+    assert!(listener.attempts() > 1);
+}
+
+#[tokio::test]
 async fn reconnect_before_run_only_with_one_admission() {
     for case in ["third", "unreachable", "lost_after_upload"] {
         let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
@@ -130,16 +154,15 @@ async fn reconnect_before_run_only_with_one_admission() {
         )
         .await
         .unwrap();
-        let before = tokio::time::Instant::now();
-        let reply = f.run().await;
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(30), f.run())
+            .await
+            .unwrap();
         if case == "third" {
             assert_eq!(reply["structuredContent"]["derived"], true);
             assert_eq!(listener.attempts(), 3);
         } else {
             assert_eq!(problem_slug(&reply), "compute-unavailable");
             if case == "unreachable" {
-                // The two-second connect budget excludes MCP admission and completion.
-                assert!(before.elapsed() < std::time::Duration::from_secs(4));
                 assert!(listener.attempts() > 1);
             } else {
                 assert_eq!(listener.attempts(), 1);

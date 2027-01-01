@@ -61,7 +61,7 @@ pub(super) fn parse(args: &Value) -> Result<Args<'_>, Value> {
         if a.len() != 2 {
             if a.len() != 4 || !a.contains_key("column_offset") || !a.contains_key("artifact_hash")
             {
-                return Err(problem::invalid("For another describe page supply column_offset and artifact_hash together. Only mode and evidence_id are otherwise accepted."));
+                return Err(problem::invalid("Only run accepts program. Supply only mode and evidence_id for the first page. For another page add column_offset and artifact_hash together."));
             }
             let offset = args["column_offset"]
                 .as_u64()
@@ -71,16 +71,16 @@ pub(super) fn parse(args: &Value) -> Result<Args<'_>, Value> {
         }
         None
     } else {
+        if a.len() != 4 || !a.contains_key("artifact_hash") || !a.contains_key("program") {
+            return Err(problem::invalid(
+                "For run supply exactly mode, evidence_id, artifact_hash and program. Copy artifact_hash from describe and omit column_offset.",
+            ));
+        }
         let hash = artifact_hash()?;
         let source = args["program"]
             .as_str()
             .filter(|s| s.len() <= COMPUTE_PROGRAM_BYTES)
             .ok_or_else(|| problem::invalid("program must be a string of 1 to 8192 UTF-8 bytes"))?;
-        if a.len() != 4 {
-            return Err(problem::invalid(
-                "run accepts only mode, evidence_id, artifact_hash and program",
-            ));
-        }
         if source.is_empty() {
             return Err(problem::Kind::Invalid
                 .problem("The program is empty. Supply a JavaScript arrow function."));
