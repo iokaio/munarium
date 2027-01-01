@@ -516,6 +516,7 @@ impl Transport {
             match response.status() {
                 StatusCode::OK => return Ok(response),
                 StatusCode::TOO_MANY_REQUESTS => {
+                    munarium_matrix_adapter::source_metrics::COSMOS.throttled();
                     let delay = response
                         .headers()
                         .get("x-ms-retry-after-ms")

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Workers report throttled source responses before retries in
+  `munarium_matrix_source_throttles_total`, completed pass sizes in
+  `munarium_matrix_source_pass_bytes` and the age of the newest document
+  modification in `munarium_matrix_source_lag_seconds`. Workers omit unknown
+  sizes and ages. Older workers do not expose these three series.
+
 - [Journal export](docs/ops/audit-export.md) sends metadata over HTTPS,
   OTLP or syslog over TLS. It is off by default. Migration 0023 adds capture and delivery
   state, 0024 records management actions and the shared console route,

@@ -54,6 +54,7 @@ impl Transport {
         &self,
         request: RequestBuilder,
         deadline: Instant,
+        source: bool,
     ) -> Result<Response> {
         let request = request.build().map_err(|_| DocError::Invalid)?;
         self.check(request.url())?;
@@ -63,6 +64,9 @@ impl Transport {
             *request.timeout_mut() = Some(remaining(deadline)?);
             let retry_after = match self.client.execute(request).await {
                 Ok(response) if response.status() == StatusCode::TOO_MANY_REQUESTS => {
+                    if source {
+                        munarium_matrix_docsource::record_throttle();
+                    }
                     Some(retry_after(response.headers()).unwrap_or_else(|| self.backoff(attempt)))
                 }
                 Ok(response) if response.status().is_server_error() => {

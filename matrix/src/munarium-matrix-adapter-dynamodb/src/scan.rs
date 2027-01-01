@@ -330,6 +330,11 @@ impl DynamoAdapter {
             }
             next.event_position = Some(cursor);
         }
+        // One batch may be just a fragment of a checkpointed scan.
+        let whole_pass = checkpoint.event_position.is_none() && next.event_position.is_none();
+        self.transport
+            .metrics
+            .pass(whole_pass.then_some((bytes_limit - remaining_bytes) as u64));
         Ok(RecordBatch {
             records,
             columns: self

@@ -214,7 +214,7 @@ impl Api {
             ("refresh_token", &refresh),
             ("scope", &scope),
         ]);
-        let response = self.send(request, deadline).await?;
+        let response = self.send(request, deadline, false).await?;
         if matches!(
             response.status(),
             StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED
@@ -249,6 +249,7 @@ impl Api {
                 self.send(
                     self.request(Route::Account, &Value::Null, &authorization)?,
                     deadline,
+                    false,
                 )
                 .await?,
             )
@@ -331,18 +332,31 @@ impl Api {
     ) -> std::result::Result<Response, ApiError> {
         let mut token = self.token(None, deadline).await?;
         let mut response = self
-            .send(self.request(route, &args, &token.authorization)?, deadline)
+            .send(
+                self.request(route, &args, &token.authorization)?,
+                deadline,
+                true,
+            )
             .await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             token = self.token(Some(&token), deadline).await?;
             response = self
-                .send(self.request(route, &args, &token.authorization)?, deadline)
+                .send(
+                    self.request(route, &args, &token.authorization)?,
+                    deadline,
+                    true,
+                )
                 .await?;
         }
         success(response).await
     }
 
-    async fn send(&self, request: RequestBuilder, deadline: Instant) -> Result<Response> {
+    async fn send(
+        &self,
+        request: RequestBuilder,
+        deadline: Instant,
+        source: bool,
+    ) -> Result<Response> {
         let mut attempt = 0;
         loop {
             let response = request
@@ -374,6 +388,7 @@ impl Api {
                 drop(response);
                 retry_after
             };
+            munarium_matrix_docsource::record_http_status(source, status.as_u16());
             let delay = retry_after
                 .filter(|delay| !delay.is_zero())
                 .unwrap_or_else(|| {

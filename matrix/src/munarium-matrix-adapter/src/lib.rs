@@ -21,6 +21,7 @@ pub mod binding;
 /// implementing `planner_ask` reaches for it in the obvious place.
 pub use munarium_matrix_core::planner;
 pub mod capabilities;
+pub mod source_metrics;
 
 use async_trait::async_trait;
 use munarium_matrix_core::checkpoint::{Checkpoint, SyncMode, WatermarkSpec};

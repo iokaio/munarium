@@ -985,6 +985,30 @@ oldest queued job, lease expirations, checkpoint age, retained PostgreSQL CDC
 WAL, refusal counts by safe code, verify failures, promotion gate trend, and
 Server seal latency.
 
+#### Source metrics
+
+Scrape `GET /metrics` on each worker that reads sources. Observations
+are local to that process and reset on restart. The only pass label,
+`kind`, has fixed values `dynamodb`, `cosmos` and `document`. The gauges
+describe the latest observation for each kind across all sources. They
+cannot identify an individual source. Concurrent passes can replace a
+sample between scrapes.
+
+| Metric | Meaning and limits |
+|---|---|
+| `munarium_matrix_source_throttles_total` | Source responses classified as throttled before a retry or a final refusal. One job can contribute several responses, even if it succeeds. Use the refusal report for terminal outcomes. |
+| `munarium_matrix_source_pass_bytes` | The last complete single-batch DynamoDB scan or Cosmos DB read window, in accepted response body bytes. For a document sync this counts fetched document bytes in committed pages. A split scan, row cutoff or cancelled sync leaves the last complete sample in place. |
+| `munarium_matrix_source_lag_seconds` | Age of the newest document modification observed in a completed document sync, in whole seconds at completion. It measures neither cursor delay nor the difference from an unseen source head. |
+
+Throttles include HTTP 429 and service-specific throttle codes on
+DynamoDB, Cosmos DB and document reads. The counter excludes Microsoft Graph
+status 509 even with a Retry-After header. A retry hint alone does
+not qualify. Credential requests, ordinary transport errors,
+proactive deferrals and immediate policy refusals add nothing. An unavailable
+gauge is absent. A completed document pass with no fetched bodies can
+report zero bytes. A missing modification time leaves lag absent. Older
+workers may expose none of these series.
+
 ### 13.4 Backup, restore, and retention
 
 Back up Matrix PostgreSQL with the same recovery-point discipline as the

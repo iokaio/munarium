@@ -434,6 +434,13 @@ pub(crate) async fn run_job(state: &AppState, job: &ClaimedJob) -> Result<(), Re
         &state.draining,
     )
     .await?;
+    if outcome.cancelled || outcome.pages == 0 {
+        state.metrics.document_pass(None, None);
+    } else {
+        state
+            .metrics
+            .document_pass(Some(outcome.meter.bytes), outcome.lag_seconds);
+    }
     let status = if outcome.cancelled { "cancelled" } else { "ok" };
     let mut record = JournalRecord::new("document_sync", status)
         .source(&key.asset_ref)

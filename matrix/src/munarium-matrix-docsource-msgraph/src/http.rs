@@ -161,7 +161,14 @@ impl Http {
         deadline: Instant,
     ) -> Result<Response> {
         self.check(&url)?;
-        self.send(self.client.post(url).form(form), deadline).await
+        self.send_with_retry(
+            self.client.post(url).form(form),
+            deadline,
+            false,
+            false,
+            |response| async { Ok(response) },
+        )
+        .await
     }
 
     pub(crate) async fn imds<T, F, Fut>(&self, url: Url, deadline: Instant, finish: F) -> Result<T>
@@ -180,7 +187,8 @@ impl Http {
             self.check(&url)?;
         }
         let request = self.client.get(url).header("metadata", "true");
-        self.send_with_retry(request, deadline, true, finish).await
+        self.send_with_retry(request, deadline, true, false, finish)
+            .await
     }
 
     pub(crate) async fn hosted_identity(
@@ -202,7 +210,10 @@ impl Http {
             return Err(DocError::OutOfScope);
         }
         let request = self.client.get(url).header("x-identity-header", header);
-        self.send(request, deadline).await
+        self.send_with_retry(request, deadline, false, false, |response| async {
+            Ok(response)
+        })
+        .await
     }
 
     fn host_is_allowed(&self, host: &str) -> bool {
@@ -213,8 +224,10 @@ impl Http {
 
     // Keep Graph's 410, 404 and Location visible to the endpoint-specific caller.
     async fn send(&self, request: RequestBuilder, deadline: Instant) -> Result<Response> {
-        self.send_with_retry(request, deadline, false, |response| async { Ok(response) })
-            .await
+        self.send_with_retry(request, deadline, false, true, |response| async {
+            Ok(response)
+        })
+        .await
     }
 
     async fn send_with_retry<T, F, Fut>(
@@ -222,6 +235,7 @@ impl Http {
         request: RequestBuilder,
         deadline: Instant,
         imds: bool,
+        source: bool,
         finish: F,
     ) -> Result<T>
     where
@@ -274,6 +288,10 @@ impl Http {
                         || server_delay.is_some()
                         || response.status().as_u16() == 509 && retry_after.is_some()
                     {
+                        munarium_matrix_docsource::record_http_status(
+                            source,
+                            response.status().as_u16(),
+                        );
                         DocError::Throttled { retry_after: delay }
                     } else {
                         DocError::Unavailable

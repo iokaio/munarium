@@ -514,7 +514,12 @@ impl Wire {
             {
                 Failure::Unauthorized
             }
-            _ if throttled || transient && retry.is_some() => throttle(retry),
+            _ if throttled || transient && retry.is_some() => {
+                if data && throttled {
+                    munarium_matrix_docsource::record_throttle();
+                }
+                throttle(retry)
+            }
             StatusCode::FORBIDDEN => DocError::Denied.into(),
             StatusCode::NOT_FOUND if matches!(code, Some("NoSuchBucket" | "ContainerNotFound")) => {
                 DocError::Unavailable.into()
