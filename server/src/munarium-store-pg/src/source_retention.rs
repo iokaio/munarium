@@ -70,7 +70,12 @@ pub async fn assert_session(pool: &PgPool, tenant: &str, session: &str) -> Resul
 
 /// A bound scope is conservatively unavailable, including old pins and derived
 /// vocabularies. Immutable artifacts and retained audit history are not erased.
-pub async fn assert_scope(pool: &PgPool, tenant: &str, kind: &str, id: &str) -> Result<()> {
+pub async fn assert_scope<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    tenant: &str,
+    kind: &str,
+    id: &str,
+) -> Result<()> {
     let found: bool = if kind == "collection" {
         sqlx::query_scalar(
             "SELECT collection_retention_denied($1, $2, (
@@ -80,12 +85,12 @@ pub async fn assert_scope(pool: &PgPool, tenant: &str, kind: &str, id: &str) -> 
         )
         .bind(tenant)
         .bind(id)
-        .fetch_one(pool)
+        .fetch_one(db)
         .await
         .map_err(storage_err)?
     } else {
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_retention r JOIN sources s ON s.tenant_id=r.tenant_id AND s.source_id=r.source_id WHERE r.tenant_id=$1 AND r.denied AND s.shape_ref=$2)")
-            .bind(tenant).bind(id).fetch_one(pool).await.map_err(storage_err)?
+            .bind(tenant).bind(id).fetch_one(db).await.map_err(storage_err)?
     };
     if found {
         Err(denied())

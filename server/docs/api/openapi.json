@@ -3957,7 +3957,7 @@
         "tags": [
           "retrieval"
         ],
-        "summary": "Build (or re-activate) the index for a shape — side-by-side + atomic flip.",
+        "summary": "Build (or re-activate) the index for a shape — side-by-side + atomic flip.\nWith `activate=false` the serving version stays as it is.",
         "operationId": "build_index",
         "parameters": [
           {
@@ -3977,6 +3977,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "activate",
+            "in": "query",
+            "description": "false builds the version without activating it (default true)",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -3989,6 +3998,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "rw required, or activation needs two-person approval"
           }
         }
       }

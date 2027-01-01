@@ -1927,3 +1927,92 @@ async fn isolated_outcomes_are_recorded_distinctly_and_deferral_never_escalates(
         "a parser failure escalates under the v1.4 rule; over-budget does not by default          (maintainer decision, 20 November 2026) and deferral never does"
     );
 }
+
+/// Building without activation leaves the serving version and its watermark
+/// alone. A conditional activation changes nothing once the pointer moved.
+#[tokio::test]
+async fn shape_activation_compares_the_version_in_use() {
+    let Some(url) = test_url() else { return };
+    let tenant = fresh_tenant("shape-activation");
+    let r = retrieval_for(&url, &tenant).await;
+    let pool = PgStore::connect(&url, &tenant)
+        .await
+        .unwrap()
+        .pool()
+        .clone();
+    let shape = "notes@1";
+    let add = |name: &'static str| {
+        let r = &r;
+        async move {
+            r.put_source("", "text/plain", name, Some(shape), name.as_bytes())
+                .await
+                .unwrap();
+        }
+    };
+    let swap = |index: String, expected: Option<String>| {
+        let (r, pool) = (&r, &pool);
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let done = r
+                .activate_index_cas_in(&mut tx, shape, &index, expected.as_deref())
+                .await;
+            if matches!(done, Ok(true)) {
+                tx.commit().await.unwrap();
+            }
+            done
+        }
+    };
+
+    add("one.txt").await;
+    let one = r.build_index_version(shape, 400, 1).await.unwrap();
+    assert!(!one.active);
+    assert!(r.index_version(shape).await.is_err());
+    assert!(!swap(one.id.clone(), Some("other".into())).await.unwrap());
+    assert!(swap(one.id.clone(), None).await.unwrap());
+
+    // The same sources again: no version change, so no newer watermark either.
+    let again = r.build_index_version(shape, 400, 9).await.unwrap();
+    assert_eq!((again.id.as_str(), again.active), (one.id.as_str(), true));
+    assert_eq!(r.index_version(shape).await.unwrap().event_watermark, 1);
+    // The runbook build refreshes it without activating, an activating build too.
+    for (watermark, activate) in [(5, false), (9, true)] {
+        let same = r
+            .build_index(shape, 400, watermark, activate)
+            .await
+            .unwrap();
+        assert_eq!((same.id.as_str(), same.active), (one.id.as_str(), true));
+        let serving = r.index_version(shape).await.unwrap();
+        assert_eq!(serving.event_watermark, watermark);
+    }
+
+    add("two.txt").await;
+    let two = r.build_index_version(shape, 400, 10).await.unwrap();
+    add("three.txt").await;
+    let three = r.build_index_version(shape, 400, 11).await.unwrap();
+    // Two changes from the same starting point: exactly one of them counts.
+    let (a, b) = tokio::join!(
+        swap(two.id.clone(), Some(one.id.clone())),
+        swap(three.id.clone(), Some(one.id.clone()))
+    );
+    assert_ne!(a.unwrap(), b.unwrap());
+    let active: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM index_versions WHERE tenant_id=$1 AND active")
+            .bind(&tenant)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(active.len(), 1);
+    assert!(active[0] == two.id || active[0] == three.id);
+
+    // An unknown ID or one of another shape never deactivates the serving version.
+    r.put_source("", "text/plain", "memo.txt", Some("memos@1"), b"memo")
+        .await
+        .unwrap();
+    let other = r.build_index_version("memos@1", 400, 12).await.unwrap();
+    for wrong in ["missing", other.id.as_str()] {
+        assert!(swap(wrong.into(), Some(active[0].clone())).await.is_err());
+        assert!(r.activate_index(shape, wrong).await.is_err());
+        assert_eq!(r.index_version(shape).await.unwrap().id, active[0]);
+    }
+    assert!(r.index_version("memos@1").await.is_err());
+}

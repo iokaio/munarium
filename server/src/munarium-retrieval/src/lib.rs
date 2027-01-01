@@ -994,6 +994,42 @@ impl Retrieval {
             .await
     }
 
+    /// Build or find a version and leave the serving version as it is.
+    pub async fn build_index_version(
+        &self,
+        shape_ref: &str,
+        max_chars: usize,
+        watermark_seq: u64,
+    ) -> Result<IndexVersion> {
+        self.pg
+            .build_index_version(shape_ref, max_chars, watermark_seq)
+            .await
+    }
+
+    /// Serialize a reviewed activation with the version comparison.
+    pub async fn lock_shape_activation(
+        &self,
+        tx: &mut munarium_retrieval_pg::ActivationTransaction<'_>,
+        shape_ref: &str,
+    ) -> Result<()> {
+        self.pg.lock_shape_activation(tx, shape_ref).await
+    }
+
+    /// Keep the serving guard and consume the decision in the same
+    /// transaction as the active pointer update.
+    pub async fn activate_index_cas_in(
+        &self,
+        tx: &mut munarium_retrieval_pg::ActivationTransaction<'_>,
+        shape_ref: &str,
+        index_id: &str,
+        expected_active: Option<&str>,
+    ) -> Result<bool> {
+        self.guard_activation("shape", shape_ref, index_id).await?;
+        self.pg
+            .activate_index_cas_in(tx, shape_ref, index_id, expected_active)
+            .await
+    }
+
     pub async fn activate_index(&self, shape_ref: &str, index_id: &str) -> Result<()> {
         self.guard_activation("shape", shape_ref, index_id).await?;
         self.pg.activate_index(shape_ref, index_id).await

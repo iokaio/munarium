@@ -168,6 +168,11 @@ for registry availability, digests and public signing instructions. The detailed
   all replicas with the same list. An absent or empty list keeps the current
   behavior.
 
+- `POST /v1/indexes/{shape_ref}/build` accepts `activate=false` to build a
+  version without serving it. The new approval name `shape.index.activate`
+  requires two people for the activation and refuses the one-call form. Update
+  all replicas before using either.
+
 - Inference and evidence reports take their default end from the PostgreSQL
   clock. A Server clock behind the database no longer hides the newest entries.
 

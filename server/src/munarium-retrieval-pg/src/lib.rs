@@ -45,6 +45,15 @@ use std::sync::Arc;
 
 use index_build_metrics::{IndexBuildKind, IndexBuildObserver, IndexBuildPhase, IndexBuildTimer};
 
+/// What a finished shape build may change besides its own version.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterBuild {
+    Activate,
+    /// Runbooks activate at a later step but refresh the watermark here.
+    Refresh,
+    KeepServing,
+}
+
 /// Borrowed by the facade when activation is part of a larger decision.
 pub type ActivationTransaction<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
@@ -55,6 +64,7 @@ pub mod export;
 mod extraction_cache;
 pub use extraction_cache::cache_reservation;
 mod filter_sources;
+mod shape_activation;
 pub use filter_sources::SourceFilter;
 pub mod index_build_metrics;
 pub mod provenance;
@@ -1104,43 +1114,6 @@ impl PgRetrieval {
         })
     }
 
-    /// Atomic cutover: flip the active pointer to `index_id`. Scoped to
-    /// LEGACY shape-scoped indexes (`collection_id IS NULL`) so a v1 cutover
-    /// on a shape that a v2 collection also uses never deactivates the
-    /// collection's index — the two active pointers are independent.
-    pub async fn activate_index(&self, shape_ref: &str, index_id: &str) -> Result<()> {
-        self.assert_scope_readable("shape", shape_ref).await?;
-        let mut tx = self.pool.begin().await.map_err(storage_err)?;
-        sqlx::query(
-            "UPDATE index_versions SET active = false, deactivated_at = now()
-              WHERE tenant_id = $1 AND shape_ref = $2 AND active AND collection_id IS NULL",
-        )
-        .bind(&self.tenant_id)
-        .bind(shape_ref)
-        .execute(&mut *tx)
-        .await
-        .map_err(storage_err)?;
-        let updated = sqlx::query(
-            "UPDATE index_versions
-                SET active = true, activated_at = COALESCE(activated_at, now()),
-                    deactivated_at = NULL
-              WHERE tenant_id = $1 AND id = $2 AND collection_id IS NULL",
-        )
-        .bind(&self.tenant_id)
-        .bind(index_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(storage_err)?;
-        if updated.rows_affected() == 0 {
-            return Err(KernelError::NotFound {
-                kind: "index",
-                id: index_id.to_string(),
-            });
-        }
-        tx.commit().await.map_err(storage_err)?;
-        Ok(())
-    }
-
     /// Deterministic verification of a built index: it has chunks, and a
     /// self-query over the first chunk's leading words retrieves something.
     pub async fn verify_index(&self, index_id: &str) -> Result<serde_json::Value> {
@@ -1235,8 +1208,36 @@ impl PgRetrieval {
     ) -> Result<IndexVersion> {
         let mut timer =
             IndexBuildTimer::start(self.index_build_observer.as_deref(), IndexBuildKind::Shape);
+        let after = if activate {
+            AfterBuild::Activate
+        } else {
+            AfterBuild::Refresh
+        };
         let result = self
-            .build_shape_index(shape_ref, max_chars, watermark_seq, activate, &mut timer)
+            .build_shape_index(shape_ref, max_chars, watermark_seq, after, &mut timer)
+            .await;
+        timer.finish(&result);
+        result
+    }
+
+    /// Build or find the version without changing what the shape serves.
+    /// An identical version that is already active keeps its watermark.
+    pub async fn build_index_version(
+        &self,
+        shape_ref: &str,
+        max_chars: usize,
+        watermark_seq: u64,
+    ) -> Result<IndexVersion> {
+        let mut timer =
+            IndexBuildTimer::start(self.index_build_observer.as_deref(), IndexBuildKind::Shape);
+        let result = self
+            .build_shape_index(
+                shape_ref,
+                max_chars,
+                watermark_seq,
+                AfterBuild::KeepServing,
+                &mut timer,
+            )
             .await;
         timer.finish(&result);
         result
@@ -1247,7 +1248,7 @@ impl PgRetrieval {
         shape_ref: &str,
         max_chars: usize,
         watermark_seq: u64,
-        activate: bool,
+        after: AfterBuild,
         timer: &mut IndexBuildTimer<'_>,
     ) -> Result<IndexVersion> {
         let max_chars = self.chunk_limit(max_chars);
@@ -1390,18 +1391,22 @@ impl PgRetrieval {
         if !deferred.skipped().is_empty() {
             deferred.finish(&self.tenant_id, &format!("shape:{shape_ref}"));
         }
-        // refresh the watermark on re-activation of an identical version
+        // Refresh the watermark of an identical version. An unchanged value
+        // leaves the row alone, so a pending approval stays valid.
         sqlx::query(
-            "UPDATE index_versions SET watermark_seq = $3 WHERE tenant_id = $1 AND id = $2",
+            "UPDATE index_versions SET watermark_seq = $3
+              WHERE tenant_id = $1 AND id = $2 AND watermark_seq IS DISTINCT FROM $3
+                AND ($4 OR NOT active)",
         )
         .bind(&self.tenant_id)
         .bind(&index_id)
         .bind(watermark_seq)
+        .bind(after != AfterBuild::KeepServing)
         .execute(&self.pool)
         .await
         .map_err(storage_err)?;
 
-        if activate {
+        if after == AfterBuild::Activate {
             self.activate_index(shape_ref, &index_id).await?;
         }
         self.index_version_by_id(&index_id).await

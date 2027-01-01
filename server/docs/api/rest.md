@@ -289,7 +289,7 @@ current `expected_revision`. [Console collection and token reviews](../guides/co
 | | `GET /v1/versions/{id}/context?scope=&budget_tokens=&as_of_seq=` | `ComposeContext` |
 | | `POST/GET /v1/versions/{id}/counters` · `PUT/GET /v1/versions/{id}/digests` | `RecordCounts`/`CounterTotals` · `UpsertDigest`/`ListDigests` |
 | Retrieval | `POST /v1/search` | `HybridSearch` |
-| | `GET /v1/indexes/{shape_ref}` · `POST /v1/indexes/{shape_ref}/build?version_id=` | `GetIndexVersion` |
+| | `GET /v1/indexes/{shape_ref}` · `POST /v1/indexes/{shape_ref}/build?version_id=&activate=` | `GetIndexVersion` |
 | Ingest | `PUT /v1/sources` (body = bytes; `X-Content-Sha256` verified before commit) | `PutSource` |
 | | `GET /v1/sources/{source_id}` — metadata, never the bytes: `source_id`, `filename`, `media_type`, `content_hash`, `bytes_len`, `storage_backend`, `blob_uri`, `extraction_status`, `extraction_method`, `created_at` | `ServerApiService` |
 | | `POST /v1/versions/{id}/ingests` | `RecordIngest` |

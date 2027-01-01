@@ -22,6 +22,7 @@ const AREAS: &[Area] = &[
             "source.retention.deny",
             "source.retention.erase",
             "index.promote",
+            "shape.index.activate",
             "application.register",
             "application.replace",
             "application.set-state",

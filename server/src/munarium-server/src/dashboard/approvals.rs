@@ -27,6 +27,7 @@ pub(crate) const ACTIONS: &[&str] = &[
     "source.retention.erase",
     "index.promote",
     "collection.index.activate",
+    "shape.index.activate",
     "token.issue",
     "token.revoke",
     "console-session.revoke",
@@ -137,6 +138,12 @@ enum Command {
         index_version_id: String,
         expected_active: Option<String>,
     },
+    #[serde(rename = "shape.index.activate")]
+    ActivateShape {
+        shape_ref: String,
+        index_version_id: String,
+        expected_active: Option<String>,
+    },
     #[serde(rename = "application")]
     Application { request: ApplicationCommand },
 }
@@ -146,6 +153,9 @@ impl Command {
         match self {
             Self::Activate { collection_id, .. } => Some(collection_id),
             Self::Promote {
+                index_version_id, ..
+            }
+            | Self::ActivateShape {
                 index_version_id, ..
             } => Some(index_version_id),
             _ => None,
@@ -161,6 +171,7 @@ impl Command {
             Self::Session { .. } => "console-session.revoke",
             Self::Promote { .. } => "index.promote",
             Self::Activate { .. } => "collection.index.activate",
+            Self::ActivateShape { .. } => "shape.index.activate",
             Self::Application { request } => request.approval_action().ok_or(INVALID)?,
         })
     }
@@ -187,6 +198,29 @@ impl Command {
                     .await
                     .map_err(failure)?;
                 Target::Activation(collection_id, index_version_id)
+            }
+            Self::ActivateShape {
+                shape_ref,
+                index_version_id,
+                expected_active,
+            } => {
+                state
+                    .retrieval_for(tenant)
+                    .map_err(failure)?
+                    .lock_shape_activation(tx, shape_ref)
+                    .await
+                    .map_err(failure)?;
+                let rows = store::shape_versions(tx, tenant, shape_ref, index_version_id)
+                    .await
+                    .map_err(failure)?;
+                if !rows.iter().any(|(id, ..)| id == index_version_id) {
+                    return Err(INVALID);
+                }
+                let active = rows.iter().filter(|(_, active, _)| *active);
+                if !active.map(|(id, ..)| id).eq(expected_active) {
+                    return Err(STALE);
+                }
+                return Ok(json!(rows));
             }
             Self::Application { request } => match request {
                 App::Register { .. } => Target::New,
@@ -269,6 +303,26 @@ impl Command {
                     .activate_collection_index_cas_in(
                         tx,
                         &collection_id,
+                        &index_version_id,
+                        expected_active.as_deref(),
+                    )
+                    .await
+                    .map_err(failure)?
+                {
+                    return Err(STALE);
+                }
+            }
+            Self::ActivateShape {
+                shape_ref,
+                index_version_id,
+                expected_active,
+            } => {
+                if !state
+                    .retrieval_for(tenant)
+                    .map_err(failure)?
+                    .activate_index_cas_in(
+                        tx,
+                        &shape_ref,
                         &index_version_id,
                         expected_active.as_deref(),
                     )

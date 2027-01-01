@@ -22,7 +22,7 @@ impl Fixture {
         let path = dir.path().join("operators.yaml");
         let tenant = format!("approvals-{}", uuid::Uuid::new_v4().simple());
         let rules=format!("version: 1
-approvals: [source.retention.deny, source.retention.erase, index.promote, collection.index.activate, token.issue, token.revoke, application.register, application.replace, application.set-state, application.issue-key, application.revoke-key, console-session.revoke]
+approvals: [source.retention.deny, source.retention.erase, index.promote, collection.index.activate, shape.index.activate, token.issue, token.revoke, application.register, application.replace, application.set-state, application.issue-key, application.revoke-key, console-session.revoke]
 operators:
   - {{match: {{subject: proposer}}, tenant: {tenant}, server: mgmt}}
   - {{match: {{subject: reviewer}}, tenant: {tenant}, server: mgmt}}
@@ -118,6 +118,8 @@ async fn two_person_static_writes_are_refused() {
             "w",
             json!({"expected_staged_generation":1}),
         ),
+        ("/v1/indexes/notes%401/build", "w", json!({})),
+        ("/v1/indexes/notes%401/build?activate=true", "w", json!({})),
         (
             "/v1/access-tokens",
             "m",
@@ -487,6 +489,252 @@ async fn two_person_promotion_requires_approval_on_the_bridge() {
     let status = grpc.promote_artifact(req).await.unwrap_err();
     assert_eq!(status.code(), tonic::Code::PermissionDenied);
     assert!(status.message().contains("approvals"));
+}
+
+#[tokio::test]
+async fn two_person_shape_activation_is_refused_on_the_bridge() {
+    use munarium_proto::mmp::v1::{self as pb, server_api_service_server::ServerApiService};
+    let Some(f) = Fixture::create().await else {
+        return;
+    };
+    f.add_note("one.txt").await;
+    let grpc = crate::grpc_api::ServerApiSvc::new(f.state.clone());
+    let build = |activate: Option<&str>| {
+        let mut req = tonic::Request::new(pb::ServerApiRequest {
+            path_parameters: [("shape_ref".to_string(), "notes@1".to_string())]
+                .into_iter()
+                .collect(),
+            query_parameters: activate
+                .map(|value| pb::ServerApiParameter {
+                    name: "activate".into(),
+                    value: value.into(),
+                })
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        });
+        req.metadata_mut()
+            .insert("authorization", "Bearer w".parse().unwrap());
+        grpc.build_index(req)
+    };
+    for activate in [None, Some("true")] {
+        let status = build(activate).await.unwrap_err();
+        assert_eq!(status.code(), tonic::Code::PermissionDenied);
+        assert!(status.message().contains("approvals"));
+    }
+    let reply = build(Some("false")).await.unwrap().into_inner();
+    let built: Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(built["active"], false);
+}
+
+impl Fixture {
+    async fn add_note(&self, name: &str) {
+        self.state
+            .retrieval_for(&self.tenant)
+            .unwrap()
+            .put_source("", "text/plain", name, Some("notes@1"), name.as_bytes())
+            .await
+            .unwrap();
+    }
+
+    async fn build_notes(&self, query: &str) -> Value {
+        let response = self
+            .write(
+                &format!("/v1/indexes/notes%401/build{query}"),
+                "w",
+                json!({}),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_str(&body_string(response).await).unwrap()
+    }
+
+    async fn serving_notes(&self) -> Option<(String, u64)> {
+        match self
+            .state
+            .retrieval_for(&self.tenant)
+            .unwrap()
+            .index_version("notes@1")
+            .await
+        {
+            Ok(version) => Some((version.id, version.event_watermark)),
+            Err(munarium_core::KernelError::NotFound { .. }) => None,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    async fn approve_target(
+        &self,
+        person: &Person,
+        (url, digest): &(String, String),
+        confirm: &str,
+        credential: &str,
+    ) -> StatusCode {
+        self.act(
+            person,
+            url,
+            &[
+                ("digest", digest),
+                ("decision", "approve"),
+                ("confirm", confirm),
+                ("rw_token", credential),
+            ],
+        )
+        .await
+        .status()
+    }
+}
+
+/// The decision names one finished version and the version it replaces.
+#[tokio::test]
+async fn two_person_shape_activation_binds_the_version_and_the_one_it_replaces() {
+    let Some(f) = Fixture::create().await else {
+        return;
+    };
+    let first = f.login("proposer", "staff-1").await;
+    let second = f.login("reviewer", "staff-2").await;
+    let retrieval = f.state.retrieval_for(&f.tenant).unwrap();
+    let command = |index: &str, expected: Option<&str>| {
+        json!({"action":"shape.index.activate","shape_ref":"notes@1",
+            "index_version_id":index,"expected_active":expected})
+    };
+
+    f.add_note("one.txt").await;
+    let one = f.build_notes("?activate=false").await;
+    assert_eq!(one["active"], false);
+    let one = one["index_version"].as_str().unwrap().to_string();
+    assert_eq!(f.serving_notes().await, None);
+
+    // A version that does not exist, or a wrong current version, is not filed.
+    for (body, status) in [
+        (command("missing", None), StatusCode::UNPROCESSABLE_ENTITY),
+        (command(&one, Some("missing")), StatusCode::CONFLICT),
+    ] {
+        let response = f
+            .act(
+                &first,
+                "/admin/approvals",
+                &[("reason", "sample"), ("command", &body.to_string())],
+            )
+            .await;
+        assert_eq!(response.status(), status);
+    }
+
+    let request = f.file(&first, &second, command(&one, None)).await;
+    let duplicate = f.file(&first, &second, command(&one, None)).await;
+    for (confirm, credential) in [("notes@1", "w"), (one.as_str(), "m")] {
+        assert_eq!(
+            f.approve_target(&second, &request, confirm, credential)
+                .await,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        f.approve_target(&first, &request, &one, "w").await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(f.serving_notes().await, None);
+    // Building the unchanged sources again leaves the request valid.
+    assert_eq!(f.build_notes("?activate=false").await["index_version"], one);
+    assert_eq!(
+        f.approve_target(&second, &request, &one, "w").await,
+        StatusCode::OK
+    );
+    assert_eq!(f.serving_notes().await.unwrap().0, one);
+    assert_eq!(
+        f.approve_target(&second, &duplicate, &one, "w").await,
+        StatusCode::CONFLICT
+    );
+
+    // Another version becomes active between the request and the decision.
+    f.add_note("two.txt").await;
+    let two = f.build_notes("?activate=false").await;
+    let two = two["index_version"].as_str().unwrap().to_string();
+    f.add_note("three.txt").await;
+    let three = f.build_notes("?activate=false").await;
+    let three = three["index_version"].as_str().unwrap().to_string();
+    let request = f.file(&first, &second, command(&two, Some(&one))).await;
+    retrieval.activate_index("notes@1", &three).await.unwrap();
+    assert_eq!(
+        f.approve_target(&second, &request, &two, "w").await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(f.serving_notes().await.unwrap().0, three);
+
+    // The requested version itself changes between the request and the decision.
+    let request = f.file(&first, &second, command(&two, Some(&three))).await;
+    sqlx::query("UPDATE index_versions SET watermark_seq=7 WHERE tenant_id=$1 AND id=$2")
+        .bind(&f.tenant)
+        .bind(&two)
+        .execute(f.state.pg_pool().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        f.approve_target(&second, &request, &two, "w").await,
+        StatusCode::CONFLICT
+    );
+
+    // An index of a collection with the same shape is no valid target.
+    let col = retrieval
+        .ensure_collection("articles", "notes@1", 1, &[], None)
+        .await
+        .unwrap();
+    let source = retrieval
+        .put_source("", "text/plain", "four.txt", None, b"four")
+        .await
+        .unwrap()
+        .0;
+    retrieval.bind_source(&col.id, &source, None).await.unwrap();
+    let other = retrieval
+        .build_collection_index(&col.id, 400, 1, false)
+        .await
+        .unwrap();
+    let response = f
+        .act(
+            &first,
+            "/admin/approvals",
+            &[
+                ("reason", "sample"),
+                ("command", &command(&other.id, Some(&three)).to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(f.serving_notes().await.unwrap().0, three);
+
+    let actions: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT action,count(DISTINCT subject) FROM console_actions
+          WHERE tenant_id=$1 AND action IN ('approval.file','approval.approve')
+            AND outcome='ok' GROUP BY action ORDER BY action",
+    )
+    .bind(&f.tenant)
+    .fetch_all(f.state.pg_pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(
+        actions,
+        [("approval.approve".into(), 1), ("approval.file".into(), 1)]
+    );
+}
+
+#[tokio::test]
+async fn two_person_unconfigured_shape_build_still_activates() {
+    let Some(f) = Fixture::configured(false).await else {
+        return;
+    };
+    f.add_note("one.txt").await;
+    let one = f.build_notes("").await;
+    assert_eq!(one["active"], true);
+    let one = one["index_version"].as_str().unwrap().to_string();
+    f.add_note("two.txt").await;
+    let two = f.build_notes("?activate=false").await;
+    assert_eq!(two["active"], false);
+    assert_eq!(f.serving_notes().await.unwrap().0, one);
+    assert_eq!(
+        f.build_notes("?activate=true").await["index_version"],
+        two["index_version"]
+    );
+    assert_eq!(f.serving_notes().await.unwrap().0, two["index_version"]);
 }
 
 #[tokio::test]

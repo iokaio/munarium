@@ -1166,10 +1166,13 @@ async fn record_ingest(
 }
 
 /// Build (or re-activate) the index for a shape — side-by-side + atomic flip.
+/// With `activate=false` the serving version stays as it is.
 #[utoipa::path(post, path = "/v1/indexes/{shape_ref}/build",
     params(("shape_ref" = String, Path, description = "name@version"),
-           ("version_id" = Option<String>, Query, description = "lineage whose head becomes the envelope watermark")),
-    responses((status = 200, body = dto::IndexStatusResponse)), tag = "retrieval")]
+           ("version_id" = Option<String>, Query, description = "lineage whose head becomes the envelope watermark"),
+           ("activate" = Option<bool>, Query, description = "false builds the version without activating it (default true)")),
+    responses((status = 200, body = dto::IndexStatusResponse),
+        (status = 403, description = "rw required, or activation needs two-person approval")), tag = "retrieval")]
 async fn build_index(
     State(state): State<Arc<AppState>>,
     Path(shape_ref): Path<String>,
@@ -1177,6 +1180,10 @@ async fn build_index(
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::IndexStatusResponse>> {
     let (ctx, store) = auth(&state, &headers).await?;
+    let activate = q.activate.unwrap_or(true);
+    if activate {
+        crate::dashboard::approvals::guard(&state, "shape.index.activate")?;
+    }
     ctx.require_rw()?;
     state.ensure_shapes_loaded(&ctx.tenant_id).await?;
     let retrieval = state.retrieval_for(&ctx.tenant_id)?;
@@ -1187,15 +1194,22 @@ async fn build_index(
         Some(v) => store.head(v).await?,
         None => 0,
     };
-    let iv = retrieval
-        .build_index(&shape_ref, max_chars, watermark, true)
-        .await?;
+    let iv = if activate {
+        retrieval
+            .build_index(&shape_ref, max_chars, watermark, true)
+            .await?
+    } else {
+        retrieval
+            .build_index_version(&shape_ref, max_chars, watermark)
+            .await?
+    };
     Ok(Json(iv.convert()))
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct BuildIndexQuery {
     version_id: Option<String>,
+    activate: Option<bool>,
 }
 
 #[utoipa::path(get, path = "/v1/indexes/{shape_ref}",

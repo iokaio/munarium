@@ -186,16 +186,25 @@ the command's `action` unless the table describes a wrapper.
 | `source.retention.erase` | `path` denies the source and requests cleanup of the PostgreSQL original. Holds and other owners can still block cleanup. |
 | `index.promote` | `index_version_id`, `expected_staged_generation` and `expected_serving_generation` (zero for no serving binding). The usual fleet and artifact checks apply. |
 | `collection.index.activate` | `collection_id`, `index_version_id` and `expected_active` (null for no active version). This covers the explicit collection pointer change. |
+| `shape.index.activate` | `shape_ref`, `index_version_id` and `expected_active` (null for no active version). This covers the activation of a finished shape version, not the start of its build. While the name is listed, `POST /v1/indexes/{shape_ref}/build` is refused unless it has `activate=false`. A version 1 runbook can still activate a shape index through its own cutover step, which one person may approve. |
 | `token.issue` | `request` contains the access-token issue body. |
 | `token.revoke` | `jti` identifies the token. This also gates application management and application-grant revocation of the same token. |
 | `console-session.revoke` | `session_id` is the public ID for administrative revocation. Personal sign-out remains available. |
 | `application.register`, `application.replace`, `application.set-state`, `application.issue-key`, `application.revoke-key` | Use `{"action":"application","request":{...}}` with the existing application management body. Its inner `action` is `register`, `replace`, `set_state`, `issue_key` or `revoke_key`. The inner `revoke_token` command uses `token.revoke`. |
 
+To change a shape index under `shape.index.activate`, first build it with
+`POST /v1/indexes/{shape_ref}/build?activate=false`. The reply contains
+the version ID. The shape keeps serving its present version and that
+version's watermark. Then file the request with that ID, so that its ten
+minutes start after the build. The request becomes stale when either
+version changes. A build of unchanged sources finds the version that is
+already active and cannot refresh its watermark through this list.
+Update all replicas before using `activate=false`, because an older
+replica ignores it and activates the version.
+
 Holds, release of holds, runbook cutover, inference enrollment, application
 description, key exchange, listing and receipt lookup remain separate
-operations. `POST /v1/indexes/{shape_ref}/build` builds and activates a
-shape index in one call. No setting in `approvals` covers that route,
-including `index.promote` and `collection.index.activate`.
+operations.
 Server has no console editor for sign-in configuration.
 Static, management, shared and asserted identities cannot perform a listed
 change. The ordinary API and console actions return
@@ -206,7 +215,7 @@ operation.
 
 A different named person opens the request, checks the exact arguments,
 reason, versions and digest, and approves or declines within ten minutes.
-For either index change the approver must also type the target ID and
+For each index change the approver must also type the target ID and
 provide an `rw` credential for the same tenant. The credential stays out of
 the request record. Both people must have `approvals.read` and the target
 permission including its page read. The proposer needs `approval.file`.

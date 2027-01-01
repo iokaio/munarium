@@ -188,6 +188,27 @@ pub enum Target<'a> {
     Application(&'a str),
 }
 
+/// The active versions of a shape and the requested one, as (id, active,
+/// row version). Collection indexes of the same shape are separate.
+pub async fn shape_versions(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: &str,
+    shape: &str,
+    index: &str,
+) -> Result<Vec<(String, bool, String)>> {
+    tenant_query("SELECT id,active,xmin::text FROM index_versions", tenant)
+        .push(
+            " AND shape_ref=$2 AND collection_id IS NULL AND (active OR id=$3)
+            ORDER BY id FOR UPDATE",
+        )
+        .build_query_as()
+        .bind(shape)
+        .bind(index)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage_err)
+}
+
 /// Record row versions rather than copying protected target contents into
 /// the proposal. All changes use the same transaction as the comparison.
 pub async fn version(
