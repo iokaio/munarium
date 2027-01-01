@@ -12322,7 +12322,8 @@ argue with them:
   the window resets whole rather than refilling), checked before every
   call. Exhaustion is a typed rate-limit error, not a surprise invoice.
   Budgets are per provider config, and provider configs are per tenant,
-  so a noisy tenant throttles itself.
+  so a noisy tenant throttles itself. All Servers of one database count
+  together.
 - **Tier routing** keeps model names out of application code: a runbook's
   `models:` block sets per-task defaults (`completion`, `validation`,
   `embedding`) as `tier: fast|capable|frontier`, resolved through the

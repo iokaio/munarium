@@ -296,6 +296,174 @@ async fn total_cap_two_postgres_instances_admit_one_http_attempt() {
     );
 }
 
+/// Servers of one database with a provider that counts its calls and fails
+/// the ones for the model `broken`.
+struct RateFixture {
+    url: String,
+    tenant: String,
+    endpoint: String,
+    calls: Arc<AtomicUsize>,
+    _server: Abort,
+}
+
+impl RateFixture {
+    async fn new() -> Option<Self> {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("unavailable: isolated PostgreSQL not configured");
+            return None;
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let app = axum::Router::new().route(
+            "/api/chat",
+            axum::routing::post(move |Json(body): Json<Value>| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if body["model"] == "broken" {
+                        return (StatusCode::BAD_REQUEST, Json(json!({})));
+                    }
+                    (StatusCode::OK, Json(json!({"message":{"content":"ok"},"done":true,"done_reason":"stop","prompt_eval_count":2,"eval_count":1})))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let _server = Abort(tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap()
+        }));
+        Some(Self {
+            url,
+            tenant: format!("rate-{}", uuid::Uuid::new_v4()),
+            endpoint,
+            calls,
+            _server,
+        })
+    }
+
+    async fn server(&self) -> Arc<AppState> {
+        test_state(Some(self.url.clone())).await
+    }
+
+    async fn apply(&self, state: &AppState, budgets: &str) {
+        let endpoint = &self.endpoint;
+        let yaml = format!("apiVersion: munarium.ioka.io/v1\nkind: ProviderConfig\nmetadata: {{name: fixture}}\nspec:\n  provider: ollama\n  endpoint: {endpoint}\n  budgets: {{{budgets}}}\n");
+        state
+            .providers
+            .apply(state, &self.tenant, &yaml)
+            .await
+            .unwrap();
+    }
+
+    async fn call(&self, state: &Arc<AppState>, model: &str) -> Result<()> {
+        let store = state.store_for(&self.tenant).await.unwrap();
+        let request = json!({"model":model,"prompt":"test","max_tokens":9});
+        op_complete(
+            state,
+            &self.tenant,
+            store.as_ref(),
+            "fixture",
+            serde_json::from_value(request).unwrap(),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn end_window(&self, state: &AppState) {
+        sqlx::query("UPDATE provider_rate_windows SET started_at = started_at - interval '61 seconds' WHERE tenant_id = $1")
+            .bind(&self.tenant)
+            .execute(state.pg_pool().unwrap())
+            .await
+            .unwrap();
+    }
+}
+
+fn exhausted(result: Result<()>, limit: &str) {
+    match result {
+        Err(KernelError::RateLimited(text)) => assert_eq!(text, format!("{limit} exhausted")),
+        other => panic!("expected {limit} to be used up, got {other:?}"),
+    }
+}
+
+/// No Server is told how many there are. A third one that starts later finds
+/// the same count, and a changed limit keeps it.
+#[tokio::test]
+async fn provider_rate_limit_is_one_count_for_every_server() {
+    let Some(f) = RateFixture::new().await else {
+        return;
+    };
+    let (a, b) = (f.server().await, f.server().await);
+    f.apply(&a, "rpm: 3").await;
+    f.call(&a, "fixture").await.unwrap();
+    f.call(&b, "fixture").await.unwrap();
+    // A failed call was counted before it was made, and stays counted.
+    assert!(matches!(
+        f.call(&b, "broken").await,
+        Err(KernelError::Provider(_))
+    ));
+    exhausted(f.call(&a, "fixture").await, "rpm budget 3");
+    exhausted(f.call(&b, "fixture").await, "rpm budget 3");
+    let c = f.server().await;
+    exhausted(f.call(&c, "fixture").await, "rpm budget 3");
+    assert_eq!(f.calls.load(Ordering::SeqCst), 3);
+
+    // A learns the new limit at once, B after MUNARIUM_REGISTRY_TTL_SECS. Both
+    // add to the same count, and a changed limit does not clear it.
+    f.apply(&a, "rpm: 5").await;
+    f.call(&a, "fixture").await.unwrap();
+    exhausted(f.call(&b, "fixture").await, "rpm budget 3");
+    f.call(&a, "fixture").await.unwrap();
+    exhausted(f.call(&a, "fixture").await, "rpm budget 5");
+
+    f.end_window(&a).await;
+    f.call(&b, "fixture").await.unwrap();
+}
+
+#[tokio::test]
+async fn provider_token_limit_is_one_count_for_every_server() {
+    let Some(f) = RateFixture::new().await else {
+        return;
+    };
+    let (a, b) = (f.server().await, f.server().await);
+    let units = fixture_estimate("fixture", None).total().unwrap();
+    f.apply(&a, &format!("tpm: {}", 2 * units)).await;
+    f.call(&a, "fixture").await.unwrap();
+    f.call(&b, "fixture").await.unwrap();
+    let limit = format!("tpm budget {}", 2 * units);
+    exhausted(f.call(&a, "fixture").await, &limit);
+    exhausted(f.call(&b, "fixture").await, &limit);
+    // One call alone above the limit is refused in an empty window too.
+    f.apply(&a, &format!("tpm: {}", units - 1)).await;
+    f.end_window(&a).await;
+    exhausted(
+        f.call(&a, "fixture").await,
+        &format!("tpm budget {}", units - 1),
+    );
+}
+
+#[tokio::test]
+async fn parallel_calls_on_three_servers_keep_the_provider_limit() {
+    let Some(f) = RateFixture::new().await else {
+        return;
+    };
+    let servers = [f.server().await, f.server().await, f.server().await];
+    f.apply(&servers[0], "rpm: 7").await;
+    let f = Arc::new(f);
+    let mut calls = tokio::task::JoinSet::new();
+    for i in 0..30 {
+        let (f, server) = (f.clone(), servers[i % 3].clone());
+        calls.spawn(async move { f.call(&server, "fixture").await });
+    }
+    let mut accepted = 0;
+    while let Some(result) = calls.join_next().await {
+        match result.unwrap() {
+            Ok(()) => accepted += 1,
+            refused => exhausted(refused, "rpm budget 7"),
+        }
+    }
+    assert_eq!(accepted, 7);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 7);
+}
+
 #[tokio::test]
 async fn total_cap_cancelled_submission_retains_estimate() {
     let state = test_state(None).await;

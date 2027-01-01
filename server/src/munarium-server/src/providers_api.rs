@@ -154,7 +154,35 @@ pub const DEFAULT_SELECTOR: &str = "default";
 pub struct ProviderEntry {
     pub doc: ProviderConfigDoc,
     pub provider: Box<dyn ModelProvider>,
-    pub budget: RateBudget,
+    /// The rpm and tpm window on the memory store. PostgreSQL has its own.
+    budget: RateBudget,
+}
+
+impl ProviderEntry {
+    /// Counts a call against the rpm and tpm limits. On PostgreSQL all
+    /// replicas count together, however many there are.
+    async fn admit(&self, state: &AppState, tenant: &str, estimated_tokens: u64) -> Result<()> {
+        let limits = &self.doc.spec.budgets;
+        let Some(pool) = state.pg_pool() else {
+            return self.budget.check(estimated_tokens);
+        };
+        if limits.rpm.is_none() && limits.tpm.is_none() {
+            return Ok(());
+        }
+        let mut db = crate::waits::DATABASE
+            .checkout(pool)
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+        munarium_store_pg::provider_rate::admit(
+            &mut db,
+            tenant,
+            &self.doc.metadata.name,
+            limits.rpm.map(|n| n.max(1)),
+            limits.tpm.map(|n| n.max(1)),
+            estimated_tokens,
+        )
+        .await
+    }
 }
 
 pub struct ProviderRegistry {
@@ -164,9 +192,7 @@ pub struct ProviderRegistry {
     /// within the TTL (the N-replica staleness fix, 2026-08-17).
     loaded: Mutex<HashMap<String, std::time::Instant>>,
     /// (tenant, name) -> hash of the yaml the current entry was built from.
-    /// A TTL reload rebuilds only changed entries — a rebuild resets the
-    /// entry's in-memory RateBudget window, so unchanged configs must keep
-    /// their entry.
+    /// A TTL reload rebuilds only changed entries.
     yaml_hashes: Mutex<HashMap<(String, String), String>>,
     /// Synthesized env-backed default configs, keyed by provider family.
     defaults: RwLock<HashMap<String, Arc<ProviderEntry>>>,
@@ -211,7 +237,7 @@ impl ProviderRegistry {
         }
         let name = doc.metadata.name.clone();
         let entry = Arc::new(ProviderEntry {
-            budget: RateBudget::new_shared(&doc.spec.budgets, state.config.replica_count),
+            budget: RateBudget::new(&doc.spec.budgets),
             provider: build_provider(&doc)?,
             doc,
         });
@@ -220,7 +246,7 @@ impl ProviderRegistry {
             .await
             .insert((tenant.to_string(), name.clone()), entry);
         // Record the applied yaml's hash so the next TTL reload sees this
-        // entry as current instead of rebuilding it (and its budget window).
+        // entry as current instead of rebuilding it.
         self.yaml_hashes.lock().await.insert(
             (tenant.to_string(), name.clone()),
             crate::state::request_hash(yaml.as_bytes()),
@@ -336,7 +362,7 @@ impl ProviderRegistry {
                 return Ok(Some(c));
             }
         }
-        if let Some(entry) = self.default_entry(state, family).await {
+        if let Some(entry) = self.default_entry(family).await {
             if resolve_config_credential(&entry.doc.spec).is_ok() {
                 return Ok(Some(entry));
             }
@@ -344,13 +370,13 @@ impl ProviderRegistry {
         Ok(None)
     }
 
-    async fn default_entry(&self, state: &AppState, family: &str) -> Option<Arc<ProviderEntry>> {
+    async fn default_entry(&self, family: &str) -> Option<Arc<ProviderEntry>> {
         if let Some(e) = self.defaults.read().await.get(family) {
             return Some(e.clone());
         }
         let doc = default_config_doc(family)?;
         let entry = Arc::new(ProviderEntry {
-            budget: RateBudget::new_shared(&doc.spec.budgets, state.config.replica_count),
+            budget: RateBudget::new(&doc.spec.budgets),
             provider: build_provider(&doc).ok()?,
             doc,
         });
@@ -387,7 +413,7 @@ impl ProviderRegistry {
                 if let Ok(doc) = parsed {
                     let key = (tenant.to_string(), doc.metadata.name.clone());
                     if self.yaml_hashes.lock().await.get(&key) == Some(&hash) {
-                        continue; // unchanged — keep the entry and its budget window
+                        continue; // unchanged, keep the entry
                     }
                     if let Err(e) = doc.spec.budgets.check_tier_ceilings() {
                         tracing::warn!(
@@ -397,10 +423,7 @@ impl ProviderRegistry {
                         );
                     }
                     let entry = Arc::new(ProviderEntry {
-                        budget: RateBudget::new_shared(
-                            &doc.spec.budgets,
-                            state.config.replica_count,
-                        ),
+                        budget: RateBudget::new(&doc.spec.budgets),
                         provider: build_provider(&doc)?,
                         doc,
                     });
@@ -620,7 +643,7 @@ async fn complete_guarded(
     let estimate =
         munarium_core::provider::CompletionEstimate::for_request(&input, schema.as_ref())?;
     let estimated_units = estimate.total()?;
-    entry.budget.check(estimated_units)?;
+    entry.admit(state, tenant, estimated_units).await?;
     // Daily token cap (spending caps, 2026-09-01): reserve BEFORE the
     // provider call at the same estimate the rpm/tpm bucket consumes, settle
     // to the provider's actual counts after. Keyed per tier — an
@@ -826,7 +849,7 @@ pub async fn op_embed(
     let rate_est = inputs
         .iter()
         .fold(0u64, |n, i| n.saturating_add((i.len() / 4) as u64));
-    entry.budget.check(rate_est)?;
+    entry.admit(state, tenant, rate_est).await?;
 
     let pre_hash = munarium_providers::request_hash(&serde_json::json!({
         "embed": entry.doc.spec.endpoint, "provider": entry.doc.spec.provider,

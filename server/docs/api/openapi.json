@@ -17228,7 +17228,7 @@
               "boolean",
               "null"
             ],
-            "description": "True when more replicas are live than `replica_count` allows: the\nprovider limits are then divided too few ways. Null when unavailable."
+            "description": "True when more replicas are live than `replica_count` states: some\nfleet-wide changes then wait. Null when unavailable."
           },
           "mcp_generation_policy_mismatch": {
             "type": [
@@ -17959,7 +17959,7 @@
           "replica_count": {
             "type": "integer",
             "format": "int32",
-            "description": "`MUNARIUM_REPLICA_COUNT` this process runs with: the divisor of each\nprovider RPM/TPM limit. 1 is also the default when it is unset.",
+            "description": "`MUNARIUM_REPLICA_COUNT` this process runs with. 1 is also the default\nwhen it is unset. Provider limits do not depend on it.",
             "minimum": 0
           },
           "replica_membership": {

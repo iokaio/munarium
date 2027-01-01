@@ -303,7 +303,7 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_CURATION_MAX_TEXT_BYTES` | `2048` | UTF-8 bytes per feedback note or proposal reason |
 | `MUNARIUM_CURATION_MAX_RECORD_BYTES` | `32768` | Bytes per encoded submission and stored record. All three settings must be positive, with text ≤ record ≤ 2 MiB |
 | `MUNARIUM_IDEMPOTENCY_TTL_SECS` | `86400` | idempotency-key retention, pruned by the per-instance janitor; `0` keeps records forever |
-| `MUNARIUM_REPLICA_COUNT` | `1` | instances sharing this database. `>1` arms cluster-mode validation (refuses per-process stores) and divides provider rate budgets so the CLUSTER honors a configured rpm/tpm ([docs/ops/clustering.md](docs/ops/clustering.md)) |
+| `MUNARIUM_REPLICA_COUNT` | `1` | instances sharing this database. `>1` arms cluster-mode validation (refuses per-process stores) ([docs/ops/clustering.md](docs/ops/clustering.md)) |
 | `MUNARIUM_REGISTRY_TTL_SECS` | `15` | shape/provider registry staleness bound across instances; `0` = load-once (single-instance only) — also bounds how fast a `POST /v1/max-tokens` replacement reaches the other replicas |
 | `MUNARIUM_MAX_TOKENS_TURN_COMPLETION` | `2048` | per-call output ceiling for a session turn's answer (the truncation retry pays one 4x re-ask); a runbook's `completion.maxTokens` overrides it, a tenant's `POST /v1/max-tokens` replaces it — see [docs/tokenbudgets.md](docs/tokenbudgets.md) |
 | `MUNARIUM_MAX_TOKENS_QUERY_EXPANSION` | `256` | the `modelQueryExpansion` call (runbook `modelQueryExpansion.maxTokens` overrides) |

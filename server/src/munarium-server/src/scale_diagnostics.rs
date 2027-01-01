@@ -127,8 +127,8 @@ pub struct ReplicaMembership {
     pub status: String,
     /// `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`: the scope of the heartbeats.
     pub environment_id: String,
-    /// True when more replicas are live than `replica_count` allows: the
-    /// provider limits are then divided too few ways. Null when unavailable.
+    /// True when more replicas are live than `replica_count` states: some
+    /// fleet-wide changes then wait. Null when unavailable.
     pub exceeds_configured: Option<bool>,
     /// True when the answering replica and a live heartbeat disagree on the
     /// MCP generation policy. Null when membership is unavailable.
@@ -158,8 +158,8 @@ pub struct ScaleReport {
     pub instance_id: String,
     /// Server version of this process.
     pub version: String,
-    /// `MUNARIUM_REPLICA_COUNT` this process runs with: the divisor of each
-    /// provider RPM/TPM limit. 1 is also the default when it is unset.
+    /// `MUNARIUM_REPLICA_COUNT` this process runs with. 1 is also the default
+    /// when it is unset. Provider limits do not depend on it.
     pub replica_count: u32,
     /// Live Server processes (unexpired heartbeats) sharing the database and
     /// deployment environment. Null when the heartbeat read failed: unknown,
@@ -481,9 +481,8 @@ pub fn health_section(report: &ScaleReport) -> String {
         ));
     } else if m.exceeds_configured == Some(true) {
         note.push_str(&format!(
-            r#"<div class="notice" role="alert">warning: {} replicas are live but MUNARIUM_REPLICA_COUNT is {}. Each replica divides the provider limits by {}, so the fleet together can exceed them. Set the count to the number of Server processes.</div>"#,
+            r#"<div class="notice" role="alert">warning: {} replicas are live but MUNARIUM_REPLICA_COUNT is {}. Quota changes, large vocabularies and the adoption of larger document defaults wait until both numbers agree.</div>"#,
             m.replicas.len(),
-            report.replica_count,
             report.replica_count
         ));
     }
@@ -552,7 +551,7 @@ pub fn health_section(report: &ScaleReport) -> String {
     format!(
         r#"<h2>replicas, pools and queue</h2><div class="tiles">{}{}{}{}{}{}{}</div>{note}
 {members}<div class="card">{}</div>
-<div class="notice">Configured count is this process's <code>MUNARIUM_REPLICA_COUNT</code>, the provider-limit divisor. Live replicas are the unexpired heartbeats in deployment environment <code>{}</code>; a v1.4 process writes none and is not counted, so fewer live than configured is expected while v1.4 processes still run. The build queue counts this tenant's jobs; <code>/metrics</code> carries every tenant's. Read the same data from <code>GET /v1/reports/scale</code>.</div>"#,
+<div class="notice">Configured count is this process's <code>MUNARIUM_REPLICA_COUNT</code>. Live replicas are the unexpired heartbeats in deployment environment <code>{}</code>; a v1.4 process writes none and is not counted, so fewer live than configured is expected while v1.4 processes still run. The build queue counts this tenant's jobs; <code>/metrics</code> carries every tenant's. Read the same data from <code>GET /v1/reports/scale</code>.</div>"#,
         tile("replicas", &live_value, &live_sub),
         tile(
             "builder",

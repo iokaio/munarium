@@ -77,7 +77,7 @@ digest value; use a Helm post-renderer to replace the image with
 | `image.repository` | _(required)_ | server image; `helm install` refuses without it |
 | `image.tag` | `"1.6.0"` | image tag — the update lever |
 | `replicas` | `2` | server pods |
-| `providerReplicaCount` | _(omitted)_ | `MUNARIUM_REPLICA_COUNT`, the provider RPM/TPM divisor that arms the cluster startup checks. Omitted: no entry is rendered, as in v1.4. `auto`: `replicas`, plus `builder.replicas` when the builder group is enabled. A positive integer: that divisor. Anything else fails the render. See [replica count](#replica-count-and-provider-limits) |
+| `providerReplicaCount` | _(omitted)_ | `MUNARIUM_REPLICA_COUNT`. Above 1 it arms the cluster startup checks. Omitted: no entry is rendered, as in v1.4. `auto`: `replicas`, plus `builder.replicas` when the builder group is enabled. A positive integer: that number. Anything else fails the render. See [replica count](#replica-count-and-provider-limits) |
 | `strategy` | `{}` | Deployment update strategy, rendered verbatim when set. Empty keeps the Kubernetes default (RollingUpdate, 25% surge) |
 | `downloadDiskBytes` | `17179869184` | `MUNARIUM_DOWNLOAD_DISK_BYTES` of each Server pod: the node disk, in bytes, that simultaneous raw uploads and original downloads may take. Only this budget limits them. The pod's `/tmp` is a disk-backed `emptyDir` whose own limit, 1 GiB higher, normally does not count these files. See [temporary disk](#temporary-disk) |
 | `mcp.setPolicy` | `null` | Optional [MCP collection policy](../../../docs/ops/mcp.md#collection-policy). The chart mounts the same read-only file on serving and builder pods and rolls both groups on changes. |
@@ -163,23 +163,24 @@ for values, mapping and recovery steps.
 
 ## Replica count and provider limits
 
-Each Server process divides every configured provider RPM and TPM limit by
-`MUNARIUM_REPLICA_COUNT` (`max(1, ceil(limit / count))` per local one-minute
-window). A count above 1 also makes startup refuse a memory ledger or memory
-source store. The binary default is 1. The v1.4 chart never rendered the
-variable, so two default pods each admit the full limit and the cluster checks
-stay off. `providerReplicaCount` controls it
+All Server pods count the RPM and TPM limits of a provider configuration
+together in PostgreSQL
+([provider limits](../../../docs/ops/clustering.md#provider-limits)), however
+many pods there are. Before 1.7.0 each pod divided them by
+`MUNARIUM_REPLICA_COUNT`. A count above 1 makes startup refuse a memory ledger
+or memory source store. The binary default is 1. Without the value the chart
+renders no count, as in v1.4, and these checks stay off. `providerReplicaCount`
+controls it
 ([design](../../../docs/design/scale-out.md#helm-installation-upgrade-and-rollback)):
 
 | Setting | Rendered on every pod | Use |
 |---|---|---|
 | omitted (bare chart) | nothing | v1.4 behavior. A count supplied by a post-render or `kubectl set env` override keeps its effect |
 | `auto` | `replicas`, plus `builder.replicas` when `builder.enabled` (at least 1) | the [production profile](values-production.yaml). Every Server process counts once: a serving pod that also builds through an override is one process, and each separate builder is one more |
-| a positive integer | that integer | a fixed divisor, even when it differs from `replicas` |
+| a positive integer | that integer | a fixed number, even when it differs from `replicas` |
 
 **Fresh production install.** Pass `-f deploy/helm/munarium/values-production.yaml`
-with your own values. Two pods each run with count 2, so a 60 RPM provider
-admits 30 per pod per window. Keep the profile in the values of every later
+with your own values. Two pods each run with count 2. Keep the profile in the values of every later
 upgrade.
 
 **Upgrade a v1.4 release with its original values.** Omit the key. The
@@ -198,26 +199,23 @@ the expected count, and that the console Health page shows it. A storage
 refusal at startup means the storage configuration must be fixed first.
 
 **Surge.** The default RollingUpdate adds one pod above `replicas` during a
-rollout, and each surge pod opens a full share. With two replicas at count 2,
-three pods can admit 1.5 times the provider limit until the old pod drains.
-Set `strategy.rollingUpdate.maxSurge: 0` (with `maxUnavailable: 1`) to keep
-live processes at `replicas`, at the cost of serving capacity during the
-rollout. A replacement pod still opens a fresh window. Static shares cannot
-bound a provider ceiling across restarts; see
-[automatic scaling qualification](../../../docs/design/scale-out.md#helm-installation-upgrade-and-rollback).
+rollout. It needs its own PostgreSQL connections, but it does not add to the
+provider limits. Set `strategy.rollingUpdate.maxSurge: 0` (with
+`maxUnavailable: 1`) to keep live processes at `replicas`, at the cost of
+serving capacity during the rollout.
 
 **platform-v1.** The platform authority profile requires one Server process
 and a count of 1; startup refuses any other count, even with shared storage.
 Set `replicas: 1`, `providerReplicaCount: 1` (or `auto`) and
 `strategy: {type: Recreate}`, so Kubernetes stops the old pod before starting
-its replacement. A divisor of 1 on a multi-pod deployment hides the extra
+its replacement. A count of 1 on a multi-pod deployment hides the extra
 processes from the startup guard, so never raise `replicas` on this profile.
 
 **Roll back.** Restore the prior values, post-render overrides and chart
 revision together (`helm rollback` restores all three for a Helm-managed
 release). The v1.4 chart ignores `providerReplicaCount` and renders no count,
-so its pods return to count 1 and two full windows. If a divisor of 2 is
-still required, carry it through a deployment override on the v1.4 chart.
+so its pods return to count 1 and each uses the full provider limit. If a count
+of 2 is still required, carry it through a deployment override on the v1.4 chart.
 Drain or limit provider work during the transition and check the effective
 count on each pod before resuming traffic.
 
@@ -309,7 +307,7 @@ and the remaining `MUNARIUM_DATASTORE_*` settings, which go through the same
 override mechanism as the other unexposed settings below.
 
 **Add a builder.** Enable the group (or raise `builder.replicas`) on upgrade.
-With `auto`, the serving pods roll as well, because their divisor changes.
+With `auto`, the serving pods roll as well, because their count changes.
 Check that `kubectl get endpoints munarium-server` lists only serving pods,
 that each builder's log shows `build-job builder starting`, and that the
 queue gauges on its ops port (`munarium_index_build_jobs`) move.

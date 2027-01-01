@@ -71,6 +71,7 @@ pub mod max_tokens;
 pub mod money;
 pub mod partitions;
 pub mod platform_authority;
+pub mod provider_rate;
 pub mod quota;
 pub mod report_windows;
 pub mod rollout;

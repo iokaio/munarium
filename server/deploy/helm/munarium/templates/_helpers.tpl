@@ -10,7 +10,7 @@ the optional builder group is enabled (SCALE-2), the builder replicas. A
 serving pod that also builds (through an override) is one process and counts
 once. A zero-replica deployment runs no process, and the count is still at
 least 1.
-A positive integer: that fixed divisor, even when it differs from replicas.
+A positive integer: that fixed number, even when it differs from replicas.
 Anything else fails the render rather than starting pods that refuse to boot.
 Every Server group renders the same value.
 */}}
@@ -263,9 +263,9 @@ compute settings, the builder group its role settings.
 {{- end }}
 {{- $replicaCount := include "munarium.providerReplicaCount" . }}
 {{- if $replicaCount }}
-# providerReplicaCount (SCALE-1): divides each provider RPM/TPM
-# limit and arms the cluster startup checks. Absent when the value
-# is omitted, as in the v1.4 chart.
+# providerReplicaCount (SCALE-1): above 1 it arms the cluster
+# startup checks. Absent when the value is omitted, as in the v1.4
+# chart.
 - { name: MUNARIUM_REPLICA_COUNT, value: {{ $replicaCount | quote }} }
 {{- end }}
 {{- if .Values.sourceStore.account }}

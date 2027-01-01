@@ -50,6 +50,14 @@ for registry availability, digests and public signing instructions. The detailed
   stays off until its own containment check, its load test and the accuracy
   evaluation have passed. Limits and results of other tables do not change.
 
+- All replicas now count the `rpm` and `tpm` limits of a provider configuration
+  together in PostgreSQL. Each replica used to enforce its own share, or the
+  whole limit when `MUNARIUM_REPLICA_COUNT` was not set, as with the plain Helm
+  chart. Replicas can now be added and removed at any time. The count no longer
+  starts again when the configuration changes or a replica restarts. Replicas
+  of earlier versions still count alone during an upgrade. See
+  [provider limits](docs/ops/clustering.md#provider-limits).
+
 - Forms of the administration console now work on every replica with the
   default sign-in too, and after a restart. Before, a form was refused as
   stale when its answer reached another replica than the page. While a replica

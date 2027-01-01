@@ -88,7 +88,7 @@ in the [evidence hierarchy guide](../../server/docs/guides/evidence-hierarchy.md
 | Variable | Default | Purpose |
 |---|---|---|
 | `MUNARIUM_MAX_CONCURRENCY` | `512` | In-flight request ceiling per plane per instance. At the limit, requests get 503 `overloaded` with `Retry-After: 1` |
-| `MUNARIUM_REPLICA_COUNT` | `1` | Instances sharing the database. Above 1 it enables cluster-mode validation and divides provider rate budgets |
+| `MUNARIUM_REPLICA_COUNT` | `1` | Instances sharing the database. Above 1 it enables cluster-mode validation |
 | `MUNARIUM_IDEMPOTENCY_TTL_SECS` | `86400` | How long idempotency keys are remembered |
 | `MUNARIUM_SESSION_IDLE_TTL_SECS` | `0` (off) | Idle session expiry |
 | `MUNARIUM_SHUTDOWN_GRACE_SECS` | `20` | Drain time on shutdown. `/readyz` returns 503 as soon as the signal arrives |

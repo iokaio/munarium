@@ -35,6 +35,8 @@ and `MUNARIUM_MAX_CONCURRENCY` on a bigger box.
 | Runbook execution | at most ONE instance executes a given run: `pg_try_advisory_lock(hashtext(tenant), hashtext(run_id))` held on a detached connection for the duration; the loser answers 409 `run-locked`. The holder sends a statement about every five seconds. After 30 seconds without one, PostgreSQL ends the session and another instance can take the run. A shorter `idle_session_timeout` of the database shortens both times |
 | Document bytes | whatever `MUNARIUM_SOURCE_STORE` names — `pg`, `az`, `s3`, `gcs` are shared; `file` only on a shared mount (the server warns); `mem` is refused in cluster mode |
 | Interaction audit | every instance writes its own rows, stamped with its `instance_id`; the reports API and `/admin` dashboards aggregate across all of them |
+| Provider rpm and tpm limits | one row for each provider configuration in `provider_rate_windows`, counted in one statement before each call; see [provider limits](#provider-limits) |
+| Forms of the administration console | one form key for each database, so a form from one instance is accepted by every other one |
 | `ledger_events` partitions | every instance runs the daily ensure-partitions sweep under `pg_advisory_xact_lock('munarium:partition-ddl')` — concurrent sweeps serialize |
 
 ## What stays per-instance (and why that is fine — or approximately fine)
@@ -45,13 +47,6 @@ and `MUNARIUM_MAX_CONCURRENCY` on a bigger box.
   ref, so this is a missing-entry delay, never a wrong entry). `0` restores
   the load-once behavior — do not use it with more than one instance.
 - **Embedding cache**: per-process; N instances just means N cold caches.
-- **Provider rate budgets**: each instance enforces
-  `ceil(configured / MUNARIUM_REPLICA_COUNT)`, so the CLUSTER honors a
-  configured rpm/tpm instead of multiplying it by N. Known approximations,
-  stated plainly: uneven load balancing under-uses the budget, and a
-  restarted instance resets its one-minute window. If exact global
-  enforcement ever matters, that is a table-backed budget — a deliberate
-  non-feature today.
 - **Load-shed ceilings** (`MUNARIUM_MAX_CONCURRENCY`): per instance per plane,
   which is what you want — shed reflects each instance's own capacity. The
   opt-in control reserve and heavy bound ([admission classes](admission.md))
@@ -62,6 +57,30 @@ and `MUNARIUM_MAX_CONCURRENCY` on a bigger box.
   [diagnostics below](#replica-pool-and-queue-diagnostics) cover replica
   identity, pools and the build queue.
 
+### Provider limits
+
+All instances count the calls and estimated tokens of a provider configuration
+together, so its `rpm` and `tpm` hold for any number of instances, and
+instances can start and stop at any time. `MUNARIUM_REPLICA_COUNT` has no part
+in it. A window lasts 60 seconds by the clock of the database and starts with
+the first call after the previous one has ended.
+
+- A call is counted before it is made, with its estimated tokens, and stays
+  counted if it fails. Repeated attempts inside one call are not counted again.
+  An embedding that comes from the cache is counted. A refused call is not.
+- A changed limit applies at once on the instance that took the change and on
+  the others within `MUNARIUM_REGISTRY_TTL_SECS`. Until then they compare the
+  same count with the earlier limit. A change does not clear the count.
+- Each call with such a limit adds one short statement to PostgreSQL. If the
+  database does not answer, the call is refused.
+- PostgreSQL confirms the count before it is on disk. After a crash of
+  PostgreSQL the last moments of counting can be missing, and the limit can be
+  exceeded once by that much. Token budgets and monetary caps are on disk
+  before a call starts.
+- Instances from before 1.7.0 still count in their own memory. While they run
+  beside newer ones, more than the limit can pass: up to one share of each
+  earlier instance on top of it.
+
 ## How to run it
 
 Every instance gets identical configuration except `MUNARIUM_INSTANCE_ID`
@@ -70,7 +89,7 @@ Every instance gets identical configuration except `MUNARIUM_INSTANCE_ID`
 ```
 MUNARIUM_STORE=postgres            # cluster mode refuses the memory store
 MUNARIUM_SOURCE_STORE=pg|az|s3|gcs # shared bytes (file only on a shared mount)
-MUNARIUM_REPLICA_COUNT=<N>         # arms validation + splits rate budgets
+MUNARIUM_REPLICA_COUNT=<N>         # arms validation of shared stores
 MUNARIUM_DATABASE_URL=<same for all>
 ```
 
@@ -88,10 +107,8 @@ docker compose --profile cluster up
 
 **On Kubernetes** the Helm chart renders `MUNARIUM_REPLICA_COUNT` only when
 `providerReplicaCount` is set. The bare chart omits it, as v1.4 did, so two
-default pods each enforce the full provider limit and the cluster checks
-stay off. The production profile (`values-production.yaml`) sets `auto`,
-which renders the replica count. A rollout surge pod takes a full share as
-well. See the
+default pods run with the cluster checks off. The production profile
+(`values-production.yaml`) sets `auto`, which renders the replica count. See the
 [chart's replica-count section](../../deploy/helm/munarium/README.md#replica-count-and-provider-limits)
 for upgrade, migration, `platform-v1` and rollback.
 
@@ -179,9 +196,9 @@ ClearView SCALE-3. Three views read the same snapshot:
 write by the database clock and is then ignored and pruned. The report's
 `observed_replicas` is the number of live heartbeats in the answering
 replica's `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`, shown beside its configured
-`MUNARIUM_REPLICA_COUNT`. More live processes than the count means the
-cluster admits more than each provider limit, as during a rollout surge: the
-Health page warns, and `replica_membership.exceeds_configured` is true. A
+`MUNARIUM_REPLICA_COUNT`. When more processes are live than the count, as
+during a rollout surge, quota changes, large vocabularies and the adoption of
+larger document defaults wait until both agree: the Health page warns, and `replica_membership.exceeds_configured` is true. A
 failed heartbeat read is `unavailable`, never 0. A v1.4 process writes no
 heartbeat, so during a mixed-version rollout fewer live than configured is
 expected; compare with ready pods (`kubectl get deploy munarium-server`, or

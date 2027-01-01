@@ -3862,6 +3862,22 @@
         "src/munarium-store-pg/migrations/0106_server_installation.sql"
       ]
     },
+    "provider_rate_windows": {
+      "columns": {
+        "tenant_id": "text",
+        "config_name": "text",
+        "started_at": "timestamptz",
+        "requests": "bigint",
+        "tokens": "bigint"
+      },
+      "content": "Calls and estimated tokens of the current minute, one row for each provider configuration with such a limit. Each minute replaces the one before.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; the database operator controls retained copies.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0137_provider_rate_windows.sql"
+      ]
+    },
     "server_form_key": {
       "columns": {
         "singleton": "boolean",

@@ -146,7 +146,7 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     (
         "munarium_replica_count",
         "gauge",
-        "Configured MUNARIUM_REPLICA_COUNT: the provider RPM/TPM divisor. Compare with the number of live scrape targets.",
+        "Configured MUNARIUM_REPLICA_COUNT. Compare with the number of live scrape targets.",
     ),
     (
         "munarium_index_build_queue_up",

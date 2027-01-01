@@ -7,8 +7,6 @@
 # It sets only what differs from the bare chart. Image, tokens, storage and
 # identity remain yours to supply.
 
-# Divide each provider RPM/TPM limit by the serving replica count and arm the
-# cluster startup checks (shared ledger and source store required). With the
-# default two replicas each pod sees MUNARIUM_REPLICA_COUNT=2, so a 60 RPM
-# provider admits 30 per pod per window.
+# Arm the cluster startup checks (shared ledger and source store required).
+# With the default two replicas each pod sees MUNARIUM_REPLICA_COUNT=2.
 providerReplicaCount: auto
