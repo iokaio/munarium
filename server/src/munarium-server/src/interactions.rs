@@ -9,9 +9,8 @@
 pub(crate) mod client;
 mod durable;
 mod refusals;
-pub(crate) use durable::{unavailable, writer_space, Ticket};
+pub(crate) use durable::{unavailable, Ticket};
 use durable::{Phase, Write as Pending};
-pub(crate) use refusals::Refusals;
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -123,7 +122,8 @@ pub type InteractionSender = Arc<InteractionQueue>;
 
 /// Interaction capture of one process: its queue, its writer and its counters.
 pub struct InteractionQueue {
-    refusals: Option<Arc<Refusals>>,
+    // Absent without PostgreSQL, where no record is stored.
+    admission: Option<durable::Admission>,
     // All handles share the only sender. Taking it closes admission even
     // when the writer is stuck acquiring a database connection.
     sender: Mutex<Option<mpsc::UnboundedSender<Pending>>>,
@@ -184,8 +184,8 @@ impl InteractionQueue {
         }
         let flush = async {
             let counters = async {
-                if let Some(writer) = &self.refusals {
-                    if writer.save(true).await.is_err() {
+                if let Some(admission) = &self.admission {
+                    if admission.refusals.save(true).await.is_err() {
                         tracing::warn!("audit refusal counts unconfirmed at shutdown");
                     }
                 }
@@ -288,14 +288,32 @@ impl InteractionRecord {
 /// One writer task per process, draining to the interactions table. Every
 /// row is stamped with this instance's id (MUNARIUM_INSTANCE_ID resolution) so
 /// N-replica debugging can tell which instance served a call.
-pub fn spawn_writer(
+///
+/// `memory` is the pool for audit records and `body_max` the largest body that
+/// a record keeps. Together they decide whether a request can be recorded.
+pub(crate) async fn start(
     workers: &crate::lifecycle::Workers,
     pool: Option<sqlx::PgPool>,
-    metrics: std::sync::Arc<crate::metrics::Metrics>,
+    metrics: Arc<crate::metrics::Metrics>,
     instance_id: String,
-    space: Option<crate::body_budget::Reservation>,
-    refusals: Option<Arc<Refusals>>,
-) -> InteractionSender {
+    memory: &Arc<crate::body_budget::Budget>,
+    body_max: usize,
+) -> munarium_core::Result<InteractionSender> {
+    let (space, admission) = match &pool {
+        Some(pool) => {
+            let (space, admission) = durable::Admission::start(
+                workers,
+                pool,
+                metrics.clone(),
+                instance_id.clone(),
+                memory,
+                body_max,
+            )
+            .await?;
+            (Some(space), Some(admission))
+        }
+        None => (None, None),
+    };
     let (tx, mut rx) = mpsc::unbounded_channel::<Pending>();
     let online = Arc::new(AtomicBool::new(true));
     let available = online.clone();
@@ -373,15 +391,15 @@ pub fn spawn_writer(
             }
         }
     });
-    Arc::new(InteractionQueue {
-        refusals,
+    Ok(Arc::new(InteractionQueue {
+        admission,
         online,
         sender: Mutex::new(Some(tx)),
         pending,
         lifetime,
         writer,
         metrics: counters,
-    })
+    }))
 }
 
 // Ambiguous connection loss must never mint a second identity. No connection

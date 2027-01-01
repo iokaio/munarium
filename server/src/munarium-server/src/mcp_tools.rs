@@ -1310,7 +1310,9 @@ impl<'a> Record<'a> {
     ) -> Result<(), CustomError> {
         if self.state.pg_pool().is_some() {
             let row = self.row(invocation_id, 0, None);
-            let ticket = crate::interactions::Ticket::begin(self.state, row, effect).await?;
+            let ticket =
+                crate::interactions::Ticket::begin(&self.state.interactions_tx, row, effect)
+                    .await?;
             *self.audit.lock().unwrap_or_else(|e| e.into_inner()) = Some(ticket);
         }
         Ok(())

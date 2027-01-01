@@ -160,7 +160,7 @@ async fn refusal_counts_are_cumulative_and_an_unclosed_generation_warns() {
         .unwrap();
     let state = crate::AppState::new(cfg).await.unwrap();
     let pool = state.pg_pool().unwrap();
-    let writer = state.interactions_tx.refusals.as_ref().unwrap();
+    let writer = &state.interactions_tx.admission.as_ref().unwrap().refusals;
     writer.count("first", Reason::Memory);
     writer.save(false).await.unwrap();
     writer.count("first", Reason::Memory);

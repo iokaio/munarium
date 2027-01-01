@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An operation keeps the same identity across admission, completion and replay.
-use super::refusals::{allowance, Reason};
+use super::refusals::{allowance, Reason, Refusals};
 use super::{InteractionRecord, InteractionSender, BATCH_BYTES};
 use crate::body_budget::{Budget, Reservation};
 use crate::error::CustomError;
-use crate::state::AppState;
 use chrono::{DateTime, Utc};
+use munarium_core::KernelError;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
@@ -73,7 +73,7 @@ fn record_bytes(cap: usize) -> usize {
     cap.max(256).saturating_mul(2).saturating_add(METADATA)
 }
 
-pub(crate) fn writer_space(pool: &Arc<Budget>, cap: usize) -> Result<Reservation, String> {
+fn writer_space(pool: &Arc<Budget>, cap: usize) -> Result<Reservation, String> {
     let largest = record_bytes(cap);
     let encoded = BATCH_BYTES
         .max(largest)
@@ -86,6 +86,41 @@ pub(crate) fn writer_space(pool: &Arc<Budget>, cap: usize) -> Result<Reservation
         return Err(message());
     }
     pool.reserve_exact(encoded).map_err(|_| message())
+}
+
+/// What the admission of a record needs, fixed when the process starts.
+pub(super) struct Admission {
+    pub refusals: Arc<Refusals>,
+    memory: Arc<Budget>,
+    body_max: usize,
+    instance_id: String,
+    // A caller waits for its admission as long as for a connection.
+    wait: std::time::Duration,
+}
+
+impl Admission {
+    /// Also returns the space that the writer keeps for its statement.
+    pub(super) async fn start(
+        workers: &crate::lifecycle::Workers,
+        pool: &sqlx::PgPool,
+        metrics: Arc<crate::metrics::Metrics>,
+        instance_id: String,
+        memory: &Arc<Budget>,
+        body_max: usize,
+    ) -> munarium_core::Result<(Reservation, Self)> {
+        let space = writer_space(memory, body_max).map_err(KernelError::InvalidInput)?;
+        let refusals = Refusals::start(workers, pool, metrics, memory.limit)
+            .await
+            .map_err(|_| KernelError::Storage("audit writer registration failed".into()))?;
+        let admission = Self {
+            refusals,
+            memory: memory.clone(),
+            body_max,
+            instance_id,
+            wait: pool.options().get_acquire_timeout(),
+        };
+        Ok((space, admission))
+    }
 }
 
 pub(crate) struct Ticket {
@@ -127,31 +162,22 @@ impl Drop for Opening<'_> {
 
 impl Ticket {
     pub(crate) async fn begin(
-        state: &AppState,
+        queue: &InteractionSender,
         row: InteractionRecord,
         effect: bool,
     ) -> Result<Self, CustomError> {
-        let queue = state.interactions_tx.clone();
-        let counts = queue.refusals.as_ref().cloned();
-        let refuse = |reason| {
-            if let Some(counts) = &counts {
-                counts.count(&row.tenant_id, reason);
-            }
-        };
-        let bytes = record_bytes(state.config.interaction_body_max)
-            .saturating_add(row.bind_bytes(&state.config.instance_id))
+        let admission = queue.admission.as_ref().ok_or_else(unavailable)?;
+        let refuse = |reason| admission.refusals.count(&row.tenant_id, reason);
+        let bytes = record_bytes(admission.body_max)
+            .saturating_add(row.bind_bytes(&admission.instance_id))
             .saturating_add(row.tenant_id.len());
         let mut ticket = Self {
-            queue,
-            timeout: state
-                .pg_pool()
-                .ok_or_else(unavailable)?
-                .options()
-                .get_acquire_timeout(),
+            queue: queue.clone(),
+            timeout: admission.wait,
             stamp: Stamp::new(),
             charge: Arc::new(
-                state
-                    .audit_memory
+                admission
+                    .memory
                     .reserve_exact(bytes)
                     .inspect_err(|_| refuse(Reason::Memory))?,
             ),
@@ -173,8 +199,8 @@ impl Ticket {
                 tokio::time::timeout(ticket.timeout, &mut opening.ack).await,
                 Ok(Ok(true))
             ) {
-                if let (Some(counts), Some(tenant)) = (&counts, &ticket.stamp.admitted_as) {
-                    counts.count(tenant, Reason::Writer);
+                if let Some(tenant) = &ticket.stamp.admitted_as {
+                    admission.refusals.count(tenant, Reason::Writer);
                 }
                 return Err(unavailable());
             }
@@ -234,7 +260,7 @@ async fn admission_cancelled_before_dispatch() {
     let (_db, cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
         .await
         .unwrap();
-    let state = AppState::new(cfg).await.unwrap();
+    let state = crate::AppState::new(cfg).await.unwrap();
     let row = InteractionRecord {
         tenant_id: "cancel".into(),
         uid: "writer".into(),
@@ -253,7 +279,7 @@ async fn admission_cancelled_before_dispatch() {
         latency_ms: 0,
     };
     // Stop polling between submission and acceptance of the acknowledgement.
-    let mut opening = Box::pin(Ticket::begin(&state, row.clone(), true));
+    let mut opening = Box::pin(Ticket::begin(&state.interactions_tx, row.clone(), true));
     tokio::select! {
         biased;
         _ = &mut opening => panic!("admission must wait for the writer"),

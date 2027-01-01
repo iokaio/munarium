@@ -534,7 +534,7 @@ pub async fn capture(
             status: None,
             latency_ms: 0,
         };
-        match interactions::Ticket::begin(&state, row, admission).await {
+        match interactions::Ticket::begin(&state.interactions_tx, row, admission).await {
             Ok(t) => Some(t),
             Err(e) => {
                 if let Some(upload) = upload {
@@ -1251,7 +1251,7 @@ where
                     status: None,
                     latency_ms: 0,
                 };
-                match interactions::Ticket::begin(&state, row, !read).await {
+                match interactions::Ticket::begin(&state.interactions_tx, row, !read).await {
                     Ok(ticket) => Some(ticket),
                     Err(e) => {
                         if let Some(upload) = upload {
