@@ -59,6 +59,7 @@ settings! {
         TOKEN_ED25519_FILE: File, UNSET, File, "File containing the Ed25519 key bundle when the inline setting is absent.";
         STATIC_TOKENS: TokenList, UNSET, Secret, "Comma-separated static credentials in token:tenant:role form.";
         STATIC_TOKEN_FILE: File, UNSET, File, "File containing static credentials when the inline setting is absent.";
+        QUOTA_OPERATORS: List, UNSET, Secret, "Comma-separated SHA-256 fingerprints of static management tokens. Select one operator per tenant that uses quotas. Requires PostgreSQL.";
         TOKEN_SECRET: Credential, UNSET, Secret, "Signing key for data-plane capability tokens.";
         TOKEN_SECRET_FILE: File, UNSET, File, "File containing the signing key when the inline setting is absent.";
     }

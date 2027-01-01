@@ -4763,6 +4763,94 @@
         }
       }
     },
+    "/v1/quotas": {
+      "parameters": [
+        {
+          "name": "X-Munarium-Uid",
+          "in": "header",
+          "description": "End-user id asserted by the API-management layer. Required on legacy /v1 requests (400 uid-required without it; MUNARIUM_REQUIRE_UID=false relaxes to 'anonymous'). When the bearer is a capability JWT, this must equal the token's sub claim (403 uid-mismatch otherwise).",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "get_quotas",
+        "parameters": [
+          {
+            "name": "quota",
+            "in": "query",
+            "description": "requests_per_minute (default), ingested_bytes_per_day or stored_bytes.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "application_id",
+            "in": "query",
+            "description": "Registered application in the caller's tenant",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Management credential required"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "set_quota",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Change"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid value, stale revision or incompatible fleet"
+          },
+          "403": {
+            "description": "Quota authority required"
+          }
+        }
+      }
+    },
     "/v1/reports/audit": {
       "parameters": [
         {
@@ -14176,6 +14264,15 @@
           "unit": {
             "type": "string"
           },
+          "used": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Issued capacity, including unspent grants on other replicas.",
+            "minimum": 0
+          },
           "value": {
             "type": [
               "integer",
@@ -18981,6 +19078,36 @@
           "materialize": {
             "type": "boolean",
             "description": "Re-materialize documents from the answers (default true). Pass false\nto store answers without touching documents (e.g. a seeded or\nassist-edited draft)."
+          }
+        }
+      },
+      "Usage": {
+        "type": "object",
+        "required": [
+          "quota",
+          "revision",
+          "used"
+        ],
+        "properties": {
+          "quota": {
+            "type": "string",
+            "description": "requests_per_minute, ingested_bytes_per_day or stored_bytes."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "used": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Grants issued in this UTC minute, or committed content bytes."
+          },
+          "value": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         }
       },

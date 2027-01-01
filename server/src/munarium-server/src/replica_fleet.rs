@@ -139,6 +139,7 @@ fn plane() -> String {
 /// What this replica reports about itself.
 pub fn capabilities(state: &AppState) -> Vec<String> {
     let mut caps = vec![CAP_VOCABULARY.to_owned()];
+    caps.extend(state.quotas.capability());
     if state.console.settings.sessions() {
         caps.push(CAP_CONSOLE_SESSIONS.to_string());
     }

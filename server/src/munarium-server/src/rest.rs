@@ -1833,6 +1833,10 @@ pub(crate) fn native_routes() -> NativeRoutes {
             "/v1/reports/budget-usage",
             get(crate::budget_api::budget_usage_report),
         )
+        .route(
+            "/v1/quotas",
+            get(crate::quotas::get_quotas).put(crate::quotas::set_quota),
+        )
         .route("/v1/limits", get(crate::settings::limits::get_limits))
         .route(
             "/v1/max-tokens",

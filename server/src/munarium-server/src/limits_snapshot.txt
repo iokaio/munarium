@@ -1,4 +1,7 @@
 download.disk_bytes bytes 1 137438953472 none
+quota.ingested_bytes_per_day bytes 0 0 9223372036854775807
+quota.stored_bytes bytes 0 0 9223372036854775807
+quota.requests_per_minute requests 0 0 9223372036854775807
 request.memory_bytes bytes 1 1073741824 none
 request.small_bytes bytes 0 65536 65536
 upload.bytes bytes 0 268435456 268435456

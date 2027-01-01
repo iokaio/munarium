@@ -74,6 +74,12 @@ as `GET /v1/capabilities`, scoped to the calling tenant and answering replica.
 
 ## Limits
 
+`ServerApiService.GetQuotas` and `ServerApiService.SetQuota` accept the
+usual management bearer and UID metadata. Use the [quota guide](../ops/quotas.md)
+for the application query parameter and JSON change body. An exhausted
+quota returns `RESOURCE_EXHAUSTED` with `ErrorInfo.reason` set to
+`quota-exceeded`, a `quota` metadata field and `RetryInfo`.
+
 `ServerApiService.GetLimits` takes an empty `ServerApiRequest` and the usual
 bearer and user metadata. Decode the body as [GET /v1/limits](rest.md#server-limits)
 JSON. Older replicas can return `UNIMPLEMENTED`.

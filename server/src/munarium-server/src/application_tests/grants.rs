@@ -982,3 +982,186 @@ async fn grant_native_parity() {
     renewal["operation_id"] = json!("new");
     native(&f.second, EXCHANGE, &f.key, &renewal, 503).await;
 }
+
+#[tokio::test]
+async fn quota_counts_grant_actions_and_delegated_tokens_against_both_scopes() {
+    use crate::quota_tests::{fresh_window, request};
+    use crate::quotas::MINUTE;
+    use axum::http::HeaderMap;
+    use http_body_util::BodyExt;
+    use munarium_proto::mmp::v1 as pb;
+    use prost::Message;
+    use tonic_types::StatusExt;
+    use tower::Layer;
+
+    let Some(f) = GrantFixture::new(None).await else {
+        return;
+    };
+    let state = &f.first;
+    state
+        .quotas
+        .configure(&state.config.auth, &crate::state::request_hash(b"admin"))
+        .unwrap();
+    state.fleet.set_environment(&f.tenant);
+    crate::replica_fleet::beat(state).await.unwrap();
+    let router = crate::rest::router(state.clone());
+    for (application, value) in [(None, 7), (Some(&f.app), 5)] {
+        let limit = json!({"quota":MINUTE,"value":value,"revision":0,"application_id":application});
+        assert_eq!(
+            request(&router, "PUT", "/v1/quotas", "admin", limit)
+                .await
+                .0,
+            200
+        );
+    }
+    let list = f.command("list");
+    let wrong = format!("{}x", f.key);
+    post(state, GRANTS, &wrong, &list, 401).await;
+    for app in [None, Some(f.app.as_str())] {
+        assert_eq!(
+            crate::quotas::usage(state, &f.tenant, app, MINUTE)
+                .await
+                .unwrap()
+                .used,
+            0
+        );
+    }
+
+    // Use the complete bridge, including admission before decoding the body.
+    let list_rpc = || async {
+        let message = pb::ServerApiRequest {
+            body: serde_json::to_vec(&list).unwrap(),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let mut frame = vec![0];
+        frame.extend((message.len() as u32).to_be_bytes());
+        frame.extend(message);
+        let req = Request::post("/mmp.v1.ServerApiService/ManageApplicationGrants")
+            .header("authorization", format!("Bearer {}", f.key))
+            .header("content-type", "application/grpc")
+            .header("te", "trailers")
+            .body(tonic::body::BoxBody::new(
+                http_body_util::Full::new(bytes::Bytes::from(frame))
+                    .map_err(|never| match never {}),
+            ))
+            .unwrap();
+        let service = pb::server_api_service_server::ServerApiServiceServer::new(
+            crate::grpc_api::ServerApiSvc::new(state.clone()),
+        );
+        let layer = crate::middleware::GrpcCaptureLayer {
+            state: state.clone(),
+        };
+        let (parts, body) = layer
+            .layer(service)
+            .oneshot(req)
+            .await
+            .unwrap()
+            .into_parts();
+        (parts, body.collect().await.unwrap())
+    };
+
+    fresh_window(state, 8).await;
+    let issue = post(state, EXCHANGE, &f.key, &f.request, 200).await;
+    let replay = post(state, EXCHANGE, &f.key, &f.request, 200).await;
+    assert!(replay.get("token").is_none());
+    let (parts, body) = list_rpc().await;
+    assert!(
+        tonic::Status::from_header_map(&parts.headers).is_none(),
+        "grant list refused before dispatch"
+    );
+    let reply =
+        pb::ServerApiResponse::decode(body.to_bytes().get(5..).expect("grant list response frame"))
+            .unwrap();
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply.body).unwrap()["grants"][0]["jti"],
+        issue["jti"]
+    );
+    let mut receipt = f.command("receipt");
+    receipt["operation_id"] = f.request["operation_id"].clone();
+    assert_eq!(
+        post(state, GRANTS, &f.key, &receipt, 200).await["jti"],
+        issue["jti"]
+    );
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "authorization",
+        format!("Bearer {}", issue["token"].as_str().unwrap())
+            .parse()
+            .unwrap(),
+    );
+    crate::quotas::principal(state, &headers).await.unwrap();
+
+    // A refused revocation must leave the issued grant usable.
+    let mut revoke = f.command("revoke");
+    revoke["jti"] = issue["jti"].clone();
+    revoke["operation_id"] = json!("revoke");
+    let (status, headers, problem) = request(&router, "POST", GRANTS, &f.key, revoke).await;
+    assert_eq!(status, 429);
+    assert_eq!(problem["quota"], MINUTE);
+    assert!(headers.contains_key("retry-after"));
+    f.use_grant(state, &issue).await.unwrap();
+    let (parts, body) = list_rpc().await;
+    let error = tonic::Status::from_header_map(&parts.headers)
+        .or_else(|| body.trailers().and_then(tonic::Status::from_header_map))
+        .unwrap();
+    assert_eq!(error.code(), tonic::Code::ResourceExhausted);
+    assert_eq!(
+        error.get_error_details().error_info().unwrap().metadata["quota"],
+        MINUTE
+    );
+
+    // Five accepted calls leave exactly two for other callers in the tenant.
+    for expected in [200, 200, 429] {
+        assert_eq!(
+            request(&router, "GET", "/v1/limits", "reader", Value::Null)
+                .await
+                .0,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn quota_checks_a_new_grant_proof_before_charging_or_issuing() {
+    let issuer = Issuer::start().await;
+    let Some(f) = GrantFixture::new(Some(&issuer)).await else {
+        return;
+    };
+    let state = &f.first;
+    state
+        .quotas
+        .configure(&state.config.auth, &crate::state::request_hash(b"admin"))
+        .unwrap();
+    state.fleet.set_environment(&f.tenant);
+    crate::replica_fleet::beat(state).await.unwrap();
+    let limit =
+        json!({"quota":"requests_per_minute","value":0,"revision":0,"application_id":f.app});
+    let router = crate::rest::router(state.clone());
+    assert_eq!(
+        crate::quota_tests::request(&router, "PUT", "/v1/quotas", "admin", limit)
+            .await
+            .0,
+        200
+    );
+
+    let mut claims = issuer.claims("alice");
+    claims["groups"] = json!(["reporting"]);
+    claims["aud"] = json!("other");
+    let mut invalid = f.request.clone();
+    invalid["grant"]["identity_token"] = json!(issuer.sign(&claims, "issuer-key"));
+    post(state, EXCHANGE, &f.key, &invalid, 401).await;
+    let problem = post(state, EXCHANGE, &f.key, &f.request, 429).await;
+    assert_eq!(problem["quota"], crate::quotas::MINUTE);
+    let issued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM access_tokens WHERE tenant_id=$1 AND application_id=$2",
+    )
+    .bind(&f.tenant)
+    .bind(&f.app)
+    .fetch_one(state.pg_pool().unwrap())
+    .await
+    .unwrap();
+    assert_eq!(issued, 0);
+}

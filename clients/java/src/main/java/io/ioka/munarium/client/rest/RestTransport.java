@@ -10,7 +10,6 @@ import io.ioka.munarium.client.errors.InvalidInputException;
 import io.ioka.munarium.client.errors.MunariumException;
 import io.ioka.munarium.client.errors.MunariumTransportException;
 import io.ioka.munarium.client.errors.Problems;
-import io.ioka.munarium.client.errors.OverloadedException;
 import io.ioka.munarium.client.errors.UnexpectedServerException;
 import io.ioka.munarium.client.internal.Wire;
 import io.ioka.munarium.client.model.Authoring;
@@ -330,8 +329,8 @@ public final class RestTransport implements Transport {
                 Thread.currentThread().interrupt();
                 throw new MunariumTransportException("interrupted", true);
             } catch (MunariumException e) {
-                // Reads retry any typed transient. Commands retry ONLY the
-                // typed `overloaded` — the server provably shed the request
+                // Commands retry a transient overload or minute quota refusal.
+                // The server refused the request
                 // BEFORE executing. A transient 502/504 from a gateway means
                 // the command may still be executing upstream, so re-sending
                 // could execute it twice (a shared sibling bug found in the
@@ -339,7 +338,7 @@ public final class RestTransport implements Transport {
                 // had it right).
                 boolean retryable = switch (cls) {
                     case READ -> e.isTransient();
-                    case COMMAND -> e instanceof OverloadedException;
+                    case COMMAND -> e.refusedBeforeExecution();
                     case WRITE_ONCE -> false;
                 };
                 if (retryable && attempt <= readRetries) {

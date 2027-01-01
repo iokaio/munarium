@@ -11,6 +11,12 @@ shed.
 This page describes the opt-in work classes added for ClearView R7/B3
 ([design](../design/airk-analysis.md#r7), [route inventory](../design/phase3-inventory.md#b3-t2-classification-proposed)).
 
+[Tenant and application quotas](quotas.md) share an allowance across
+replicas. Exhausting it returns HTTP 429 with the quota name and a wait
+time. Admission controls the work in flight on this instance. Exhausting
+its slots returns HTTP 503 with the overloaded problem type. A request
+that passes its quota check can still be shed at admission.
+
 ## Settings
 
 | Variable | Default | Meaning |

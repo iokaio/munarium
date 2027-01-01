@@ -414,6 +414,14 @@ impl ServerApiClient {
     pub async fn inference_status(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("InferenceStatus", "GET", "/v1/providers/{name}/inference-status", "application/json", request).await
     }
+    /// GET /v1/quotas
+    pub async fn get_quotas(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("GetQuotas", "GET", "/v1/quotas", "application/json", request).await
+    }
+    /// PUT /v1/quotas
+    pub async fn set_quota(&self, request: ApiRequest) -> Result<ApiResponse> {
+        self.call("SetQuota", "PUT", "/v1/quotas", "application/json", request).await
+    }
     /// GET /v1/reports/audit
     pub async fn audit(&self, request: ApiRequest) -> Result<ApiResponse> {
         self.call("Audit", "GET", "/v1/reports/audit", "application/json", request).await

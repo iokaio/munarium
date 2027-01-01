@@ -674,6 +674,23 @@ async fn form_body(
     next: axum::middleware::Next,
 ) -> Response {
     if req.method() != axum::http::Method::POST {
+        if state.quotas.enabled()
+            && !matches!(
+                req.uri().path(),
+                "/" | "/admin/login" | "/admin/health" | "/admin/oidc/callback"
+            )
+        {
+            // An unauthenticated page may display the sign-in form.
+            if let Ok(admin) = admin_auth_for_page(&state, req.headers(), req.uri().query()).await {
+                if let Err(e) = state
+                    .quotas
+                    .charge(&state, &admin.tenant.tenant_id, "")
+                    .await
+                {
+                    return e.into_response();
+                }
+            }
+        }
         return next.run(req).await;
     }
     let (parts, body) = req.into_parts();
@@ -710,8 +727,18 @@ async fn form_body(
             Some(action) => console_actions::action_auth(&state, &parts.headers, action).await,
             None => admin_auth(&state, &parts.headers).await,
         };
-        if let Err(r) = auth {
-            return r;
+        let admin = match auth {
+            Ok(admin) => admin,
+            Err(r) => return r,
+        };
+        if parts.uri.path() != "/admin/logout" {
+            if let Err(e) = state
+                .quotas
+                .charge(&state, &admin.tenant.tenant_id, "")
+                .await
+            {
+                return e.into_response();
+            }
         }
         munarium_limits::Limit::WorkingBytes
     };

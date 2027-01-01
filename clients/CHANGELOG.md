@@ -11,6 +11,11 @@
   [`staging_space` code](../server/docs/api/errors.md#job-failure-staging_space)
   when staging space is insufficient before extraction.
 
+- Python, Rust, Java and .NET expose the quota name and wait separately
+  from overload and provider rate limits. Only a minute refusal with a
+  valid delay can trigger a quota retry. Existing attempt timeouts and
+  send-once rules still apply.
+
 - Rust, Python, .NET and Java expose [multi-collection answers](../server/docs/guides/multi-collection.md)
   over REST and gRPC when a runbook version opts in.
 - List review items, read history and record review actions through the

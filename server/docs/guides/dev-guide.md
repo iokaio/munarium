@@ -14347,6 +14347,7 @@ the problem slugs.
 | `/v1/ingest/bulk/{bulk_id}/chunk` | POST | ingest | §15, §21 |
 | `/v1/ingest/bulk/{bulk_id}/complete` | POST | ingest | §15, §21 |
 | `/v1/limits` | GET | settings | rest.md |
+| `/v1/quotas` | GET, PUT | settings | rest.md |
 | `/v1/max-tokens` | GET · POST | providers | §20 (spend governance); docs/tokenbudgets.md |
 | `/v1/providers` | GET · POST | providers | §11 (BYOK diagnostic), §17 |
 | `/v1/providers/{name}/complete` | POST | providers | §11 (BYOK diagnostic), §17 |

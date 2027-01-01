@@ -345,11 +345,34 @@ pub fn check_length(declared: Option<u64>, id: Limit, cap: usize) -> Result<(), 
 /// each frame before keeping it. Bytes clones retain ownership of the charge.
 pub async fn collect(
     pool: &Arc<Budget>,
-    mut body: Body,
+    body: Body,
     declared: Option<u64>,
     id: Limit,
     cap: usize,
 ) -> Result<Bytes, CustomError> {
+    match collect_upload(pool, body, declared, id, cap, None).await {
+        Ok(bytes) => Ok(bytes),
+        Err(crate::quotas::Refusal::Failure(ApiError::Custom(e))) => Err(e),
+        // No quota decisions are made without a ticket. Fail closed if
+        // a future collector introduces a different kind of error.
+        Err(_) => Err(CustomError {
+            slug: "storage-error",
+            status: axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            code: tonic::Code::Internal,
+            title: "Request body unavailable",
+            detail: "unexpected body accounting failure".into(),
+        }),
+    }
+}
+
+pub(crate) async fn collect_upload(
+    pool: &Arc<Budget>,
+    mut body: Body,
+    declared: Option<u64>,
+    id: Limit,
+    cap: usize,
+    mut upload: Option<&mut crate::quotas::bytes::Upload>,
+) -> Result<Bytes, crate::quotas::Refusal> {
     check_length(declared, id, cap)?;
     let mut reservation = pool.reserve(declared.unwrap_or_default() as usize)?;
     let mut data = Vec::new();
@@ -365,10 +388,13 @@ pub async fn collect(
         }
         len = len.saturating_add(bytes.len());
         if len > cap {
-            return Err(too_large(id.refusal(cap as u64, Some(len as u64))));
+            return Err(too_large(id.refusal(cap as u64, Some(len as u64))).into());
         }
         if declared.is_some_and(|n| n < len as u64) {
-            return Err(mismatch());
+            return Err(mismatch().into());
+        }
+        if let Some(upload) = upload.as_deref_mut() {
+            upload.grow(len).await?;
         }
         reservation.grow_to(len)?;
         if first.is_none() && data.is_empty() {
@@ -385,7 +411,7 @@ pub async fn collect(
         data.extend_from_slice(&bytes);
     }
     if declared.is_some_and(|n| n != len as u64) {
-        return Err(mismatch());
+        return Err(mismatch().into());
     }
     let bytes = first.unwrap_or_else(|| data.into());
     if len <= SMALL {

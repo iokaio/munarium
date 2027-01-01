@@ -3796,6 +3796,95 @@
       "origins": [
         "src/munarium-store-pg/migrations/0121_application_grants.sql"
       ]
+    },
+    "quota_policies": {
+      "columns": {
+        "tenant_id": "text",
+        "application_id": "text",
+        "quota": "text",
+        "ceiling": "bigint",
+        "revision": "bigint",
+        "window_id": "bigint",
+        "issued": "bigint",
+        "grants": "bigint"
+      },
+      "content": "Tenant and application quota settings and current issued capacity. Keep disabled rows to preserve revisions and grants.",
+      "json_content": {},
+      "owner": "Deployment operator and tenant credential administrator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0122_quotas.sql"
+      ]
+    },
+    "quota_changes": {
+      "columns": {
+        "tenant_id": "text",
+        "application_id": "text",
+        "quota": "text",
+        "revision": "bigint",
+        "actor": "text",
+        "operator_change": "boolean",
+        "previous_ceiling": "bigint",
+        "ceiling": "bigint",
+        "recorded_at": "timestamptz"
+      },
+      "content": "Restricted quota change history with the caller UID, authority, revision, old value and new value.",
+      "json_content": {},
+      "owner": "Deployment operator and tenant credential administrator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0122_quotas.sql"
+      ]
+    },
+    "quota_holds": {
+      "columns": {
+        "tenant_id": "text",
+        "ticket": "uuid",
+        "application_id": "text",
+        "day_id": "bigint",
+        "remaining": "bigint",
+        "expires_at": "timestamptz",
+        "evidence_id": "text"
+      },
+      "content": "Capacity held by an upload through completion, cancellation or lease recovery. An attached evidence ID identifies the object to reconcile.",
+      "json_content": {},
+      "owner": "Deployment operator and tenant credential administrator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0122_quotas.sql"
+      ]
+    },
+    "quota_content": {
+      "columns": {
+        "tenant_id": "text",
+        "kind": "text",
+        "content_id": "text",
+        "digest": "text",
+        "application_id": "text",
+        "bytes_len": "bigint"
+      },
+      "content": "Current byte attribution by tenant, source or evidence ID and content hash. Replaced on change and removed by original cleanup or evidence purge.",
+      "json_content": {},
+      "owner": "Deployment operator and tenant credential administrator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0122_quotas.sql"
+      ]
+    },
+    "quota_bytes": {
+      "columns": {
+        "tenant_id": "text",
+        "application_id": "text",
+        "bucket": "bigint",
+        "used": "bigint"
+      },
+      "content": "Tenant and application totals for stored bytes and UTC intake days. Old days are removed on later uploads.",
+      "json_content": {},
+      "owner": "Deployment operator and tenant credential administrator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0122_quotas.sql"
+      ]
     }
   },
   "artifacts": {

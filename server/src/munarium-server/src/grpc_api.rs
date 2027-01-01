@@ -249,7 +249,7 @@ fn request_uri(template: &str, input: &pb::ServerApiRequest) -> Result<String, S
     Ok(uri)
 }
 
-async fn response_status(response: http::Response<Body>) -> Status {
+pub(crate) async fn response_status(response: http::Response<Body>) -> Status {
     let code = response.status().as_u16();
     let seconds = response
         .headers()

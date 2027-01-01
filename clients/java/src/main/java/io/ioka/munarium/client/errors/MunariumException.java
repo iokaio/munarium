@@ -52,6 +52,11 @@ public class MunariumException extends RuntimeException {
         return transientFailure;
     }
 
+    /** Only a refusal known to precede execution permits replaying a command. */
+    public final boolean refusedBeforeExecution() {
+        return this instanceof OverloadedException || (this instanceof QuotaExceededException && isTransient());
+    }
+
     /**
      * ClearView R11: the server's {@code retryable} member (REST problem+json,
      * or the gRPC {@code ErrorInfo} metadata key of the same name). {@code true}

@@ -1,0 +1,502 @@
+plane	method	path	charge	reason
+REST	DELETE	/v1/authoring/drafts/{draft_id}	minute	authenticated request
+bridge	DeleteDraft	DELETE /v1/authoring/drafts/{draft_id}	minute	outer call only, authenticated request
+REST	DELETE	/v1/evidence/{evidence_id}	minute	authenticated request
+bridge	Purge	DELETE /v1/evidence/{evidence_id}	minute	outer call only, authenticated request
+REST	GET	/docs	none	public metadata
+REST	GET	/healthai	none	health
+bridge	Healthai	GET /healthai	none	outer call only, health
+REST	GET	/healthz	none	health
+bridge	Healthz	GET /healthz	none	outer call only, health
+REST	GET	/openapi.json	none	public metadata
+bridge	OpenapiJson	GET /openapi.json	none	outer call only, public metadata
+REST	GET	/readyz	none	health
+bridge	Readyz	GET /readyz	none	outer call only, health
+REST	GET	/v1.2/collections/{id}/governance	minute	authenticated request
+bridge	GetCollectionGovernance	GET /v1.2/collections/{id}/governance	minute	outer call only, authenticated request
+REST	GET	/v1.2/collections/{id}/originals/{source_id}/{sha256}	minute	authenticated request
+bridge	DownloadOriginal	GET /v1.2/collections/{id}/originals/{source_id}/{sha256}	minute	outer call only, authenticated request
+REST	GET	/v1.2/collections/{id}/publications/{publication_id}	minute	authenticated request
+bridge	AuthorizePublication	GET /v1.2/collections/{id}/publications/{publication_id}	minute	outer call only, authenticated request
+REST	GET	/v1.2/collections/{id}/vocabulary	minute	authenticated request
+bridge	GetCollectionVocabulary	GET /v1.2/collections/{id}/vocabulary	minute	outer call only, authenticated request
+REST	GET	/v1.2/collections/{id}/vocabulary/revision	minute	authenticated request
+bridge	GetVocabularyRevision	GET /v1.2/collections/{id}/vocabulary/revision	minute	outer call only, authenticated request
+REST	GET	/v1.2/vocabulary-settings	minute	authenticated request
+bridge	GetVocabularySettings	GET /v1.2/vocabulary-settings	minute	outer call only, authenticated request
+REST	GET	/v1/access-tokens	minute	authenticated request
+bridge	ListTokens	GET /v1/access-tokens	minute	outer call only, authenticated request
+REST	GET	/v1/answer-feedback	minute	authenticated request
+bridge	ListAnswerFeedback	GET /v1/answer-feedback	minute	outer call only, authenticated request
+REST	GET	/v1/audit/sessions/{session_id}/turns/{ordinal}	minute	authenticated request
+bridge	TraceAnswer	GET /v1/audit/sessions/{session_id}/turns/{ordinal}	minute	outer call only, authenticated request
+REST	GET	/v1/authoring/drafts	minute	authenticated request
+bridge	ListDrafts	GET /v1/authoring/drafts	minute	outer call only, authenticated request
+REST	GET	/v1/authoring/drafts/{draft_id}	minute	authenticated request
+bridge	GetDraft	GET /v1/authoring/drafts/{draft_id}	minute	outer call only, authenticated request
+REST	GET	/v1/authoring/patterns	minute	authenticated request
+bridge	ListPatterns	GET /v1/authoring/patterns	minute	outer call only, authenticated request
+REST	GET	/v1/authoring/patterns/{id}	minute	authenticated request
+bridge	GetPattern	GET /v1/authoring/patterns/{id}	minute	outer call only, authenticated request
+REST	GET	/v1/budgets/{id}/adjustments	minute	authenticated request
+bridge	BudgetAdjustments	GET /v1/budgets/{id}/adjustments	minute	outer call only, authenticated request
+REST	GET	/v1/budgets/{id}/evidence	minute	authenticated request
+bridge	BudgetEvidence	GET /v1/budgets/{id}/evidence	minute	outer call only, authenticated request
+REST	GET	/v1/capabilities	minute	authenticated request
+bridge	GetCapabilities	GET /v1/capabilities	minute	outer call only, authenticated request
+REST	GET	/v1/chronology-rules/{name}	minute	authenticated request
+bridge	GetRules	GET /v1/chronology-rules/{name}	minute	outer call only, authenticated request
+REST	GET	/v1/claims/{claim_id}	minute	authenticated request
+bridge	GetClaim	GET /v1/claims/{claim_id}	minute	outer call only, authenticated request
+REST	GET	/v1/collections	minute	authenticated request
+bridge	ListCollections	GET /v1/collections	minute	outer call only, authenticated request
+REST	GET	/v1/collections/{id}	minute	authenticated request
+bridge	GetCollection	GET /v1/collections/{id}	minute	outer call only, authenticated request
+REST	GET	/v1/collections/{id}/inference	minute	authenticated request
+bridge	GetInference	GET /v1/collections/{id}/inference	minute	outer call only, authenticated request
+REST	GET	/v1/command-recovery	minute	authenticated request
+bridge	CommandRecoveryPolicy	GET /v1/command-recovery	minute	outer call only, authenticated request
+REST	GET	/v1/command-recovery/receipt	minute	authenticated request
+bridge	CommandRecoveryReceipt	GET /v1/command-recovery/receipt	minute	outer call only, authenticated request
+REST	GET	/v1/evidence/{evidence_id}	minute	authenticated request
+bridge	GetManifest	GET /v1/evidence/{evidence_id}	minute	outer call only, authenticated request
+REST	GET	/v1/evidence/{evidence_id}/accesses	minute	authenticated request
+bridge	GetAccesses	GET /v1/evidence/{evidence_id}/accesses	minute	outer call only, authenticated request
+REST	GET	/v1/evidence/{evidence_id}/rows	minute	authenticated request
+bridge	GetRows	GET /v1/evidence/{evidence_id}/rows	minute	outer call only, authenticated request
+REST	GET	/v1/index-artifacts/{index_version_id}	minute	authenticated request
+bridge	ArtifactStatus	GET /v1/index-artifacts/{index_version_id}	minute	outer call only, authenticated request
+REST	GET	/v1/index-build-jobs	minute	authenticated request
+bridge	ListJobs	GET /v1/index-build-jobs	minute	outer call only, authenticated request
+REST	GET	/v1/index-build-jobs/{job_id}	minute	authenticated request
+bridge	GetJob	GET /v1/index-build-jobs/{job_id}	minute	outer call only, authenticated request
+REST	GET	/v1/index-build-jobs/{job_id}/events	minute	authenticated request
+bridge	ListJobEvents	GET /v1/index-build-jobs/{job_id}/events	minute	outer call only, authenticated request
+REST	GET	/v1/index-build-jobs/{job_id}/progress	minute	authenticated request
+bridge	GetJobProgress	GET /v1/index-build-jobs/{job_id}/progress	minute	outer call only, authenticated request
+REST	GET	/v1/index-build-jobs/{job_id}/versions	minute	authenticated request
+bridge	ListJobVersions	GET /v1/index-build-jobs/{job_id}/versions	minute	outer call only, authenticated request
+REST	GET	/v1/indexes/{shape_ref}	minute	authenticated request
+bridge	GetIndex	GET /v1/indexes/{shape_ref}	minute	outer call only, authenticated request
+REST	GET	/v1/ingest/bulk/{bulk_id}	minute	authenticated request
+bridge	BulkStatus	GET /v1/ingest/bulk/{bulk_id}	minute	outer call only, authenticated request
+REST	GET	/v1/limits	minute	authenticated request
+bridge	GetLimits	GET /v1/limits	minute	outer call only, authenticated request
+REST	GET	/v1/max-tokens	minute	authenticated request
+bridge	GetMaxTokens	GET /v1/max-tokens	minute	outer call only, authenticated request
+REST	GET	/v1/monetary/prices	minute	authenticated request
+bridge	MonetaryPrices	GET /v1/monetary/prices	minute	outer call only, authenticated request
+REST	GET	/v1/platform/{tenant}/authority	minute	platform REST tenant in path, charge after peer check before body
+bridge	GetPlatformAuthority	GET /v1/platform/{tenant}/authority	minute	platform bounded prefix locates tenant, then peer check before remaining body
+REST	GET	/v1/providers	minute	authenticated request
+bridge	ListProviders	GET /v1/providers	minute	outer call only, authenticated request
+REST	GET	/v1/providers/{name}/diagnostics	minute	authenticated request
+bridge	ProviderDiagnostics	GET /v1/providers/{name}/diagnostics	minute	outer call only, authenticated request
+REST	GET	/v1/providers/{name}/health	none	health
+bridge	ProviderHealth	GET /v1/providers/{name}/health	none	outer call only, health
+REST	GET	/v1/providers/{name}/inference-status	minute	authenticated request
+bridge	InferenceStatus	GET /v1/providers/{name}/inference-status	minute	outer call only, authenticated request
+REST	GET	/v1/quotas	minute	authenticated request
+bridge	GetQuotas	GET /v1/quotas	minute	outer call only, authenticated request
+REST	GET	/v1/reports/audit	minute	authenticated request
+bridge	Audit	GET /v1/reports/audit	minute	outer call only, authenticated request
+REST	GET	/v1/reports/budget-usage	minute	authenticated request
+bridge	BudgetUsageReport	GET /v1/reports/budget-usage	minute	outer call only, authenticated request
+REST	GET	/v1/reports/budgets	minute	authenticated request
+bridge	Budgets	GET /v1/reports/budgets	minute	outer call only, authenticated request
+REST	GET	/v1/reports/console-actions	minute	authenticated request
+bridge	ConsoleActionsReport	GET /v1/reports/console-actions	minute	outer call only, authenticated request
+REST	GET	/v1/reports/cost	minute	authenticated request
+bridge	Cost	GET /v1/reports/cost	minute	outer call only, authenticated request
+REST	GET	/v1/reports/endpoints	minute	authenticated request
+bridge	Endpoints	GET /v1/reports/endpoints	minute	outer call only, authenticated request
+REST	GET	/v1/reports/evidence	minute	authenticated request
+bridge	EvidenceReport	GET /v1/reports/evidence	minute	outer call only, authenticated request
+REST	GET	/v1/reports/inference	minute	authenticated request
+bridge	InferenceReport	GET /v1/reports/inference	minute	outer call only, authenticated request
+REST	GET	/v1/reports/matrix	minute	authenticated request
+bridge	MatrixReport	GET /v1/reports/matrix	minute	outer call only, authenticated request
+REST	GET	/v1/reports/money	minute	authenticated request
+bridge	MonetaryReport	GET /v1/reports/money	minute	outer call only, authenticated request
+REST	GET	/v1/reports/runbooks	minute	authenticated request
+bridge	RunbookReport	GET /v1/reports/runbooks	minute	outer call only, authenticated request
+REST	GET	/v1/reports/scale	minute	authenticated request
+bridge	ScaleReport	GET /v1/reports/scale	minute	outer call only, authenticated request
+REST	GET	/v1/reports/sessions	minute	authenticated request
+bridge	SessionsReport	GET /v1/reports/sessions	minute	outer call only, authenticated request
+REST	GET	/v1/reports/timeseries	minute	authenticated request
+bridge	Timeseries	GET /v1/reports/timeseries	minute	outer call only, authenticated request
+REST	GET	/v1/reports/usage	minute	authenticated request
+bridge	Usage	GET /v1/reports/usage	minute	outer call only, authenticated request
+REST	GET	/v1/retrieval-rollout/{scope_kind}/{scope_id}	minute	authenticated request
+bridge	RolloutGet	GET /v1/retrieval-rollout/{scope_kind}/{scope_id}	minute	outer call only, authenticated request
+REST	GET	/v1/reviews	minute	authenticated request
+bridge	ListReviews	GET /v1/reviews	minute	outer call only, authenticated request
+REST	GET	/v1/reviews/{id}	minute	authenticated request
+bridge	GetReview	GET /v1/reviews/{id}	minute	outer call only, authenticated request
+REST	GET	/v1/runbooks	minute	authenticated request
+bridge	ListRunbooks	GET /v1/runbooks	minute	outer call only, authenticated request
+REST	GET	/v1/runbooks/{name}	minute	authenticated request
+bridge	GetRunbookInfo	GET /v1/runbooks/{name}	minute	outer call only, authenticated request
+REST	GET	/v1/runs/{run_id}	minute	authenticated request
+bridge	GetRun	GET /v1/runs/{run_id}	minute	outer call only, authenticated request
+REST	GET	/v1/sessions/{id}	minute	authenticated request
+bridge	GetSession	GET /v1/sessions/{id}	minute	outer call only, authenticated request
+REST	GET	/v1/source-retention	minute	authenticated request
+bridge	ListSourceRetention	GET /v1/source-retention	minute	outer call only, authenticated request
+REST	GET	/v1/sources/{source_id}	minute	authenticated request
+bridge	GetSource	GET /v1/sources/{source_id}	minute	outer call only, authenticated request
+REST	GET	/v1/versions/{version_id}/anchors	minute	authenticated request
+bridge	GetAnchors	GET /v1/versions/{version_id}/anchors	minute	outer call only, authenticated request
+REST	GET	/v1/versions/{version_id}/context	minute	authenticated request
+bridge	GetContext	GET /v1/versions/{version_id}/context	minute	outer call only, authenticated request
+REST	GET	/v1/versions/{version_id}/counters	minute	authenticated request
+bridge	GetCounters	GET /v1/versions/{version_id}/counters	minute	outer call only, authenticated request
+REST	GET	/v1/versions/{version_id}/digests	minute	authenticated request
+bridge	GetDigests	GET /v1/versions/{version_id}/digests	minute	outer call only, authenticated request
+REST	GET	/v1/versions/{version_id}/facts	minute	authenticated request
+bridge	GetFacts	GET /v1/versions/{version_id}/facts	minute	outer call only, authenticated request
+REST	GET	/v1/versions/{version_id}/findings	minute	authenticated request
+bridge	GetFindings	GET /v1/versions/{version_id}/findings	minute	outer call only, authenticated request
+REST	GET	/v1/versions/{version_id}/head	minute	authenticated request
+bridge	GetHead	GET /v1/versions/{version_id}/head	minute	outer call only, authenticated request
+REST	GET	/v1/versions/{version_id}/lineage	minute	authenticated request
+bridge	GetLineage	GET /v1/versions/{version_id}/lineage	minute	outer call only, authenticated request
+REST	GET	/v1/versions/{version_id}/promises	minute	authenticated request
+bridge	GetPromises	GET /v1/versions/{version_id}/promises	minute	outer call only, authenticated request
+REST	GET	/v1/vocabulary-proposals	minute	authenticated request
+bridge	ListVocabularyProposals	GET /v1/vocabulary-proposals	minute	outer call only, authenticated request
+REST	GET	/version	none	public metadata
+bridge	VersionInfo	GET /version	none	outer call only, public metadata
+REST	PATCH	/v1.2/collections/{id}/vocabulary	minute	authenticated request
+bridge	UpdateCollectionVocabulary	PATCH /v1.2/collections/{id}/vocabulary	minute	outer call only, authenticated request
+REST	POST	/v1.2/answers	minute	authenticated request
+bridge	ComposeAnswer	POST /v1.2/answers	minute	outer call only, authenticated request
+REST	POST	/v1.2/collections/{id}/vocabulary/refresh	minute	authenticated request
+bridge	RefreshCollectionVocabulary	POST /v1.2/collections/{id}/vocabulary/refresh	minute	outer call only, authenticated request
+REST	POST	/v1.2/query	minute	authenticated request
+bridge	QueryCollections	POST /v1.2/query	minute	outer call only, authenticated request
+REST	POST	/v1.2/search	minute	authenticated request
+bridge	SearchCollection	POST /v1.2/search	minute	outer call only, authenticated request
+REST	POST	/v1/access-tokens	minute	authenticated request
+bridge	IssueAccessToken	POST /v1/access-tokens	minute	outer call only, authenticated request
+REST	POST	/v1/access-tokens/{jti}/revoke	minute	authenticated request
+bridge	RevokeToken	POST /v1/access-tokens/{jti}/revoke	minute	outer call only, authenticated request
+REST	POST	/v1/answer-feedback	minute	authenticated request
+bridge	CreateAnswerFeedback	POST /v1/answer-feedback	minute	outer call only, authenticated request
+REST	POST	/v1/application-grants	minute	list, receipt and revoke charge tenant and app once after key proof before registration lock
+bridge	ManageApplicationGrants	POST /v1/application-grants	minute	list, receipt and revoke charge tenant and app once after key proof before registration lock
+REST	POST	/v1/application-tokens	minute	tenant and app before registration lock after key proof and any new grant proof, including receipt replay with key alone
+bridge	ExchangeApplicationKey	POST /v1/application-tokens	minute	tenant and app before registration lock after key proof and any new grant proof, including receipt replay with key alone
+REST	POST	/v1/applications	minute	authenticated request
+bridge	ManageApplication	POST /v1/applications	minute	outer call only, authenticated request
+REST	POST	/v1/authoring/drafts	minute	authenticated request
+bridge	CreateDraft	POST /v1/authoring/drafts	minute	outer call only, authenticated request
+REST	POST	/v1/authoring/drafts/{draft_id}/apply	minute	authenticated request
+bridge	ApplyDraft	POST /v1/authoring/drafts/{draft_id}/apply	minute	outer call only, authenticated request
+REST	POST	/v1/authoring/drafts/{draft_id}/assist	minute	authenticated request
+bridge	AssistDraft	POST /v1/authoring/drafts/{draft_id}/assist	minute	outer call only, authenticated request
+REST	POST	/v1/authoring/drafts/{draft_id}/export	minute	authenticated request
+bridge	ExportDraft	POST /v1/authoring/drafts/{draft_id}/export	minute	outer call only, authenticated request
+REST	POST	/v1/authoring/drafts/{draft_id}/validate	minute	authenticated request
+bridge	ValidateDraft	POST /v1/authoring/drafts/{draft_id}/validate	minute	outer call only, authenticated request
+REST	POST	/v1/budgets/{id}/adjustments	minute	authenticated request
+bridge	ReconcileBudget	POST /v1/budgets/{id}/adjustments	minute	outer call only, authenticated request
+REST	POST	/v1/chronology-rules	minute	authenticated request
+bridge	ApplyRules	POST /v1/chronology-rules	minute	outer call only, authenticated request
+REST	POST	/v1/collections	minute	authenticated request
+bridge	CreateCollection	POST /v1/collections	minute	outer call only, authenticated request
+REST	POST	/v1/collections/{collection_id}/activate-index	minute	authenticated request
+bridge	ActivateCollectionIndex	POST /v1/collections/{collection_id}/activate-index	minute	outer call only, authenticated request
+REST	POST	/v1/collections/{id}/inference/enroll	minute	authenticated request
+bridge	EnrollInference	POST /v1/collections/{id}/inference/enroll	minute	outer call only, authenticated request
+REST	POST	/v1/collections/{id}/inference/rollback	minute	authenticated request
+bridge	RollbackInference	POST /v1/collections/{id}/inference/rollback	minute	outer call only, authenticated request
+REST	POST	/v1/command-recovery	minute	authenticated request
+bridge	EnableCommandRecovery	POST /v1/command-recovery	minute	outer call only, authenticated request
+REST	POST	/v1/evidence	minute+bytes	minute before stream, unknown length reserves before keeping each block with exact remainder
+bridge	Seal	POST /v1/evidence	minute+bytes	outer call only, minute before stream, unknown length reserves before keeping each block with exact remainder
+REST	POST	/v1/evidence/{evidence_id}/commit	minute	authenticated request
+bridge	Commit	POST /v1/evidence/{evidence_id}/commit	minute	outer call only, authenticated request
+REST	POST	/v1/evidence/{evidence_id}/legal-hold	minute	authenticated request
+bridge	LegalHold	POST /v1/evidence/{evidence_id}/legal-hold	minute	outer call only, authenticated request
+REST	POST	/v1/index-artifacts/backfill	minute	authenticated request
+bridge	Backfill	POST /v1/index-artifacts/backfill	minute	outer call only, authenticated request
+REST	POST	/v1/index-artifacts/{index_version_id}/bind	minute	authenticated request
+bridge	BindArtifact	POST /v1/index-artifacts/{index_version_id}/bind	minute	outer call only, authenticated request
+REST	POST	/v1/index-artifacts/{index_version_id}/promote	minute	authenticated request
+bridge	PromoteArtifact	POST /v1/index-artifacts/{index_version_id}/promote	minute	outer call only, authenticated request
+REST	POST	/v1/index-artifacts/{index_version_id}/rebuild	minute	authenticated request
+bridge	RebuildArtifact	POST /v1/index-artifacts/{index_version_id}/rebuild	minute	outer call only, authenticated request
+REST	POST	/v1/index-artifacts/{index_version_id}/verify	minute	authenticated request
+bridge	VerifyArtifacts	POST /v1/index-artifacts/{index_version_id}/verify	minute	outer call only, authenticated request
+REST	POST	/v1/index-build-jobs	minute	authenticated request
+bridge	EnqueueJob	POST /v1/index-build-jobs	minute	outer call only, authenticated request
+REST	POST	/v1/index-build-jobs/{job_id}/cancel	minute	authenticated request
+bridge	CancelJob	POST /v1/index-build-jobs/{job_id}/cancel	minute	outer call only, authenticated request
+REST	POST	/v1/indexes/{shape_ref}/build	minute	authenticated request
+bridge	BuildIndex	POST /v1/indexes/{shape_ref}/build	minute	outer call only, authenticated request
+REST	POST	/v1/ingest	minute+bytes	minute before stream, unknown length reserves before keeping each block with exact remainder
+bridge	IngestFile	POST /v1/ingest	minute+bytes	outer call only, minute before stream, unknown length reserves before keeping each block with exact remainder
+REST	POST	/v1/ingest/batch	minute+bytes	minute before stream, unknown length reserves before keeping each block with exact remainder
+bridge	IngestBatch	POST /v1/ingest/batch	minute+bytes	outer call only, minute before stream, unknown length reserves before keeping each block with exact remainder
+REST	POST	/v1/ingest/bulk	minute	authenticated request
+bridge	BulkOpen	POST /v1/ingest/bulk	minute	outer call only, authenticated request
+REST	POST	/v1/ingest/bulk/{bulk_id}/chunk	minute+bytes	minute before stream, unknown length reserves before keeping each block with exact remainder
+bridge	BulkChunk	POST /v1/ingest/bulk/{bulk_id}/chunk	minute+bytes	outer call only, minute before stream, unknown length reserves before keeping each block with exact remainder
+REST	POST	/v1/ingest/bulk/{bulk_id}/complete	minute	authenticated request
+bridge	BulkComplete	POST /v1/ingest/bulk/{bulk_id}/complete	minute	outer call only, authenticated request
+REST	POST	/v1/max-tokens	minute	authenticated request
+bridge	ReplaceMaxTokens	POST /v1/max-tokens	minute	outer call only, authenticated request
+REST	POST	/v1/monetary/observations	minute	authenticated request
+bridge	AddMonetaryObservation	POST /v1/monetary/observations	minute	outer call only, authenticated request
+REST	POST	/v1/monetary/prices	minute	authenticated request
+bridge	AddMonetaryPrice	POST /v1/monetary/prices	minute	outer call only, authenticated request
+REST	POST	/v1/platform/{tenant}/activation	minute	platform REST tenant in path, charge after peer check before body
+bridge	PlatformActivation	POST /v1/platform/{tenant}/activation	minute	platform bounded prefix locates tenant, then peer check before remaining body
+REST	POST	/v1/platform/{tenant}/authority	minute	platform REST tenant in path, charge after peer check before body
+bridge	TransitionPlatformAuthority	POST /v1/platform/{tenant}/authority	minute	platform bounded prefix locates tenant, then peer check before remaining body
+REST	POST	/v1/platform/{tenant}/records	minute	platform REST tenant in path, charge after peer check before body
+bridge	PlatformRecords	POST /v1/platform/{tenant}/records	minute	platform bounded prefix locates tenant, then peer check before remaining body
+REST	POST	/v1/providers	minute	authenticated request
+bridge	ApplyProvider	POST /v1/providers	minute	outer call only, authenticated request
+REST	POST	/v1/providers/{name}/complete	minute	authenticated request
+bridge	ProviderComplete	POST /v1/providers/{name}/complete	minute	outer call only, authenticated request
+REST	POST	/v1/providers/{name}/embed	minute	authenticated request
+bridge	ProviderEmbed	POST /v1/providers/{name}/embed	minute	outer call only, authenticated request
+REST	POST	/v1/providers/{name}/inference-probe	minute	authenticated request
+bridge	ProbeProvider	POST /v1/providers/{name}/inference-probe	minute	outer call only, authenticated request
+REST	POST	/v1/reviews/{id}	minute	authenticated request
+bridge	ChangeReview	POST /v1/reviews/{id}	minute	outer call only, authenticated request
+REST	POST	/v1/runbooks	minute	authenticated request
+bridge	ApplyRunbook	POST /v1/runbooks	minute	outer call only, authenticated request
+REST	POST	/v1/runbooks/validate	minute	authenticated request
+bridge	ValidateRunbook	POST /v1/runbooks/validate	minute	outer call only, authenticated request
+REST	POST	/v1/runbooks/{name}/remove-confirm	minute	authenticated request
+bridge	RemoveConfirm	POST /v1/runbooks/{name}/remove-confirm	minute	outer call only, authenticated request
+REST	POST	/v1/runbooks/{name}/remove-request	minute	authenticated request
+bridge	RemoveRequest	POST /v1/runbooks/{name}/remove-request	minute	outer call only, authenticated request
+REST	POST	/v1/runbooks/{name}/runs	minute	authenticated request
+bridge	RunRunbook	POST /v1/runbooks/{name}/runs	minute	outer call only, authenticated request
+REST	POST	/v1/runbooks/{name}/sessions	minute	authenticated request
+bridge	CreateSession	POST /v1/runbooks/{name}/sessions	minute	outer call only, authenticated request
+REST	POST	/v1/runs/{run_id}/steps/{ordinal}/approve	minute	authenticated request
+bridge	ApproveStep	POST /v1/runs/{run_id}/steps/{ordinal}/approve	minute	outer call only, authenticated request
+REST	POST	/v1/search	minute	authenticated request
+bridge	HybridSearch	POST /v1/search	minute	outer call only, authenticated request
+REST	POST	/v1/sessions/{id}/close	minute	authenticated request
+bridge	CloseSession	POST /v1/sessions/{id}/close	minute	outer call only, authenticated request
+REST	POST	/v1/sessions/{id}/turns	minute	authenticated request
+bridge	Turn	POST /v1/sessions/{id}/turns	minute	outer call only, authenticated request
+REST	POST	/v1/sessions/{id}/turns/stream	minute	authenticated request
+bridge	TurnStream	POST /v1/sessions/{id}/turns/stream	minute	outer call only, authenticated request
+REST	POST	/v1/shapes	minute	authenticated request
+bridge	ApplyShape	POST /v1/shapes	minute	outer call only, authenticated request
+REST	POST	/v1/source-retention	minute	authenticated request
+bridge	ChangeSourceRetention	POST /v1/source-retention	minute	outer call only, authenticated request
+REST	POST	/v1/versions	minute	authenticated request
+bridge	CreateVersion	POST /v1/versions	minute	outer call only, authenticated request
+REST	POST	/v1/versions/{version_id}/anchors	minute	authenticated request
+bridge	LockAnchor	POST /v1/versions/{version_id}/anchors	minute	outer call only, authenticated request
+REST	POST	/v1/versions/{version_id}/claims	minute	authenticated request
+bridge	ProposeClaim	POST /v1/versions/{version_id}/claims	minute	outer call only, authenticated request
+REST	POST	/v1/versions/{version_id}/counters	minute	authenticated request
+bridge	RecordCounts	POST /v1/versions/{version_id}/counters	minute	outer call only, authenticated request
+REST	POST	/v1/versions/{version_id}/events	minute	authenticated request
+bridge	AppendEvents	POST /v1/versions/{version_id}/events	minute	outer call only, authenticated request
+REST	POST	/v1/versions/{version_id}/findings	minute	authenticated request
+bridge	RecordFindings	POST /v1/versions/{version_id}/findings	minute	outer call only, authenticated request
+REST	POST	/v1/versions/{version_id}/ingests	minute	authenticated request
+bridge	RecordIngest	POST /v1/versions/{version_id}/ingests	minute	outer call only, authenticated request
+REST	POST	/v1/versions/{version_id}/promises	minute	authenticated request
+bridge	OpenPromise	POST /v1/versions/{version_id}/promises	minute	outer call only, authenticated request
+REST	POST	/v1/versions/{version_id}/promises/{key}/fulfill	minute	authenticated request
+bridge	FulfillPromise	POST /v1/versions/{version_id}/promises/{key}/fulfill	minute	outer call only, authenticated request
+REST	POST	/v1/vocabulary-proposals	minute	authenticated request
+bridge	CreateVocabularyProposal	POST /v1/vocabulary-proposals	minute	outer call only, authenticated request
+REST	PUT	/v1.2/collections/{id}/governance	minute	authenticated request
+bridge	ReplaceCollectionGovernance	PUT /v1.2/collections/{id}/governance	minute	outer call only, authenticated request
+REST	PUT	/v1.2/collections/{id}/vocabulary	minute	authenticated request
+bridge	ReplaceCollectionVocabulary	PUT /v1.2/collections/{id}/vocabulary	minute	outer call only, authenticated request
+REST	PUT	/v1.2/vocabulary-settings	minute	authenticated request
+bridge	ReplaceVocabularySettings	PUT /v1.2/vocabulary-settings	minute	outer call only, authenticated request
+REST	PUT	/v1/authoring/drafts/{draft_id}/answers	minute	authenticated request
+bridge	UpdateAnswers	PUT /v1/authoring/drafts/{draft_id}/answers	minute	outer call only, authenticated request
+REST	PUT	/v1/collections/{id}/inference	minute	authenticated request
+bridge	PutInference	PUT /v1/collections/{id}/inference	minute	outer call only, authenticated request
+REST	PUT	/v1/evidence/{evidence_id}/bytes	minute+bytes	minute before stream, unknown length reserves before keeping each block with exact remainder
+bridge	PutBytes	PUT /v1/evidence/{evidence_id}/bytes	minute+bytes	outer call only, minute before stream, unknown length reserves before keeping each block with exact remainder
+REST	PUT	/v1/quotas	none	quota change
+bridge	SetQuota	PUT /v1/quotas	none	outer call only, quota change
+REST	PUT	/v1/retrieval-rollout	minute	authenticated request
+bridge	RolloutSet	PUT /v1/retrieval-rollout	minute	outer call only, authenticated request
+REST	PUT	/v1/sources	minute+bytes	minute before stream, unknown length reserves before keeping each block with exact remainder
+bridge	PutSource	PUT /v1/sources	minute+bytes	outer call only, minute before stream, unknown length reserves before keeping each block with exact remainder
+REST	PUT	/v1/versions/{version_id}/digests	minute	authenticated request
+bridge	UpsertDigest	PUT /v1/versions/{version_id}/digests	minute	outer call only, authenticated request
+typed	CreateTenant	/mmp.v1.AdminService/CreateTenant	none	unimplemented
+typed	ListTenants	/mmp.v1.AdminService/ListTenants	none	unimplemented
+typed	Usage	/mmp.v1.AdminService/Usage	none	unimplemented
+typed	IssueAccessToken	/mmp.v1.AdminService/IssueAccessToken	minute	authenticated request
+typed	ListAccessTokens	/mmp.v1.AdminService/ListAccessTokens	minute	authenticated request
+typed	RevokeAccessToken	/mmp.v1.AdminService/RevokeAccessToken	minute	authenticated request
+typed	CreateVersion	/mmp.v1.CommandService/CreateVersion	minute	authenticated request
+typed	ProposeClaim	/mmp.v1.CommandService/ProposeClaim	minute	authenticated request
+typed	AppendEvents	/mmp.v1.CommandService/AppendEvents	minute	authenticated request
+typed	OpenPromise	/mmp.v1.CommandService/OpenPromise	minute	authenticated request
+typed	FulfillPromise	/mmp.v1.CommandService/FulfillPromise	minute	authenticated request
+typed	LockAnchor	/mmp.v1.CommandService/LockAnchor	minute	authenticated request
+typed	RecordCounts	/mmp.v1.CommandService/RecordCounts	minute	authenticated request
+typed	UpsertDigest	/mmp.v1.CommandService/UpsertDigest	minute	authenticated request
+typed	PutSource	/mmp.v1.IngestService/PutSource	minute+bytes	minute before stream, reserve unknown length in blocks before retaining data and exact remainder near quota
+typed	RecordIngest	/mmp.v1.IngestService/RecordIngest	minute	authenticated request
+typed	IngestFiles	/mmp.v1.IngestService/IngestFiles	minute+bytes	minute before stream, reserve unknown length in blocks before retaining data and exact remainder near quota
+typed	ApplyProviderConfig	/mmp.v1.ProviderService/ApplyProviderConfig	minute	authenticated request
+typed	ProviderHealth	/mmp.v1.ProviderService/ProviderHealth	none	health
+typed	Complete	/mmp.v1.ProviderService/Complete	minute	authenticated request
+typed	Embed	/mmp.v1.ProviderService/Embed	minute	authenticated request
+typed	GetHead	/mmp.v1.QueryService/GetHead	minute	authenticated request
+typed	GetClaim	/mmp.v1.QueryService/GetClaim	minute	authenticated request
+typed	SliceFacts	/mmp.v1.QueryService/SliceFacts	minute	authenticated request
+typed	GetLineage	/mmp.v1.QueryService/GetLineage	minute	authenticated request
+typed	ListAnchors	/mmp.v1.QueryService/ListAnchors	minute	authenticated request
+typed	ListPromises	/mmp.v1.QueryService/ListPromises	minute	authenticated request
+typed	ComposeContext	/mmp.v1.QueryService/ComposeContext	minute	authenticated request
+typed	CounterTotals	/mmp.v1.QueryService/CounterTotals	minute	authenticated request
+typed	ListDigests	/mmp.v1.QueryService/ListDigests	minute	authenticated request
+typed	HybridSearch	/mmp.v1.RetrievalService/HybridSearch	minute	authenticated request
+typed	GetIndexVersion	/mmp.v1.RetrievalService/GetIndexVersion	minute	authenticated request
+typed	CreateCollection	/mmp.v1.RetrievalService/CreateCollection	minute	authenticated request
+typed	ListCollections	/mmp.v1.RetrievalService/ListCollections	minute	authenticated request
+typed	GetCollection	/mmp.v1.RetrievalService/GetCollection	minute	authenticated request
+typed	ApplyShape	/mmp.v1.RunbookService/ApplyShape	minute	authenticated request
+typed	ApplyRunbook	/mmp.v1.RunbookService/ApplyRunbook	minute	authenticated request
+typed	RunRunbook	/mmp.v1.RunbookService/RunRunbook	minute	authenticated request
+typed	GetRun	/mmp.v1.RunbookService/GetRun	minute	authenticated request
+typed	ApproveStep	/mmp.v1.RunbookService/ApproveStep	minute	authenticated request
+typed	ListRunbooks	/mmp.v1.RunbookService/ListRunbooks	minute	authenticated request
+typed	GetRunbookInfo	/mmp.v1.RunbookService/GetRunbookInfo	minute	authenticated request
+typed	ValidateRunbook	/mmp.v1.RunbookService/ValidateRunbook	minute	authenticated request
+typed	RequestRemoval	/mmp.v1.RunbookService/RequestRemoval	minute	authenticated request
+typed	ConfirmRemoval	/mmp.v1.RunbookService/ConfirmRemoval	minute	authenticated request
+typed	CreateSession	/mmp.v1.SessionService/CreateSession	minute	authenticated request
+typed	Turn	/mmp.v1.SessionService/Turn	minute	authenticated request
+typed	GetSession	/mmp.v1.SessionService/GetSession	minute	authenticated request
+typed	CloseSession	/mmp.v1.SessionService/CloseSession	minute	authenticated request
+MCP	POST initialize	/mcp	minute	once per signed-in envelope including internal route
+MCP	POST notifications/initialized	/mcp	minute	once per signed-in envelope including internal route
+MCP	POST notifications/*	/mcp	minute	once per signed-in envelope including internal route
+MCP	POST ping	/mcp	minute	once per signed-in envelope including internal route
+MCP	POST server/discover	/mcp	minute	once per signed-in envelope including internal route
+MCP	POST tools/list	/mcp	minute	once per signed-in envelope including internal route
+MCP	POST tools/call	/mcp	minute	once per signed-in envelope including internal route
+MCP	POST (other)	/mcp	minute	once per signed-in envelope including internal route
+MCP	other HTTP	/mcp	none	method refused before entry
+MCP	POST initialize	/mcp/{set}	minute	once per signed-in envelope including internal route
+MCP	POST notifications/initialized	/mcp/{set}	minute	once per signed-in envelope including internal route
+MCP	POST notifications/*	/mcp/{set}	minute	once per signed-in envelope including internal route
+MCP	POST ping	/mcp/{set}	minute	once per signed-in envelope including internal route
+MCP	POST server/discover	/mcp/{set}	minute	once per signed-in envelope including internal route
+MCP	POST tools/list	/mcp/{set}	minute	once per signed-in envelope including internal route
+MCP	POST tools/call	/mcp/{set}	minute	once per signed-in envelope including internal route
+MCP	POST (other)	/mcp/{set}	minute	once per signed-in envelope including internal route
+MCP	other HTTP	/mcp/{set}	none	method refused before entry
+console	GET	/admin	minute	authenticated request
+console	GET	/admin/	minute	authenticated request
+console	GET	/admin/traffic	minute	authenticated request
+console	GET	/admin/endpoints	minute	authenticated request
+console	GET	/admin/usage	minute	authenticated request
+console	GET	/admin/health	none	health
+console	GET	/admin/runbooks	minute	authenticated request
+console	GET	/admin/runbooks/{name}	minute	authenticated request
+console	GET	/admin/shapes/{shape_ref}	minute	authenticated request
+console	GET	/admin/chronology-rules/{name}	minute	authenticated request
+console	GET	/admin/runs/{run_id}	minute	authenticated request
+console	GET	/admin/runs/{run_id}/steps/{ordinal}/approve	minute	authenticated request
+console	POST	/admin/runs/{run_id}/steps/{ordinal}/approve	minute	authenticated request
+console	POST	/admin/runs/{run_id}/steps/{ordinal}/approve/confirm	minute	authenticated request
+console	GET	/admin/providers	minute	authenticated request
+console	GET	/admin/collections	minute	authenticated request
+console	GET	/admin/storage	minute	authenticated request
+console	GET	/admin/build-jobs	minute	authenticated request
+console	GET	/admin/build-jobs/{job_id}	minute	authenticated request
+console	GET	/admin/collections/{id}	minute	authenticated request
+console	GET	/admin/collections/{id}/actions/{operation}	minute	authenticated request
+console	POST	/admin/collections/{id}/actions/{operation}	minute	authenticated request
+console	GET	/admin/sessions	minute	authenticated request
+console	GET	/admin/sessions/{id}	minute	authenticated request
+console	GET	/admin/tokens	minute	authenticated request
+console	GET	/admin/tokens/issue	minute	authenticated request
+console	POST	/admin/tokens/issue	minute	authenticated request
+console	GET	/admin/tokens/{jti}/revoke	minute	authenticated request
+console	POST	/admin/tokens/{jti}/revoke	minute	authenticated request
+console	POST	/admin/tokens/{jti}/revoke/confirm	minute	authenticated request
+console	GET	/admin/audit	minute	authenticated request
+console	GET	/admin/findings	minute	authenticated request
+console	GET	/admin/console-sessions	minute	authenticated request
+console	GET	/admin/mcp	minute	authenticated request
+console	GET	/admin/mcp/whole-table-reads	minute	authenticated request
+console	GET	/admin/console-sessions/{session_id}/revoke	minute	authenticated request
+console	POST	/admin/console-sessions/{session_id}/revoke/confirm	minute	authenticated request
+console	GET	/admin/login	none	console sign-in or sign-out
+console	POST	/admin/login	none	console sign-in or sign-out
+console	POST	/admin/logout	none	console sign-in or sign-out
+console	GET	/admin/oidc/callback	none	console sign-in or sign-out
+console	GET	/	none	public metadata
+console	GET	/admin/mcp/tool-sets	minute	authenticated request
+console	POST	/admin/mcp/tool-sets/preview	minute	authenticated request
+console	GET	/admin/mcp/tool-sets/review	minute	authenticated request
+console	POST	/admin/mcp/tool-sets/confirm	minute	authenticated request
+console	GET	/admin/mcp/tool-sets/history/{name}	minute	authenticated request
+console	GET	/admin/attention	minute	authenticated request
+console	GET	/admin/matrix	minute	authenticated request
+console	GET	/admin/matrix/sources	minute	authenticated request
+console	GET	/admin/matrix/sources/{name}	minute	authenticated request
+console	GET	/admin/matrix/document-sources	minute	authenticated request
+console	GET	/admin/matrix/document-sources/{name}	minute	authenticated request
+console	GET	/admin/matrix/jobs	minute	authenticated request
+console	GET	/admin/matrix/jobs/{id}	minute	authenticated request
+console	GET	/admin/matrix/journal	minute	authenticated request
+console	GET	/admin/matrix/verification	minute	authenticated request
+console	GET	/admin/matrix/mappings	minute	authenticated request
+console	GET	/admin/matrix/registry	minute	authenticated request
+console	GET	/admin/matrix/mappings/{name}	minute	authenticated request
+console	GET	/admin/matrix/actions/{action}/{target}	minute	authenticated request
+console	POST	/admin/matrix/actions/{action}/{target}	minute	authenticated request
+console	GET	/admin/matrix/registry/{kind}/{name}	minute	authenticated request
+console	GET	/admin/matrix/author	minute	authenticated request
+console	POST	/admin/matrix/author	minute	authenticated request
+console	POST	/admin/matrix/author/export	minute	authenticated request
+console	GET	/admin/matrix/author/apply	minute	authenticated request
+console	POST	/admin/matrix/author/apply	minute	authenticated request
+console	GET	/admin/inference	minute	authenticated request
+console	GET	/admin/inference/bindings	minute	authenticated request
+console	GET	/admin/inference/{name}	minute	authenticated request
+console	POST	/admin/inference/{name}/check	minute	authenticated request
+console	GET	/admin/inference/{name}/probe	minute	authenticated request
+console	POST	/admin/inference/{name}/probe	minute	authenticated request
+console	GET	/admin/console-actions	minute	authenticated request
+console	GET	/admin/operators	minute	authenticated request
+console	GET	/admin/settings	minute	authenticated request
+ops	GET	/healthz	none	operations port
+ops	GET	/readyz	none	operations port
+ops	GET	/metrics	none	operations port
+gRPC	Check	/grpc.health.v1.Health/Check	none	health
+gRPC	Watch	/grpc.health.v1.Health/Watch	none	health
+gRPC	ServerReflectionInfo	/grpc.reflection.v1.ServerReflection/ServerReflectionInfo	none	public metadata
+MCP tool	status	tools/call	included	no second charge on internal dispatch
+MCP tool	attention	tools/call	included	no second charge on internal dispatch
+MCP tool	list_work	tools/call	included	no second charge on internal dispatch
+MCP tool	report	tools/call	included	no second charge on internal dispatch
+MCP tool	explain_problem	tools/call	included	no second charge on internal dispatch
+MCP tool	audit_search	tools/call	included	no second charge on internal dispatch
+MCP tool	usage_report	tools/call	included	no second charge on internal dispatch
+MCP tool	mcp_activity	tools/call	included	no second charge on internal dispatch
+MCP tool	list_tokens	tools/call	included	no second charge on internal dispatch
+MCP tool	trace_answer	tools/call	included	no second charge on internal dispatch
+MCP tool	list	tools/call	included	no second charge on internal dispatch
+MCP tool	search	tools/call	included	no second charge on internal dispatch
+MCP tool	ask	tools/call	included	no second charge on internal dispatch
+MCP tool	get_session	tools/call	included	no second charge on internal dispatch
+MCP tool	close_session	tools/call	included	no second charge on internal dispatch
+MCP tool	get_evidence	tools/call	included	no second charge on internal dispatch

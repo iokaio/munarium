@@ -26,7 +26,8 @@ const BASE: &str = "https://munarium.ioka.io/problems";
 ///
 /// - `repeat` (`retryable: true`): the server rejected the request before
 ///   any handler ran, so the identical request may be repeated after any
-///   `Retry-After`. Only load shedding proves that.
+///   `Retry-After`. Load shedding and an explicit minute quota refusal
+///   provide that guarantee. The quota slug by itself never does.
 /// - `retry_later`: the condition is transient, but this response does not
 ///   prove the request had no effect. Repeat only a safe read or a request
 ///   under a documented idempotency key; otherwise decide again later.
@@ -40,7 +41,8 @@ const BASE: &str = "https://munarium.ioka.io/problems";
 pub(crate) fn retry_hint(slug: &str) -> Option<(bool, &'static str)> {
     match slug {
         "overloaded" => Some((true, "repeat")),
-        "rate-limited"
+        "quota-exceeded"
+        | "rate-limited"
         | "extraction-deferred"
         | "daily-cap-reached"
         | "run-locked"

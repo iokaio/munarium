@@ -209,6 +209,10 @@ public sealed partial class ServerApiClient {
     public Task<ApiResponse> ProbeProviderAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("ProbeProvider", "POST", "/v1/providers/{name}/inference-probe", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/providers/{name}/inference-status</summary>
     public Task<ApiResponse> InferenceStatusAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("InferenceStatus", "GET", "/v1/providers/{name}/inference-status", "application/json", request ?? new(), ct);
+    /// <summary>GET /v1/quotas</summary>
+    public Task<ApiResponse> GetQuotasAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("GetQuotas", "GET", "/v1/quotas", "application/json", request ?? new(), ct);
+    /// <summary>PUT /v1/quotas</summary>
+    public Task<ApiResponse> SetQuotaAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("SetQuota", "PUT", "/v1/quotas", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/audit</summary>
     public Task<ApiResponse> AuditAsync(ApiRequest? request = null, CancellationToken ct = default) => CallAsync("Audit", "GET", "/v1/reports/audit", "application/json", request ?? new(), ct);
     /// <summary>GET /v1/reports/budget-usage</summary>

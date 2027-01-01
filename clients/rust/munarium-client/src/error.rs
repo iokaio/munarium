@@ -66,6 +66,16 @@ pub enum MunariumError {
         retry_action: Option<String>,
     },
 
+    /// A tenant or application quota refused the request before execution.
+    #[error("quota exceeded: {detail}")]
+    QuotaExceeded {
+        quota: String,
+        detail: String,
+        retry_after: Option<Duration>,
+        retryable: Option<bool>,
+        retry_action: Option<String>,
+    },
+
     /// Load-shed / graceful drain (503 / `overloaded`) — transient, retried
     /// automatically on read paths.
     #[error("server overloaded: {detail}")]
@@ -141,6 +151,7 @@ impl MunariumError {
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::WithProblemDetails { retry_after, .. }
+            | Self::QuotaExceeded { retry_after, .. }
             | Self::RateLimited { retry_after, .. } => *retry_after,
             _ => None,
         }
@@ -177,6 +188,11 @@ impl MunariumError {
                 retry_action,
                 ..
             }
+            | Self::QuotaExceeded {
+                retryable,
+                retry_action,
+                ..
+            }
             | Self::Overloaded {
                 retryable,
                 retry_action,
@@ -209,6 +225,7 @@ impl MunariumError {
             MunariumError::Unauthenticated { .. } => "unauthenticated",
             MunariumError::Forbidden { .. } => "forbidden",
             MunariumError::RateLimited { .. } => "rate-limited",
+            Self::QuotaExceeded { .. } => "quota-exceeded",
             MunariumError::Overloaded { .. } => "overloaded",
             MunariumError::RunLocked { .. } => "run-locked",
             MunariumError::Storage { .. } => "storage-error",
@@ -222,28 +239,35 @@ impl MunariumError {
     /// server shed it before executing. Strictly narrower than
     /// `is_transient` — see the `Transport::may_have_reached_server` note.
     pub fn is_command_retry_safe(&self) -> bool {
-        matches!(
-            self.problem(),
-            MunariumError::Transport {
-                may_have_reached_server: false,
-                ..
-            } | MunariumError::Overloaded { .. }
-        )
+        self.retry_minute_quota()
+            || matches!(
+                self.problem(),
+                MunariumError::Transport {
+                    may_have_reached_server: false,
+                    ..
+                } | MunariumError::Overloaded { .. }
+            )
+    }
+
+    fn retry_minute_quota(&self) -> bool {
+        matches!(self.problem(), Self::QuotaExceeded{quota, retry_after: Some(delay), ..}
+            if quota == "requests_per_minute" && !delay.is_zero() && *delay <= Duration::from_secs(60))
     }
 
     /// Head conflicts are retryable too but need a REBUILT request — see
     /// `propose_claim_with_retry`. Rate limits are NOT transient: honor
     /// `retry_after` in your own pacing.
     pub fn is_transient(&self) -> bool {
-        matches!(
-            self.problem(),
-            MunariumError::Transport { .. }
-                | MunariumError::Overloaded { .. }
-                | MunariumError::Unexpected {
-                    status: Some(502..=504),
-                    ..
-                }
-        )
+        self.retry_minute_quota()
+            || matches!(
+                self.problem(),
+                MunariumError::Transport { .. }
+                    | MunariumError::Overloaded { .. }
+                    | MunariumError::Unexpected {
+                        status: Some(502..=504),
+                        ..
+                    }
+            )
     }
 
     /// Decode a REST error response (problem+json) into a typed error.
@@ -273,6 +297,7 @@ impl MunariumError {
 
 /// Extension members carried beside the slug — same names on both transports.
 pub(crate) struct ProblemExt {
+    pub quota: Option<String>,
     pub expected: Option<u64>,
     pub actual: Option<u64>,
     pub gate_findings: Vec<GateFindingDto>,
@@ -293,6 +318,7 @@ impl ProblemExt {
             .and_then(|v| Vec::<GateFindingDto>::deserialize(v).ok())
             .unwrap_or_default();
         Self {
+            quota: body["quota"].as_str().map(String::from),
             expected: body["expected"].as_u64(),
             actual: body["actual"].as_u64(),
             findings_total: Some(gate_findings.len() as u64),
@@ -315,6 +341,7 @@ impl ProblemExt {
             .and_then(|v| Vec::<GateFindingDto>::deserialize(&v).ok())
             .unwrap_or_default();
         Self {
+            quota: md.get("quota").cloned(),
             expected: md.get("expected").and_then(|v| v.parse().ok()),
             actual: md.get("actual").and_then(|v| v.parse().ok()),
             findings_total: md.get("findings_total").and_then(|v| v.parse().ok()),
@@ -374,6 +401,13 @@ pub(crate) fn from_parts(
                 retry_action,
             }
         }
+        "quota-exceeded" => MunariumError::QuotaExceeded {
+            detail,
+            quota: ext.quota.unwrap_or_default(),
+            retry_after,
+            retryable,
+            retry_action,
+        },
         "overloaded" => MunariumError::Overloaded {
             detail,
             retryable,
@@ -882,6 +916,25 @@ mod tests {
                 assert_eq!((kind.as_str(), id.as_str()), ("claim", "c-1"));
             }
             other => panic!("expected NotFound, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_minute_quota_with_a_delay_allows_repeating_a_command() {
+        for (quota, delay, repeats) in [
+            ("requests_per_minute", Some(3), true),
+            ("requests_per_minute", None, false),
+            ("ingested_bytes_per_day", Some(1), false),
+            ("stored_bytes", Some(2), false),
+            ("unknown", Some(1), false),
+        ] {
+            let body = serde_json::json!({"type":"quota-exceeded","quota":quota});
+            let delay = delay.map(Duration::from_secs);
+            let err = MunariumError::from_problem(429, delay, &body);
+            assert_eq!(err.slug(), Some("quota-exceeded"));
+            assert_eq!(err.retry_after(), delay);
+            assert_eq!(err.is_transient(), repeats);
+            assert_eq!(err.is_command_retry_safe(), repeats);
         }
     }
 

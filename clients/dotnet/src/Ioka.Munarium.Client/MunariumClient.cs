@@ -180,12 +180,12 @@ internal static class Retry
         // re-send as a command; a typed transient (503/overload) means the
         // server shed the request without executing it, so that one is.
         // Commands re-send ONLY when provably safe: a connect-phase
-        // transport failure (never left) or the typed `overloaded` (the
+        // transport failure (never left), overload or minute quota refusal (the
         // server shed it BEFORE executing). A transient 502/504 from a
         // gateway means the command may still be executing upstream, so
         // re-sending could execute it twice (the C10 review's cross-client
         // finding; Rust always classified this correctly).
-        RetryClass.Command => e is OverloadedException
+        RetryClass.Command => e is OverloadedException or QuotaExceededException { Transient: true }
             || e is MunariumTransportException { MayHaveReachedServer: false },
         _ => false,
     };

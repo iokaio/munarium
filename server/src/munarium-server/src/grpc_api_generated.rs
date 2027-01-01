@@ -313,6 +313,12 @@ impl pb::server_api_service_server::ServerApiService for ServerApiSvc {
     async fn inference_status(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/providers/{name}/inference-status", "application/json").await
     }
+    async fn get_quotas(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "GET", "/v1/quotas", "application/json").await
+    }
+    async fn set_quota(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
+        self.unary(request, "PUT", "/v1/quotas", "application/json").await
+    }
     async fn audit(&self, request: Request<pb::ServerApiRequest>) -> Result<Response<pb::ServerApiResponse>, Status> {
         self.unary(request, "GET", "/v1/reports/audit", "application/json").await
     }
@@ -606,6 +612,8 @@ pub(super) fn route(rpc: &str) -> Option<(&'static str, &'static str)> {
         "ProviderHealth" => Some(("GET", "/v1/providers/{name}/health")),
         "ProbeProvider" => Some(("POST", "/v1/providers/{name}/inference-probe")),
         "InferenceStatus" => Some(("GET", "/v1/providers/{name}/inference-status")),
+        "GetQuotas" => Some(("GET", "/v1/quotas")),
+        "SetQuota" => Some(("PUT", "/v1/quotas")),
         "Audit" => Some(("GET", "/v1/reports/audit")),
         "BudgetUsageReport" => Some(("GET", "/v1/reports/budget-usage")),
         "Budgets" => Some(("GET", "/v1/reports/budgets")),

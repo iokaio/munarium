@@ -929,6 +929,9 @@ async fn handle(
         count(&state, "(http)", "too-large");
         return rpc_error(e.status, None, INVALID_REQUEST, &e.detail, None);
     }
+    if let Err(e) = crate::quotas::principal(&state, &headers).await {
+        return no_store(e.into_response());
+    }
     // R7 before the body is read: an ordinary REST slot (MCP fits inside the
     // REST ceiling and never takes the control reserve), then the MCP bound.
     let _permit = match state.admission.rest.admit(

@@ -44,6 +44,7 @@ internal static class Errors
             "unauthenticated" => new UnauthenticatedException(detail),
             "forbidden" => new ForbiddenException(detail),
             "rate-limited" => new RateLimitedException(detail, retryAfter),
+            "quota-exceeded" => new QuotaExceededException(detail, ext.Quota, retryAfter),
             "overloaded" => new OverloadedException(detail),
             "storage-error" => new MunariumStorageException(detail),
             "provider-error" => new MunariumProviderException(detail),
@@ -118,6 +119,7 @@ internal static class Errors
                 Retryable = md.TryGetValue("retryable", out var r)
                     ? r switch { "true" => true, "false" => false, _ => null }
                     : null,
+                Quota = md.GetValueOrDefault("quota"),
                 RetryAction = md.GetValueOrDefault("retry_action"),
             };
             return FromParts(info.Reason, detail, problem, retryAfter: retryAfter);

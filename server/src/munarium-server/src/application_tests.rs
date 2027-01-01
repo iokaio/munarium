@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
 
-fn configuration(tenant: &str) -> Option<Config> {
+pub(crate) fn configuration(tenant: &str) -> Option<Config> {
     let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
         eprintln!(
             "Application credential PostgreSQL test NOT RUN. MUNARIUM_TEST_DATABASE_URL is unset."
@@ -89,7 +89,7 @@ async fn post_result(
 fn future() -> i64 {
     chrono::Utc::now().timestamp() + 3600
 }
-fn registration() -> Value {
+pub(crate) fn registration() -> Value {
     json!({
       "action":"register","operation_id":"register1","registration":{
       "name":"reader","owner":"records team","scopes":["query"],"access_level":2,

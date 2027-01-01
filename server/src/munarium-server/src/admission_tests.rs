@@ -801,6 +801,19 @@ struct MethodDesc {
 /// classified by its REST route, never here).
 #[test]
 fn every_classified_grpc_method_exists() {
+    let paths = served_rpcs();
+    assert!(paths.contains("/mmp.v1.QueryService/GetHead"), "{paths:?}");
+    for path in GRPC_CONTROL
+        .iter()
+        .map(|(p, _)| *p)
+        .chain(GRPC_HEAVY.iter().copied())
+    {
+        assert!(paths.contains(path), "{path} is not a served gRPC method");
+        assert!(!path.starts_with("/mmp.v1.ServerApiService/"));
+    }
+}
+
+pub(crate) fn served_rpcs() -> std::collections::BTreeSet<String> {
     use prost::Message;
     let set = FileSet::decode(munarium_proto::FILE_DESCRIPTOR_SET).unwrap();
     let mut paths = std::collections::BTreeSet::new();
@@ -816,15 +829,7 @@ fn every_classified_grpc_method_exists() {
             }
         }
     }
-    assert!(paths.contains("/mmp.v1.QueryService/GetHead"), "{paths:?}");
-    for path in GRPC_CONTROL
-        .iter()
-        .map(|(p, _)| *p)
-        .chain(GRPC_HEAVY.iter().copied())
-    {
-        assert!(paths.contains(path), "{path} is not a served gRPC method");
-        assert!(!path.starts_with("/mmp.v1.ServerApiService/"));
-    }
+    paths
 }
 
 #[path = "body_budget_tests.rs"]

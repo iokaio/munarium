@@ -62,7 +62,7 @@ pub(crate) fn rule(method: &str, path: &str) -> Option<Rule> {
     let method = if method == "HEAD" { "GET" } else { method };
     Some(match (method, path) {
         ("GET", "/v1/audit/sessions/{session_id}/turns/{ordinal}") => Audit,
-        ("POST", "/v1/applications") => Management,
+        ("POST", "/v1/applications") | ("GET" | "PUT", "/v1/quotas") => Management,
         ("POST", "/v1/application-tokens" | "/v1/application-grants") => Exchange,
         ("GET", "/healthai") | ("GET", "/v1/providers/{name}/health") => Health,
         ("POST", "/v1.2/answers")

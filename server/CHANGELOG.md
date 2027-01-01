@@ -24,6 +24,11 @@ for registry availability, digests and public signing instructions. The detailed
   staging space before extraction. Set the process pool to at least twice
   the preparation budget before upgrading a builder with spooling enabled.
 
+- Operators can set [tenant and application quotas](docs/ops/quotas.md)
+  for requests per minute, daily intake and stored bytes on PostgreSQL.
+  Migration 0122 enables shared counters and audited changes.
+  The console shows use. No quota is set on upgrade.
+
 - **Upgrade impact.** Migration 0116 builds four indexes and blocks writes to
   the affected tables while it builds them, taking about one second per
   million rows per index on the test machine.

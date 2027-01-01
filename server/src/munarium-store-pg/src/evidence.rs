@@ -164,6 +164,18 @@ impl EvidenceStore for PgEvidenceStore {
             });
         };
 
+        if let Some(ticket) = crate::quota::current().filter(|_| grant.is_none()) {
+            crate::quota::record(
+                &mut tx,
+                &artifact.tenant,
+                "evidence",
+                &evidence_id,
+                &m.artifact_hash,
+                m.bytes_len,
+                ticket,
+            )
+            .await?;
+        }
         if let Some(g) = grant {
             sqlx::query(
                 "INSERT INTO evidence_grants (tenant_id, grant_id, evidence_id, expires_at)
@@ -285,7 +297,7 @@ impl EvidenceStore for PgEvidenceStore {
         // Check and mark in ONE statement. Every condition — right artifact,
         // unused, unexpired — is in the WHERE clause, so two callers arriving
         // together cannot both win.
-        let row = sqlx::query(
+        let spend = sqlx::query(
             "UPDATE evidence_grants
                 SET used_at = $4::timestamptz
               WHERE tenant_id = $1 AND grant_id = $2 AND evidence_id = $3
@@ -295,11 +307,33 @@ impl EvidenceStore for PgEvidenceStore {
         .bind(tenant)
         .bind(grant_id)
         .bind(evidence_id)
-        .bind(now)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        let Some(row) = row else { return Ok(None) };
+        .bind(now);
+        let row = if let Some(ticket) = crate::quota::current() {
+            // Publish the recovery marker and spend the grant atomically.
+            // A lost lease must leave the grant available.
+            let mut tx = self.pool.begin().await.map_err(storage_err)?;
+            let Some(row) = spend.fetch_optional(&mut *tx).await.map_err(storage_err)? else {
+                return Ok(None);
+            };
+            let marker=sqlx::query("UPDATE quota_holds h SET evidence_id=$3,expires_at=clock_timestamp()+interval '10 minutes'
+                FROM evidence_artifacts e WHERE h.tenant_id=$1 AND h.ticket=$2 AND h.expires_at>clock_timestamp()
+                AND e.tenant_id=h.tenant_id AND e.evidence_id=$3 AND e.purged_at IS NULL AND h.remaining>=e.bytes_len")
+                .bind(tenant).bind(ticket).bind(evidence_id).execute(&mut *tx).await.map_err(storage_err)?;
+            if marker.rows_affected() != 1 {
+                return Err(KernelError::Storage("upload reservation expired".into()));
+            }
+            tx.commit().await.map_err(storage_err)?;
+            row
+        } else {
+            let Some(row) = spend
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage_err)?
+            else {
+                return Ok(None);
+            };
+            row
+        };
         let expires_at: chrono::DateTime<chrono::Utc> = row.get("expires_at");
         let used_at: Option<chrono::DateTime<chrono::Utc>> = row.get("used_at");
         Ok(Some(EvidenceGrant {
@@ -402,6 +436,8 @@ impl EvidenceStore for PgEvidenceStore {
         // same artifact cannot both claim it. No advisory lock is needed: the
         // byte delete that precedes this is idempotent, so duplicated work is
         // wasted effort rather than a correctness problem.
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        crate::quota::lock(&mut tx, tenant).await?;
         let updated = sqlx::query(
             "UPDATE evidence_artifacts
                 SET state = 'purged', purged_at = $3::timestamptz
@@ -410,12 +446,15 @@ impl EvidenceStore for PgEvidenceStore {
         .bind(tenant)
         .bind(evidence_id)
         .bind(at)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_err)?;
         if updated.rows_affected() > 0 {
+            crate::quota::forget(&mut tx, tenant, "evidence", evidence_id).await?;
+            tx.commit().await.map_err(storage_err)?;
             return Ok(true);
         }
+        drop(tx);
         let exists: Option<(String,)> = sqlx::query_as(
             "SELECT evidence_id FROM evidence_artifacts WHERE tenant_id = $1 AND evidence_id = $2",
         )

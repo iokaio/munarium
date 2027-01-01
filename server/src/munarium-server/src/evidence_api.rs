@@ -198,6 +198,9 @@ pub async fn op_seal(
             // orphan blob, which costs storage and lies to nobody.
             let key = SourceKey::new(&tenant, &path, trim_hash(&manifest.artifact_hash))
                 .map_err(ApiError::Mesh)?;
+            if let Some(pool) = state.pg_pool() {
+                munarium_store_pg::quota::renew(pool, &tenant, bytes.len()).await?;
+            }
             state
                 .source_store()
                 .put(&key, &manifest.media_type, &bytes)
@@ -341,10 +344,22 @@ pub async fn op_put_bytes(
         trim_hash(&artifact.manifest.artifact_hash),
     )
     .map_err(ApiError::Mesh)?;
+    let ticket = munarium_store_pg::quota::current();
     state
         .source_store()
         .put(&key, &artifact.manifest.media_type, bytes)
         .await?;
+    if let Some(ticket) = ticket {
+        crate::quotas::bytes::finish_grant(
+            state,
+            tenant,
+            evidence_id,
+            &artifact.manifest.artifact_hash,
+            artifact.manifest.bytes_len,
+            ticket,
+        )
+        .await?;
+    }
     Ok(())
 }
 

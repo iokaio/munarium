@@ -216,6 +216,7 @@ pub struct AppState {
     /// control reserve, which is the whole ceiling by default, beside the
     /// reserve and the opt-in heavy bound.
     pub admission: crate::admission::Admission,
+    pub(crate) quotas: crate::quotas::Quotas,
     pub memory: Arc<crate::body_budget::Budget>,
     /// Selected ranges staged for verified originals, across both listeners.
     pub download_disk: Arc<crate::body_budget::Budget>,
@@ -1185,6 +1186,7 @@ impl AppState {
                 .unwrap_or_default(),
             workers,
             installation,
+            quotas: Default::default(),
             platform,
             matrix,
             settings,

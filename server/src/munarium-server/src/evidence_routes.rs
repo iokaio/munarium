@@ -295,7 +295,7 @@ pub async fn legal_hold(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! The sealed evidence plane, end to end over the router.
     //!
     //! These are the required tests for the evidence plane,
@@ -410,7 +410,7 @@ mod tests {
     }
 
     /// The canonical CSV form the manifest below describes.
-    const CSV: &str = "region,amount\nEMEA,2770001.00\nAMER,900000.50\n";
+    pub(crate) const CSV: &str = "region,amount\nEMEA,2770001.00\nAMER,900000.50\n";
 
     fn sha(bytes: &[u8]) -> String {
         use sha2::Digest;
@@ -418,7 +418,7 @@ mod tests {
     }
 
     /// A valid manifest for `CSV`, at the given authorization class.
-    fn manifest(level: i32, compartments: &[&str]) -> serde_json::Value {
+    pub(crate) fn manifest(level: i32, compartments: &[&str]) -> serde_json::Value {
         let bytes = CSV.as_bytes();
         serde_json::json!({
             "contract_version": munarium_core::evidence::CONTRACT_VERSION.trim(),

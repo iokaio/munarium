@@ -421,6 +421,11 @@ pub async fn bridge(
             }
         }
     }
+    if !platform && crate::quotas::counted(method, route) {
+        if let Err(e) = crate::quotas::principal(state, req.headers()).await {
+            return Err(e.status().await);
+        }
+    }
     let declared = length(&req)?;
     if platform || (method == "PUT" && route == "/v1/evidence/{evidence_id}/bytes") {
         let cap = limit(req.uri().path());
@@ -433,6 +438,9 @@ pub async fn bridge(
                 .ok_or_else(|| Status::invalid_argument("missing tenant"))?;
             body_access::platform(state, peer.as_ref(), tenant, route, method)
                 .map_err(grpc_api::refusal)?;
+            if let Err(e) = state.quotas.charge(state, tenant, "").await {
+                return Err(e.status().await);
+            }
         } else {
             let uid = body_access::uid(state, req.headers(), "munarium-uid")
                 .map_err(grpc_api::refusal)?;

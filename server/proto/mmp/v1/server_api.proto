@@ -230,6 +230,10 @@ service ServerApiService {
   rpc ProbeProvider(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/providers/{name}/inference-status
   rpc InferenceStatus(ServerApiRequest) returns (ServerApiResponse);
+  // GET /v1/quotas
+  rpc GetQuotas(ServerApiRequest) returns (ServerApiResponse);
+  // PUT /v1/quotas
+  rpc SetQuota(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/audit
   rpc Audit(ServerApiRequest) returns (ServerApiResponse);
   // GET /v1/reports/budget-usage

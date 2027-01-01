@@ -14,6 +14,18 @@ import org.junit.jupiter.api.Test;
 
 /** The one error-construction path, exercised from both transports' inputs. */
 class ProblemsTest {
+    @Test
+    void onlyMinuteQuotaCanRepeat() {
+        for (var quota : java.util.List.of("requests_per_minute", "ingested_bytes_per_day", "stored_bytes", "unknown")) {
+            var error = Problems.fromGrpcInfo("quota-exceeded", "full", Map.of("quota", quota), Duration.ofSeconds(2));
+            assertEquals("quota-exceeded", error.slug());
+            assertEquals(Duration.ofSeconds(2), error.retryAfter().orElseThrow());
+            assertEquals(quota.equals("requests_per_minute"), error.isTransient());
+        }
+        assertFalse(Problems.fromGrpcInfo("quota-exceeded", "full",
+                Map.of("quota", "requests_per_minute")).isTransient());
+    }
+
     private static MunariumException refusal(String slug, long seconds) {
         var hint = com.google.protobuf.Any.pack(com.google.rpc.RetryInfo.newBuilder()
                 .setRetryDelay(com.google.protobuf.Duration.newBuilder().setSeconds(seconds)).build());

@@ -187,7 +187,11 @@ pub async fn capture(
         );
         r
     };
-    if has_body && route != UNMATCHED_ROUTE {
+    let mut platform_tenant = None;
+    let count = state.quotas.enabled()
+        && crate::quotas::counted(&http_method, &route)
+        && crate::body_access::rule(&http_method, &route).is_some();
+    if (has_body || count) && route != UNMATCHED_ROUTE {
         use axum::{
             extract::{Path, Query},
             RequestPartsExt,
@@ -207,6 +211,7 @@ pub async fn capture(
             ) {
                 return early(e.into_response());
             }
+            platform_tenant = Some(tenant);
         } else if !exchange {
             let uid = match crate::body_access::uid(&state, &parts.headers, "x-munarium-uid") {
                 Ok(u) => u,
@@ -264,6 +269,15 @@ pub async fn capture(
         .extensions()
         .get::<crate::grpc_api::BridgeAdmission>()
         .is_some();
+    if count && !mcp_inner && !bridge {
+        let decision = match platform_tenant {
+            Some(tenant) => state.quotas.charge(&state, &tenant, "").await,
+            None => crate::quotas::principal(&state, req.headers()).await,
+        };
+        if let Err(e) = decision {
+            return early(e.into_response());
+        }
+    }
     let _permit = if mcp_inner || bridge {
         None
     } else {
@@ -393,9 +407,39 @@ pub async fn capture(
         .map(String::from);
 
     let (mut parts, body) = req.into_parts();
-    let req_bytes = match read(body).await {
-        Ok(b) => b,
-        Err(e) => return early(crate::body_budget::response(e)),
+    let mut upload =
+        if count && !bridge && !mcp_inner && crate::quotas::bytes::route(&http_method, &route) {
+            match crate::quotas::bytes::Upload::open(&state, &parts.headers, received).await {
+                Ok(upload) => Some(upload),
+                Err(e) => return early(e.into_response()),
+            }
+        } else {
+            None
+        };
+    let req_bytes = if let Some(u) = upload.as_mut() {
+        match crate::body_budget::collect_upload(
+            &state.memory,
+            body,
+            received,
+            limit,
+            body_cap,
+            Some(u),
+        )
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                if let Some(upload) = upload.take() {
+                    upload.finish().await;
+                }
+                return early(e.into_response());
+            }
+        }
+    } else {
+        match read(body).await {
+            Ok(b) => b,
+            Err(e) => return early(crate::body_budget::response(e)),
+        }
     };
     // JSON uploads retain the parsed object, a decoded file and the
     // storage copy. A base64 file decodes to at most 3/4 of the body.
@@ -429,7 +473,11 @@ pub async fn capture(
     // included) — the caller-observed latency, and the same clock the RED
     // histogram uses.
     let span = tracing::info_span!("http", %uid, %request_id, method = %http_method, path = %path);
-    let response = next.run(req).instrument(span).await;
+    let call = next.run(req).instrument(span);
+    let response = match upload {
+        Some(upload) => upload.run(call).await,
+        None => call.await,
+    };
     let cap = state.config.interaction_body_max;
 
     // SSE and verified originals are never buffered: a `to_bytes` here would
@@ -739,6 +787,7 @@ where
         + Send
         + 'static,
     S::Future: Send + 'static,
+    S::Error: Send,
 {
     type Response = S::Response;
     type Error = S::Error;
@@ -804,7 +853,17 @@ where
                         Ok(checked) => checked,
                         Err(e) => return Ok(e.into_http()),
                     };
-                let response = inner.call(req).await?;
+                let response =
+                    if state.quotas.enabled() && crate::quotas::bytes::route(method, template) {
+                        use crate::quotas::wire::{wrap, Payload};
+                        let (req, upload) = match wrap(&state, req, Payload::Bridge).await {
+                            Ok(pair) => pair,
+                            Err(e) => return Ok(e.into_http()),
+                        };
+                        upload.run(inner.call(req)).await?
+                    } else {
+                        inner.call(req).await?
+                    };
                 Ok(response.map(|body| crate::grpc_body::retain(body, hold, permit)))
             });
         }
@@ -819,11 +878,18 @@ where
         let bearer = crate::rest::bearer(req.headers()).map(String::from);
 
         Box::pin(async move {
-            if !http_body::Body::is_end_stream(req.body())
+            let count = state.quotas.enabled() && path != "/mmp.v1.ProviderService/ProviderHealth";
+            if count
+                || !http_body::Body::is_end_stream(req.body())
                 || req.headers().contains_key("content-length")
             {
                 if let Err(e) = crate::grpc_body::typed(&state, req.headers(), &path).await {
                     return Ok(e.into_status().into_http());
+                }
+            }
+            if count {
+                if let Err(e) = crate::quotas::principal(&state, req.headers()).await {
+                    return Ok(e.status().await.into_http());
                 }
             }
             let declared = match crate::grpc_body::length(&req) {
@@ -872,7 +938,21 @@ where
             let request_id = new_request_id();
             let started = Instant::now();
             let span = tracing::info_span!("grpc", %uid, %request_id, method = %path);
-            let response = inner.call(req).instrument(span).await?;
+            use crate::quotas::wire::{wrap, Payload};
+            let mode = match path.as_str() {
+                "/mmp.v1.IngestService/IngestFiles" => Some(Payload::Files),
+                "/mmp.v1.IngestService/PutSource" => Some(Payload::Source),
+                _ => None,
+            };
+            let response = if let Some(mode) = mode.filter(|_| count) {
+                let (req, upload) = match wrap(&state, req, mode).await {
+                    Ok(pair) => pair,
+                    Err(e) => return Ok(e.into_http()),
+                };
+                upload.run(inner.call(req).instrument(span)).await?
+            } else {
+                inner.call(req).instrument(span).await?
+            };
 
             // Session/runbook attribution rides the response extensions —
             // the same channel the REST handlers use (the gRPC session

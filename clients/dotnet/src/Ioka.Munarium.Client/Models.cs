@@ -475,6 +475,7 @@ internal sealed record Problem
     [JsonPropertyName("id")] public string? Id { get; init; }
     /// <summary>ClearView R11 retry guidance; absent from v1.4 servers.</summary>
     [JsonPropertyName("retryable")] public bool? Retryable { get; init; }
+    [JsonPropertyName("quota")] public string? Quota { get; init; }
     [JsonPropertyName("retry_action")] public string? RetryAction { get; init; }
 }
 

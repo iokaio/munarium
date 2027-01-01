@@ -30,6 +30,7 @@ from ._chunks import ChunkSource, resolve_chunks
 from ._errors import (
     InvalidInputError,
     OverloadedError,
+    QuotaExceededError,
     TransportError,
     UnexpectedError,
     UnsupportedError,
@@ -157,7 +158,7 @@ class _Core:
         ``is_command_retry_safe``).
 
         Reads retry any transient failure. Commands re-send the SAME key
-        ONLY on the typed ``overloaded`` — the server shed the request
+        only on overload or a minute quota refusal. The server refused the request
         before executing it. NEVER on a transport failure: the server
         records an idempotency key only AFTER the command completes, so a
         retry that overtakes an in-flight attempt executes it twice, and
@@ -185,7 +186,7 @@ class _Core:
                 if retry_class == "read":
                     again = err.transient
                 elif retry_class == "command":
-                    again = isinstance(err, OverloadedError)
+                    again = err.transient and isinstance(err, (OverloadedError, QuotaExceededError))
                 else:
                     again = False
                 if again and attempt <= self.retries:

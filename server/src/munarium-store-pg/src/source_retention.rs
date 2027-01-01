@@ -267,6 +267,7 @@ pub async fn cleanup_one(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> 
     .execute(&mut *tx)
     .await
     .map_err(storage_err)?;
+    crate::quota::forget(&mut tx, tenant, "source", id).await?;
     sqlx::query("UPDATE source_retention SET cleanup_state='completed',cleanup_blocked=NULL,updated_at=now() WHERE tenant_id=$1 AND source_id=$2")
         .bind(tenant).bind(id).execute(&mut *tx).await.map_err(storage_err)?;
     tx.commit().await.map_err(storage_err)?;

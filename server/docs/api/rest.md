@@ -280,6 +280,7 @@ current `expected_revision`. [Console collection and token reviews](../guides/co
 | | `GET /v1/sources/{source_id}` — metadata, never the bytes: `source_id`, `filename`, `media_type`, `content_hash`, `bytes_len`, `storage_backend`, `blob_uri`, `extraction_status`, `extraction_method`, `created_at` | `ServerApiService` |
 | | `POST /v1/versions/{id}/ingests` | `RecordIngest` |
 | Shapes/Runbooks | `POST /v1/shapes` · `POST /v1/runbooks` · `POST /v1/runbooks/{ref}/runs` · `GET /v1/runs/{id}` · `POST /v1/runs/{id}/steps/{n}/approve` | `RunbookService/*` |
+| [Tenant and application quotas](../ops/quotas.md) | `GET /v1/quotas`, `PUT /v1/quotas` (management role, designated operator for tenant changes) | `ServerApiService.GetQuotas`, `ServerApiService.SetQuota` |
 | [Server limits](#server-limits) | `GET /v1/limits` (authenticated static role, read only) | `ServerApiService.GetLimits` |
 | Token budgets (2026-09-02) | `GET /v1/max-tokens` (any authenticated role: the eight per-call output-token ceilings in effect for the tenant, flattened, plus `source` = `tenant` \| `environment` and `updated_at`) · `POST /v1/max-tokens` (rw: **replace the whole set** — all eight fields required, a missing one is 400 `invalid-input`, each range-checked; no partial update, no delete — post the environment values to return to them). Precedence per call: the runbook's own `completion.maxTokens` / `modelQueryExpansion.maxTokens` > this replacement > `MUNARIUM_MAX_TOKENS_*` > the built-ins. Persisted per tenant on Postgres (migration 0031), cached per replica with the registry TTL. Reference: [../tokenbudgets.md](../tokenbudgets.md) | `ServerApiService` |
 | Providers | `POST /v1/providers` · `GET /v1/providers` (2026-08-23: free introspection — every applied config + the synthesized defaults with the concrete model each fast/capable tier resolves to; zero provider calls, `credentialRef` never echoed, only `credential_ok`) · `GET /v1/providers/{name}/health` · `POST /v1/providers/{name}/complete` · `POST /v1/providers/{name}/embed` (these three refuse an `openai-compatible` configuration with `inference-not-qualified` before any network call: an inference endpoint is reachable only through the governed inference path) · `POST /v1/providers/{name}/inference-probe` (mgmt: the [inference endpoint](../guides/inference-endpoints.md) conformance probe of an `openai-compatible` configuration) · `GET /healthai` | `ProviderService/*` (healthai + the list are `ServerApiService`) |
@@ -351,6 +352,7 @@ authentication and CSRF controls.
 
 ## Server limits
 
+Active [quota rows](../ops/quotas.md) include `used` for this tenant across replicas.
 Use `GET /v1/limits` to size a request. Send a static bearer and the usual
 user ID. Disabled authentication or invalid credentials give 401. A data-plane
 capability gives 403. Read the `limits` array by `name`, ignoring unfamiliar

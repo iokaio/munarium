@@ -129,6 +129,9 @@ mod platform_records;
 mod platform_tls;
 mod providers_api;
 mod query_api;
+#[cfg(test)]
+mod quota_tests;
+mod quotas;
 mod recovery_epoch;
 mod replica_fleet;
 mod report_page;
@@ -553,6 +556,7 @@ impl Listeners {
         export: Option<audit_export::Export>,
     ) -> Result<Shutdown, String> {
         let config = &state.config;
+        quotas::startup(state).await.map_err(|e| e.to_string())?;
         if let Some(transport) = self.transport.as_ref() {
             state
                 .console

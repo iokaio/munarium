@@ -25,6 +25,9 @@ pub(crate) struct LimitRow {
     pub unit: &'static str,
     /// Null when the feature is inactive or requires explicit policy.
     pub value: Option<u64>,
+    /// Issued capacity, including unspent grants on other replicas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used: Option<u64>,
     pub default: Option<u64>,
     pub minimum: u64,
     /// Null when no additional ceiling exists beyond the parser or platform.
@@ -54,6 +57,9 @@ pub(crate) async fn get_limits(
 
 pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport> {
     use Limit::*;
+    let minute = crate::quotas::usage(state, tenant, None, crate::quotas::MINUTE).await?;
+    let day = crate::quotas::usage(state, tenant, None, crate::quotas::DAY).await?;
+    let stored = crate::quotas::usage(state, tenant, None, crate::quotas::STORED).await?;
     let tokens = state.max_tokens.view(state, tenant).await?;
     let b = tokens.budgets;
     let vocabulary = if state.pg_pool().is_some() {
@@ -92,10 +98,20 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 Scope::Deployment => "environment",
                 _ => "default",
             };
+            let quota = match id {
+                QuotaDay => Some(&day),
+                QuotaStored => Some(&stored),
+                QuotaRequests => Some(&minute),
+                _ => None,
+            };
             let value = match id {
                 DownloadDisk => {
                     source = state.download_disk.source;
                     Some(state.download_disk.limit)
+                }
+                QuotaRequests | QuotaDay | QuotaStored => {
+                    source = "tenant";
+                    quota.and_then(|q| q.value).map(|v| v as u64)
                 }
                 RequestMemory => {
                     source = state.memory.source;
@@ -185,6 +201,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 unit: d.unit,
                 description: d.description,
                 value,
+                used: quota.filter(|_| value.is_some()).map(|q| q.used as u64),
                 default: if id == Limit::RequestMemory {
                     Some(state.memory.default)
                 } else {
@@ -207,7 +224,11 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 fixed: d.scope == Scope::Fixed,
                 source: source.into(),
                 scope,
-                owner: d.scope.owner(),
+                owner: if quota.is_some() {
+                    "deployment operator"
+                } else {
+                    d.scope.owner()
+                },
                 class: match d.class {
                     Class::Acceptance => "request_acceptance",
                     Class::Spending => "spending",

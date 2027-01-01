@@ -256,7 +256,7 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                 MunariumException e = decode(sre);
                 boolean retryable = readClass
                         ? e.isTransient()
-                        : e instanceof io.ioka.munarium.client.errors.OverloadedException;
+                        : e.refusedBeforeExecution();
                 if (retryable && attempt <= options.readRetries()) {
                     backoff(attempt, e, options.requestTimeout());
                     continue;

@@ -8903,6 +8903,102 @@ async fn audit_set_pg_trace_clearance_and_activity() {
     .await
     .unwrap();
     assert_eq!(reads, 2 * tokens.len() as i64 + 1);
+
+    {
+        // Keep the outage check below on its original configuration.
+        let state = AppState::new_with_mcp(
+            state.config.clone(),
+            McpSettings {
+                tool_sets_enabled: true,
+                ..enabled()
+            },
+        )
+        .await
+        .unwrap();
+        let router = crate::rest::router(state.clone());
+        // Use the same proved audit token and recorded turn. The outer MCP
+        // envelope covers the tool's internal operations exactly once.
+        state
+            .quotas
+            .configure(
+                &state.config.auth,
+                &crate::state::request_hash(MGMT.as_bytes()),
+            )
+            .unwrap();
+        state.fleet.set_environment(&tenant);
+        crate::replica_fleet::beat(&state).await.unwrap();
+        crate::quota_tests::fresh_window(&state, 6).await;
+        let set = |body| crate::quota_tests::request(&router, "PUT", "/v1/quotas", MGMT, body);
+        assert_eq!(
+            set(json!({"quota":"requests_per_minute","value":5,"revision":0}))
+                .await
+                .0,
+            200
+        );
+        let calls = [
+            ("audit_search", json!({"status":200})),
+            ("mcp_activity", json!({})),
+            (
+                "usage_report",
+                json!({"report":"usage","group_by":"collection"}),
+            ),
+            ("list_tokens", json!({"limit":1})),
+            ("trace_answer", json!({"session_id":"s1","ordinal":1})),
+        ];
+        let invocations = || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM mcp_invocations WHERE tenant_id=$1 AND tool_set='audit'",
+            )
+            .bind(&tenant)
+            .fetch_one(pool)
+        };
+        let prior = invocations().await.unwrap();
+        for exhausted in [false, true] {
+            for (name, args) in &calls {
+                let reply = rpc_on(
+                    &router,
+                    "/mcp/audit",
+                    t,
+                    "tools/call",
+                    json!({"name":name,"arguments":args}),
+                )
+                .await;
+                if exhausted {
+                    assert_eq!(reply.status, 429, "{name}");
+                    assert_eq!(reply.body["quota"], "requests_per_minute");
+                } else {
+                    assert_eq!(reply.status, 200, "{name}");
+                    assert_eq!(reply.body["result"]["isError"], false, "{name}");
+                }
+            }
+            assert_eq!(invocations().await.unwrap(), prior + 5);
+        }
+        assert_eq!(
+            crate::quotas::usage(&state, &tenant, None, crate::quotas::MINUTE)
+                .await
+                .unwrap()
+                .used,
+            5
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM audit_trace_reads WHERE tenant_id=$1 AND uid='alice'"
+            )
+            .bind(&tenant)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+            // MCP logs the call in mcp_invocations. Only REST and its bridge
+            // insert audit_trace_reads.
+            reads
+        );
+        assert_eq!(
+            set(json!({"quota":"requests_per_minute","clear":true,"revision":1}))
+                .await
+                .0,
+            200
+        );
+    }
     crate::reports_api::op_revoke_token(
         &state,
         &tenant,
@@ -9843,7 +9939,13 @@ async fn operator_set_pg_pages_unknown_work_across_equal_times() {
 async fn lifecycle_heartbeat_preserves_policy_and_expires_after_drain() {
     use crate::replica_fleet::{beat, large_vocabularies, live_replicas, HEARTBEAT_INTERVAL};
     use std::time::Duration;
-    let Some(url) = database() else { return };
+    // Starting listeners checks active quotas across the database. This
+    // replica must not inherit another test's operator requirements.
+    let Some((_db, isolated)) = crate::datastore_jobs::drain_tests::isolated_postgres().await
+    else {
+        return;
+    };
+    let url = isolated.database_url.expect("isolated PostgreSQL database");
     let tenant = format!("heartbeat-{}", uuid::Uuid::new_v4().simple());
     let settings = McpSettings {
         generation: policy(&tenant, Some("library"), Some(100_000), Some(1_000_000)),

@@ -31,7 +31,10 @@ pub async fn manage_application_grants(
     let tenant = &req.tenant;
     let app = &req.application_id;
     let key = VerifiedKey::read(&state, &headers, tenant, app).await?;
-    let (mut tx, _row) = key.lock(pool(&state)?).await?;
+    let (mut tx, _row) = match key.admit_and_lock(&state).await {
+        Ok(locked) => locked,
+        Err(refusal) => return Ok(refusal.into_response()),
+    };
     let value = match &req.action {
         Action::List { after } => {
             let mut grants:Vec<Value>=sqlx::query_scalar(

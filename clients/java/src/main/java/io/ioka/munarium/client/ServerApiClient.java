@@ -318,6 +318,12 @@ public final class ServerApiClient extends ServerApiTransport {
     /** GET /v1/providers/{name}/inference-status */
     public ApiResponse inferenceStatus(ApiRequest request) { return call("InferenceStatus", "GET", "/v1/providers/{name}/inference-status", "application/json", request); }
     public CompletableFuture<ApiResponse> inferenceStatusAsync(ApiRequest request) { return async(() -> inferenceStatus(request)); }
+    /** GET /v1/quotas */
+    public ApiResponse getQuotas(ApiRequest request) { return call("GetQuotas", "GET", "/v1/quotas", "application/json", request); }
+    public CompletableFuture<ApiResponse> getQuotasAsync(ApiRequest request) { return async(() -> getQuotas(request)); }
+    /** PUT /v1/quotas */
+    public ApiResponse setQuota(ApiRequest request) { return call("SetQuota", "PUT", "/v1/quotas", "application/json", request); }
+    public CompletableFuture<ApiResponse> setQuotaAsync(ApiRequest request) { return async(() -> setQuota(request)); }
     /** GET /v1/reports/audit */
     public ApiResponse audit(ApiRequest request) { return call("Audit", "GET", "/v1/reports/audit", "application/json", request); }
     public CompletableFuture<ApiResponse> auditAsync(ApiRequest request) { return async(() -> audit(request)); }

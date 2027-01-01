@@ -117,7 +117,11 @@ impl Limit {
     /// a maximum on the value that the caller can supply.
     pub const fn fallback(self) -> Option<u64> {
         match self {
-            Self::SelectedCollections | Self::QueryTokens => None,
+            Self::SelectedCollections
+            | Self::QueryTokens
+            | Self::QuotaRequests
+            | Self::QuotaDay
+            | Self::QuotaStored => None,
             _ => Some(self.default_value()),
         }
     }
@@ -201,6 +205,9 @@ impl Limit {
 
 limits! {
     DownloadDisk, "download.disk_bytes", "bytes", SharedResource, Deployment, 1, 137438953472, None, "Temporary files for original downloads across REST and gRPC";
+    QuotaDay, "quota.ingested_bytes_per_day", "bytes", SharedResource, Tenant, 0, 0, Some(i64::MAX as u64), "Content ingested during the current UTC day";
+    QuotaStored, "quota.stored_bytes", "bytes", SharedResource, Tenant, 0, 0, Some(i64::MAX as u64), "Current source and evidence content";
+    QuotaRequests, "quota.requests_per_minute", "requests", SharedResource, Tenant, 0, 0, Some(i64::MAX as u64), "Requests granted across all replicas in the current UTC minute";
     RequestMemory, "request.memory_bytes", "bytes", SharedResource, Deployment, 1, 1073741824, None, "Process-wide large request and response buffer pool";
     SmallBody, "request.small_bytes", "bytes", SharedResource, Fixed, 0, 65536, Some(65536), "Public sign-in form and public RPC byte ceiling";
     UploadBytes, "upload.bytes", "bytes", Acceptance, Fixed, 0, 268_435_456, Some(268_435_456), "Upload request including multipart framing";

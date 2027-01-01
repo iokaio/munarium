@@ -688,10 +688,17 @@ impl<'a> VerifiedKey<'a> {
         .await
     }
 
-    async fn lock(
+    // New grants have passed proof verification. Receipts and management
+    // need only the proved key. Charge once before locking the registration.
+    async fn admit_and_lock(
         &self,
-        db: &sqlx::PgPool,
-    ) -> std::result::Result<(sqlx::Transaction<'static, sqlx::Postgres>, Current), ApiError> {
+        state: &AppState,
+    ) -> std::result::Result<
+        (sqlx::Transaction<'static, sqlx::Postgres>, Current),
+        crate::quotas::Refusal,
+    > {
+        state.quotas.charge(state, self.tenant, self.app).await?;
+        let db = pool(state)?;
         let mut tx = db.begin().await.map_err(storage("begin_exchange"))?;
         let row = match lock_registration(&mut tx, self.tenant, self.app).await {
             Err(KernelError::NotFound { .. }) => return Err(refused().into()),
@@ -714,7 +721,9 @@ impl<'a> VerifiedKey<'a> {
         if let Err(error) = active(is_revoked, is_expired, &row.state, row.expired) {
             self.count(&mut *tx, row.revision, &error).await?;
             tx.commit().await.map_err(storage("commit_key_refusal"))?;
-            return Err(rest::promote_auth_error(error));
+            return Err(crate::quotas::Refusal::Failure(rest::promote_auth_error(
+                error,
+            )));
         }
         Ok((tx, row))
     }
@@ -777,7 +786,10 @@ pub async fn exchange_application_key(
         let prior=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM application_operations WHERE tenant_id=$1 AND actor=$2 AND operation_id=$3)")
             .bind(tenant).bind(app).bind(&req.operation_id).fetch_one(db).await.map_err(storage("find_grant_receipt"))?;
         if prior {
-            let (mut tx, _) = key.lock(db).await?;
+            let (mut tx, _) = match key.admit_and_lock(&state).await {
+                Ok(locked) => locked,
+                Err(refusal) => return Ok(refusal.into_response()),
+            };
             return Ok(response(
                 op.replay(&mut tx, &fingerprint)
                     .await?
@@ -802,7 +814,10 @@ pub async fn exchange_application_key(
     } else {
         None
     };
-    let (mut tx, row) = key.lock(db).await?;
+    let (mut tx, row) = match key.admit_and_lock(&state).await {
+        Ok(locked) => locked,
+        Err(refusal) => return Ok(refusal.into_response()),
+    };
     let mut receipt = json!({"application_id":app,"revision":row.revision,"operation_id":req.operation_id,"key_id":key_id});
     if let Some(prior) = op.replay(&mut tx, &fingerprint).await? {
         return Ok(response(prior));

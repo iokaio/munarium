@@ -17,6 +17,8 @@ const CLASSIFIED: &[(&str, Option<(bool, &str)>)] = &[
     ("command-unresolved", Some((false, "inspect_outcome"))),
     ("source-denied", None),
     ("overloaded", Some((true, "repeat"))),
+    // Without the quota name the caller has no authority to repeat.
+    ("quota-exceeded", Some((false, "retry_later"))),
     ("session-not-open", None),
     ("statement-support-refused", None),
     ("required-evidence-unavailable", None),
@@ -267,4 +269,30 @@ fn a_blocked_artifact_is_not_retryable_on_either_transport() {
     let (status, unavailable) = to_problem(&KernelError::DatastoreUnavailable("scope".into()));
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(rest_hint(&unavailable), Some((false, "retry_later".into())));
+}
+
+#[tokio::test]
+async fn quota_retry_hint_depends_on_the_name_on_both_transports() {
+    use crate::quotas::{Refusal, DAY, MINUTE, STORED};
+    use axum::response::IntoResponse;
+    for (name, repeat, action) in [
+        (MINUTE, true, "repeat"),
+        (DAY, false, "retry_later"),
+        (STORED, false, "retry_later"),
+        ("future", false, "retry_later"),
+    ] {
+        let response = Refusal::Limit(name, 1).into_response();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(problem["quota"], name);
+        assert_eq!(problem["retryable"], repeat);
+        assert_eq!(problem["retry_action"], action);
+        let status = Refusal::Limit(name, 1).status().await;
+        assert_eq!(
+            grpc_hint(&status),
+            ("quota-exceeded".into(), Some((repeat, action.into())))
+        );
+    }
 }

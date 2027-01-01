@@ -57,6 +57,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_TOKEN_ED25519_FILE` | file path | unset | no | yes | File containing the Ed25519 key bundle when the inline setting is absent. |
 | `MUNARIUM_STATIC_TOKENS` | token list | unset | yes | yes | Comma-separated static credentials in token:tenant:role form. |
 | `MUNARIUM_STATIC_TOKEN_FILE` | file path | unset | file contents | yes | File containing static credentials when the inline setting is absent. |
+| `MUNARIUM_QUOTA_OPERATORS` | list | unset | yes | yes | Comma-separated SHA-256 fingerprints of static management tokens. Select one operator per tenant that uses quotas. Requires PostgreSQL. |
 | `MUNARIUM_TOKEN_SECRET` | credential | unset | yes | yes | Signing key for data-plane capability tokens. |
 | `MUNARIUM_TOKEN_SECRET_FILE` | file path | unset | file contents | yes | File containing the signing key when the inline setting is absent. |
 

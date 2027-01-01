@@ -1347,6 +1347,32 @@ class ServerApiClient(BaseServerApi):
             request,
         )
 
+    def get_quotas(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/quotas"""
+        return self._call(
+            "GetQuotas",
+            "GET",
+            "/v1/quotas",
+            "application/json",
+            request,
+        )
+
+    def set_quota(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """PUT /v1/quotas"""
+        return self._call(
+            "SetQuota",
+            "PUT",
+            "/v1/quotas",
+            "application/json",
+            request,
+        )
+
     def audit(
         self,
         request: ApiRequest | None = None,
@@ -3491,6 +3517,32 @@ class AsyncServerApiClient(BaseAsyncServerApi):
             "InferenceStatus",
             "GET",
             "/v1/providers/{name}/inference-status",
+            "application/json",
+            request,
+        )
+
+    async def get_quotas(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """GET /v1/quotas"""
+        return await self._call(
+            "GetQuotas",
+            "GET",
+            "/v1/quotas",
+            "application/json",
+            request,
+        )
+
+    async def set_quota(
+        self,
+        request: ApiRequest | None = None,
+    ) -> ApiResponse:
+        """PUT /v1/quotas"""
+        return await self._call(
+            "SetQuota",
+            "PUT",
+            "/v1/quotas",
             "application/json",
             request,
         )

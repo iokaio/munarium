@@ -826,6 +826,22 @@
       "streaming": false
     },
     {
+      "name": "get_quotas",
+      "rpc": "GetQuotas",
+      "method": "GET",
+      "path": "/v1/quotas",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
+      "name": "set_quota",
+      "rpc": "SetQuota",
+      "method": "PUT",
+      "path": "/v1/quotas",
+      "content_type": "application/json",
+      "streaming": false
+    },
+    {
       "name": "audit",
       "rpc": "Audit",
       "method": "GET",

@@ -1474,6 +1474,8 @@ no evidence rows appear here.
 | ProviderHealth | ServerApiRequest | ServerApiResponse | GET /v1/providers/{name}/health |
 | ProbeProvider | ServerApiRequest | ServerApiResponse | POST /v1/providers/{name}/inference-probe |
 | InferenceStatus | ServerApiRequest | ServerApiResponse | GET /v1/providers/{name}/inference-status |
+| GetQuotas | ServerApiRequest | ServerApiResponse | GET /v1/quotas |
+| SetQuota | ServerApiRequest | ServerApiResponse | PUT /v1/quotas |
 | Audit | ServerApiRequest | ServerApiResponse | GET /v1/reports/audit |
 | BudgetUsageReport | ServerApiRequest | ServerApiResponse | GET /v1/reports/budget-usage |
 | Budgets | ServerApiRequest | ServerApiResponse | GET /v1/reports/budgets |

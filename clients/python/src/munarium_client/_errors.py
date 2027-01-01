@@ -110,6 +110,18 @@ class RateLimitedError(MunariumError):
         self.retry_after = retry_after
 
 
+class QuotaExceededError(MunariumError):
+    """A limit on the tenant or application refused the request before work."""
+
+    slug = "quota-exceeded"
+
+    def __init__(self, detail: str, quota: str, delay: float | None) -> None:
+        super().__init__(detail)
+        self.quota = quota
+        self.retry_after = delay
+        self.transient = quota == "requests_per_minute" and delay is not None and 0 < delay <= 60
+
+
 class OverloadedError(MunariumError):
     """Load-shed / graceful drain — transient, retried on read paths."""
 
@@ -234,6 +246,9 @@ def _error_for_slug(
         return ForbiddenError(detail)
     if slug == "rate-limited":
         return RateLimitedError(detail, retry_after)
+    if slug == "quota-exceeded":
+        quota = ext.get("quota")
+        return QuotaExceededError(detail, quota if isinstance(quota, str) else "", retry_after)
     if slug == "overloaded":
         return OverloadedError(detail)
     if slug == "storage-error":

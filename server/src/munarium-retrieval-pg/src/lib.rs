@@ -865,9 +865,10 @@ impl PgRetrieval {
         // Bytes first, metadata second. If the metadata write fails, an
         // orphaned blob is inert (nothing reads a source that has no row);
         // the reverse would leave a row pointing at bytes that never landed.
+        munarium_store_pg::quota::renew(&self.pool, &self.tenant_id, bytes.len()).await?;
         let blob_uri = self.sources.put(&key, media_type, bytes).await?;
 
-        sqlx::query(
+        let metadata = sqlx::query(
             "INSERT INTO sources (tenant_id, source_id, filename, content_hash, media_type,
                                   shape_ref, blob_uri, storage_backend, bytes_len)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -890,10 +891,24 @@ impl PgRetrieval {
         .bind(shape_ref)
         .bind(&blob_uri)
         .bind(self.sources.backend_id())
-        .bind(bytes.len() as i64)
-        .execute(&self.pool)
-        .await
-        .map_err(storage_err)?;
+        .bind(bytes.len() as i64);
+        if let Some(ticket) = munarium_store_pg::quota::current() {
+            let mut tx = self.pool.begin().await.map_err(storage_err)?;
+            munarium_store_pg::quota::record(
+                &mut tx,
+                &self.tenant_id,
+                "source",
+                &source_id,
+                &actual,
+                bytes.len() as i64,
+                ticket,
+            )
+            .await?;
+            metadata.execute(&mut *tx).await.map_err(storage_err)?;
+            tx.commit().await.map_err(storage_err)?;
+        } else {
+            metadata.execute(&self.pool).await.map_err(storage_err)?;
+        }
         Ok((source_id, actual, existed))
     }
 
