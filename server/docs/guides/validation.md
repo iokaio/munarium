@@ -496,6 +496,11 @@ envelopes, evidence discriminators, real datastore build/seal/reopen tests and
 both directions of artifact exchange in separate Cargo test processes. With
 `-Postgres`, it also runs validated ledger writes, version/evidence JSONB reads,
 runbook result writers/readers, and session turns read through a new state/pool.
+The same switch adds a separate `json.arbitrary.compute` step to the receipt.
+It runs the Server library tests matching `compute` with `code-mode` and
+`json-arbitrary-precision`. The step fails if no tests pass, any are ignored,
+or the test of quoted replies and literal keys on both MCP revisions does
+not report success.
 The authoring suite also runs in each configuration: JSON numeric values must
 become YAML numbers when generating shapes and runbooks.
 No paid model or remote service is needed.

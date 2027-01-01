@@ -244,6 +244,67 @@ Add-ValidationStep 'one' {
     def test_cargo_filter_must_execute_tests(self):
         self.run_fixture("function Invoke-ValidationCommand { 'test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out;' }; Add-ValidationStep 'one' { Invoke-ValidationCargoTests @('test','absent-filter') }", 1, "semantic_failure")
 
+    def test_json_compute_receipt(self):
+        # Run the entry point and receipt writer. Stand in for the toolchain
+        # and database, including a successful Cargo exit with no coverage.
+        tools = self.root / "server" / "tools"
+        tools.mkdir(parents=True)
+        for name in ("validation.ps1", "test-json-features.ps1"):
+            shutil.copyfile(TOOLS / name, tools / name)
+        (tools / "validation-tiers.ps1").write_text(
+            r"""
+function Get-ValidationSource { @{ commit='fixture'; sha256='fixture'; inputs=@() } }
+function docker { throw 'unexpected docker command' }
+function cargo { throw 'unexpected cargo command' }
+function Start-ValidationPostgres { $script:Validation.DatabaseUrl = 'fixture' }
+function Invoke-ValidationCommand {
+    param($Executable, $Arguments, [switch]$Capture)
+    if ($Executable -ne 'cargo' -or -not $Capture) { throw 'unexpected command' }
+    if ($Arguments[0] -eq 'tree') {
+        if ('json-arbitrary-precision' -in $Arguments) { 'serde_json feature "arbitrary_precision"' }
+        return
+    }
+    if ($script:Validation.Current.id -eq 'json.arbitrary.compute') {
+        if ($env:MUNARIUM_TEST_DATABASE_URL -ne 'fixture') { throw 'missing_database' }
+        $Arguments | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'args.txt')
+        return Get-Content -LiteralPath (Join-Path $PSScriptRoot 'output.txt')
+    }
+    'test result: ok. 1 passed; 0 failed; 2 ignored;'
+}
+""",
+            encoding="utf-8",
+        )
+        step_id = "json.arbitrary.compute"
+        test = "mcp::tests::compute_tests::worker_tests::largest_quoted_reply_and_unusual_literal_keys_on_both_revisions"
+        for case, passed, ignored in (("offline", 0, 0), ("ok", 2, 0), ("empty", 0, 0), ("missing", 1, 0), ("ignored", 1, 1)):
+            with self.subTest(case=case):
+                output = f"test {test} ... ok\n" if case in ("ok", "ignored") else ""
+                output += f"test result: ok. {passed} passed; 0 failed; {ignored} ignored;\n"
+                (tools / "output.txt").write_text(output, encoding="utf-8")
+                path = self.root / f"{case}.json"
+                cmd = [PWSH, "-NoProfile", "-File", str(tools / "test-json-features.ps1"), "-ReceiptPath", str(path)]
+                if case != "offline":
+                    cmd.append("-Postgres")
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0 if case in ("offline", "ok") else 1, result.stdout + result.stderr)
+                receipt = json.loads(path.read_text(encoding="utf-8-sig"))
+                self.assertTrue(receipt["completed"])
+                if case == "offline":
+                    self.assertNotIn(step_id, receipt["required_steps"])
+                    self.assertIn("postgres", receipt["not_requested"])
+                    continue
+                self.assertIn("json.arbitrary.postgres", receipt["required_steps"])
+                self.assertEqual(receipt["required_steps"].count(step_id), 1)
+                step = next(s for s in receipt["steps"] if s["id"] == step_id)
+                self.assertEqual(step["depends_on"], ["postgres.setup", "json.arbitrary.graph"])
+                self.assertEqual(step["prerequisites"], ["cargo"])
+                self.assertEqual(step["reason"], "completed" if case == "ok" else "semantic_failure")
+                self.assertEqual(step["test_summary"], {"passed": passed, "failed": 0, "ignored": ignored})
+                self.assertEqual((tools / "args.txt").read_text().splitlines(), [
+                    "test", "--locked", "--offline", "-p", "munarium-server", "--lib",
+                    "--features", "code-mode,json-arbitrary-precision", "compute",
+                ])
+
     def test_forced_termination_leaves_incomplete_receipt(self):
         # Reading the receipt during startup can block its replacement on Windows.
         started = self.root / "started.txt"
