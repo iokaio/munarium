@@ -62,7 +62,12 @@ until_ready() {
 # Kubernetes by default ends the whole container when its memory runs out, not
 # only the run. So that must never happen. Version 1 has no such files.
 group() {
-  echo "/sys/fs/cgroup$(cut -d: -f3 "/proc/$(docker inspect -f '{{.State.Pid}}' "$name")/cgroup")"
+  local pid path
+  pid=$(docker inspect -f '{{.State.Pid}}' "$name") || return 1
+  [ "$pid" -gt 0 ] || return 1
+  path=$(sed -n 's/^0:://p' "/proc/$pid/cgroup") || return 1
+  [[ "$path" = /* && "$path" != / ]] || return 1
+  echo "/sys/fs/cgroup$path"
 }
 memory_stayed_below() {
   local limit=$1 cgroup
@@ -152,12 +157,50 @@ until_ready
 suite=queue step_with_probes queue_image $((896 << 20))
 docker rm "$name" >/dev/null
 
-# The control: where a run does not fit, the same files must show it.
+# The kernel may kill just the child or the whole worker. Docker retains
+# the latter result after the cgroup disappears.
+control_oom() {
+  local events=$1 state status killed code counted=false
+  for _ in {1..20}; do
+    if grep -qE '^oom_kill [1-9][0-9]*$' "$events" 2>/dev/null; then
+      counted=true
+    fi
+    state=$(docker inspect -f '{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}' "$name") || return 1
+    read -r status killed code <<<"$state"
+    case "$status" in
+      running)
+        if [ "$counted" = true ]; then
+          echo "96 MiB control: memory.events recorded an OOM kill"
+          return 0
+        fi
+        # Docker can still report running while processing a container exit.
+        sleep 0.1
+        ;;
+      exited)
+        if [ "$killed" = true ]; then
+          echo "96 MiB control: Docker recorded an OOM kill"
+          return 0
+        fi
+        break
+        ;;
+      *) break ;;
+    esac
+  done
+  echo "96 MiB control: $status, exit $code, OOMKilled $killed" >&2
+  docker logs "$name" >&2
+  return 1
+}
+
+# The control must fail for lack of memory.
 if [ "$version" = 2 ]; then
   start 96m
   until_ready
-  if step example_limits_and_two_full_tables >/dev/null 2>&1 ||
-    ! grep -qE "^oom_kill [1-9]" "$(group)/memory.events"; then
+  cgroup=$(group)
+  events="$cgroup/memory.events"
+  grep -qx 'oom_kill 0' "$events"
+  step_failed=false
+  step example_limits_and_two_full_tables >/dev/null 2>&1 || step_failed=true
+  if ! control_oom "$events" || [ "$step_failed" != true ]; then
     echo "the memory check does not see a container that is too small" >&2
     exit 1
   fi
