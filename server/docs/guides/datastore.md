@@ -68,6 +68,10 @@ After a scope is selected for Datastore, a missing/unusable serving artifact
 causes a refusal, not a silent query against PostgreSQL. `/readyz` reflects the
 replica's ability to serve its required scopes; `/healthz` only shows liveness.
 
+In `datastore` mode, a replica waits for a successful selection check before it
+reports ready. An empty selection passes. Otherwise the replica must first open
+the required serving artifacts. Staged prewarming can continue in the background.
+
 ## 3. Complete environment reference
 
 The following tables list all 22 `MUNARIUM_DATASTORE_*` variables read by the

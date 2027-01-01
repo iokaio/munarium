@@ -810,6 +810,16 @@ async fn lifecycle_child() {
         pg && matches!(effective, "shadow" | "datastore")
     );
     assert_eq!(state.shadow_plane().is_some(), pg && effective == "shadow");
+    if pg && effective == "datastore" {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !state.datastore_readiness().admits() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("first sweep of the empty database");
+        assert_eq!(state.datastore_readiness().selected_scopes(), 0);
+    }
     assert_eq!(
         state.datastore_readiness().admits(),
         pg || effective != "datastore"

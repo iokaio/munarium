@@ -234,7 +234,8 @@ pub struct DatastoreReadiness {
 impl Default for DatastoreReadiness {
     fn default() -> Self {
         Self {
-            ready: AtomicBool::new(false),
+            // Only a serving replica starts a warmer and needs its verdict.
+            ready: AtomicBool::new(true),
             selected_scopes: AtomicI64::new(0),
             blocking: Mutex::new(vec!["not yet swept".into()]),
         }
@@ -242,11 +243,14 @@ impl Default for DatastoreReadiness {
 }
 
 impl DatastoreReadiness {
-    /// Whether this replica may admit traffic, as far as the datastore is
-    /// concerned. True when nothing is selected — no dependency — and true
-    /// when everything selected is open.
+    /// Close admission synchronously, before the first sweep can be scheduled.
+    /// A failed set read leaves this initial verdict in place.
+    pub(crate) fn begin_warming(&self) {
+        self.ready.store(false, Ordering::Release);
+    }
+
     pub fn admits(&self) -> bool {
-        self.selected_scopes.load(Ordering::Relaxed) == 0 || self.ready.load(Ordering::Relaxed)
+        self.ready.load(Ordering::Acquire)
     }
 
     pub fn selected_scopes(&self) -> i64 {
@@ -275,8 +279,9 @@ impl DatastoreReadiness {
 
     fn record(&self, selected: i64, blocking: Vec<String>) {
         self.selected_scopes.store(selected, Ordering::Relaxed);
-        self.ready.store(blocking.is_empty(), Ordering::Relaxed);
+        let ready = blocking.is_empty();
         *self.blocking_list() = blocking;
+        self.ready.store(ready, Ordering::Release);
     }
 }
 
@@ -393,7 +398,12 @@ pub(crate) async fn warm_once(
             hex::encode(d)[..12].to_string()
         };
         selected += i64::from(scope.selected);
-        let policy = RequiredVersionsPolicy::parse(&scope.policy)?;
+        let Ok(policy) = RequiredVersionsPolicy::parse(&scope.policy) else {
+            if scope.selected {
+                blocking.push(format!("{scope_hash}:unsupported-required-versions-policy"));
+            }
+            continue;
+        };
         if !matches!(scope.kind.as_str(), "collection" | "shape") {
             if scope.selected {
                 blocking.push(format!(
@@ -666,6 +676,7 @@ fn short(version: &str) -> String {
 
 /// The warmer loop: sweep, record, repeat. Spawned only in `datastore` mode.
 pub fn spawn_warmer(state: &Arc<AppState>, parts: Arc<DatastoreParts>) {
+    state.datastore_readiness().begin_warming();
     let interval_ms = std::env::var("MUNARIUM_DATASTORE_ROLLOUT_REFRESH_MS")
         .ok()
         .and_then(|v| v.parse().ok())

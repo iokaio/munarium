@@ -1549,3 +1549,35 @@ async fn warmer_promotion_requires_a_current_report_from_the_same_process() {
     .await
     .unwrap());
 }
+
+#[tokio::test]
+async fn first_sweep_failure_does_not_confirm_an_empty_selection() {
+    use crate::datastore_serving::{warm_once, Warmer};
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let f = Fleet::new(url, "cold").await;
+    let replica = f.replica("cold", DamageMode::Enforce).await;
+    let mut warmer = Warmer::default();
+    let readiness = f.state.datastore_readiness();
+    readiness.begin_warming();
+    assert!(!readiness.admits());
+    // Make the selector unreadable in this test's private database.
+    sqlx::query("ALTER TABLE retrieval_rollout RENAME TO unavailable_rollout")
+        .execute(&f.pool())
+        .await
+        .unwrap();
+    assert!(warm_once(&f.state, &replica.parts, &mut warmer)
+        .await
+        .is_err());
+    assert!(!readiness.admits());
+    sqlx::query("ALTER TABLE unavailable_rollout RENAME TO retrieval_rollout")
+        .execute(&f.pool())
+        .await
+        .unwrap();
+    warm_once(&f.state, &replica.parts, &mut warmer)
+        .await
+        .unwrap();
+    assert_eq!(readiness.selected_scopes(), 0);
+    assert!(readiness.admits());
+}
