@@ -172,6 +172,7 @@ mod tls_init;
 mod tokens_api;
 #[cfg(test)]
 mod v12_tests;
+mod validation_cache;
 mod verification;
 mod vocabulary_api;
 mod waits;

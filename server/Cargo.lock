@@ -2662,7 +2662,6 @@ version = "1.6.0"
 dependencies = [
  "hex",
  "jsonschema",
- "munarium-core",
  "serde",
  "serde-saphyr",
  "serde_json",

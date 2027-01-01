@@ -1269,7 +1269,7 @@ impl AppState {
             ledger,
             answer_limits,
             curation,
-            shapes: munarium_shapes::ShapeRegistry::new(cache_sizes.validations.bytes()),
+            shapes: crate::validation_cache::shape_registry(cache_sizes.validations.bytes()),
             shapes_loaded: Mutex::new(HashMap::new()),
             providers: crate::providers_api::ProviderRegistry::new(cache_sizes.embeddings.bytes()),
             max_tokens: crate::max_tokens_api::MaxTokensRegistry::default(),

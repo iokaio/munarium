@@ -21,7 +21,7 @@ async fn propose(
 ) -> crate::service::CommandOutcome {
     crate::service::append_events(
         store,
-        &munarium_shapes::ShapeRegistry::new(1 << 20),
+        &crate::validation_cache::shape_registry(1 << 20),
         "test",
         version,
         &[req],
