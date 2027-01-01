@@ -26,7 +26,7 @@ use munarium_datastore::shard::{ShardWriter, MANIFEST};
 use munarium_datastore::store::LocalFileStore;
 use munarium_datastore::{ArtifactCacheKey, PreparedChunk};
 use munarium_retrieval::damage::{DamageGuard, DamageMode, FailureSite};
-use munarium_retrieval::executor::{ExecutionOutcome, TextPayload};
+use munarium_retrieval::executor::{ArtifactSource, ExecutionOutcome, TextPayload};
 use munarium_retrieval::mirror::{ArtifactStoreFactory, LocalStoreFactory};
 use munarium_store_pg::artifact_damage::{ArtifactDamageLedger, Decision, ReleaseDecision};
 use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot, NewArtifact};
@@ -199,6 +199,7 @@ impl Fleet {
                 file_count: sealed.manifest.components.len() as i32 + 1,
                 built_by: Some("damage-test".into()),
                 attempt_id: None,
+                parts: Vec::new(),
             })
             .await
             .unwrap();
@@ -434,7 +435,9 @@ async fn s3_serving_and_repair_bind_observations_to_object_generation() {
     let pool = f.pool();
     let ledger = f.ledger();
     let warm_read = executed(warm.execute(&f, &pool).await);
-    let admission = warm_read.admission.expect("read admitted before damage");
+    let [admission] = warm_read.admission.as_slice() else {
+        panic!("read admitted before damage");
+    };
 
     let write = |bytes: Vec<u8>| {
         let remote = remote.clone();
@@ -469,7 +472,10 @@ async fn s3_serving_and_repair_bind_observations_to_object_generation() {
         Some(second.as_str())
     );
     assert!(matches!(
-        ledger.release(&[admission]).await.unwrap(),
+        ledger
+            .release(std::slice::from_ref(admission))
+            .await
+            .unwrap(),
         ReleaseDecision::Refused(_)
     ));
     refusal(&warm.execute(&f, &pool).await);
@@ -511,7 +517,9 @@ async fn independent_confirmation_blocks_warm_and_restarted_readers() {
     let warm = f.replica("replica-w", DamageMode::Enforce).await;
     let first = executed(warm.execute(&f, &pool).await);
     assert!(!first.hits.is_empty());
-    let in_flight = first.admission.clone().expect("an admission was captured");
+    let [in_flight] = first.admission.as_slice() else {
+        panic!("an admission was captured");
+    };
     assert_eq!(in_flight.generation, 0);
     assert!(
         warm.search(&f, &f.state).await.is_ok(),
@@ -575,7 +583,10 @@ async fn independent_confirmation_blocks_warm_and_restarted_readers() {
 
     // The read admitted before the block cannot be released after it.
     assert!(matches!(
-        ledger.release(&[in_flight]).await.unwrap(),
+        ledger
+            .release(std::slice::from_ref(in_flight))
+            .await
+            .unwrap(),
         ReleaseDecision::Refused(_)
     ));
 
@@ -803,20 +814,21 @@ async fn a_preauthorized_verified_repair_clears_and_readers_recover() {
         )
         .await;
     assert!(late.parts.damage.is_isolated(&f.key()));
+    let sources = [ArtifactSource {
+        index_version_id: f.version.clone(),
+        artifact_id: f.artifact.clone(),
+        key: f.key(),
+        store: late.parts.stores.store_for_prefix(&f.l2_prefix).unwrap(),
+    }];
     for _ in 0..2 {
         let admitted = late
             .parts
             .damage_context(&pool, &f.tenant)
             .unwrap()
-            .admit(
-                &f.version,
-                &f.artifact,
-                &f.key(),
-                &late.parts.cache,
-                &late.parts.l0,
-            )
+            .admit(&sources, &late.parts.cache, &late.parts.l0)
             .await
-            .unwrap();
+            .unwrap()
+            .remove(0);
         assert_eq!((admitted.generation, admitted.blocked_by), (2, None));
         assert!(
             late.parts.damage.is_isolated(&f.key()),
@@ -1061,20 +1073,21 @@ async fn a_declared_single_replica_blocks_and_clears_with_spaced_runs() {
         )
         .await;
     assert!(late.parts.damage.is_isolated(&f.key()));
+    let sources = [ArtifactSource {
+        index_version_id: f.version.clone(),
+        artifact_id: f.artifact.clone(),
+        key: f.key(),
+        store: late.parts.stores.store_for_prefix(&f.l2_prefix).unwrap(),
+    }];
     for _ in 0..2 {
         let admitted = late
             .parts
             .damage_context(&pool, &f.tenant)
             .unwrap()
-            .admit(
-                &f.version,
-                &f.artifact,
-                &f.key(),
-                &late.parts.cache,
-                &late.parts.l0,
-            )
+            .admit(&sources, &late.parts.cache, &late.parts.l0)
             .await
-            .unwrap();
+            .unwrap()
+            .remove(0);
         assert_eq!((admitted.generation, admitted.blocked_by), (2, None));
         assert!(
             late.parts.damage.is_isolated(&f.key()),

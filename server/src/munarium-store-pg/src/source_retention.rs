@@ -58,6 +58,19 @@ pub async fn assert_sources(pool: &PgPool, tenant: &str, ids: &[String]) -> Resu
     }
 }
 
+/// Those of `ids` that are denied.
+pub async fn denied_among(pool: &PgPool, tenant: &str, ids: &[String]) -> Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT source_id FROM source_retention
+          WHERE tenant_id=$1 AND source_id=ANY($2) AND denied",
+    )
+    .bind(tenant)
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+    .map_err(storage_err)
+}
+
 pub async fn assert_session(pool: &PgPool, tenant: &str, session: &str) -> Result<()> {
     let found: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM session_turns t JOIN source_retention r ON r.tenant_id=t.tenant_id WHERE t.tenant_id=$1 AND t.session_id=$2 AND r.denied AND EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.hits)='array' THEN t.hits ELSE '[]'::jsonb END) h WHERE h->>'source_id'=r.source_id))")
         .bind(tenant).bind(session).fetch_one(pool).await.map_err(storage_err)?;

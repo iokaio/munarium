@@ -28,8 +28,9 @@
 use munarium_core::retrieval::IndexVersion;
 use munarium_core::{KernelError, Result};
 use munarium_datastore::model::{
-    Chunker, Embedder, ExtractionOutcome, ExtractionStatus, Extractor, IndexOptions,
-    LexicalAnalysis, Metric, Normalization, Param, ShapeRef, Snapshot, SourceRef, StopTerms,
+    ArtifactBuildPlan, BuildSpec, Chunker, Embedder, ExtractionOutcome, ExtractionStatus,
+    Extractor, IndexOptions, LexicalAnalysis, Metric, Normalization, Param, ShapeRef, Snapshot,
+    SourceRef, StopTerms,
 };
 use munarium_datastore::PreparedChunk;
 use munarium_retrieval_pg::direct::{BuiltChunk, PreparedBuild, PreparedSummary, SpooledBuild};
@@ -42,6 +43,7 @@ use crate::build_metrics::{IndexBuildKind, IndexBuildPhase, IndexBuildTimer};
 use crate::mirror::{
     direct_index_with_feed, direct_plan, ChunkFeed, MirrorContext, MirrorOutcome, MirrorTarget,
 };
+use crate::parts::{divide, existing_plan, Division};
 
 use munarium_retrieval_pg::direct::DirectSpoolLimits as PgSpoolLimits;
 pub use munarium_retrieval_pg::direct::{reclaim_direct_spools, DirectBuildGuard};
@@ -330,12 +332,14 @@ async fn build_direct_inner(
                 &direct_plan(false, 0, &ctx.vector_policy),
                 ChunkFeed::Prepared(Vec::new()),
                 Some(timer),
+                None,
             )
             .await?
         }
         (Preparation::Memory(build), _) => {
-            let plan = direct_plan(true, build.chunks.len() as u64, &ctx.vector_policy);
-            let chunks = build.chunks.into_iter().map(artifact_chunk).collect();
+            let chunks: Vec<_> = build.chunks.into_iter().map(artifact_chunk).collect();
+            let (plan, division) =
+                divided_plan(ctx, pg, collection_id, &index_version_id, &spec, &chunks).await?;
             direct_index_with_feed(
                 ctx,
                 pg,
@@ -345,6 +349,7 @@ async fn build_direct_inner(
                 &plan,
                 ChunkFeed::Prepared(chunks),
                 Some(timer),
+                division.as_ref(),
             )
             .await?
         }
@@ -354,7 +359,8 @@ async fn build_direct_inner(
             while let Some(chunk) = reader.next_chunk().await? {
                 chunks.push(artifact_chunk(chunk));
             }
-            let plan = direct_plan(true, chunks.len() as u64, &ctx.vector_policy);
+            let (plan, division) =
+                divided_plan(ctx, pg, collection_id, &index_version_id, &spec, &chunks).await?;
             direct_index_with_feed(
                 ctx,
                 pg,
@@ -364,6 +370,7 @@ async fn build_direct_inner(
                 &plan,
                 ChunkFeed::Prepared(chunks),
                 Some(timer),
+                division.as_ref(),
             )
             .await?
         }
@@ -389,6 +396,7 @@ async fn build_direct_inner(
                     byte_limit,
                 },
                 Some(timer),
+                None,
             )
             .await?
         }
@@ -403,6 +411,29 @@ async fn build_direct_inner(
         expected_active,
         version,
     })
+}
+
+/// The plan of a direct build, and what it keeps of the active version's
+/// artifacts.
+async fn divided_plan(
+    ctx: &MirrorContext,
+    pg: &PgRetrieval,
+    collection_id: &str,
+    index_version_id: &str,
+    spec: &BuildSpec,
+    chunks: &[PreparedChunk],
+) -> Result<(ArtifactBuildPlan, Option<Division>)> {
+    if let Some(plan) = existing_plan(ctx, index_version_id).await? {
+        return Ok((plan, None));
+    }
+    let total = chunks.len() as u64;
+    let division = divide(ctx, pg, collection_id, index_version_id, spec, total).await?;
+    let own = division.as_ref().map_or(total, |d| d.own_passages);
+    let mut plan = direct_plan(true, own, &ctx.vector_policy);
+    if let Some(division) = &division {
+        division.record(&mut plan)?;
+    }
+    Ok((plan, division))
 }
 
 pub(crate) fn artifact_chunk(c: BuiltChunk) -> PreparedChunk {

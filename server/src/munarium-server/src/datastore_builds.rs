@@ -222,6 +222,31 @@ impl AppState {
             tenant_id,
         )
     }
+
+    /// [`Self::mirror_context`] for a build. It divides an index into parts
+    /// only while every Server that may serve requests can search them. An
+    /// older Server would refuse the index during a rolling update.
+    pub(crate) async fn build_context(
+        &self,
+        tenant_id: &str,
+        fence: Option<&JobFence>,
+        signal: Option<&JobSignal>,
+    ) -> Result<MirrorContext> {
+        let mut ctx = self.mirror_context(tenant_id)?;
+        ctx.job_fence = fence.cloned();
+        ctx.job_signal = signal.cloned();
+        if ctx.part_passages.is_some() {
+            let obstacle = match crate::replica_fleet::index_parts_obstacle(self).await {
+                Ok(obstacle) => obstacle,
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(reason) = obstacle {
+                tracing::info!(%reason, "this build seals the whole index into one artifact");
+                ctx.part_passages = None;
+            }
+        }
+        Ok(ctx)
+    }
 }
 
 fn mirror_context(
@@ -242,6 +267,11 @@ fn mirror_context(
     )?;
 
     Ok(MirrorContext {
+        part_passages: munarium_retrieval::parts::part_passages(
+            std::env::var("MUNARIUM_DATASTORE_PART_PASSAGES")
+                .ok()
+                .as_deref(),
+        )?,
         publication_damage: munarium_retrieval::damage::PublicationGate::for_mode(
             damage_mode,
             pool.clone(),
@@ -475,9 +505,7 @@ pub async fn op_rebuild_artifact_fenced(
     fence: Option<&JobFence>,
     signal: Option<&JobSignal>,
 ) -> Result<dto::IndexArtifactBuildDto> {
-    let mut ctx = state.mirror_context(tenant_id)?;
-    ctx.job_fence = fence.cloned();
-    ctx.job_signal = signal.cloned();
+    let ctx = state.build_context(tenant_id, fence, signal).await?;
     let outcome = state
         .retrieval_for(tenant_id)?
         .rebuild_version(&ctx, index_version_id)
@@ -703,9 +731,7 @@ pub async fn op_backfill_collection_fenced(
     fence: Option<&JobFence>,
     signal: Option<&JobSignal>,
 ) -> Result<dto::IndexArtifactBackfillResponse> {
-    let mut ctx = state.mirror_context(tenant_id)?;
-    ctx.job_fence = fence.cloned();
-    ctx.job_signal = signal.cloned();
+    let ctx = state.build_context(tenant_id, fence, signal).await?;
 
     // The policy comes from the scope's own rollout row when it has one, so a
     // backfill covers exactly what the selector will later demand. A scope with

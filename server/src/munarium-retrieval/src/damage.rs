@@ -44,7 +44,7 @@ use munarium_store_pg::artifact_damage::{
     MANIFEST_OBJECT,
 };
 
-use crate::executor::L0Cache;
+use crate::executor::{ArtifactSource, L0Cache};
 
 /// How much of the damage protocol this process takes part in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -408,18 +408,25 @@ pub struct DamageContext {
 }
 
 impl DamageContext {
-    /// Admission: read the pin, refuse a blocked one, and release a local
-    /// isolation that a verified clearance has since superseded.
+    /// Admission: read the pin of every artifact of an index, in order, and
+    /// release a local isolation that a verified clearance has since
+    /// superseded. The caller refuses an index with a blocked pin.
     pub async fn admit(
         &self,
-        index_version_id: &str,
-        artifact_id: &str,
-        key: &ArtifactCacheKey,
+        sources: &[ArtifactSource],
         cache: &L1Cache,
         l0: &L0Cache,
-    ) -> Result<PinAdmission> {
-        let admission = self.ledger.admit(index_version_id, artifact_id).await?;
-        if admission.blocked_by.is_none() {
+    ) -> Result<Vec<PinAdmission>> {
+        let pins: Vec<_> = sources
+            .iter()
+            .map(|s| (s.index_version_id.as_str(), s.artifact_id.as_str()))
+            .collect();
+        let admissions = self.ledger.admit_all(&pins).await?;
+        for (source, admission) in sources.iter().zip(&admissions) {
+            if admission.blocked_by.is_some() {
+                continue;
+            }
+            let key = &source.key;
             let mut isolated = self.guard.isolated();
             if let Some(at) = isolated.get_mut(key) {
                 if release_after_clearance(at, admission.generation) {
@@ -434,7 +441,7 @@ impl DamageContext {
                 }
             }
         }
-        Ok(admission)
+        Ok(admissions)
     }
 
     /// The first local integrity failure for `key`: isolate the copy,

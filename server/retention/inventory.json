@@ -2528,6 +2528,23 @@
         "src/munarium-store-pg/migrations/0026_index_artifacts.sql"
       ]
     },
+    "index_artifact_members": {
+      "columns": {
+        "tenant_id": "text",
+        "index_version_id": "text",
+        "artifact_id": "text",
+        "part_no": "integer",
+        "part_index_version_id": "text",
+        "part_artifact_id": "text"
+      },
+      "content": "Identifiers of the earlier artifacts that an index in several parts also uses; no chunk text.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0147_index_artifact_members.sql"
+      ]
+    },
     "index_build_jobs": {
       "columns": {
         "tenant_id": "text",

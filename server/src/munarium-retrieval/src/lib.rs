@@ -61,6 +61,7 @@ pub mod executor;
 pub mod inference;
 pub mod merge;
 pub mod mirror;
+pub mod parts;
 pub mod routing;
 pub mod serving;
 pub mod shadow;

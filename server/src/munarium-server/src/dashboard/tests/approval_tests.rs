@@ -934,6 +934,7 @@ impl Fixture {
                 file_count: 1,
                 built_by: None,
                 attempt_id: None,
+                parts: Vec::new(),
             })
             .await
             .unwrap();

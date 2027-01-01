@@ -40,6 +40,7 @@ use munarium_core::{KernelError, Result};
 
 use crate::build_metrics::{BuildMetrics, BuildTimer, IndexBuildPhase, IndexBuildTimer, Observer};
 use crate::damage::{PublicationCheck, PublicationGate};
+use crate::parts::Division;
 use munarium_datastore::documents::DocumentFacts;
 use munarium_datastore::model::*;
 use munarium_datastore::shard::{BoundedShardWriter, SealedArtifact, ShardWriter, MANIFEST};
@@ -202,6 +203,9 @@ pub struct MirrorContext {
     /// and stays exact. Lives here rather than in an env read inside the
     /// build, so a test can pin it and the server reads env at its edge.
     pub vector_policy: VectorPolicy,
+    /// Passages that one part of an index holds at most. `None` seals every
+    /// index version into one artifact. See [`crate::parts`].
+    pub part_passages: Option<u64>,
     /// The job claim a QUEUED build runs under (ClearView R4). `None` for a
     /// synchronous build, which keeps its existing artifact-attempt authority
     /// unchanged. With `Some`, the build links its attempt to the claim,
@@ -570,7 +574,7 @@ pub enum ChunkFeed<'a> {
 const BOUNDED_STAGE_MARKER: &str = ".bounded-seal";
 
 enum SealWriter {
-    Memory(ShardWriter),
+    Memory(Box<ShardWriter>),
     Bounded(Box<BoundedShardWriter>),
 }
 
@@ -653,6 +657,19 @@ pub async fn mirror_index(
     spec: &BuildSpec,
     plan: &ArtifactBuildPlan,
 ) -> Result<MirrorOutcome> {
+    mirror_index_in(ctx, pg, target, index_version_id, spec, plan, None).await
+}
+
+/// [`mirror_index`] for the documents that `division` does not keep.
+pub(crate) async fn mirror_index_in(
+    ctx: &MirrorContext,
+    pg: &PgRetrieval,
+    target: MirrorTarget<'_>,
+    index_version_id: &str,
+    spec: &BuildSpec,
+    plan: &ArtifactBuildPlan,
+    division: Option<&Division>,
+) -> Result<MirrorOutcome> {
     if !spec.reconstructed {
         return Err(KernelError::InvalidInput(
             "a mirror build's BuildSpec must be marked reconstructed: it is a best reassembly of \
@@ -694,6 +711,7 @@ pub async fn mirror_index(
         &attempt_id,
         &mut timer,
         None,
+        division,
     )
     .await;
     report(ctx, "mirror", &timer, &outcome);
@@ -783,6 +801,7 @@ pub async fn direct_index(
         plan,
         ChunkFeed::Prepared(chunks),
         None,
+        None,
     )
     .await
 }
@@ -797,6 +816,7 @@ pub(crate) async fn direct_index_with_feed(
     plan: &ArtifactBuildPlan,
     feed: ChunkFeed<'_>,
     index_timer: Option<&mut IndexBuildTimer<'_>>,
+    division: Option<&Division>,
 ) -> Result<MirrorOutcome> {
     if spec.reconstructed {
         return Err(KernelError::InvalidInput(
@@ -859,6 +879,7 @@ pub(crate) async fn direct_index_with_feed(
         &attempt_id,
         &mut timer,
         index_timer,
+        division,
     )
     .await;
     report(ctx, "direct", &timer, &outcome);
@@ -923,6 +944,7 @@ async fn mirror_body(
     attempt_id: &str,
     timer: &mut BuildTimer,
     mut index_timer: Option<&mut IndexBuildTimer<'_>>,
+    division: Option<&Division>,
 ) -> Result<MirrorOutcome> {
     ctx.fault(BuildPhase::AfterClaim)?;
 
@@ -965,11 +987,23 @@ async fn mirror_body(
             };
             sources.into_iter().map(facts).collect()
         });
-    let memory_writer = |documents: Option<Vec<DocumentFacts>>| match documents {
-        Some(documents) => ShardWriter::new(dims)
-            .with_documents(documents)
-            .map_err(|e| KernelError::Storage(format!("shard writer: {e}"))),
-        None => Ok(ShardWriter::new(dims)),
+    // The documents that this build seals, if other parts hold the rest.
+    let own: Option<Vec<String>> = division.map(|division| {
+        let all = documents.iter().flatten().map(|d| &d.source_id);
+        let own = all.filter(|id| !division.kept.contains(*id));
+        own.cloned().collect()
+    });
+    let memory_writer = |documents: Option<Vec<DocumentFacts>>| {
+        let mut writer = ShardWriter::new(dims);
+        if let Some(division) = division {
+            writer = writer.with_parts(division.parts.clone(), division.passages);
+        }
+        match documents {
+            Some(documents) => writer
+                .with_documents(documents)
+                .map_err(|e| KernelError::Storage(format!("shard writer: {e}"))),
+            None => Ok(writer),
+        }
     };
     let seal_dir = ctx.staging_dir(attempt_id);
     let (writer, chunks, stage_owner) = match feed {
@@ -998,35 +1032,53 @@ async fn mirror_body(
             };
             let stats = match export_target {
                 MirrorTarget::Collection { collection_id } => {
-                    pg.export_collection_chunks(collection_id, index_version_id, add)
+                    pg.export_documents(collection_id, index_version_id, own.as_deref(), add)
                         .await
                 }
                 MirrorTarget::LegacyShape { .. } => {
                     pg.export_legacy_chunks(index_version_id, add).await
                 }
             }?;
-            (SealWriter::Memory(writer), stats.chunks, None)
+            (SealWriter::Memory(Box::new(writer)), stats.chunks, None)
         }
         ChunkFeed::Prepared(chunks) => {
             let mut writer = memory_writer(documents)?;
-            let count = chunks.len() as u64;
+            let count = division.map_or(chunks.len() as u64, |d| d.own_passages);
             for c in chunks {
+                if division.is_some_and(|d| d.kept.contains(&c.source_id)) {
+                    continue;
+                }
                 writer
                     .add(c)
                     .map_err(|e| KernelError::Storage(format!("shard writer: {e}")))?;
             }
-            (SealWriter::Memory(writer), count, None)
+            (SealWriter::Memory(Box::new(writer)), count, None)
         }
         ChunkFeed::Spooled {
             reader,
             count,
             byte_limit,
         } => {
+            if division.is_some() {
+                return Err(KernelError::InvalidInput(
+                    "a bounded direct seal holds the whole index version".into(),
+                ));
+            }
             let (writer, owner) =
                 stage_spooled(ctx, dims, &seal_dir, reader, count, byte_limit, documents).await?;
             (SealWriter::Bounded(Box::new(writer)), count, Some(owner))
         }
     };
+    if let (Some(division), SealWriter::Memory(writer)) = (division, &writer) {
+        // Together the parts hold every passage exactly once.
+        if writer.len() as u64 != division.own_passages {
+            return Err(KernelError::Storage(format!(
+                "{} passages were read for this part, {} were expected",
+                writer.len(),
+                division.own_passages
+            )));
+        }
+    }
     timer.finished_export();
     ctx.fault(BuildPhase::AfterExport)?;
     // ClearView R6: a safe boundary before the (long) seal.
@@ -1168,6 +1220,12 @@ async fn mirror_body(
         file_count: sealed.manifest.components.len() as i32,
         built_by: Some(ctx.node_id.clone()),
         attempt_id: Some(attempt_id.to_string()),
+        parts: division.map_or(Vec::new(), |division| {
+            let parts = division.parts.iter();
+            parts
+                .map(|p| (p.index_version_id.clone(), p.artifact_id.clone()))
+                .collect()
+        }),
     };
     match ctx.catalog.insert_sealed(&new).await? {
         InsertOutcome::Converged { .. } => {
@@ -1424,7 +1482,7 @@ async fn publish_and_verify(
 /// [`PublicationGate`]). The refusal is an `artifact-blocked` error that
 /// names only ids, so a build job records `artifact_blocked` (C2). An
 /// unavailable check refuses in `enforce` with `datastore-unavailable`.
-async fn guard_blocked_publication(
+pub(crate) async fn guard_blocked_publication(
     ctx: &MirrorContext,
     index_version_id: &str,
     artifact_id: &str,

@@ -63,6 +63,11 @@ backfill reports retired versions refused by retention as `retention-unavailable
 Those versions require no artifact for rollout. The current version still needs
 to pass its retention and artifact checks.
 
+In an [index in parts](../guides/datastore.md#indexes-in-parts), the next
+version after a denial keeps no part that holds the denied document. Its other
+documents are written again without it. The older artifact stays in storage,
+and no permitted version reads it.
+
 The check reads durable state outside artifact caches. Warm L0, reopened L1,
 cold hydration and historical/retired pins cannot bypass it. Source reads,
 replacement uploads, direct builds and mirror/backfill exports also enforce the

@@ -340,6 +340,7 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_DATASTORE_SHADOW_MAX_CONCURRENT` | `2` | shadow comparisons in flight |
 | `MUNARIUM_DATASTORE_QUERY_TIMEOUT_MS` | `5000` (min 1) | the shadow query deadline; not a timeout for all serving requests |
 | `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` | `4096` | DIRECT builds with vectors choose DiskANN at or above this chunk-count threshold when `vector-diskann` is compiled in. `off` forces exact; numeric values clamp to at least 1; invalid values warn and select exact. Existing artifacts and mirror plans are unchanged |
+| `MUNARIUM_DATASTORE_PART_PASSAGES` | `500000` | largest number of passages in one part of an index; a new version keeps the parts whose documents did not change, see [indexes in parts](docs/guides/datastore.md#indexes-in-parts). `off` gives every version one complete artifact |
 | `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID` | `local` | the environment scope of node snapshots, plane expectations, replica heartbeats and the console fleet mode (a process serves every tenant, so these are per environment, not per tenant) |
 | `MUNARIUM_DEPLOYMENT_PLANE` | `rest` | plane label in serving-node snapshots and replica heartbeats, matched by fleet promotion expectations |
 | `MUNARIUM_DEPLOYMENT_REVISION` | `local` | deployment revision label in serving-node snapshots, matched by fleet promotion expectations |

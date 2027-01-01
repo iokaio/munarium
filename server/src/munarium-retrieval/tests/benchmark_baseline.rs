@@ -100,6 +100,7 @@ async fn measure_postgres_versus_datastore_query_latency() {
     let staging = tempfile::tempdir().unwrap();
     let cache_dir = tempfile::tempdir().unwrap();
     let ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(store.pool().clone(), &tenant),
         attempts: BuildAttempts::new(store.pool().clone(), &tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),

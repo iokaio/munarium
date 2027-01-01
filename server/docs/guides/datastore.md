@@ -88,6 +88,7 @@ on malformed input. Environment changes require container recreation.
 | `MUNARIUM_DATASTORE_ARTIFACT_ROOT` | `<LOCAL_ROOT>/l2` | Durable directory for the `file` artifact store; explicit value allows a separate volume |
 | `MUNARIUM_DATASTORE_STAGING_ROOT` | `<LOCAL_ROOT>/staging` | Build workspace; explicit value allows separate temporary storage |
 | `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` | `4096` | Direct builds and copies of PostgreSQL indexes (backfill, rebuild) with vectors select DiskANN when the chunk count is **at least** this threshold and `vector-diskann` is compiled in. `off` forces exact vectors; numeric values are clamped to at least 1; malformed values warn and select exact. Does not change already sealed artifacts. A version that already has an exact copy keeps it |
+| `MUNARIUM_DATASTORE_PART_PASSAGES` | `500000` | Largest number of passages in one part of an [index in parts](#indexes-in-parts). `off` gives every new version one complete artifact. A value that is neither a positive number nor `off` makes the build fail |
 
 The `file` artifact store is a useful single-machine choice. Keep L2 separate
 from `<LOCAL_ROOT>/l1`; do not point durable artifacts at an eviction directory.
@@ -160,7 +161,7 @@ the dependent checks are `not_run`, never inferred passes.
 |---|---|---|
 | `MUNARIUM_DATASTORE_L1_HIGH_WATERMARK` | `8589934592` (8 GiB) | L1 byte budget that triggers eviction; not a total-volume budget |
 | `MUNARIUM_DATASTORE_L1_LOW_WATERMARK` | `6442450944` (6 GiB) | Target after eviction; must be strictly below the high watermark |
-| `MUNARIUM_DATASTORE_L0_OPEN_SHARDS` | `8` | Maximum cached open shards; size for concurrent collection/version use and process memory |
+| `MUNARIUM_DATASTORE_L0_OPEN_SHARDS` | `8` | Maximum cached open indexes. An index in parts counts once, and versions that share a part open it once; size for concurrent collection/version use and process memory |
 | `MUNARIUM_DATASTORE_PIN_HORIZON` | Derived | Seconds a deactivated version remains serving-required; the derived minimum is `max(session_idle_ttl_secs, 1) + 21600` today |
 | `MUNARIUM_DATASTORE_ALLOW_SHORT_PIN_HORIZON` | `false` | Only case-insensitive `true` bypasses the minimum-horizon check; accepts the possibility that a supported session outlives artifact retention |
 | `MUNARIUM_DATASTORE_RETIRED_RETENTION` | Twice the **derived** horizon | Seconds; validation requires it to be at least the configured pin horizon. Raising an explicit horizon does not automatically raise this default |
@@ -1244,6 +1245,52 @@ open-shard capacity from the working set and memory/file-handle measurements;
 increasing it blindly can trade disk thrashing for memory pressure. Changing the
 approximate-vector threshold only affects eligible future builds. Validate
 recall and ranking on held-out queries before promoting their physical artifacts.
+
+### Indexes in parts
+
+A new version of a collection usually differs from the active one in a few
+documents. Its build then seals only the documents that changed. The new
+artifact, the head, lists the artifacts of the active version that it keeps,
+and for each of them the documents that no longer count. Search reads the head
+and the kept parts as one index: scores use the statistics of all counted
+passages, and an answer is the same as from one complete artifact when the
+vector search is exact. An approximate search runs in each part, so it can
+find other passages than in one artifact.
+
+A part is written again when more than 30 % of its passages no longer count,
+when it holds a document that was denied since, or when it is small beside the
+new content. The number of parts therefore stays small. The first version, a
+version with other analysis or embeddings, and a shape index without a
+collection always get one artifact. So does a version whose active predecessor
+has no promoted or staged artifact with a table of documents.
+
+Server checks each part like any other artifact. If one part is missing,
+damaged or blocked, the whole index is refused.
+
+Consequences for operation:
+
+- **Keep the objects of every part.** An index of today can need an artifact
+  that was built for a version retired long ago. The table
+  `index_artifact_members` lists the parts of each head. Do not delete
+  artifacts from storage by the age of their version.
+- **Updates.** A build makes parts only while every live Server of the
+  deployment reports that it can search them. During a rolling update from
+  1.6.0 each build therefore still makes one complete artifact, and the log
+  says why.
+- **Going back to an older release.** An older Server refuses an index in
+  parts. Before you return, set `MUNARIUM_DATASTORE_PART_PASSAGES=off`, build
+  a new version of each affected collection and promote it, or route the
+  collection to PostgreSQL. This query names the affected versions:
+
+  ```sql
+  SELECT DISTINCT b.tenant_id, b.index_version_id
+    FROM index_artifact_bindings b
+    JOIN index_artifact_members m USING (tenant_id, index_version_id, artifact_id)
+   WHERE b.slot = 'serving';
+  ```
+
+- **Bounded sealing** (`MUNARIUM_DATASTORE_DIRECT_SEAL_BYTES`) always makes one
+  complete artifact.
 
 ### Mixed-version builders: drain before switching
 

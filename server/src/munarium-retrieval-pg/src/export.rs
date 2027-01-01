@@ -84,6 +84,21 @@ impl PgRetrieval {
         &self,
         collection_id: &str,
         index_version_id: &str,
+        on_chunk: F,
+    ) -> Result<ExportStats>
+    where
+        F: FnMut(ExportedChunk) -> Result<()>,
+    {
+        self.export_documents(collection_id, index_version_id, None, on_chunk)
+            .await
+    }
+
+    /// [`Self::export_collection_chunks`] for the documents `only`.
+    pub async fn export_documents<F>(
+        &self,
+        collection_id: &str,
+        index_version_id: &str,
+        only: Option<&[String]>,
         mut on_chunk: F,
     ) -> Result<ExportStats>
     where
@@ -120,6 +135,7 @@ impl PgRetrieval {
                {vectors}
               WHERE c.tenant_id = $1 AND c.collection_id = $2
                 AND c.index_version_id = $3 AND c.chunk_id > $4
+                AND ($6::text[] IS NULL OR c.source_id = ANY($6))
               ORDER BY c.chunk_id
               LIMIT $5"
         );
@@ -145,6 +161,7 @@ impl PgRetrieval {
                 .bind(index_version_id)
                 .bind(&after)
                 .bind(EXPORT_PAGE)
+                .bind(only)
                 .fetch_all(&self.pool)
                 .await
                 .map_err(storage_err)?;
@@ -218,6 +235,67 @@ impl PgRetrieval {
 
         stats.complete = true;
         Ok(stats)
+    }
+
+    /// Every document whose passages or recorded facts differ between two
+    /// versions of a collection, or that only one of them holds.
+    pub async fn changed_documents(
+        &self,
+        collection_id: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<std::collections::HashSet<String>> {
+        // `from` may hold a document that was denied since. Only ids leave here.
+        self.assert_collection_version_readable(collection_id, to)
+            .await?;
+        let passages = |version: &str| {
+            format!(
+                "SELECT c.chunk_id, c.source_id, c.source_hash, c.ordinal, c.text,
+                        p.source_path, p.metadata
+                   FROM collection_chunks c
+                   LEFT JOIN chunk_provenance p
+                     ON p.tenant_id = c.tenant_id AND p.index_version_id = c.index_version_id
+                    AND p.chunk_id = c.chunk_id
+                  WHERE c.tenant_id = $1 AND c.collection_id = $2
+                    AND c.index_version_id = {version}"
+            )
+        };
+        let facts = |version: &str| {
+            format!(
+                "SELECT source_id, source_path, media_type, source_hash, document_date
+                   FROM index_filter_sources
+                  WHERE tenant_id = $1 AND index_version_id = {version}"
+            )
+        };
+        let statement = format!(
+            "SELECT DISTINCT side.source_id
+               FROM ({}) a FULL JOIN ({}) b USING (chunk_id),
+                    LATERAL (VALUES (a.source_id), (b.source_id)) side(source_id)
+              WHERE side.source_id IS NOT NULL
+                AND (a.source_id, a.source_hash, a.ordinal, a.text, a.source_path, a.metadata)
+                    IS DISTINCT FROM
+                    (b.source_id, b.source_hash, b.ordinal, b.text, b.source_path, b.metadata)
+             UNION
+             SELECT source_id
+               FROM ({}) a FULL JOIN ({}) b USING (source_id)
+              WHERE (a.source_path, a.media_type, a.source_hash, a.document_date)
+                    IS DISTINCT FROM
+                    (b.source_path, b.media_type, b.source_hash, b.document_date)",
+            passages("$3"),
+            passages("$4"),
+            facts("$3"),
+            facts("$4"),
+        );
+        let changed: Vec<String> = sqlx::query_scalar(&statement)
+            .persistent(false)
+            .bind(&self.tenant_id)
+            .bind(collection_id)
+            .bind(from)
+            .bind(to)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage_err)?;
+        Ok(changed.into_iter().collect())
     }
 
     /// The same, for the legacy shape-scoped `index_chunks` table.

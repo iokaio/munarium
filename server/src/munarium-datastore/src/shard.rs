@@ -1211,8 +1211,17 @@ pub struct OpenShard {
     /// Absent from older artifacts.
     documents: Option<DocumentTable>,
     parts: Option<PartList>,
+    reading: Option<Reading>,
     #[cfg(feature = "lexical-tantivy")]
     lexical: Option<crate::lexical::TantivyLexicalIndex>,
+}
+
+/// How a build read its text: the part of the build specification that every
+/// part of an index must share.
+#[derive(Debug, PartialEq, serde::Deserialize)]
+pub(crate) struct Reading {
+    lexical_analysis: LexicalAnalysis,
+    embedder: Option<Embedder>,
 }
 
 impl std::fmt::Debug for OpenShard {
@@ -1252,6 +1261,7 @@ impl OpenShard {
         let mut index = None;
         let mut documents = None;
         let mut parts = None;
+        let mut reading = None;
         #[cfg(feature = "lexical-tantivy")]
         let mut lexical = None;
 
@@ -1282,6 +1292,8 @@ impl OpenShard {
                     }
                 }
                 PART_LIST => parts = Some(crate::parts::from_bytes(&got)?),
+                // Only an index in parts compares it.
+                BUILD_SPEC => reading = serde_json::from_slice(&got).ok(),
                 VECTOR_DATA => {
                     vectors = Some(Box::new(FlatVectorIndex::from_bytes(&got)?)
                         as Box<dyn VectorIndex + Send + Sync>)
@@ -1387,6 +1399,7 @@ impl OpenShard {
             vectors,
             documents,
             parts,
+            reading,
             #[cfg(feature = "lexical-tantivy")]
             lexical,
         };
@@ -1577,6 +1590,10 @@ impl OpenShard {
     /// then refuse: search the index through [`crate::parts::OpenParts`].
     pub fn parts(&self) -> &[PartRef] {
         self.parts.as_ref().map_or(&[], |list| &list.parts)
+    }
+
+    pub(crate) fn reading(&self) -> Option<&Reading> {
+        self.reading.as_ref()
     }
 
     /// Passages of the whole index that this artifact heads.

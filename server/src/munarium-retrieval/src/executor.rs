@@ -35,11 +35,12 @@ use munarium_datastore::documents::DocumentRestriction;
 use munarium_datastore::fusion::FusionWeights;
 use munarium_datastore::hydrate::{L1Cache, Residency};
 use munarium_datastore::lexical::{Demotion, LexicalPlan, PlanTerm};
+use munarium_datastore::parts::OpenParts;
 use munarium_datastore::shard::OpenShard;
-use munarium_datastore::store::LocalFileStore;
+use munarium_datastore::store::{ArtifactStore, LocalFileStore};
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
 use munarium_datastore::ArtifactCacheKey;
-use munarium_store_pg::artifacts::{ArtifactCatalog, ArtifactState, BindingSlot};
+use munarium_store_pg::artifacts::{ArtifactCatalog, ArtifactRow, ArtifactState, BindingSlot};
 
 use crate::mirror::ArtifactStoreFactory;
 use crate::shadow::PhaseLatency;
@@ -66,18 +67,37 @@ pub struct L0Cache {
 
 #[derive(Default)]
 struct L0State {
-    open: std::collections::HashMap<ArtifactCacheKey, Arc<crate::executor::SharedShard>>,
+    open: std::collections::HashMap<ArtifactCacheKey, OpenIndex>,
     order: std::collections::VecDeque<ArtifactCacheKey>,
+    /// Artifacts that an open index still holds. Two versions of a collection
+    /// have most parts in common, and each part is in memory once.
+    shards: std::collections::HashMap<ArtifactCacheKey, std::sync::Weak<OpenShard>>,
 }
 
-/// An open shard, shared across queries and threads.
-pub type SharedShard = munarium_datastore::shard::OpenShard;
+struct OpenIndex {
+    index: Arc<OpenParts>,
+    /// Every artifact of it, the first one included.
+    artifacts: Vec<ArtifactCacheKey>,
+}
 
 impl L0Cache {
     pub fn new(max_open: usize) -> Self {
         Self {
             max_open: max_open.max(1),
             state: std::sync::Mutex::new(L0State::default()),
+        }
+    }
+
+    /// A table for one index that is opened only to see that it opens. It uses
+    /// the artifacts that are in memory already and displaces nothing.
+    pub fn probe(&self) -> Self {
+        let shards = self.state().shards.clone();
+        Self {
+            max_open: 1,
+            state: std::sync::Mutex::new(L0State {
+                shards,
+                ..L0State::default()
+            }),
         }
     }
 
@@ -93,11 +113,20 @@ impl L0Cache {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub fn get(&self, key: &ArtifactCacheKey) -> Option<Arc<SharedShard>> {
-        self.state().open.get(key).cloned()
+    /// The open index whose first artifact is `key`.
+    pub fn get(&self, key: &ArtifactCacheKey) -> Option<Arc<OpenParts>> {
+        self.state().open.get(key).map(|o| Arc::clone(&o.index))
     }
 
-    pub fn insert(&self, key: ArtifactCacheKey, shard: Arc<SharedShard>) {
+    fn shard(&self, key: &ArtifactCacheKey) -> Option<Arc<OpenShard>> {
+        self.state().shards.get(key)?.upgrade()
+    }
+
+    fn insert(&self, index: Arc<OpenParts>, shards: Vec<(ArtifactCacheKey, Arc<OpenShard>)>) {
+        let artifacts: Vec<_> = shards.iter().map(|(key, _)| key.clone()).collect();
+        let Some(key) = artifacts.first().cloned() else {
+            return;
+        };
         let mut st = self.state();
         if st.open.contains_key(&key) {
             return;
@@ -108,15 +137,22 @@ impl L0Cache {
             };
             st.open.remove(&evict);
         }
+        st.shards.retain(|_, shard| shard.strong_count() > 0);
+        for (key, shard) in &shards {
+            st.shards.insert(key.clone(), Arc::downgrade(shard));
+        }
         st.order.push_back(key.clone());
-        st.open.insert(key, shard);
+        st.open.insert(key, OpenIndex { index, artifacts });
     }
 
-    /// Drop a shard whose bytes were found bad — quarantine reaches L0 too.
+    /// Drop every index that holds an artifact whose bytes were found bad —
+    /// quarantine reaches L0 too.
     pub fn remove(&self, key: &ArtifactCacheKey) {
-        let mut st = self.state();
-        st.open.remove(key);
-        st.order.retain(|k| k != key);
+        let mut guard = self.state();
+        let st = &mut *guard;
+        st.open.retain(|_, open| !open.artifacts.contains(key));
+        st.order.retain(|k| st.open.contains_key(k));
+        st.shards.remove(key);
     }
 
     pub fn len(&self) -> usize {
@@ -208,10 +244,10 @@ pub struct ArtifactExecution {
     /// needs corpus content, so nothing here can leak it.
     pub hits: Vec<SearchHit>,
     pub latency: PhaseLatency,
-    /// The pin generation captured at admission, when damage handling is
-    /// on. The serving plane passes it to the release fence before any of
-    /// these hits leave the process.
-    pub admission: Option<munarium_store_pg::artifact_damage::PinAdmission>,
+    /// The pin generation of each artifact captured at admission, when damage
+    /// handling is on. The serving plane passes them to the release fence
+    /// before any of these hits leave the process.
+    pub admission: Vec<munarium_store_pg::artifact_damage::PinAdmission>,
 }
 
 impl ArtifactExecutor {
@@ -274,16 +310,10 @@ impl ArtifactExecutor {
             }
             Err(e) => return Some(ExecutionOutcome::Failed(format!("artifact read: {e}"))),
         };
-        if row.state != ArtifactState::Verified {
-            // A binding normally asserts verification, but retirement and
-            // failure can arrive after the bind; re-checking here is what
-            // keeps a stale binding from serving a withdrawn artifact.
-            return Some(ExecutionOutcome::Refused(format!(
-                "artifact {} is {}, not verified",
-                row.artifact_id,
-                row.state.as_str()
-            )));
-        }
+        let sources = match self.sources(&row).await {
+            Ok(sources) => sources,
+            Err(reason) => return Some(ExecutionOutcome::Refused(reason)),
+        };
 
         // Vectors of two spaces can have the same length. Comparing them gives
         // a ranking without meaning, so the plan decides, not the length.
@@ -300,39 +330,23 @@ impl ArtifactExecutor {
             )));
         }
 
-        let store = match self.stores.store_for_prefix(&row.artifact_uri) {
-            Ok(s) => s,
-            Err(e) => return Some(ExecutionOutcome::Failed(format!("store: {e}"))),
-        };
-        let key = ArtifactCacheKey::new(
-            self.isolation_domain.clone(),
-            index_version_id,
-            row.artifact_id.clone(),
-        );
-
         // ART1 admission: a blocked pin refuses before any local byte is
         // used, on warm and restarted replicas alike; an unavailable check
         // refuses too, because serving on hope is the failure being fenced.
         let admission = match &self.damage {
-            None => None,
-            Some(damage) => match damage
-                .admit(
-                    index_version_id,
-                    &row.artifact_id,
-                    &key,
-                    &self.cache,
-                    &self.l0,
-                )
-                .await
-            {
-                Ok(a) => {
-                    if let Some(incident) = &a.blocked_by {
+            None => Vec::new(),
+            Some(damage) => match damage.admit(&sources, &self.cache, &self.l0).await {
+                Ok(pins) => {
+                    if let Some((pin, incident)) = pins
+                        .iter()
+                        .find_map(|pin| Some((pin, pin.blocked_by.as_ref()?)))
+                    {
                         return Some(ExecutionOutcome::Refused(format!(
                             "artifact {} is blocked by integrity incident {incident}",
-                            row.artifact_id
+                            pin.artifact_id
                         )));
                     }
-                    Some(a)
+                    pins
                 }
                 Err(e) => {
                     return Some(ExecutionOutcome::Failed(format!(
@@ -341,9 +355,12 @@ impl ArtifactExecutor {
                 }
             },
         };
-        let audit_store = Arc::clone(&store);
-        let was_quarantined = self.cache.is_quarantined(&key);
-        let failure_key = key.clone();
+        let sources = Arc::new(sources);
+        let quarantined: Vec<bool> = sources
+            .iter()
+            .map(|source| self.cache.is_quarantined(&source.key))
+            .collect();
+        let opened_from = Arc::clone(&sources);
 
         let cache = Arc::clone(&self.cache);
         let l0 = Arc::clone(&self.l0);
@@ -358,8 +375,7 @@ impl ArtifactExecutor {
             let outcome = run_blocking(
                 &cache,
                 &l0,
-                &key,
-                store.as_ref(),
+                &opened_from,
                 &reader,
                 &limits,
                 &prepared,
@@ -383,24 +399,25 @@ impl ArtifactExecutor {
         if needs_sources {
             return None;
         }
-        if let (Some(damage), Some(site)) = (&self.damage, site) {
+        if let (Some(damage), Some((at, site))) = (&self.damage, site) {
             // A refusal of a key quarantined before this call is not a new
             // observation: the replica already isolated it and verified once.
-            if site != crate::damage::FailureSite::Hydrate || !was_quarantined {
+            if site != crate::damage::FailureSite::Hydrate || !quarantined[at] {
+                let source = &sources[at];
                 let detail = match &outcome {
                     ExecutionOutcome::Refused(r) | ExecutionOutcome::Failed(r) => r.clone(),
                     ExecutionOutcome::Executed(_) => String::new(),
                 };
                 damage
                     .on_integrity_failure(
-                        index_version_id,
-                        &row.artifact_id,
-                        &failure_key,
+                        &source.index_version_id,
+                        &source.artifact_id,
+                        &source.key,
                         site,
                         &detail,
                         &self.cache,
                         &self.l0,
-                        audit_store,
+                        Arc::clone(&source.store),
                         &self.reader,
                         &self.limits,
                     )
@@ -412,14 +429,139 @@ impl ArtifactExecutor {
         }
         Some(outcome)
     }
+
+    /// Every artifact of the index that `head` stands for, `head` first.
+    /// An error says why the index cannot be searched.
+    pub async fn sources(
+        &self,
+        head: &ArtifactRow,
+    ) -> std::result::Result<Vec<ArtifactSource>, String> {
+        let parts = match head.in_parts {
+            true => self
+                .catalog
+                .parts(&head.index_version_id, &head.artifact_id)
+                .await
+                .map_err(|e| format!("artifact parts read: {e}"))?,
+            false => Vec::new(),
+        };
+        let mut sources = Vec::with_capacity(parts.len() + 1);
+        for row in std::iter::once(head).chain(&parts) {
+            if row.state != ArtifactState::Verified {
+                // A binding normally asserts verification, but retirement and
+                // failure can arrive after the bind; re-checking here is what
+                // keeps a stale binding from serving a withdrawn artifact.
+                return Err(format!(
+                    "artifact {} is {}, not verified",
+                    row.artifact_id,
+                    row.state.as_str()
+                ));
+            }
+            let source = ArtifactSource::new(row, self.stores.as_ref(), &self.isolation_domain)
+                .map_err(|e| format!("store: {e}"))?;
+            sources.push(source);
+        }
+        Ok(sources)
+    }
+}
+
+/// Where one artifact of an index is, and its name in the local caches.
+pub struct ArtifactSource {
+    pub index_version_id: String,
+    pub artifact_id: String,
+    pub key: ArtifactCacheKey,
+    pub store: Arc<dyn ArtifactStore>,
+}
+
+impl ArtifactSource {
+    pub fn new(
+        row: &ArtifactRow,
+        stores: &dyn ArtifactStoreFactory,
+        isolation_domain: &str,
+    ) -> munarium_core::Result<Self> {
+        Ok(Self {
+            index_version_id: row.index_version_id.clone(),
+            artifact_id: row.artifact_id.clone(),
+            key: ArtifactCacheKey::new(
+                isolation_domain,
+                row.index_version_id.clone(),
+                row.artifact_id.clone(),
+            ),
+            store: stores.store_for_prefix(&row.artifact_uri)?,
+        })
+    }
+}
+
+/// A failure to open an index, with the artifact it came from.
+pub struct OpenFailure {
+    pub error: munarium_datastore::Error,
+    /// The position in the list of artifacts and the step that failed.
+    pub at: (usize, crate::damage::FailureSite),
+}
+
+/// Bring every artifact of an index to local disk and open them together. The
+/// first artifact lists the others.
+pub fn open_index(
+    cache: &L1Cache,
+    l0: &L0Cache,
+    sources: &[ArtifactSource],
+    reader: &ReaderCapabilities,
+    limits: &Limits,
+    residency: Residency,
+) -> std::result::Result<Arc<OpenParts>, OpenFailure> {
+    use crate::damage::FailureSite;
+    let failed = |at, site| {
+        move |error| OpenFailure {
+            error,
+            at: (at, site),
+        }
+    };
+    let Some(head) = sources.first() else {
+        let error = munarium_datastore::Error::Invalid("an index without an artifact".into());
+        return Err(failed(0, FailureSite::Open)(error));
+    };
+    let mut resident = Vec::with_capacity(sources.len());
+    for (at, source) in sources.iter().enumerate() {
+        let local = cache
+            .hydrate(
+                &source.key,
+                source.store.as_ref(),
+                reader,
+                limits,
+                residency,
+            )
+            .map_err(failed(at, FailureSite::Hydrate))?;
+        resident.push(local.path);
+    }
+    // L0 first: an open index for this key is immutable and reusable. The
+    // miss path opens from the hydrated bytes and shares the result.
+    if let Some(open) = l0.get(&head.key) {
+        return Ok(open);
+    }
+    let mut shards = Vec::with_capacity(sources.len());
+    for (at, (source, path)) in sources.iter().zip(&resident).enumerate() {
+        let shard = match l0.shard(&source.key) {
+            Some(shard) => shard,
+            None => {
+                let opened = LocalFileStore::new(path)
+                    .and_then(|local| OpenShard::open(&local, &source.artifact_id, reader, limits));
+                Arc::new(opened.map_err(failed(at, FailureSite::Open))?)
+            }
+        };
+        shards.push((source.key.clone(), shard));
+    }
+    let others = shards[1..].iter().map(|(_, shard)| Arc::clone(shard));
+    let open = OpenParts::open(Arc::clone(&shards[0].1), others.collect())
+        .map_err(failed(0, FailureSite::Open))?;
+    let open = Arc::new(open);
+    l0.insert(Arc::clone(&open), shards);
+    Ok(open)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run_blocking(
     cache: &L1Cache,
     l0: &L0Cache,
-    key: &ArtifactCacheKey,
-    store: &dyn munarium_datastore::store::ArtifactStore,
+    sources: &[ArtifactSource],
     reader: &ReaderCapabilities,
     limits: &Limits,
     prepared: &PreparedSearchQuery,
@@ -429,7 +571,7 @@ fn run_blocking(
     residency: Residency,
     payload: TextPayload,
     total: Instant,
-    integrity_site: &mut Option<crate::damage::FailureSite>,
+    integrity_site: &mut Option<(usize, crate::damage::FailureSite)>,
     needs_sources: &mut bool,
 ) -> ExecutionOutcome {
     use munarium_datastore::Error as DsError;
@@ -445,48 +587,25 @@ fn run_blocking(
     // The caller's residency is the posture: Opportunistic for a shadow (a
     // cache guest, never able to displace the serving-required set),
     // ServingRequired for the serving path (evicting it withdraws readiness).
-    let resident = match cache.hydrate(key, store, reader, limits, residency) {
-        Ok(r) => r,
-        Err(e) => {
-            if matches!(e, DsError::Integrity(_)) {
-                *integrity_site = Some(crate::damage::FailureSite::Hydrate);
-            }
-            return refuse_or_fail(e);
-        }
-    };
-
-    // L0 first: an open shard for this key is immutable and reusable. The
-    // miss path opens from the hydrated bytes and shares the result.
-    let shard: Arc<OpenShard> = match l0.get(key) {
-        Some(s) => s,
-        None => {
-            let local = match LocalFileStore::new(&resident.path) {
-                Ok(s) => s,
-                Err(e) => return ExecutionOutcome::Failed(format!("local store: {e}")),
-            };
-            match OpenShard::open(&local, &artifact_id, reader, limits) {
-                Ok(s) => {
-                    let s = Arc::new(s);
-                    l0.insert(key.clone(), Arc::clone(&s));
-                    s
+    let shard = match open_index(cache, l0, sources, reader, limits, residency) {
+        Ok(open) => open,
+        Err(OpenFailure { error, at }) => {
+            if matches!(error, DsError::Integrity(_)) {
+                // An integrity failure poisons any cached copy too.
+                if at.1 == crate::damage::FailureSite::Open {
+                    l0.remove(&sources[at.0].key);
                 }
-                Err(e) => {
-                    // An integrity failure poisons any cached copy too.
-                    if matches!(e, DsError::Integrity(_)) {
-                        l0.remove(key);
-                        *integrity_site = Some(crate::damage::FailureSite::Open);
-                    }
-                    return refuse_or_fail(e);
-                }
+                *integrity_site = Some(at);
             }
+            return refuse_or_fail(error);
         }
     };
 
     let allowed = match &selection.facts {
         None => None,
         Some(facts) => match (shard.select(facts), &selection.sources) {
-            (Some(rows), _) => Some(Arc::new(rows)),
-            (None, Some(ids)) => Some(Arc::new(shard.rows_of(ids))),
+            (Some(rows), _) => Some(rows),
+            (None, Some(ids)) => Some(shard.rows_of(ids)),
             (None, None) => {
                 *needs_sources = true;
                 return ExecutionOutcome::Refused("no document list was given".into());
@@ -561,7 +680,7 @@ fn run_blocking(
             match shard.vector_candidates_in(
                 embedding,
                 prepared.vector_candidates.max(0) as usize,
-                allowed.as_deref(),
+                allowed.as_ref(),
             ) {
                 Ok(batch) => {
                     vector_work = Some(batch.diagnostics);
@@ -649,7 +768,7 @@ fn run_blocking(
             fusion_ms,
             total_ms: total.elapsed().as_secs_f64() * 1000.0,
         },
-        admission: None,
+        admission: Vec::new(),
     })
 }
 

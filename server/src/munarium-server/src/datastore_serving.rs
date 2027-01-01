@@ -17,7 +17,7 @@ use munarium_datastore::hydrate::{CacheBudget, L1Cache, Residency};
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
 use munarium_datastore::ArtifactCacheKey;
 use munarium_retrieval::damage::{DamageContext, DamageGuard, DamageMode, FailureSite};
-use munarium_retrieval::executor::ArtifactExecutor;
+use munarium_retrieval::executor::{open_index, ArtifactExecutor, OpenFailure};
 use munarium_retrieval::mirror::ArtifactStoreFactory;
 use munarium_retrieval::serving::ServingPlane;
 use munarium_retrieval::RequiredVersionsPolicy;
@@ -408,6 +408,15 @@ pub async fn warm_once(
                     version.index_version_id.clone(),
                     binding.artifact_id.clone(),
                 );
+                let sources = match parts.executor(pool, tenant).sources(&row).await {
+                    Ok(sources) => Arc::new(sources),
+                    Err(reason) => {
+                        if gate {
+                            blocking.push(format!("{scope_hash}:{reason}"));
+                        }
+                        continue;
+                    }
+                };
                 let env = state.deployment_environment_id();
                 let node = state.config.instance_id.clone();
                 let damage = parts.damage_context(pool, tenant);
@@ -418,17 +427,8 @@ pub async fn warm_once(
                     // service for one blocked artifact would turn an
                     // integrity incident into an outage of every other scope.
                     // Reads of the pin fail with datastore-unavailable.
-                    match damage
-                        .admit(
-                            &version.index_version_id,
-                            &binding.artifact_id,
-                            &key,
-                            &parts.cache,
-                            &parts.l0,
-                        )
-                        .await
-                    {
-                        Ok(a) if a.blocked_by.is_some() => {
+                    match damage.admit(&sources, &parts.cache, &parts.l0).await {
+                        Ok(pins) if pins.iter().any(|pin| pin.blocked_by.is_some()) => {
                             opened.remove(&key);
                             record_residency(
                                 pool,
@@ -456,7 +456,12 @@ pub async fn warm_once(
                         }
                     }
                 }
-                if let Some(resident) = parts.cache.resident(&key) {
+                // Every artifact of the index, or nothing.
+                let resident_bytes = || -> Option<u64> {
+                    let each = sources.iter().map(|s| parts.cache.resident(&s.key));
+                    each.map(|resident| resident.map(|r| r.bytes)).sum()
+                };
+                if let Some(bytes) = resident_bytes() {
                     if opened.contains(&key) {
                         // Still resident and previously proven open: refresh
                         // the residency row so its freshness reflects THIS
@@ -470,70 +475,57 @@ pub async fn warm_once(
                             &binding.artifact_id,
                             &row.engine_id,
                             "open",
-                            Some(resident.bytes as i64),
+                            Some(bytes as i64),
                         )
                         .await;
                         continue;
                     }
                 }
-                let store = match parts.stores.store_for_prefix(&row.artifact_uri) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        if gate {
-                            blocking.push(format!("{scope_hash}:store:{e}"));
-                        }
-                        continue;
-                    }
-                };
                 let cache = Arc::clone(&parts.cache);
                 let reader = parts.reader.clone();
                 let limits = parts.limits;
-                let artifact_id = binding.artifact_id.clone();
-                let key_for_task = key.clone();
-                let audit_store = Arc::clone(&store);
-                let was_quarantined = parts.cache.is_quarantined(&key);
+                let quarantined: Vec<bool> = sources
+                    .iter()
+                    .map(|source| parts.cache.is_quarantined(&source.key))
+                    .collect();
+                let to_open = Arc::clone(&sources);
+                let probe = parts.l0.probe();
                 let outcome = tokio::task::spawn_blocking(move || {
-                    let resident = cache
-                        .hydrate(&key_for_task, store.as_ref(), &reader, &limits, residency)
-                        .map_err(|e| (FailureSite::Hydrate, e))?;
                     // Openable is part of the admission bar (§9.2): hydrated
                     // bytes that cannot open are not capacity.
-                    let local = munarium_datastore::store::LocalFileStore::new(&resident.path)
-                        .map_err(|e| (FailureSite::Open, e))?;
-                    munarium_datastore::shard::OpenShard::open(
-                        &local,
-                        &artifact_id,
-                        &reader,
-                        &limits,
-                    )
-                    .map(|_| ())
-                    .map_err(|e| (FailureSite::Open, e))
+                    open_index(&cache, &probe, &to_open, &reader, &limits, residency).map(|_| ())
                 })
                 .await;
-                if let (Some(damage), Ok(Err((site, munarium_datastore::Error::Integrity(m))))) =
-                    (&damage, &outcome)
+                if let (
+                    Some(damage),
+                    Ok(Err(OpenFailure {
+                        error: munarium_datastore::Error::Integrity(m),
+                        at: (at, site),
+                    })),
+                ) = (&damage, &outcome)
                 {
-                    if *site != FailureSite::Hydrate || !was_quarantined {
+                    if *site != FailureSite::Hydrate || !quarantined[*at] {
+                        let source = &sources[*at];
                         damage
                             .on_integrity_failure(
-                                &version.index_version_id,
-                                &binding.artifact_id,
-                                &key,
+                                &source.index_version_id,
+                                &source.artifact_id,
+                                &source.key,
                                 *site,
                                 m,
                                 &parts.cache,
                                 &parts.l0,
-                                audit_store,
+                                Arc::clone(&source.store),
                                 &parts.reader,
                                 &parts.limits,
                             )
                             .await;
                     }
                 }
-                let outcome = outcome.map(|r| r.map_err(|(_, e)| e));
+                let outcome = outcome.map(|r| r.map_err(|failure| failure.error));
                 match outcome {
                     Ok(Ok(())) => {
-                        let bytes = parts.cache.resident(&key).map(|r| r.bytes as i64);
+                        let bytes = resident_bytes().map(|bytes| bytes as i64);
                         record_residency(
                             pool,
                             &env,
@@ -1099,6 +1091,7 @@ mod tests {
                 file_count: 1,
                 built_by: None,
                 attempt_id: None,
+                parts: Vec::new(),
             })
             .await
             .unwrap();

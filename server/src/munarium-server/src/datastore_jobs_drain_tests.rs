@@ -635,6 +635,7 @@ async fn a_drain_in_the_last_backfill_version_releases_the_job() {
     let staging = tempfile::tempdir().unwrap();
     let ctx = |node: &str, fence: &JobFence, signal: &JobSignal, faults: Option<FaultHook>| {
         MirrorContext {
+            part_passages: None,
             catalog: munarium_store_pg::artifacts::ArtifactCatalog::new(pool.clone(), tenant),
             attempts: munarium_store_pg::attempts::BuildAttempts::new(pool.clone(), tenant),
             stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
@@ -1506,6 +1507,7 @@ async fn direct_trial(trial: Trial) {
         short: false.into(),
     });
     let ctx = MirrorContext {
+        part_passages: None,
         catalog: munarium_store_pg::artifacts::ArtifactCatalog::new(pool.clone(), tenant),
         attempts: munarium_store_pg::attempts::BuildAttempts::new(pool.clone(), tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),

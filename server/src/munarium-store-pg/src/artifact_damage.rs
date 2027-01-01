@@ -517,22 +517,38 @@ impl ArtifactDamageLedger {
     /// 0, unblocked: absence of a finding is unknown integrity, not a pass,
     /// and admission does not claim otherwise.
     pub async fn admit(&self, index_version_id: &str, artifact_id: &str) -> Result<PinAdmission> {
-        let row = sqlx::query(
-            "SELECT generation, active_incident_id FROM artifact_integrity_pins
-              WHERE tenant_id = $1 AND index_version_id = $2 AND artifact_id = $3",
+        let mut pins = self.admit_all(&[(index_version_id, artifact_id)]).await?;
+        pins.pop()
+            .ok_or_else(|| KernelError::Storage("the integrity pin was not read".into()))
+    }
+
+    /// [`Self::admit`] for several pins in one statement, in their order.
+    pub async fn admit_all(&self, pins: &[(&str, &str)]) -> Result<Vec<PinAdmission>> {
+        let (versions, artifacts): (Vec<&str>, Vec<&str>) = pins.iter().copied().unzip();
+        let rows = sqlx::query(
+            "SELECT w.version, w.artifact, COALESCE(p.generation, 0) AS generation,
+                    p.active_incident_id
+               FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS w(version, artifact, n)
+               LEFT JOIN artifact_integrity_pins p
+                 ON p.tenant_id = $1 AND p.index_version_id = w.version
+                AND p.artifact_id = w.artifact
+              ORDER BY w.n",
         )
         .bind(&self.tenant_id)
-        .bind(index_version_id)
-        .bind(artifact_id)
-        .fetch_optional(&self.pool)
+        .bind(versions)
+        .bind(artifacts)
+        .fetch_all(&self.pool)
         .await
         .map_err(storage_err)?;
-        Ok(PinAdmission {
-            index_version_id: index_version_id.to_string(),
-            artifact_id: artifact_id.to_string(),
-            generation: row.as_ref().map(|r| r.get("generation")).unwrap_or(0),
-            blocked_by: row.and_then(|r| r.get("active_incident_id")),
-        })
+        Ok(rows
+            .iter()
+            .map(|r| PinAdmission {
+                index_version_id: r.get("version"),
+                artifact_id: r.get("artifact"),
+                generation: r.get("generation"),
+                blocked_by: r.get("active_incident_id"),
+            })
+            .collect())
     }
 
     /// The release fence: authorize a completed result only if every

@@ -26,6 +26,15 @@ for registry availability, digests and public signing instructions. The detailed
   vocabulary revision and the inference binding are now read in one statement,
   on every request and on the primary. Refusals and their order are the same.
 
+- A new version of a collection now builds only the documents that changed in
+  the datastore. It keeps the artifacts of the active version for all others,
+  and search reads them as one index. Keep those artifacts in storage also
+  after their version was retired. `MUNARIUM_DATASTORE_PART_PASSAGES=off`
+  restores one complete artifact for each version. Builds do so by themselves
+  while an older Server is live. Read
+  [Indexes in parts](docs/guides/datastore.md#indexes-in-parts) before you
+  return to an older release. Migration 0147 adds the table of parts.
+
 - Creating a collection no longer stops searches. Previously it waited until
   the running searches of all collections in PostgreSQL had ended, and every
   later one, also of other tenants, waited for it. Existing collections need

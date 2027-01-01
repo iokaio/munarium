@@ -371,6 +371,27 @@ fn an_index_in_parts_answers_as_one_artifact() {
     let twice = open("twice", &newest, both, 22);
     let error = OpenParts::open(twice, vec![a, b]).unwrap_err();
     assert!(error.to_string().contains("counts in two parts"));
+    // A part whose words were cut otherwise.
+    let store = LocalFileStore::new(dir.path().join("other")).unwrap();
+    let (facts, chunks) = document(0, false);
+    let mut writer = ShardWriter::new(Some(3))
+        .with_documents(vec![facts])
+        .unwrap();
+    for c in chunks {
+        writer.add(c).unwrap();
+    }
+    let mut other = spec();
+    other.lexical_analysis.stemmer = "another".into();
+    let sealed = writer.seal(&other, &plan(), &store).unwrap();
+    sealed.publish_manifest(&store).unwrap();
+    let (reader, limits) = (ReaderCapabilities::v1(), Limits::default());
+    let other = OpenShard::open(&store, &sealed.artifact_id, &reader, &limits).unwrap();
+    let differs = open("differs", &newest, vec![part(&other, &[])], 10);
+    let error = OpenParts::open(differs, vec![Arc::new(other)]).unwrap_err();
+    assert!(
+        error.to_string().contains("analyzed or embedded"),
+        "{error}"
+    );
     // A list that lacks a part, and a search of the head alone.
     let short = open("short", &newest, vec![list[0].clone()], 22);
     let error = OpenParts::open(short, vec![first]).unwrap_err();

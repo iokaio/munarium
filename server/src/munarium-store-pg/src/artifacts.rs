@@ -102,6 +102,8 @@ pub struct ArtifactRow {
     /// The embedding space of learned vectors, as the plan names it. `None`
     /// for an artifact with local hash vectors or without vectors.
     pub vector_space: Option<String>,
+    /// Whether it lists other artifacts. See [`ArtifactCatalog::parts`].
+    pub in_parts: bool,
 }
 
 /// What a caller supplies to catalog a freshly sealed artifact.
@@ -121,6 +123,9 @@ pub struct NewArtifact {
     pub file_count: i32,
     pub built_by: Option<String>,
     pub attempt_id: Option<String>,
+    /// The index version and the id of each other artifact that the manifest
+    /// lists, in its order.
+    pub parts: Vec<(String, String)>,
 }
 
 /// What `insert_sealed` did.
@@ -192,6 +197,7 @@ impl ArtifactCatalog {
     /// byte-identical output is the *expected* result of a rebuild, and the
     /// only question is which of them publishes.
     pub async fn insert_sealed(&self, a: &NewArtifact) -> Result<InsertOutcome> {
+        let mut tx = self.pool.begin().await.map_err(storage_err)?;
         let inserted = sqlx::query(
             "INSERT INTO index_artifacts (
                  tenant_id, index_version_id, artifact_id, engine_id, state,
@@ -214,13 +220,32 @@ impl ArtifactCatalog {
         .bind(a.file_count)
         .bind(&a.built_by)
         .bind(&a.attempt_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(storage_err)?;
 
         if inserted.is_some() {
+            let (versions, artifacts): (Vec<_>, Vec<_>) = a.parts.iter().cloned().unzip();
+            sqlx::query(
+                "INSERT INTO index_artifact_members (
+                     tenant_id, index_version_id, artifact_id, part_no,
+                     part_index_version_id, part_artifact_id)
+                 SELECT $1, $2, $3, p.part_no, p.version, p.artifact
+                   FROM unnest($4::text[], $5::text[])
+                        WITH ORDINALITY AS p(version, artifact, part_no)",
+            )
+            .bind(&self.tenant_id)
+            .bind(&a.index_version_id)
+            .bind(&a.artifact_id)
+            .bind(versions)
+            .bind(artifacts)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_err)?;
+            tx.commit().await.map_err(storage_err)?;
             return Ok(InsertOutcome::Inserted);
         }
+        tx.rollback().await.map_err(storage_err)?;
 
         let existing = self
             .artifact(&a.index_version_id, &a.artifact_id)
@@ -260,7 +285,8 @@ impl ArtifactCatalog {
                     artifact_uri, artifact_plan_sha256, bytes_len, file_count,
                     jsonb_path_query_first(artifact_plan,
                         '$.shaper.decisions[*] ? (@.setting == "vector.space").chosen'
-                    ) #>> '{}' AS vector_space
+                    ) #>> '{}' AS vector_space,
+                    artifact_plan #> '{envelope,feature_bits}' ? 'parts.v1' AS in_parts
                FROM index_artifacts
               WHERE tenant_id = $1 AND index_version_id = $2 AND artifact_id = $3"#,
         )
@@ -294,7 +320,8 @@ impl ArtifactCatalog {
                     artifact_uri, artifact_plan_sha256, bytes_len, file_count,
                     jsonb_path_query_first(artifact_plan,
                         '$.shaper.decisions[*] ? (@.setting == "vector.space").chosen'
-                    ) #>> '{}' AS vector_space
+                    ) #>> '{}' AS vector_space,
+                    artifact_plan #> '{envelope,feature_bits}' ? 'parts.v1' AS in_parts
                FROM index_artifacts
               WHERE tenant_id = $1 AND index_version_id = $2
               ORDER BY artifact_id"#,
@@ -305,6 +332,55 @@ impl ArtifactCatalog {
         .await
         .map_err(storage_err)?;
         rows.into_iter().map(Self::to_artifact).collect()
+    }
+
+    /// The other artifacts that this one lists, in its order. Empty for an
+    /// artifact that holds its whole index version.
+    pub async fn parts(
+        &self,
+        index_version_id: &str,
+        artifact_id: &str,
+    ) -> Result<Vec<ArtifactRow>> {
+        let rows = sqlx::query(
+            r#"SELECT a.index_version_id, a.artifact_id, a.engine_id, a.state, a.format_version,
+                    a.artifact_uri, a.artifact_plan_sha256, a.bytes_len, a.file_count,
+                    jsonb_path_query_first(a.artifact_plan,
+                        '$.shaper.decisions[*] ? (@.setting == "vector.space").chosen'
+                    ) #>> '{}' AS vector_space,
+                    a.artifact_plan #> '{envelope,feature_bits}' ? 'parts.v1' AS in_parts
+               FROM index_artifact_members m
+               JOIN index_artifacts a
+                 ON a.tenant_id = m.tenant_id
+                AND a.index_version_id = m.part_index_version_id
+                AND a.artifact_id = m.part_artifact_id
+              WHERE m.tenant_id = $1 AND m.index_version_id = $2 AND m.artifact_id = $3
+              ORDER BY m.part_no"#,
+        )
+        .bind(&self.tenant_id)
+        .bind(index_version_id)
+        .bind(artifact_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        rows.into_iter().map(Self::to_artifact).collect()
+    }
+
+    /// The physical plan an artifact was built from.
+    pub async fn artifact_plan(
+        &self,
+        index_version_id: &str,
+        artifact_id: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        sqlx::query_scalar(
+            "SELECT artifact_plan FROM index_artifacts
+              WHERE tenant_id = $1 AND index_version_id = $2 AND artifact_id = $3",
+        )
+        .bind(&self.tenant_id)
+        .bind(index_version_id)
+        .bind(artifact_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)
     }
 
     /// Mark an artifact verified. Only a `sealed` row may become `verified`:
@@ -350,6 +426,7 @@ impl ArtifactCatalog {
             artifact_plan_sha256: row.get("artifact_plan_sha256"),
             bytes_len: row.get("bytes_len"),
             vector_space: row.get("vector_space"),
+            in_parts: row.get::<Option<bool>, _>("in_parts").unwrap_or(false),
             file_count: row.get("file_count"),
         })
     }

@@ -227,6 +227,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_DATASTORE_ROLLOUT_REFRESH_MS` | milliseconds | 15000 | no | yes | Interval between checks for changed retrieval rollout selections. |
 | `MUNARIUM_DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS` | milliseconds | 120000 | no | yes | Time allowed for startup artifact hydration before readiness reports a problem. |
 | `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` | count or off | 4096 when compiled with approximate vector search | no | yes | Chunk threshold for approximate vector search in direct builds when compiled in. |
+| `MUNARIUM_DATASTORE_PART_PASSAGES` | count or off | 500000 | no | yes | Largest number of passages in one part of an index. A new version keeps the parts whose documents did not change. Off gives every version one complete artifact. |
 | `MUNARIUM_ARTIFACT_DAMAGE_MODE` | choice | off | no | yes | Controls recording and enforcement of damaged artifact status. |
 | `MUNARIUM_ARTIFACT_DAMAGE_REPLICAS` | choice | multi | no | yes | Selects how many verifier identities must confirm damaged artifact status. |
 | `MUNARIUM_ARTIFACT_DAMAGE_SINGLE_INTERVAL_SECS` | seconds | 300 in single-replica mode | no | yes | Minimum time between two checks by a single artifact verifier. |

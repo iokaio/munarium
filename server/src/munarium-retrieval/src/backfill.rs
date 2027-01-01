@@ -20,7 +20,7 @@
 //! whoever reads it.
 
 use munarium_core::{KernelError, Result};
-use munarium_datastore::model::{ArtifactBuildPlan, Param, ShaperDecision};
+use munarium_datastore::model::{ArtifactBuildPlan, BuildSpec, Param, ShaperDecision};
 use munarium_retrieval_pg::export::VersionFacts;
 use munarium_retrieval_pg::required::{RequiredReason, RequiredVersionsPolicy};
 use munarium_retrieval_pg::PgRetrieval;
@@ -29,9 +29,11 @@ use munarium_store_pg::jobs::ProgressPhase;
 use munarium_store_pg::source_retention::DENIED_PREFIX;
 
 use crate::mirror::{
-    direct_plan, mirror_index, mirror_plan, reconstructed_spec, MirrorContext, MirrorOutcome,
+    direct_plan, mirror_index_in, mirror_plan, reconstructed_spec, MirrorContext, MirrorOutcome,
     MirrorTarget,
 };
+
+use crate::parts::{divide, existing_plan, Division};
 
 /// What one version's backfill did.
 #[derive(Debug, Clone, PartialEq)]
@@ -190,7 +192,7 @@ pub async fn backfill_one(
     target: MirrorTarget<'_>,
     index_version_id: &str,
 ) -> Result<MirrorOutcome> {
-    let facts = pg.version_facts(index_version_id).await?;
+    let mut facts = pg.version_facts(index_version_id).await?;
     match target {
         MirrorTarget::Collection { collection_id } => {
             pg.assert_collection_version_readable(collection_id, index_version_id)
@@ -254,7 +256,8 @@ pub async fn backfill_one(
             );
         }
     }
-    let plan = copy_plan(ctx, index_version_id, &facts).await?;
+    let (plan, division) =
+        divided_plan(ctx, pg, target, index_version_id, &spec, &mut facts).await?;
     // ClearView R6: a queued rebuild selects its one version; inside a
     // backfill the set is already recorded and this is a no-op.
     if let Some(fence) = &ctx.job_fence {
@@ -266,7 +269,36 @@ pub async fn backfill_one(
             return Err(fence.stale());
         }
     }
-    mirror_index(ctx, pg, target, index_version_id, &spec, &plan).await
+    let division = division.as_ref();
+    mirror_index_in(ctx, pg, target, index_version_id, &spec, &plan, division).await
+}
+
+/// The plan of a copy, and what it keeps of the active version's artifacts.
+/// `facts` then counts only the passages that the copy seals itself.
+async fn divided_plan(
+    ctx: &MirrorContext,
+    pg: &PgRetrieval,
+    target: MirrorTarget<'_>,
+    index_version_id: &str,
+    spec: &BuildSpec,
+    facts: &mut VersionFacts,
+) -> Result<(ArtifactBuildPlan, Option<Division>)> {
+    let MirrorTarget::Collection { collection_id } = target else {
+        return Ok((copy_plan(ctx, index_version_id, facts).await?, None));
+    };
+    if let Some(plan) = existing_plan(ctx, index_version_id).await? {
+        return Ok((plan, None));
+    }
+    let total = facts.chunks;
+    let division = divide(ctx, pg, collection_id, index_version_id, spec, total).await?;
+    if let Some(division) = &division {
+        facts.chunks = division.own_passages;
+    }
+    let mut plan = copy_plan(ctx, index_version_id, facts).await?;
+    if let Some(division) = &division {
+        division.record(&mut plan)?;
+    }
+    Ok((plan, division))
 }
 
 /// The plan for a copy of a version that PostgreSQL holds.

@@ -202,6 +202,7 @@ settings! {
         DATASTORE_ROLLOUT_REFRESH_MS: Milliseconds, "15000", Value, "Interval between checks for changed retrieval rollout selections.";
         DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS: Milliseconds, "120000", Value, "Time allowed for startup artifact hydration before readiness reports a problem.";
         DATASTORE_VECTOR_APPROX_THRESHOLD: CountOrOff, "4096 when compiled with approximate vector search", Value, "Chunk threshold for approximate vector search in direct builds when compiled in.", console = UNSET;
+        DATASTORE_PART_PASSAGES: CountOrOff, "500000", Value, "Largest number of passages in one part of an index. A new version keeps the parts whose documents did not change. Off gives every version one complete artifact.";
         ARTIFACT_DAMAGE_MODE: Choice, "off", Value, "Controls recording and enforcement of damaged artifact status.", console = UNSET;
         ARTIFACT_DAMAGE_REPLICAS: Choice, "multi", Value, "Selects how many verifier identities must confirm damaged artifact status.", console = UNSET;
         ARTIFACT_DAMAGE_SINGLE_INTERVAL_SECS: Seconds, "300 in single-replica mode", Value, "Minimum time between two checks by a single artifact verifier.", console = UNSET;

@@ -175,9 +175,7 @@ async fn execute_job(
             let collection = job.scope_id.as_deref().ok_or_else(|| {
                 KernelError::InvalidInput("a direct job names a collection".into())
             })?;
-            let mut ctx = state.mirror_context(tenant)?;
-            ctx.job_fence = fence.cloned();
-            ctx.job_signal = signal.cloned();
+            let ctx = state.build_context(tenant, fence, signal).await?;
             execute_direct_job(state, job, collection, &ctx, direct_spool).await
         }
     }

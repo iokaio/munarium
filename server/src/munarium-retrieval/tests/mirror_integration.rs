@@ -117,6 +117,7 @@ async fn harness_with_binding(tenant: &str, docs: usize, prefix: bool) -> Harnes
     let staging = tempfile::tempdir().unwrap();
     let builds: Arc<Recorder> = Arc::new(Recorder::default());
     let ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(store.pool().clone(), tenant),
         attempts: BuildAttempts::new(store.pool().clone(), tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
@@ -1893,6 +1894,7 @@ async fn a_selected_legacy_shape_serves_from_the_datastore() {
     let artifacts = tempfile::tempdir().unwrap();
     let staging = tempfile::tempdir().unwrap();
     let ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(store.pool().clone(), tenant),
         attempts: BuildAttempts::new(store.pool().clone(), tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
@@ -2048,6 +2050,7 @@ async fn direct_harness(tenant: &str, docs: usize) -> Harness {
     let staging = tempfile::tempdir().unwrap();
     let builds: Arc<Recorder> = Arc::new(Recorder::default());
     let ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(store.pool().clone(), tenant),
         attempts: BuildAttempts::new(store.pool().clone(), tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),
@@ -2390,6 +2393,7 @@ async fn an_engine_upgrade_promotes_staged_to_serving_with_pins_intact() {
     //    logical identity converges; the plan differs; a second artifact is
     //    built and bound staged.
     let ctx2 = MirrorContext {
+        part_passages: None,
         catalog: h.ctx.catalog.clone(),
         attempts: BuildAttempts::new(h.store.pool().clone(), &h.tenant),
         stores: h.ctx.stores.clone(),

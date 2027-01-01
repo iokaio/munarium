@@ -37,6 +37,7 @@ fn artifact(version: &str, id: &str) -> NewArtifact {
         file_count: 6,
         built_by: Some("test".into()),
         attempt_id: Some("att-1".into()),
+        parts: Vec::new(),
     }
 }
 

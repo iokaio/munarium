@@ -81,6 +81,7 @@ async fn filters_agree(older_artifact: bool) {
     let staging = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(pool.clone(), &tenant),
         attempts: BuildAttempts::new(pool.clone(), &tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),

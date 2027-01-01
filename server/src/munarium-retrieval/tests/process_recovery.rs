@@ -60,6 +60,7 @@ async fn work() {
         .unwrap_or_else(|_| panic!("fixture connection failed"));
     let pg = PgRetrieval::new(store.pool().clone(), &tenant);
     let mut ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(store.pool().clone(), &tenant),
         attempts: BuildAttempts::new(store.pool().clone(), &tenant),
         stores: Arc::new(LocalStoreFactory::new(harness::dir().join("artifacts"))),

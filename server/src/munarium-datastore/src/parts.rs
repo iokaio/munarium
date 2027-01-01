@@ -276,6 +276,12 @@ mod open {
                         named.artifact_id
                     )));
                 }
+                if shard.reading().is_none() || shard.reading() != head.reading() {
+                    return Err(Error::Invalid(format!(
+                        "part {} was analyzed or embedded otherwise than the head",
+                        named.artifact_id
+                    )));
+                }
                 parts.push(Part::open(shard, &named.excluded)?);
             }
             if parts.len() > 1 {
@@ -286,8 +292,8 @@ mod open {
                 let excluded = part.remaining.as_ref();
                 passages += excluded.map_or(part.shard.records().len(), |r| r.rows.len()) as u64;
                 if shape.1 {
-                    tokens += part.shard.lexical_tokens()?;
-                    tokens -= excluded.map_or(0, |r| r.excluded_tokens);
+                    let excluded = excluded.map_or(0, |r| r.excluded_tokens);
+                    tokens += less(part.shard.lexical_tokens()?, excluded)?;
                 }
             }
             // A part can itself be an older head. Its own list does not count,
@@ -386,12 +392,12 @@ mod open {
                 }
                 let mut found = 0;
                 for part in &self.parts {
-                    found += part.shard.doc_freq(&term.text)?;
                     let excluded = part.remaining.as_ref();
-                    found -= excluded
+                    let excluded = excluded
                         .and_then(|r| r.excluded_doc_freq.get(&term.text))
                         .copied()
                         .unwrap_or(0);
+                    found += less(part.shard.doc_freq(&term.text)?, excluded)?;
                 }
                 statistics.doc_freq.insert(term.text.clone(), found);
             }
@@ -424,6 +430,15 @@ mod open {
                 diagnostics,
             })
         }
+    }
+
+    /// The figure of a part without the share of its excluded documents.
+    fn less(all: u64, excluded: u64) -> Result<u64, Error> {
+        all.checked_sub(excluded).ok_or_else(|| {
+            Error::Integrity(format!(
+                "a part counts {all} words, its excluded documents {excluded}"
+            ))
+        })
     }
 
     fn order(first: f32, second: f32, a: &Candidate, b: &Candidate) -> Ordering {

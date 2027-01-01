@@ -754,6 +754,7 @@ async fn a_cancelled_queued_build_kills_its_isolated_child_and_frees_the_builder
     let artifacts = tempfile::tempdir().expect("artifacts");
     let staging = tempfile::tempdir().expect("staging");
     let ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(pool.clone(), &tenant),
         attempts: BuildAttempts::new(pool.clone(), &tenant),
         stores: Arc::new(LocalStoreFactory::new(artifacts.path())),

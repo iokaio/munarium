@@ -65,6 +65,8 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// its `MUNARIUM_CONSOLE_SESSIONS=enabled` allows them.
 pub const CAP_CONSOLE_SESSIONS: &str = "console-sessions";
 const CAP_VOCABULARY: &str = "indexed-vocabulary";
+/// This build searches an index that consists of several artifacts.
+const CAP_INDEX_PARTS: &str = "index-parts";
 /// Reported when a tenant has a quota and this replica runs without the
 /// setting that names its operator.
 pub(crate) const QUOTA_SETTING_MISSING: &str = "quota-setting-missing";
@@ -161,6 +163,7 @@ fn plane() -> String {
 pub fn capabilities(state: &AppState) -> Vec<String> {
     let mut caps = vec![
         CAP_VOCABULARY.to_owned(),
+        CAP_INDEX_PARTS.to_owned(),
         crate::document_adoption::CAPABILITY.to_owned(),
     ];
     caps.extend(state.quotas.capability());
@@ -317,6 +320,12 @@ pub(crate) async fn vocabulary_obstacle<'e>(
     Ok(known_replicas(db, &state.fleet.environment())
         .await?
         .obstacle(&state.fleet.replica_id, CAP_VOCABULARY))
+}
+
+/// Why an index must stay in one artifact, or `None`.
+pub(crate) async fn index_parts_obstacle(state: &AppState) -> Result<Option<String>> {
+    let known = known(state).await?;
+    Ok(known.obstacle(&state.fleet.replica_id, CAP_INDEX_PARTS))
 }
 
 /// The replicas sharing this replica's database and environment. The
@@ -1087,7 +1096,11 @@ mod pg_tests {
         assert!(!theirs.supports_console_sessions());
         assert_eq!(
             theirs.capabilities,
-            [CAP_VOCABULARY, crate::document_adoption::CAPABILITY]
+            [
+                CAP_VOCABULARY,
+                CAP_INDEX_PARTS,
+                crate::document_adoption::CAPABILITY
+            ]
         );
         let reported: (i64, i64, bool, bool, String, String) = sqlx::query_as(
             "SELECT document_pool_bytes, document_worker_bytes, running_larger_workers,

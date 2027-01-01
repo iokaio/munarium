@@ -177,7 +177,7 @@ impl ServingPlane {
             None => return Err(unavailable("the artifact cannot apply this filter")),
         };
 
-        let admission = execution.admission.take();
+        let admission = std::mem::take(&mut execution.admission);
 
         // New artifacts carry immutable source hashes. Older artifacts resolve
         // them only from the pinned index's chunk rows, never the latest catalog.
@@ -228,12 +228,8 @@ impl ServingPlane {
         // that committed first refuses it, even if a clearance followed; an
         // unavailable check suppresses it. Done last, after every other step
         // that could still refuse, so nothing is authorized and then dropped.
-        if let (Some(damage), Some(admission)) = (&self.executor.damage, admission) {
-            match damage
-                .ledger
-                .release(std::slice::from_ref(&admission))
-                .await
-            {
+        if let Some(damage) = &self.executor.damage {
+            match damage.ledger.release(&admission).await {
                 Ok(ReleaseDecision::Authorized) => {}
                 Ok(ReleaseDecision::Refused(reason)) => return Err(unavailable(&reason)),
                 Err(e) => {

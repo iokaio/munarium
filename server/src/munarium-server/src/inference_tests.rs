@@ -2884,6 +2884,7 @@ async fn datastore_mode_searches_semantic_collections_on_both_engines() {
         .await
         .unwrap();
     let mut ctx = MirrorContext {
+        part_passages: None,
         catalog: ArtifactCatalog::new(pool.clone(), &h.tenant),
         attempts: BuildAttempts::new(pool.clone(), &h.tenant),
         stores: Arc::new(LocalStoreFactory::new(dir.path())),

@@ -54,6 +54,7 @@ impl Fixture {
         let artifacts = tempfile::tempdir().unwrap();
         let staging = tempfile::tempdir().unwrap();
         let context = MirrorContext {
+            part_passages: None,
             catalog: ArtifactCatalog::new(store.pool().clone(), &tenant),
             attempts: BuildAttempts::new(store.pool().clone(), &tenant),
             stores: Arc::new(LocalStoreFactory::new(artifacts.path())),

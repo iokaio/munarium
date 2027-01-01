@@ -136,6 +136,7 @@ impl Fixture {
         faults: Option<FaultHook>,
     ) -> MirrorContext {
         MirrorContext {
+            part_passages: None,
             catalog: ArtifactCatalog::new(self.pool.clone(), &self.tenant),
             attempts: BuildAttempts::new(self.pool.clone(), &self.tenant),
             stores: Arc::new(LocalStoreFactory::new(self.artifacts.path())),
