@@ -6,6 +6,7 @@ audit.rs 5
 audit_export/store.rs 21
 authoring_api.rs 6
 capabilities.rs 1
+capability_tokens.rs 2
 certified.rs 11
 certified/api.rs 8
 certified/evidence.rs 6
@@ -50,9 +51,8 @@ runbooks_api.rs 24
 scale_diagnostics.rs 1
 sessions_api.rs 7
 source_retention_api.rs 2
-state.rs 12
+state.rs 11
 statement_support.rs 1
 storage_api.rs 6
-tokens_api.rs 1
 vocabulary_api.rs 15
 vocabulary_api/index.rs 9

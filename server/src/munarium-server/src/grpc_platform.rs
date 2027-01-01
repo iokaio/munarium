@@ -526,10 +526,12 @@ impl pb::admin_service_server::AdminService for AdminSvc {
         // The response carries the signed JWT. The gRPC capture layer stores
         // no bodies (request/response are None on this plane), so the
         // "token material is never stored" contract holds by construction.
-        let resp =
-            crate::tokens_api::op_issue_token(&self.state, &issued_by, &ctx.tenant_id, dto_req)
-                .await
-                .map_err(|e| to_status(&e))?;
+        let resp = self
+            .state
+            .tokens
+            .issue(&issued_by, &ctx.tenant_id, dto_req)
+            .await
+            .map_err(|e| to_status(&e))?;
         Ok(Response::new(pb::IssueAccessTokenResponse {
             token: resp.token,
             jti: resp.jti,

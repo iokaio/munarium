@@ -1879,7 +1879,11 @@ async fn issue_token(
         .operator
         .as_ref()
         .map_or("admin-console", |operator| operator.subject.as_str());
-    match crate::tokens_api::op_issue_token(state, issued_by, &admin.tenant.tenant_id, req).await {
+    match state
+        .tokens
+        .issue(issued_by, &admin.tenant.tenant_id, req)
+        .await
+    {
         Ok(resp) => {
             let body = format!(
                 r#"<div class="notice">token minted — copy it now; it is shown once and never stored (the audit keeps only the jti and claims).</div>

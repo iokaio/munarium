@@ -50,6 +50,7 @@ mod budget_api;
 mod capabilities;
 #[cfg(test)]
 mod capability_tests;
+mod capability_tokens;
 mod certified;
 #[cfg(test)]
 mod certified_tests;

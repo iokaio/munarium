@@ -191,6 +191,7 @@ pub struct AppState {
     /// Per-call output-token budgets (2026-09-02): tenant replacements over
     /// the process defaults, cached like the provider registry.
     pub max_tokens: crate::max_tokens_api::MaxTokensRegistry,
+    pub(crate) tokens: crate::capability_tokens::CapabilityTokens,
     /// Interaction capture: the bounded channel to the writer task.
     pub interactions_tx: crate::interactions::InteractionSender,
     documents: Documents,
@@ -1321,6 +1322,8 @@ impl AppState {
                 outbound: config.outbound.clone(),
                 cache_bytes: cache_sizes.embeddings.bytes(),
             });
+        let tokens =
+            crate::capability_tokens::CapabilityTokens::new(&config, ledger.pg_pool().cloned());
         let max_tokens = crate::max_tokens_api::MaxTokensRegistry::new(
             ledger.pg_pool().cloned(),
             config.max_tokens,
@@ -1381,6 +1384,7 @@ impl AppState {
             shapes_loaded: Mutex::new(HashMap::new()),
             providers,
             max_tokens,
+            tokens,
             interactions_tx,
             documents,
             evidence_tables: crate::evidence_tables::EvidenceTables::new(
@@ -1986,11 +1990,7 @@ impl AppState {
                     }));
                 }
                 // Not a static token: try the JWT arm when configured.
-                match self
-                    .config
-                    .token_keys
-                    .verify(self.config.token_secret.as_deref(), token)
-                {
+                match self.tokens.verify(token) {
                     Ok(claims) => Ok(Principal::Access(claims.into())),
                     Err(munarium_access::AccessError::Expired) => {
                         Err(KernelError::Unauthenticated(TOKEN_EXPIRED_DETAIL.into()))
@@ -2003,54 +2003,14 @@ impl AppState {
         }
     }
 
-    /// Whether the record of this token decides. A static token has no record,
-    /// and the record of an application's token has its own reader.
-    pub(crate) fn reads_revocation(&self, jti: &str) -> bool {
-        !jti.is_empty()
-            && !crate::applications::is_application_token(jti)
-            && (self.config.token_revocation_check || jti.starts_with("ed-"))
-    }
-
     /// Consult the shared issuance record. Only HS256 can opt out.
     pub async fn check_revocation(&self, access: &munarium_access::AccessCtx) -> Result<()> {
-        let jti = &access.jti;
-        if crate::applications::is_application_token(jti) {
+        if crate::applications::is_application_token(&access.jti) {
             return crate::applications::check_live(self, access)
                 .await
                 .map(drop);
         }
-        if !self.reads_revocation(jti) {
-            return Ok(());
-        }
-        let Some(pool) = self.pg_pool() else {
-            return Ok(());
-        };
-        Self::lookup_revocation(pool, access, false).await
-    }
-
-    /// Code Mode requires an issuance row for every token even when general checks are disabled.
-    pub(crate) async fn lookup_revocation<'a>(
-        pool: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
-        access: &munarium_access::AccessCtx,
-        require_record: bool,
-    ) -> Result<()> {
-        let tenant_id = &access.tenant_id;
-        let jti = &access.jti;
-        let revoked: Option<(Option<chrono::DateTime<chrono::Utc>>,)> = sqlx::query_as(
-            "SELECT revoked_at FROM access_tokens WHERE tenant_id = $1 AND jti = $2",
-        )
-        .bind(tenant_id)
-        .bind(jti)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| KernelError::Storage(e.to_string()))?;
-        match revoked {
-            None if require_record => Err(KernelError::Forbidden(
-                "The required token issuance record is missing.".into(),
-            )),
-            Some((Some(_),)) => Err(KernelError::Unauthenticated(TOKEN_REVOKED_DETAIL.into())),
-            _ => Ok(()),
-        }
+        self.tokens.check_recorded(access).await
     }
 
     /// Idempotency check-or-record. Returns Ok(Some(stored)) on replay,

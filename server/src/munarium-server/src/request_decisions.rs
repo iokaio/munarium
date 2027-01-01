@@ -74,7 +74,7 @@ async fn token<'a>(
     access: &'a AccessCtx,
     unstorable: bool,
 ) -> ApiResult<Option<&'a str>> {
-    let looked_up = state.reads_revocation(&access.jti);
+    let looked_up = state.tokens.reads_record(&access.jti);
     if !access.jti.is_empty() && (!looked_up || unstorable) {
         state
             .check_revocation(access)

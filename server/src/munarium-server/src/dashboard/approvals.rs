@@ -283,7 +283,9 @@ impl Command {
                     .map_err(failure)?;
             }
             Self::Issue { request } => {
-                let issued = crate::tokens_api::issue_in(state, Some(tx), actor, tenant, request)
+                let issued = state
+                    .tokens
+                    .issue_in(Some(tx), actor, tenant, request)
                     .await
                     .map_err(failure)?;
                 receipt["jti"] = json!(issued.jti);

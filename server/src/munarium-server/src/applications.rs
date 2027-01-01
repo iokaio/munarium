@@ -989,7 +989,7 @@ pub async fn exchange_application_key(
             return Err(KernelError::Unauthenticated("identity proof already used".into()).into());
         }
     }
-    let keys = &state.config.token_keys;
+    let keys = state.tokens.keys();
     let signing_id = keys.signing_id().ok_or_else(|| {
         KernelError::InvalidInput("application exchange requires an Ed25519 signing key".into())
     })?;

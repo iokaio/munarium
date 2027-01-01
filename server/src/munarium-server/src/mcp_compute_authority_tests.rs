@@ -118,7 +118,7 @@ async fn a_locked_issuance_row_serializes_revocation_in_both_orders() {
         munarium_store_pg::compute::lock_authority(&mut releaser, TENANT, &access.jti)
             .await
             .unwrap();
-        AppState::lookup_revocation(&mut *releaser, &access, true).await
+        crate::capability_tokens::CapabilityTokens::require_recorded(&mut *releaser, &access).await
     };
     let (result, ()) = tokio::join!(waiting, async { other.commit().await.unwrap() });
     assert!(result.is_err());

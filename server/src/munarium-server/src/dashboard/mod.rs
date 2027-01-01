@@ -5674,23 +5674,24 @@ mod tests {
     }
 
     async fn issue(state: &AppState, tenant: &str, uid: &str) -> String {
-        crate::tokens_api::op_issue_token(
-            state,
-            "console-test",
-            tenant,
-            munarium_api_types::IssueTokenRequest {
-                uid: uid.into(),
-                access_level: 1,
-                compartments: vec!["finance".into()],
-                scopes: vec!["query".into()],
-                runbook_refs: None,
-                mcp_sets: None,
-                ttl_secs: Some(600),
-            },
-        )
-        .await
-        .expect("issue")
-        .jti
+        state
+            .tokens
+            .issue(
+                "console-test",
+                tenant,
+                munarium_api_types::IssueTokenRequest {
+                    uid: uid.into(),
+                    access_level: 1,
+                    compartments: vec!["finance".into()],
+                    scopes: vec!["query".into()],
+                    runbook_refs: None,
+                    mcp_sets: None,
+                    ttl_secs: Some(600),
+                },
+            )
+            .await
+            .expect("issue")
+            .jti
     }
 
     /// The whole U4 contract against PostgreSQL: the preview never revokes;

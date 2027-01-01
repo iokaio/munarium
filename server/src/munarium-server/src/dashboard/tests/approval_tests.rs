@@ -1275,15 +1275,17 @@ async fn two_person_revoke_invalidates_pending_requests_and_uses_the_same_token_
     let first = f.login("proposer", "staff-1").await;
     let second = f.login("reviewer", "staff-2").await;
     let third = f.login("other-login", "staff-3").await;
-    let issued = crate::tokens_api::op_issue_token(
-        &f.state,
-        "test",
-        &f.tenant,
-        serde_json::from_value(json!({"uid":"example","access_level":1,"scopes":["query"]}))
-            .unwrap(),
-    )
-    .await
-    .unwrap();
+    let issued = f
+        .state
+        .tokens
+        .issue(
+            "test",
+            &f.tenant,
+            serde_json::from_value(json!({"uid":"example","access_level":1,"scopes":["query"]}))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     let jti = issued.jti;
     for (url, body) in [
         (format!("/v1/access-tokens/{jti}/revoke"), json!({})),

@@ -436,17 +436,18 @@ async fn postgres_replica_history_and_tenant_observations() {
 
     sqlx::query("INSERT INTO provider_configs(tenant_id,name,yaml) VALUES ($1,'private-provider','private-config')")
         .bind(&south).execute(pool).await.unwrap();
-    let issued = crate::tokens_api::op_issue_token(
-        &a,
-        "operator",
-        &north,
-        serde_json::from_value(
-            serde_json::json!({"uid":"app-user","access_level":0,"scopes":[SCOPE]}),
+    let issued = a
+        .tokens
+        .issue(
+            "operator",
+            &north,
+            serde_json::from_value(
+                serde_json::json!({"uid":"app-user","access_level":0,"scopes":[SCOPE]}),
+            )
+            .unwrap(),
         )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
+        .await
+        .unwrap();
     let counts = "SELECT (SELECT count(*) FROM ledger_events WHERE tenant_id=$1),
                 (SELECT count(*) FROM access_tokens WHERE tenant_id=$1),
                 (SELECT count(*) FROM provider_configs WHERE tenant_id IN ($1,$2)),

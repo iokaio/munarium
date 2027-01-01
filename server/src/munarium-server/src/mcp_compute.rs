@@ -249,10 +249,10 @@ impl Request {
         if access.jti.trim().is_empty() {
             return Err(forbidden("Code Mode requires a token ID."));
         }
-        let config = &self.state.config;
-        let claims = config
-            .token_keys
-            .verify(config.token_secret.as_deref(), &self.caller.bearer)
+        let claims = self
+            .state
+            .tokens
+            .verify(&self.caller.bearer)
             .map_err(|e| match e {
                 munarium_access::AccessError::Expired => expired(),
                 _ => forbidden("The credential is no longer valid."),
@@ -267,7 +267,7 @@ impl Request {
         } else {
             // A verified signature alone cannot establish that this token
             // can be individually revoked. Require its row for every ID.
-            AppState::lookup_revocation(db, access, true).await
+            crate::capability_tokens::CapabilityTokens::require_recorded(db, access).await
         };
         result.map_err(|e| api_problem(crate::rest::promote_auth_error(e)))
     }
