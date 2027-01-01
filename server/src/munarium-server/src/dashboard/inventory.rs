@@ -2246,9 +2246,36 @@ pub(super) async fn audit(
         esc(filter.session_id.as_deref().unwrap_or_default()),
         esc(filter.runbook.as_deref().unwrap_or_default()),
     );
+    let mut coverage = String::new();
     let (table, older) = match reports_api::op_audit(&state, &admin.tenant.tenant_id, &filter).await
     {
         Ok(page) => {
+            if let (Some(pool), Some(oldest), Some(newest)) =
+                (state.pg_pool(), page.entries.last(), page.entries.first())
+            {
+                match munarium_store_pg::audit_refusals::uncertainty(
+                    pool,
+                    &oldest.created_at,
+                    &newest.created_at,
+                )
+                .await
+                {
+                    Ok(report) => {
+                        for (start, end) in report.gaps {
+                            coverage.push_str(&format!(r#"<p class="notice">Audit refusal counts may be incomplete from {} to {}.</p>"#, start.to_rfc3339(),end.to_rfc3339()));
+                        }
+                        if report.remaining > 0 {
+                            coverage.push_str(&format!(
+                                "<p>Additional intervals on this page: {}.</p>",
+                                report.remaining
+                            ));
+                        }
+                    }
+                    Err(_) => {
+                        coverage.push_str("<p>Audit refusal count coverage is unavailable.</p>")
+                    }
+                }
+            }
             let table = html_table(
                 &[
                     "created",
@@ -2326,18 +2353,6 @@ pub(super) async fn audit(
             (table, older)
         }
         Err(e) => (store_note(&e), String::new()),
-    };
-    let coverage = match state.pg_pool() {
-        None => String::new(),
-        Some(pool) => match munarium_store_pg::audit_refusals::uncertainty(pool).await {
-            Ok(Some((start, end))) => format!(
-                r#"<p class="notice">Audit refusal counts may be incomplete from {} to {}.</p>"#,
-                start.to_rfc3339(),
-                end.to_rfc3339()
-            ),
-            Ok(None) => String::new(),
-            Err(_) => "<p>Audit refusal count coverage is unavailable.</p>".into(),
-        },
     };
     let body = format!(
         r#"{adjusted}{coverage}<div class="legend">{form}</div><div class="card">{table}{older}</div>

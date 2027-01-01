@@ -74,16 +74,34 @@ pub async fn checkpoint(
 /// Writer lifetimes are process-wide. Never include a tenant, instance
 /// name or refusal count in the coverage warning. A recovered heartbeat
 /// closes a temporary gap once its cumulative counts have been reconciled.
-pub async fn uncertainty(pool: &PgPool) -> Result<Option<Interval>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT min(lo),max(hi) FROM (
+pub struct Coverage {
+    pub gaps: Vec<Interval>,
+    pub remaining: i64,
+}
+
+/// Endpoints come from PostgreSQL created_at::text on the displayed page.
+pub async fn uncertainty(
+    pool: &PgPool,
+    oldest: &str,
+    newest: &str,
+) -> Result<Coverage, sqlx::Error> {
+    let rows: Vec<(DateTime<Utc>, DateTime<Utc>, i64)> = sqlx::query_as(
+        "SELECT lo,hi,count(*) OVER () FROM (
         SELECT uncertain_from AS lo, uncertain_until AS hi
         FROM audit_writer_generations WHERE uncertain_from IS NOT NULL
         UNION ALL
         SELECT flushed_at, coalesce(expired_at,now()) FROM audit_writer_generations
         WHERE finished_at IS NULL AND flushed_at < now() - interval '2 minutes'
-    ) AS gaps HAVING count(*)>0",
+    ) AS gaps WHERE hi >= $1::text::timestamptz AND lo <= $2::text::timestamptz
+    ORDER BY lo DESC, hi DESC LIMIT 5",
     )
-    .fetch_optional(pool)
-    .await
+    .bind(oldest)
+    .bind(newest)
+    .fetch_all(pool)
+    .await?;
+    let remaining = rows.first().map_or(0, |r| r.2 - rows.len() as i64);
+    Ok(Coverage {
+        remaining,
+        gaps: rows.into_iter().map(|(lo, hi, _)| (lo, hi)).collect(),
+    })
 }

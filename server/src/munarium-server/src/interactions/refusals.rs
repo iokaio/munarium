@@ -180,15 +180,48 @@ async fn refusal_counts_are_cumulative_and_an_unclosed_generation_warns() {
     checkpoint(pool, other, old, false, None, &[])
         .await
         .unwrap();
-    assert!(munarium_store_pg::audit_refusals::uncertainty(pool)
-        .await
-        .unwrap()
-        .is_some());
+    use munarium_store_pg::audit_refusals::uncertainty;
+    let from = old.to_rfc3339();
+    let to = Utc::now().to_rfc3339();
+    assert_eq!(uncertainty(pool, &from, &to).await.unwrap().gaps.len(), 1);
     checkpoint(pool, other, Utc::now(), true, None, &[])
         .await
         .unwrap();
-    assert!(munarium_store_pg::audit_refusals::uncertainty(pool)
+    assert!(uncertainty(pool, &from, &to).await.unwrap().gaps.is_empty());
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+async fn refusal_intervals_overlap_the_page_and_stay_separate() {
+    let (_db, cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
         .await
-        .unwrap()
-        .is_none());
+        .unwrap();
+    let state = crate::AppState::new(cfg).await.unwrap();
+    let pool = state.pg_pool().unwrap();
+    let now = chrono::DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap();
+    for n in 0..8 {
+        let end = now - chrono::Duration::days(n);
+        checkpoint(
+            pool,
+            uuid::Uuid::new_v4(),
+            end,
+            true,
+            Some((end - chrono::Duration::minutes(10), end)),
+            &[],
+        )
+        .await
+        .unwrap();
+    }
+    let from = (now - chrono::Duration::days(6)).to_rfc3339();
+    let to = (now - chrono::Duration::days(1)).to_rfc3339();
+    let page = munarium_store_pg::audit_refusals::uncertainty(pool, &from, &to)
+        .await
+        .unwrap();
+    assert_eq!(page.remaining, 1);
+    assert_eq!(page.gaps.len(), 5);
+    for (i, (start, end)) in page.gaps.into_iter().enumerate() {
+        assert_eq!(end, now - chrono::Duration::days(i as i64 + 1));
+        assert_eq!(end - start, chrono::Duration::minutes(10));
+    }
 }
