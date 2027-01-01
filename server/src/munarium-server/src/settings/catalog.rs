@@ -33,6 +33,9 @@ settings! {
         STORE: Choice, "memory", Value, "Selects the PostgreSQL or in-memory ledger store.";
         DATABASE_URL: ConnectionString, UNSET, Secret, "Connection URI for the PostgreSQL store.";
         DATABASE_DIRECT_URL: ConnectionString, UNSET, Secret, "Connection URI that reaches PostgreSQL itself. Set it if `MUNARIUM_DATABASE_URL` is a transaction pooler such as PgBouncer. Migrations and maintenance commands use it.";
+        REPLICA_URL: ConnectionString, UNSET, Secret, "Optional physical standby URI with a read-only role for admitted word searches.";
+        REPLICA_RECEIVER: Text, UNSET, Value, "Schema-qualified function exposing limited WAL receiver state on the standby.";
+        REPLICA_MAX_CONNS: UnsignedInteger, UNSET, Value, "Separate standby pool limit per Server. Defaults to the primary pool limit.";
         RECOVERY_WITNESS: Text, UNSET, Secret, "Independent installation UUID and last recovery epoch, separated by a colon. Missing or mismatched values leave continuity unknown.";
         DB_MAX_CONNS: UnsignedInteger, "10. Four per processor if MUNARIUM_REPLICA_COUNT is set. Less if the database permits less", Value, "Database connections for requests per Server process. A value that was set is never changed.";
         PG_INDEX_BUILD_METRICS: Boolean, "false", Value, "Enables PostgreSQL index-build phase metrics.";

@@ -82,6 +82,7 @@ and API references when applying them to a new deployment.
 | [guides/transport-security.md](guides/transport-security.md) | Configure verified TLS on listeners, upstream hops, and clients, and understand the explicit plaintext exception |
 | [guides/managing-key-and-secrets.md](guides/managing-key-and-secrets.md) | Supported AI providers, environment and Docker file secrets, provider verification, rotation and revocation, PostgreSQL passwords, API tokens and capability signing keys |
 | [guides/datastore.md](guides/datastore.md) | Complete Datastore configuration, Docker storage setup, artifact builds and verification, promotion, serving rollout, fleet gates, testing, rollback and links to the existing references |
+| [guides/replica-reads.md](guides/replica-reads.md) | Optional word search on a physical PostgreSQL standby, replay checks and primary fallback |
 | [guides/measuring-performance.md](guides/measuring-performance.md) | Metrics and persisted performance records, repeatable benchmarks, large ingest/index workloads, retrieval and AI query scaling, bottleneck diagnosis and engineering opportunities |
 | [guides/evaluation-cli.md](guides/evaluation-cli.md) | Evaluate a collection with mmctl, resume an interrupted run and collect expert grades |
 | [guides/frozen-evaluation.md](guides/frozen-evaluation.md) | Frozen manifests, immutable outcomes and grading receipts, scripted offline pilot, non-blocking latency reports and the I3 retrieval-quality runner |

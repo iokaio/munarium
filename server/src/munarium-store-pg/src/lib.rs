@@ -81,6 +81,7 @@ pub mod max_tokens;
 pub mod money;
 pub mod partitions;
 pub mod platform_authority;
+pub mod position;
 pub mod provider_rate;
 pub mod quota;
 pub mod report_windows;
@@ -207,12 +208,29 @@ impl PgStore {
         tenant_id: &str,
         max_conns: u32,
     ) -> Result<Self> {
-        let pool = session::pool_options()
+        Self::connect_with_replica(database_url, tenant_id, max_conns, None).await
+    }
+
+    /// Attach the optional history check to each new primary connection.
+    pub async fn connect_with_replica(
+        database_url: &str,
+        tenant_id: &str,
+        max_conns: u32,
+        reads: Option<&std::sync::Arc<position::ReplicaReads>>,
+    ) -> Result<Self> {
+        let options = reads.map_or_else(
+            session::pool_options,
+            position::ReplicaReads::primary_options,
+        );
+        let pool = options
             .max_connections(max_conns)
             .connect(database_url)
             .await
             .map_err(connect_err)?;
         migrate(&pool).await?;
+        if let Some(reads) = reads {
+            reads.register(&pool).await;
+        }
         Self::open(pool, tenant_id).await
     }
 

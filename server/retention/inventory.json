@@ -4213,6 +4213,25 @@
         "src/munarium-server/src/console_bootstrap.rs"
       ]
     },
+    "replica_history": {
+      "columns": {
+        "singleton": "boolean",
+        "system_id": "bigint",
+        "database_name": "text",
+        "database_oid": "bigint",
+        "timeline": "text",
+        "installation_id": "uuid",
+        "recovery_epoch": "bigint",
+        "marker": "uuid"
+      },
+      "content": "One current physical replication history and random marker for the database. No tenant data or connection details.",
+      "json_content": {},
+      "owner": "Database operator responsible for failover and recovery.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0160_replica_history.sql"
+      ]
+    },
     "server_installation": {
       "columns": {
         "singleton": "boolean",

@@ -117,6 +117,11 @@ const METRICS_META: &[(&str, &str, &str)] = &[
         "Requests for the exact whole-table read totals on the console, by outcome (completed, busy, no-connection, timeout, abandoned, failed).",
     ),
     (
+        "munarium_replica_events_total",
+        "counter",
+        "Physical standby reads, fallbacks and routing state changes by event.",
+    ),
+    (
         "munarium_build_info",
         "gauge",
         "Build metadata; value is always 1.",
@@ -659,6 +664,15 @@ pub fn render_with(
     #[cfg(feature = "code-mode")]
     crate::mcp_compute::queue_metrics::render(state, &mut out);
     let mut emitted: Vec<&'static str> = Vec::new();
+
+    if let Some(reads) = state.replica_reads() {
+        help_type_once(&mut out, "munarium_replica_events_total", &mut emitted);
+        for (event, count) in reads.counters() {
+            out.push_str(&format!(
+                "munarium_replica_events_total{{event=\"{event}\"}} {count}\n"
+            ));
+        }
+    }
 
     help_type_once(&mut out, "munarium_build_info", &mut emitted);
     out.push_str(&format!(

@@ -61,6 +61,7 @@ impl VocabularyState {
 /// version takes that version's exclusions and holds only if it exists.
 #[derive(Clone)]
 pub struct IndexDecision {
+    pub(crate) position: Option<munarium_store_pg::position::LogPosition>,
     collection_id: String,
     scope_denied: bool,
     /// The decision for the version this search reads.
@@ -107,8 +108,7 @@ impl PgRetrieval {
         // Each join finds its row by a unique key, so a collection yields one
         // row. `exact_hash` is set for every supplied version, and for the
         // active one only when a rollback restored it.
-        let rows = sqlx::query(
-            "SELECT asked.position,
+        const DECISION: &str = "SELECT asked.position,
                     COALESCE((SELECT revoked_at IS NOT NULL FROM access_tokens
                                WHERE tenant_id = $1 AND jti = $2), false) AS token_withdrawn,
                     c.id IS NOT NULL AS found,
@@ -143,15 +143,43 @@ impl PgRetrieval {
                  ON v.tenant_id = $1 AND v.collection_id = c.id
                LEFT JOIN collection_inference_bindings b
                  ON b.tenant_id = $1 AND b.collection_id = c.id
-              ORDER BY asked.position, c.preference",
-        )
-        .bind(&self.tenant_id)
-        .bind(ask.token)
-        .bind(ask.references)
-        .bind(ask.pin)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
+              ORDER BY asked.position, c.preference";
+        let decide = async |sql: &str| {
+            sqlx::query(sql)
+                .bind(&self.tenant_id)
+                .bind(ask.token)
+                .bind(ask.references)
+                .bind(ask.pin)
+                .fetch_all(&self.pool)
+                .await
+        };
+        let (rows, position) = if let Some(reads) = self.replicas.as_ref().filter(|r| r.enabled()) {
+            static WITH_POSITION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                DECISION.replacen(
+                    "SELECT asked.position,",
+                    &format!(
+                        "SELECT asked.position, {},",
+                        munarium_store_pg::position::ADMISSION
+                    ),
+                    1,
+                )
+            });
+            match decide(&WITH_POSITION).await {
+                Ok(rows) => {
+                    let position = rows.first().and_then(|row| reads.position(row));
+                    (rows, position)
+                }
+                Err(e) if munarium_store_pg::position::proof_unavailable(&e) => {
+                    // An optional WAL function may be unavailable. Never
+                    // reuse any partial result of the failed decision.
+                    reads.disable();
+                    (decide(DECISION).await.map_err(storage_err)?, None)
+                }
+                Err(e) => return Err(storage_err(e)),
+            }
+        } else {
+            (decide(DECISION).await.map_err(storage_err)?, None)
+        };
         // Each reference has a row, found or not. Without any reference there is
         // no row, and the token is then not decided.
         if rows.is_empty() && ask.token.is_some() {
@@ -174,6 +202,7 @@ impl PgRetrieval {
             decisions.collections[row.get::<i64, _>("position") as usize - 1].push(
                 CollectionDecision {
                     index: IndexDecision {
+                        position: position.clone(),
                         collection_id: info.id.clone(),
                         scope_denied,
                         // The active version has the decision of its collection.

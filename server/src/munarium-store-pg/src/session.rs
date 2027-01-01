@@ -86,7 +86,7 @@ async fn role_lacks(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
 /// Read the values in force first: the role, the database or the connection
 /// string can set them. Keepalive finds a lost node within about 90 s, also
 /// in a transaction without an idle limit. It cannot see past a proxy.
-async fn limit_connection(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+pub(crate) async fn limit_connection(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
     sqlx::query(
         "SELECT set_config(s.name, least(nullif(s.setting::bigint, 0), l.value)::text, false)
            FROM pg_settings s JOIN (VALUES

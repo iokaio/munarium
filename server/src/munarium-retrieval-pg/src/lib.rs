@@ -372,6 +372,7 @@ pub struct StoredSource {
 #[derive(Clone)]
 pub struct PgRetrieval {
     pub(crate) pool: PgPool,
+    pub(crate) replicas: Option<Arc<munarium_store_pg::position::ReplicaReads>>,
     pub(crate) tenant_id: String,
     /// Where document bytes live. Defaults to the Postgres backend so tests
     /// and `docker compose up` need no object store; the server swaps in
@@ -406,6 +407,7 @@ impl PgRetrieval {
         ));
         Self {
             pool,
+            replicas: None,
             tenant_id: tenant_id.to_string(),
             sources,
             extractors: Arc::new(munarium_extract::ExtractorRegistry::new()),
@@ -418,6 +420,14 @@ impl PgRetrieval {
             cache_defaults: None,
             worker_defaults: None,
         }
+    }
+
+    pub fn with_replica_reads(
+        mut self,
+        reads: Arc<munarium_store_pg::position::ReplicaReads>,
+    ) -> Self {
+        self.replicas = Some(reads);
+        self
     }
 
     /// Attach a document-intelligence provider. Without one the pipeline is
@@ -1657,6 +1667,8 @@ fn sample_text(text: &str, budget: usize) -> String {
 
 #[cfg(test)]
 mod extraction_tests;
+#[cfg(test)]
+mod replica_reads;
 
 #[cfg(test)]
 mod tests {

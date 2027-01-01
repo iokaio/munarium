@@ -1805,7 +1805,10 @@ impl PgRetrieval {
             candidate_tsquery(&plan.lexemes, &stop, plan.minimum_should_match).unwrap_or_default()
         };
         let lexical_started = std::time::Instant::now();
-        let lexical = sqlx::query(
+        let original = lexical_text(query);
+        let expanded = lexical_text(expanded_query);
+        let word_query = || {
+            sqlx::query(
             "WITH rules AS (
                     SELECT (rule->>'lexical_multiplier')::double precision AS multiplier,
                            CASE WHEN rule->>'match' = 'phrase'
@@ -1845,16 +1848,29 @@ impl PgRetrieval {
         .persistent(munarium_store_pg::session::named()).bind(&self.tenant_id)
         .bind(collection_id)
         .bind(&index_id)
-        .bind(lexical_text(query).as_ref())
-        .bind(lexical_text(expanded_query).as_ref())
+        .bind(original.as_ref())
+        .bind(expanded.as_ref())
         .bind(expansion_weight)
         .bind(prepared.lexical_candidates)
         .bind(&demotions_json)
         .bind(&candidates)
         .bind(sources.map(|filter| &filter.0))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
+        };
+        let candidate = match (&self.replicas, decided.and_then(|d| d.position.as_ref())) {
+            (Some(reads), Some(position))
+                if prepared.lexical.is_some() && semantic.is_none() && sources.is_none() =>
+            {
+                reads.fetch(position, word_query()).await
+            }
+            _ => None,
+        };
+        let lexical = match candidate {
+            Some(rows) => rows,
+            None => word_query()
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage_err)?,
+        };
 
         // The prepared vector, not a recomputed one. `None` is legitimate --
         // a lexical-only query, or a collection built without vectors -- and

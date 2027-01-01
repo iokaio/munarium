@@ -626,6 +626,7 @@ impl Documents {
 
 struct Ledger {
     stores: StoreRegistry,
+    replicas: Option<Arc<munarium_store_pg::position::ReplicaReads>>,
     /// One more connection, for the heartbeat and the run leases.
     upkeep: Option<sqlx::PgPool>,
     /// Idempotency records for the MEMORY store only — pg mode is
@@ -637,6 +638,12 @@ struct Ledger {
     chrono_rules_mem: Mutex<HashMap<(String, String), String>>,
 }
 
+impl AppState {
+    pub(crate) fn replica_reads(&self) -> Option<&Arc<munarium_store_pg::position::ReplicaReads>> {
+        self.ledger.replicas.as_ref()
+    }
+}
+
 impl Ledger {
     fn pg_pool(&self) -> Option<&sqlx::PgPool> {
         match &self.stores {
@@ -646,6 +653,7 @@ impl Ledger {
     }
 
     async fn initialize(config: &Config) -> Result<Self> {
+        let mut replicas = None;
         let stores = match config.store {
             StoreKind::Memory => StoreRegistry::Mem(RwLock::new(HashMap::new())),
             StoreKind::Postgres => {
@@ -659,7 +667,27 @@ impl Ledger {
                 let (tenant, connections) =
                     (munarium_store_pg::DEFAULT_TENANT, config.db_max_conns);
                 StoreRegistry::Pg(match crate::settings::direct_database_url() {
-                    None => PgStore::connect_with_pool_size(&url, tenant, connections).await?,
+                    None => {
+                        if let Some(reader) = std::env::var(crate::settings::REPLICA_URL.name)
+                            .ok()
+                            .filter(|url| !url.trim().is_empty())
+                        {
+                            let limit = std::env::var(crate::settings::REPLICA_MAX_CONNS.name)
+                                .map_or(config.db_max_conns, |v| v.parse().unwrap_or(0));
+                            replicas = Some(munarium_store_pg::position::ReplicaReads::new(
+                                &reader,
+                                &crate::settings::REPLICA_RECEIVER.text(),
+                                limit,
+                            ));
+                        }
+                        if replicas.as_ref().is_some_and(|reads| !reads.enabled()) {
+                            tracing::warn!(
+                                "invalid replica settings, using the primary for all reads"
+                            );
+                        }
+                        PgStore::connect_with_replica(&url, tenant, connections, replicas.as_ref())
+                            .await?
+                    }
                     Some(direct) => {
                         PgStore::connect_through_pooler(&url, &direct, tenant, connections).await?
                     }
@@ -672,6 +700,7 @@ impl Ledger {
         };
         Ok(Self {
             stores,
+            replicas,
             upkeep,
             idem: Default::default(),
             chrono_rules_mem: Default::default(),
@@ -1649,6 +1678,9 @@ impl AppState {
         .with_cache_defaults(self.extraction.larger_cache)
         .with_worker_defaults(self.extraction.larger_workers)
         .with_extraction_reuse(self.extraction.extraction_reuse);
+        if let Some(reads) = self.replica_reads() {
+            pg = pg.with_replica_reads(Arc::clone(reads));
+        }
         if self.metrics.index_build_enabled() {
             pg = pg.with_index_build_observer(self.metrics.clone());
         }

@@ -1,0 +1,128 @@
+# Reading word search candidates from a physical standby
+
+Use this option only with a fenced PostgreSQL writer and its direct physical
+standby, serving the same database. Leave it off on managed services that do
+not expose streaming receiver state. Server works with the primary alone.
+
+Set `MUNARIUM_REPLICA_URL` through the same secret input as
+`MUNARIUM_DATABASE_URL`, using a separate read-only login, TLS and the
+standby's verified hostname. Set `MUNARIUM_REPLICA_RECEIVER=replica_ops.receiver`.
+Use a schema and function name made of lowercase ASCII letters, digits and
+underscores. Set `MUNARIUM_REPLICA_MAX_CONNS` to the standby connection
+budget per Server. Its default is the primary pool size. Allow for that many
+additional connections and size admission for every request on the primary.
+Restart Server after changing these settings.
+
+Only word candidates for a primary-approved tenant, collection and index
+version can move. The request must have a lexical plan, no semantic leg
+and no source filter. The built-in vector leg stays on the primary. Decisions, rights, retention, provenance and the
+last source check stay on the primary. So do fact and session reads. This
+option provides no benefit for a search that reads Datastore artifacts.
+
+## Installation
+
+Apply migrations first. On the primary, as the database administrator, replace
+`app_primary` and `replica_reader` with your existing Server and standby roles.
+The latter needs database access but no write rights. Use the application
+schema in place of `public` where appropriate. Only trusted administrators may
+create objects in these schemas. Keep the observer role inaccessible to both
+application logins. The function and permissions reach the standby by replay.
+
+```sql
+BEGIN;
+CREATE ROLE replica_observer NOLOGIN;
+GRANT pg_read_all_stats TO replica_observer;
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system(),
+    pg_catalog.pg_control_checkpoint() TO replica_observer;
+CREATE SCHEMA replica_ops AUTHORIZATION replica_observer;
+REVOKE ALL ON SCHEMA replica_ops FROM PUBLIC;
+SET LOCAL ROLE replica_observer;
+CREATE FUNCTION replica_ops.receiver()
+RETURNS TABLE(status text, received_tli integer, flushed_lsn pg_lsn,
+              checkpoint_tli integer, system_identifier bigint)
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog
+AS $body$
+  SELECT r.status, r.received_tli, r.flushed_lsn,
+         (pg_catalog.pg_control_checkpoint()).timeline_id,
+         (pg_catalog.pg_control_system()).system_identifier
+    FROM pg_catalog.pg_stat_wal_receiver AS r
+$body$;
+REVOKE ALL ON FUNCTION replica_ops.receiver() FROM PUBLIC;
+GRANT USAGE ON SCHEMA replica_ops TO replica_reader;
+GRANT EXECUTE ON FUNCTION replica_ops.receiver() TO replica_reader;
+RESET ROLE;
+GRANT USAGE ON SCHEMA public TO replica_reader;
+GRANT SELECT ON public.collection_chunks, public.replica_history TO replica_reader;
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO app_primary;
+ALTER ROLE replica_reader SET default_transaction_read_only = on;
+COMMIT;
+```
+
+The primary login needs to read and register the marker in `replica_history`,
+read `server_installation` and use `pg_control_system`, `pg_is_in_recovery`,
+`pg_current_wal_insert_lsn` and `pg_walfile_name`. The reader uses
+`pg_is_in_recovery`, `pg_last_wal_replay_lsn`, the five-field helper and
+the usual settings and text search functions, including
+`matching_index_sources` where execution rights have been restricted.
+Only the helper owner needs the statistics role and checkpoint function.
+See [PostgreSQL function permissions](https://www.postgresql.org/docs/16/sql-createfunction.html)
+and [WAL receiver fields](https://www.postgresql.org/docs/16/monitoring-stats.html#MONITORING-PG-STAT-WAL-RECEIVER-VIEW).
+
+## What to expect
+
+Admission reads a marker and WAL insert position in the existing primary
+statement. Each new primary connection checks system and database identity.
+Without the setting the request adds no column or command. The standby must
+be streaming in recovery with matching system, database, marker, received
+and checkpoint timelines. Flush and replay must both cover the position.
+A transaction pooler must pin the same backend through commit. Statement
+pooling is unsupported. On each standby transaction Server checks the actual
+backend and its marker, even on a reused pool connection. Use a transaction
+pooler that supports protocol-level prepared statements. The primary must be
+a direct connection for replica routing. A pooled primary serves all reads.
+
+On a warm pool, a read uses six commands in five exchanges. The first sends
+`BEGIN` and a transaction-local statement timeout together. The next four
+check replay, fetch the data under a fresh read-committed snapshot, check
+recovery again and commit. At 2.5 ms per exchange this is 12.5 ms, or 10 ms
+more than a single primary fetch, excluding SQL execution and pool overhead.
+These are command exchanges. The uncached candidate query also needs a prepare
+exchange on either route. With cached proof statements the standby path then
+takes six network exchanges (15 ms) before the result, plus the asynchronous
+pool return ping. Budget extra prepares on a fresh connection or a pooler
+without prepared statement caching. One replay recheck can add another 2.5 ms plus a 2 ms wait. The statement
+limit is at most 200 ms and the whole attempt has a 250 ms budget.
+A word statement exceeding 200 ms runs again on the primary, adding up to
+the attempt budget to its latency. Server discards unsuccessful results and
+falls back to the primary. A connection or history failure pauses attempts
+for a second, then one caller probes. Lag and statement errors cause the same
+pause only after a second without a successful read. Watch
+`munarium_replica_events_total` by event for reads, lag, unavailable or
+wrong-history connections, timeouts, paused requests, probes and disabling.
+
+Fence the old writer and reconcile acknowledged commits before failover.
+Restart Server on the verified writer after a promotion or restore. A new
+timeline or recovery epoch needs a new marker. Never let two independent
+writers use the same history. A standby following a promoted writer may
+still report the old checkpoint timeline until a restart point. Allow minutes
+with the [default five-minute checkpoint interval](https://www.postgresql.org/docs/16/runtime-config-wal.html).
+[Restart points](https://www.postgresql.org/docs/16/wal-configuration.html)
+require a replayed checkpoint record and can take longer.
+
+To turn routing off, unset the three settings and restart Server. To remove
+the helper and its dedicated owner on the primary, reverse only the grants
+made for this installation. Preserve any pre-existing grants. The reader
+keeps its read-only default. Retire that login separately if no longer needed.
+
+```sql
+BEGIN;
+DROP FUNCTION replica_ops.receiver();
+DROP SCHEMA replica_ops;
+REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system(),
+    pg_catalog.pg_control_checkpoint() FROM replica_observer;
+REVOKE pg_read_all_stats FROM replica_observer;
+DROP ROLE replica_observer;
+REVOKE SELECT ON public.collection_chunks, public.replica_history FROM replica_reader;
+REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM app_primary;
+COMMIT;
+```

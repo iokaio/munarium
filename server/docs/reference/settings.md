@@ -22,6 +22,9 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_STORE` | choice | memory | no | yes | Selects the PostgreSQL or in-memory ledger store. |
 | `MUNARIUM_DATABASE_URL` | connection string | unset | yes | yes | Connection URI for the PostgreSQL store. |
 | `MUNARIUM_DATABASE_DIRECT_URL` | connection string | unset | yes | yes | Connection URI that reaches PostgreSQL itself. Set it if `MUNARIUM_DATABASE_URL` is a transaction pooler such as PgBouncer. Migrations and maintenance commands use it. |
+| `MUNARIUM_REPLICA_URL` | connection string | unset | yes | yes | Optional physical standby URI with a read-only role for admitted word searches. |
+| `MUNARIUM_REPLICA_RECEIVER` | text | unset | no | yes | Schema-qualified function exposing limited WAL receiver state on the standby. |
+| `MUNARIUM_REPLICA_MAX_CONNS` | unsigned integer | unset | no | yes | Separate standby pool limit per Server. Defaults to the primary pool limit. |
 | `MUNARIUM_RECOVERY_WITNESS` | text | unset | yes | yes | Independent installation UUID and last recovery epoch, separated by a colon. Missing or mismatched values leave continuity unknown. |
 | `MUNARIUM_DB_MAX_CONNS` | unsigned integer | 10. Four per processor if MUNARIUM_REPLICA_COUNT is set. Less if the database permits less | no | yes | Database connections for requests per Server process. A value that was set is never changed. |
 | `MUNARIUM_PG_INDEX_BUILD_METRICS` | boolean | false | no | yes | Enables PostgreSQL index-build phase metrics. |
