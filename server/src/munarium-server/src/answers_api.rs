@@ -530,13 +530,7 @@ async fn answer_route(
     let model = munarium_providers::resolve_complete_model(&entry.doc.spec, None, Some(tier))?;
     let output = match policy.and_then(|p| p.max_output_tokens) {
         Some(budget) => budget,
-        None => {
-            state
-                .max_tokens
-                .effective(state, tenant)
-                .await?
-                .complete_default
-        }
+        None => state.max_tokens.effective(tenant).await?.complete_default,
     };
     let window = crate::model_context::Window::for_model(&entry.doc.spec, &model, output);
     Ok(AnswerRoute {

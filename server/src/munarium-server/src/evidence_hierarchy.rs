@@ -155,7 +155,7 @@ pub async fn resolve_intent(
          Question: {}",
         req.query
     );
-    let budgets = state.max_tokens.effective(state, tenant).await?;
+    let budgets = state.max_tokens.effective(tenant).await?;
     let response = crate::providers_api::op_complete(
         state,
         tenant,
@@ -368,7 +368,7 @@ async fn resolve_selections(
         let Ok(store) = state.store_for(tenant).await else {
             continue;
         };
-        let Ok(budgets) = state.max_tokens.effective(state, tenant).await else {
+        let Ok(budgets) = state.max_tokens.effective(tenant).await else {
             continue;
         };
         let Ok(response) = crate::providers_api::op_complete(

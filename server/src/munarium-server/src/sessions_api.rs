@@ -326,13 +326,7 @@ async fn expand_query_with_model(
     // `query_expansion` budget (`/v1/max-tokens`).
     let budget = match spec.max_tokens {
         Some(declared) => declared,
-        None => {
-            state
-                .max_tokens
-                .effective(state, tenant)
-                .await?
-                .query_expansion
-        }
+        None => state.max_tokens.effective(tenant).await?.query_expansion,
     };
     let entry = state
         .providers
@@ -1727,13 +1721,7 @@ pub async fn op_turn_covered(
             Some(declared) => declared,
             // The tenant's replacement over the process defaults
             // (`/v1/max-tokens`, max_tokens_api.rs).
-            None => {
-                state
-                    .max_tokens
-                    .effective(state, tenant)
-                    .await?
-                    .turn_completion
-            }
+            None => state.max_tokens.effective(tenant).await?.turn_completion,
         };
         let entry = state
             .providers

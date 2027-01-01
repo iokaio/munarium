@@ -1281,6 +1281,11 @@ impl AppState {
         let datastore_capabilities =
             Self::resolve_datastore_capabilities(configured_mode, stores, &config);
         let installation = crate::recovery_epoch::Installation::startup(config.store);
+        let max_tokens = crate::max_tokens_api::MaxTokensRegistry::new(
+            ledger.pg_pool().cloned(),
+            config.max_tokens,
+            config.registry_ttl_secs,
+        );
         let answer_limits = crate::answers_api::AnswerLimits::from_env()?;
         let curation = crate::curation::Records::from_env()?;
         let statement_support = crate::statement_support::Settings::parse(
@@ -1335,7 +1340,7 @@ impl AppState {
             shapes: crate::validation_cache::shape_registry(cache_sizes.validations.bytes()),
             shapes_loaded: Mutex::new(HashMap::new()),
             providers: crate::providers_api::ProviderRegistry::new(cache_sizes.embeddings.bytes()),
-            max_tokens: crate::max_tokens_api::MaxTokensRegistry::default(),
+            max_tokens,
             interactions_tx,
             documents,
             evidence_tables: crate::evidence_tables::EvidenceTables::new(

@@ -266,11 +266,7 @@ async fn limits_follow_the_callers_budget() {
     .await;
     let mut budgets = state.config.max_tokens;
     budgets.turn_completion = 3456;
-    state
-        .max_tokens
-        .replace(&state, &tenant, budgets)
-        .await
-        .unwrap();
+    state.max_tokens.replace(&tenant, budgets).await.unwrap();
     let router = crate::rest::router(state.clone());
     for (token, expected, source) in [("read", 3456, "tenant"), ("other", 2048, "environment")] {
         let (status, body) = fetch(&router, Some(token)).await;

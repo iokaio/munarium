@@ -1290,7 +1290,7 @@ async fn ai_suggestions(
          [{{\"title\": \"...\", \"rationale\": \"...\", \"patch_hint\": \"...\"}}]. \
          An empty array is a valid answer."
     );
-    let budgets = state.max_tokens.effective(state, tenant).await?;
+    let budgets = state.max_tokens.effective(tenant).await?;
     let resp = crate::providers_api::op_complete(
         state,
         tenant,

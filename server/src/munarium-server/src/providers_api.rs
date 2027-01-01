@@ -601,13 +601,7 @@ async fn complete_guarded(
     // (`/v1/max-tokens`; built-in 1,024 since 2026-09-02, 512 before).
     let max_tokens = match req.max_tokens {
         Some(t) => t,
-        None => {
-            state
-                .max_tokens
-                .effective(state, tenant)
-                .await?
-                .complete_default
-        }
+        None => state.max_tokens.effective(tenant).await?.complete_default,
     };
     let model = resolve_complete_model(&entry.doc.spec, req.model, tier)?;
     if schema.is_some() {
@@ -1307,7 +1301,7 @@ pub async fn healthai(
     }
     let probe = state
         .max_tokens
-        .effective(&state, &ctx.tenant_id)
+        .effective(&ctx.tenant_id)
         .await?
         .healthai_probe;
     Ok(Json(if state.config.managed_provider_diagnostics {

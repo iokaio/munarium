@@ -681,7 +681,7 @@ async fn generate(
         let reply=crate::providers_api::op_complete_structured(state,tenant,store.as_ref(),provider,
             munarium_api_types::CompleteRequest {provider:None,model:None,tier:Some(tier.to_string()),system:Some(GENERATE.into()),
                 prompt:Some(serde_json::json!({"max_groups":config.max_groups,"documents":documents}).to_string()),
-                max_tokens:Some(state.max_tokens.effective(state,tenant).await?.complete_default),temperature:Some(0.0),version_id:None},
+                max_tokens:Some(state.max_tokens.effective(tenant).await?.complete_default),temperature:Some(0.0),version_id:None},
             serde_json::json!({"type":"object","additionalProperties":false,"required":["groups"],"properties":{
                 "groups":{"type":"array","items":{"type":"array","items":{"type":"string"}}}}})).await?;
         if matches!(reply.stop_reason.as_str(),"length"|"max_tokens"|"content_filter") {return Err(KernelError::Provider("vocabulary generation did not complete".into()));}

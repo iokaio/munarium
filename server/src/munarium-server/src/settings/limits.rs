@@ -74,7 +74,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
     let minute = crate::quotas::usage(state, tenant, None, crate::quotas::MINUTE).await?;
     let day = crate::quotas::usage(state, tenant, None, crate::quotas::DAY).await?;
     let stored = crate::quotas::usage(state, tenant, None, crate::quotas::STORED).await?;
-    let tokens = state.max_tokens.view(state, tenant).await?;
+    let tokens = state.max_tokens.view(tenant).await?;
     let b = tokens.budgets;
     let vocabulary = if state.pg_pool().is_some() {
         Some(crate::vocabulary_api::settings(state, tenant).await?)

@@ -149,15 +149,29 @@ struct Override {
 
 /// Per-tenant replacements over the process defaults, cached with the same
 /// TTL discipline as the provider registry.
-#[derive(Default)]
 pub struct MaxTokensRegistry {
+    /// None on the memory store, where a replacement lives in this process.
+    pool: Option<sqlx::PgPool>,
+    defaults: MaxTokensBudgets,
+    /// `MUNARIUM_REGISTRY_TTL_SECS`. 0 reads each tenant once.
+    refresh_secs: u64,
     overrides: RwLock<HashMap<String, Override>>,
     loaded: Mutex<HashMap<String, std::time::Instant>>,
 }
 
 impl MaxTokensRegistry {
-    async fn ensure_loaded(&self, state: &AppState, tenant: &str) -> Result<()> {
-        let ttl = state.config.registry_ttl_secs;
+    pub fn new(pool: Option<sqlx::PgPool>, defaults: MaxTokensBudgets, refresh_secs: u64) -> Self {
+        Self {
+            pool,
+            defaults,
+            refresh_secs,
+            overrides: RwLock::default(),
+            loaded: Mutex::default(),
+        }
+    }
+
+    async fn ensure_loaded(&self, tenant: &str) -> Result<()> {
+        let ttl = self.refresh_secs;
         {
             let loaded = self.loaded.lock().await;
             if let Some(at) = loaded.get(tenant) {
@@ -166,7 +180,7 @@ impl MaxTokensRegistry {
                 }
             }
         }
-        if let Some(pool) = state.pg_pool() {
+        if let Some(pool) = &self.pool {
             let store = munarium_store_pg::PgMaxTokensStore::new(pool.clone());
             match store.get(tenant).await? {
                 Some((value, updated_at)) => {
@@ -208,20 +222,20 @@ impl MaxTokensRegistry {
     }
 
     /// The budgets a call for `tenant` should use right now.
-    pub async fn effective(&self, state: &AppState, tenant: &str) -> Result<MaxTokensBudgets> {
-        self.ensure_loaded(state, tenant).await?;
+    pub async fn effective(&self, tenant: &str) -> Result<MaxTokensBudgets> {
+        self.ensure_loaded(tenant).await?;
         Ok(self
             .overrides
             .read()
             .await
             .get(tenant)
             .map(|o| o.budgets)
-            .unwrap_or(state.config.max_tokens))
+            .unwrap_or(self.defaults))
     }
 
     /// The effective set plus where it comes from — the GET body.
-    pub async fn view(&self, state: &AppState, tenant: &str) -> Result<dto::MaxTokensResponse> {
-        self.ensure_loaded(state, tenant).await?;
+    pub async fn view(&self, tenant: &str) -> Result<dto::MaxTokensResponse> {
+        self.ensure_loaded(tenant).await?;
         Ok(match self.overrides.read().await.get(tenant) {
             Some(o) => dto::MaxTokensResponse {
                 budgets: o.budgets,
@@ -229,7 +243,7 @@ impl MaxTokensRegistry {
                 updated_at: Some(o.updated_at.clone()),
             },
             None => dto::MaxTokensResponse {
-                budgets: state.config.max_tokens,
+                budgets: self.defaults,
                 source: "environment".into(),
                 updated_at: None,
             },
@@ -241,12 +255,11 @@ impl MaxTokensRegistry {
     /// immediately (the others converge within the registry TTL).
     pub async fn replace(
         &self,
-        state: &AppState,
         tenant: &str,
         budgets: MaxTokensBudgets,
     ) -> Result<dto::MaxTokensResponse> {
         validate(&budgets).map_err(KernelError::InvalidInput)?;
-        let updated_at = match state.pg_pool() {
+        let updated_at = match &self.pool {
             Some(pool) => {
                 let value = serde_json::to_value(budgets)
                     .map_err(|e| KernelError::Storage(e.to_string()))?;
@@ -286,7 +299,7 @@ pub async fn get_max_tokens(
     headers: HeaderMap,
 ) -> ApiResult<Json<dto::MaxTokensResponse>> {
     let ctx = crate::rest::auth_ctx(&state, &headers)?;
-    Ok(Json(state.max_tokens.view(&state, &ctx.tenant_id).await?))
+    Ok(Json(state.max_tokens.view(&ctx.tenant_id).await?))
 }
 
 /// POST /v1/max-tokens — replace the tenant's WHOLE set. Every field is
@@ -303,12 +316,7 @@ pub async fn replace_max_tokens(
 ) -> ApiResult<Json<dto::MaxTokensResponse>> {
     let (ctx, _store) = crate::rest::auth(&state, &headers).await?;
     ctx.require_rw()?;
-    Ok(Json(
-        state
-            .max_tokens
-            .replace(&state, &ctx.tenant_id, body)
-            .await?,
-    ))
+    Ok(Json(state.max_tokens.replace(&ctx.tenant_id, body).await?))
 }
 
 #[cfg(test)]
@@ -484,6 +492,42 @@ mod tests {
             (32, 480, 2048, 8192)
         );
         validate(&b).expect("the built-ins are inside every range");
+    }
+
+    /// The registry works without a Server: another replica sees a change
+    /// after the refresh time, and a row it cannot read gives the defaults.
+    #[tokio::test]
+    async fn another_replica_follows_within_the_refresh_time() {
+        let Some((_db, config)) = crate::datastore_jobs::drain_tests::isolated_postgres().await
+        else {
+            return;
+        };
+        let pool = sqlx::PgPool::connect(config.database_url.as_deref().unwrap())
+            .await
+            .unwrap();
+        let store = AppState::new(config).await.unwrap();
+        drop(store);
+        let defaults = MaxTokensBudgets::default();
+        let [here, there] =
+            [1, 1].map(|secs| MaxTokensRegistry::new(Some(pool.clone()), defaults, secs));
+        assert_eq!(there.effective("t").await.unwrap(), defaults);
+        let mut changed = defaults;
+        changed.turn_completion = 4096;
+        here.replace("t", changed).await.unwrap();
+        assert_eq!(here.effective("t").await.unwrap(), changed);
+        let refresh = std::time::Duration::from_millis(1100);
+        tokio::time::sleep(refresh).await;
+        assert_eq!(there.effective("t").await.unwrap(), changed);
+        sqlx::query("UPDATE max_tokens_budgets SET budgets = '{}'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        tokio::time::sleep(refresh).await;
+        let view = there.view("t").await.unwrap();
+        assert_eq!(
+            (view.budgets, view.source.as_str()),
+            (defaults, "environment")
+        );
     }
 
     #[tokio::test]

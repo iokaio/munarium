@@ -1043,7 +1043,7 @@ async fn run_assist(
          documents object with suggestions alone is a valid answer."
     );
     let provider_name = req.provider.clone().unwrap_or_else(|| "default".into());
-    let budgets = state.max_tokens.effective(state, tenant).await?;
+    let budgets = state.max_tokens.effective(tenant).await?;
     let resp = crate::providers_api::op_complete(
         state,
         tenant,
