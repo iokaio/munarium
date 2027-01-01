@@ -24,6 +24,14 @@ impl Listener {
         Self::serve(worker, close_first, false).await
     }
     async fn serve(worker: FakeWorker, close_first: usize, startup_probe: bool) -> Self {
+        Self::with_queue(worker, close_first, startup_probe, None).await
+    }
+    async fn with_queue(
+        worker: FakeWorker,
+        close_first: usize,
+        startup_probe: bool,
+        queue: Option<QueueProbe>,
+    ) -> Self {
         let pki = RunPki::generate();
         let leaf = pki.leaf(LeafFault::None);
         let client = rcgen::generate_simple_self_signed(vec!["munarium-server".into()]).unwrap();
@@ -40,7 +48,8 @@ impl Listener {
         let server = Server::builder()
             .tls_config(tls)
             .unwrap()
-            .add_service(ComputeServer::new(worker));
+            .add_service(ComputeServer::new(worker))
+            .add_optional_service(queue.map(v2::queue_server::QueueServer::new));
         let accepted = Arc::new(AtomicUsize::new(0));
         let count = accepted.clone();
         let startup = Arc::new(tokio::sync::Notify::new());
@@ -79,6 +88,345 @@ impl Listener {
     fn attempts(&self) -> usize {
         self.accepted.load(Ordering::SeqCst)
     }
+}
+
+use munarium_compute_wire::v2;
+use tokio::sync::mpsc as probe_channel;
+use tokio_stream::wrappers::ReceiverStream;
+
+type Out<T> = probe_channel::Sender<Result<T, tonic::Status>>;
+type Binding = (
+    v2::Bind,
+    tonic::Streaming<v2::TransferRequest>,
+    Out<v2::TransferReply>,
+);
+#[derive(Clone)]
+struct QueueProbe {
+    before_welcome: Option<probe_channel::Sender<HelloGate>>,
+    controls: OutSender,
+    binds: probe_channel::Sender<Binding>,
+    ticket: Arc<AtomicUsize>,
+}
+type HelloGate = (Vec<u8>, tokio::sync::oneshot::Sender<()>);
+type OutSender = probe_channel::Sender<Out<v2::ControlReply>>;
+
+#[tonic::async_trait]
+impl v2::queue_server::Queue for QueueProbe {
+    type ControlStream = ReceiverStream<Result<v2::ControlReply, tonic::Status>>;
+    type TransferStream = ReceiverStream<Result<v2::TransferReply, tonic::Status>>;
+
+    async fn control(
+        &self,
+        request: tonic::Request<tonic::Streaming<v2::ControlRequest>>,
+    ) -> Result<tonic::Response<Self::ControlStream>, tonic::Status> {
+        use v2::{control_reply::Frame as R, control_request::Frame as F};
+        let mut rx = request.into_inner();
+        let Some(F::Hello(h)) = rx.message().await?.and_then(|r| r.frame) else {
+            return Err(tonic::Status::invalid_argument("Hello"));
+        };
+        if let Some(gate) = &self.before_welcome {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            gate.send((h.nonce.clone(), tx))
+                .await
+                .map_err(|_| tonic::Status::unavailable("done"))?;
+            rx.await.map_err(|_| tonic::Status::unavailable("done"))?;
+        }
+        let worker = vec![2; 16];
+        let (tx, output) = probe_channel::channel(16);
+        let frame = |r| Ok(v2::ControlReply { frame: Some(r) });
+        for r in [
+            R::Welcome(v2::Welcome {
+                protocol_version: 2,
+                nonce: h.nonce,
+                worker: worker.clone(),
+                worker_sha256: vec![4; 32],
+                profiles: vec![munarium_compute_wire::queue::profile(
+                    "standard",
+                    1_000_000_000,
+                    256,
+                )
+                .unwrap()],
+            }),
+            R::Membership(v2::Membership {
+                revision: 1,
+                owners: vec![h.owner.clone()],
+            }),
+            R::Capacity(v2::Capacity {
+                usable_bytes: 671088640,
+                usable_millicores: 1000,
+                ..Default::default()
+            }),
+        ] {
+            tx.send(frame(r)).await.unwrap();
+        }
+        self.controls
+            .send(tx.clone())
+            .await
+            .map_err(|_| tonic::Status::unavailable("done"))?;
+        let ticket = self.ticket.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(150));
+            loop {
+                let r = tokio::select! {
+                    _=tick.tick()=>R::Ping(1),
+                    m=rx.message()=>match m {
+                        Ok(Some(r))=>match r.frame{
+                            Some(F::Demand(d)) if d.waiting=>R::Pull(v2::Pull{
+                                worker:worker.clone(),ticket:ticket.fetch_add(1,Ordering::SeqCst) as u64+1,
+                                revision:1,fits:vec!["standard".into()],lifetime_ms:750,lookup_owner:h.owner.clone()
+                            }),
+                            Some(F::Head(head)) if !head.owner.is_empty()=>R::Head(head),
+                            _=>continue,
+                        },
+                        _=>break,
+                    },
+                };
+                if tx.send(frame(r)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(tonic::Response::new(ReceiverStream::new(output)))
+    }
+    async fn transfer(
+        &self,
+        request: tonic::Request<tonic::Streaming<v2::TransferRequest>>,
+    ) -> Result<tonic::Response<Self::TransferStream>, tonic::Status> {
+        let mut rx = request.into_inner();
+        let Some(v2::transfer_request::Frame::Bind(bind)) =
+            rx.message().await?.and_then(|r| r.frame)
+        else {
+            return Err(tonic::Status::invalid_argument("Bind"));
+        };
+        let (tx, output) = probe_channel::channel(2);
+        self.binds
+            .send((bind, rx, tx))
+            .await
+            .map_err(|_| tonic::Status::unavailable("done"))?;
+        Ok(tonic::Response::new(ReceiverStream::new(output)))
+    }
+}
+
+fn ready(bind: &v2::Bind) -> v2::TransferReply {
+    v2::TransferReply {
+        frame: Some(v2::transfer_reply::Frame::Ready(v2::Ready {
+            ticket: bind.ticket,
+            generation: bind.generation,
+            lifetime_ms: 1000,
+        })),
+    }
+}
+
+#[tokio::test]
+async fn idle_control_can_end_before_replacement_welcome() {
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let (controls, mut streams) = probe_channel::channel(4);
+    let (binds, mut requests) = probe_channel::channel(1);
+    let (gate, mut hello) = probe_channel::channel(2);
+    let fake = worker();
+    let mut endpoint = Listener::with_queue(
+        fake.clone(),
+        0,
+        false,
+        Some(QueueProbe {
+            before_welcome: Some(gate),
+            controls,
+            binds,
+            ticket: Default::default(),
+        }),
+    )
+    .await;
+    endpoint.connection.queue.selected = true;
+    endpoint.connection.queue.wait_ms = 3500;
+    endpoint.connection.rotation = Some(std::time::Duration::from_secs(2));
+    let f = example_pool(&url, &fake, 4, |s| {
+        s.compute = Some(endpoint.connection.clone())
+    })
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(7), async {
+        hello.recv().await.unwrap().1.send(()).unwrap();
+        let first = streams.recv().await.unwrap();
+        let (nonce, welcome) = hello.recv().await.unwrap();
+        first
+            .send(Err(tonic::Status::unavailable("retired")))
+            .await
+            .unwrap();
+        first.closed().await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        welcome.send(()).unwrap();
+        let _second = streams.recv().await.unwrap();
+        let _ = tokio::join!(f.run(), async {
+            let (b, mut rx, tx) = requests.recv().await.unwrap();
+            assert_eq!(b.nonce, nonce);
+            tx.send(Ok(ready(&b))).await.unwrap();
+            assert!(matches!(
+                rx.message().await.unwrap().unwrap().frame,
+                Some(v2::transfer_request::Frame::Open(_))
+            ));
+        });
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn rotated_control_keeps_cleanup_and_revocation_prevents_open() {
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let (controls, mut streams) = probe_channel::channel(8);
+    let (binds, mut requests) = probe_channel::channel(8);
+    let fake = worker();
+    let mut endpoint = Listener::with_queue(
+        fake.clone(),
+        0,
+        false,
+        Some(QueueProbe {
+            before_welcome: None,
+            controls,
+            binds,
+            ticket: Default::default(),
+        }),
+    )
+    .await;
+    endpoint.connection.queue.selected = true;
+    endpoint.connection.queue.wait_ms = 5000;
+    // The first run still owns its token place through Cleanup. Allow
+    // the second Bind while asserting the first place remains occupied.
+    endpoint.connection.queue.token = 2;
+    endpoint.connection.rotation = Some(std::time::Duration::from_secs(2));
+    let f = example_pool(&url, &fake, 4, |s| {
+        s.compute = Some(endpoint.connection.clone())
+    })
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let original = streams.recv().await.unwrap();
+        let (_, first) = tokio::join!(f.run(), async {
+            let (b, mut rx, tx) = requests.recv().await.unwrap();
+            tx.send(Ok(ready(&b))).await.unwrap();
+            assert!(matches!(
+                rx.message().await.unwrap().unwrap().frame,
+                Some(v2::transfer_request::Frame::Open(_))
+            ));
+            // Break after Open. Its token place must survive until Cleanup.
+            b
+        });
+        let _next = streams.recv().await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cq_run WHERE state='cleanup'")
+                .fetch_one(f.pool())
+                .await
+                .unwrap(),
+            1
+        );
+        let (reply, ()) = tokio::join!(f.run(), async {
+            let (b, mut rx, tx) = requests.recv().await.unwrap();
+            assert!(b.ticket > first.ticket);
+            original
+                .send(Ok(v2::ControlReply {
+                    frame: Some(v2::control_reply::Frame::Cleanup(v2::Cleanup {
+                        ticket: first.ticket,
+                        generation: first.generation,
+                    })),
+                }))
+                .await
+                .unwrap();
+            f.revoke().await;
+            tx.send(Ok(ready(&b))).await.unwrap();
+            assert!(!matches!(rx.message().await, Ok(Some(_))));
+        });
+        assert_eq!(problem_slug(&reply), "token-revoked", "{reply}");
+        while sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM cq_run)")
+            .fetch_one(f.pool())
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn reaped_queue_wait_keeps_the_overloaded_reply() {
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let fake = worker();
+    let mut endpoint = Listener::start(fake.clone(), 0).await;
+    endpoint.connection.queue.selected = true;
+    endpoint.connection.queue.wait_ms = 1000;
+    let f = example_pool(&url, &fake, 4, |s| {
+        s.compute = Some(endpoint.connection.clone())
+    })
+    .await;
+    let (reply, reaped) = tokio::join!(
+        f.run(),
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let mut db = f.pool().begin().await.unwrap();
+                let row:Option<(i64,String,i64)>=sqlx::query_as(
+                "UPDATE cq_run SET expire_at=clock_timestamp() WHERE tenant_id=$1 AND state='waiting' AND source_ready RETURNING queue_id,invocation_id,gen"
+            ).bind(TENANT).fetch_optional(&mut *db).await.unwrap();
+                if let Some((q, id, generation)) = row {
+                    assert!(sqlx::query_scalar::<_, bool>("SELECT cq_reap_v2($1,$2,$3)")
+                        .bind(q)
+                        .bind(id)
+                        .bind(generation)
+                        .fetch_one(&mut *db)
+                        .await
+                        .unwrap());
+                    db.commit().await.unwrap();
+                    return;
+                }
+                drop(db);
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+    );
+    reaped.unwrap();
+    assert_eq!(problem_slug(&reply), "overloaded", "{reply}");
+    assert!(fake.opened().is_empty());
+}
+
+#[tokio::test]
+async fn queue_never_falls_back_and_releases_waiting_places() {
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let old = worker();
+    let mut endpoint = Listener::start(old.clone(), 0).await;
+    endpoint.connection.queue.selected = true;
+    endpoint.connection.queue.wait_ms = 750;
+    let f = example_pool(&url, &old, 4, |s| {
+        s.compute = Some(endpoint.connection.clone())
+    })
+    .await;
+    assert!(sqlx::query_scalar::<_, bool>("SELECT enabled FROM cq_gate")
+        .fetch_one(f.pool())
+        .await
+        .unwrap());
+    let reply = f.run().await;
+    assert_eq!(problem_slug(&reply), "overloaded", "{reply}");
+    sqlx::query("UPDATE cq_gate SET enabled=false")
+        .execute(f.pool())
+        .await
+        .unwrap();
+    assert_eq!(problem_slug(&f.run().await), "compute-unavailable");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cq_run")
+            .fetch_one(f.pool())
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(sqlx::query_scalar::<_,i64>(
+        "SELECT count(*) FROM mcp_compute_completions WHERE tenant_id=$1 AND outcome='refused' AND result_sha256 IS NULL")
+        .bind(TENANT).fetch_one(f.pool()).await.unwrap(),2);
+    assert!(old.opened().is_empty());
 }
 
 #[tokio::test]

@@ -210,7 +210,33 @@ impl Offer {
 // A claim remains attached to the authenticated channel that advertised it.
 // Transfer must use this channel and nonce. Neither Head nor Cleanup is an
 // instruction to fetch or disclose evidence.
-pub(super) type Grant = (
+pub(super) struct Grant {
+    payload: Option<OfferData>,
+    pool: sqlx::PgPool,
+}
+
+impl Grant {
+    pub(super) fn receive(mut self) -> Option<OfferData> {
+        self.payload.take()
+    }
+}
+
+// The receiver can close even after try_reserve_owned succeeds. The claim
+// still belongs to this generation until a caller actually receives it.
+impl Drop for Grant {
+    fn drop(&mut self) {
+        if let Some((claim, ..)) = self.payload.take() {
+            let pool = self.pool.clone();
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    let _ = claim.give_back(&pool, true).await;
+                });
+            }
+        }
+    }
+}
+
+type OfferData = (
     Claim,
     Channel,
     v2::Hello,
@@ -218,7 +244,26 @@ pub(super) type Grant = (
     v2::Pull,
     v2::Membership,
     Instant,
+    tokio::sync::oneshot::Receiver<()>,
 );
+
+pub(super) struct Waiter {
+    pub(super) tx: mpsc::Sender<Grant>,
+    pub(super) large_since: Option<Instant>,
+}
+
+impl Registry {
+    fn demand_snapshot(&self) -> Result<v2::Demand, ()> {
+        let pending = self.waiters.lock().map_err(|_| ())?;
+        Ok(v2::Demand {
+            waiting: !pending.is_empty(),
+            aged_large: pending.values().any(|w| {
+                w.large_since
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
+            }),
+        })
+    }
+}
 
 struct Registration {
     registry: Arc<Registry>,
@@ -234,6 +279,9 @@ impl Drop for Registration {
                 .is_some_and(|(nonce, _)| *nonce == self.nonce)
             {
                 seen.remove(&self.worker);
+                if let Ok(mut samples) = self.registry.samples.lock() {
+                    samples.remove(&self.worker);
+                }
             }
         }
     }
@@ -275,7 +323,7 @@ impl Session {
 }
 
 impl Link {
-    async fn run(mut self, reg: Arc<Registry>) -> Result<(), ()> {
+    async fn run(&mut self, reg: Arc<Registry>, cleanups: &mut Cleanups) -> Result<(), ()> {
         let _registered = self.register(reg.clone())?;
         let me = reg.owner.boot;
         let worker = self.worker;
@@ -285,6 +333,9 @@ impl Link {
             .iter()
             .any(|p| p.profile == munarium_compute_wire::LARGE);
         let mut state = Session::default();
+        let mut demand = reg.demand.subscribe();
+        let mut due = false;
+        let mut demand_at = Instant::now();
         let mut ping_by = Instant::now() + Duration::from_secs(1);
         let mut renew = tokio::time::interval(Duration::from_secs(1));
         renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -294,11 +345,21 @@ impl Link {
         loop {
             tokio::select! {
                 _=tokio::time::sleep_until(ping_by)=>return Err(()),
+                Ok(())=demand.changed()=>due=true,
+                _=tokio::time::sleep_until(demand_at), if due=>{
+                    demand_at=Instant::now()+Duration::from_millis(25);
+                    // Coalesce status changes. Leave space for ticket traffic and Pong.
+                    if self.tx.capacity()>2 {
+                        self.send(SendFrame::Demand(reg.demand_snapshot()?))?;
+                        due=false;
+                    }
+                }
                 _=renew.tick(), if !renew_pending=>{
+                    if reg.demand_snapshot()?.waiting {due=true;}
                     renew_pending=true;
                     let r=reg.clone();
                     jobs.spawn(async move {
-                        Job::Renewed(r.renew_worker(worker,large).await.is_ok())
+                        Job::Renewed(tokio::time::timeout(Duration::from_secs(2),r.renew_worker(worker,large)).await.is_ok_and(|v|v.is_ok()))
                     });
                 }
                 Some(result)=jobs.join_next()=>{
@@ -325,10 +386,13 @@ impl Link {
                             let current=state.active.as_ref().filter(|a|a.offer.ticket==ticket && a.expires>Instant::now());
                             if let Some(claim)=claim {
                                 if let Some(offer)=current {
-                                    let waiter=reg.waiters.lock().map_err(|_|())?.get(&claim.invocation).cloned();
+                                    let waiter=reg.waiters.lock().map_err(|_|())?.get(&claim.invocation).map(|w|w.tx.clone());
                                     if let Some(permit)=waiter.and_then(|w| w.try_reserve_owned().ok()) {
-                                        permit.send((claim,self.channel.clone(),self.hello.clone(),
-                                            self.welcome.clone(),offer.offer.clone(),state.members.clone(),offer.expires));
+                                        cleanups.retain(|_,tx|!tx.is_closed());
+                                        let (notify,done)=tokio::sync::oneshot::channel();
+                                        cleanups.insert((ticket,claim.generation as u64),notify);
+                                        permit.send(Grant{pool:reg.pool.clone(),payload:Some((claim,self.channel.clone(),self.hello.clone(),
+                                            self.welcome.clone(),offer.offer.clone(),state.members.clone(),offer.expires,done))});
                                         continue;
                                     }
                                 }
@@ -352,8 +416,14 @@ impl Link {
                             ping_by=Instant::now()+Duration::from_secs(1);
                             self.send(SendFrame::Pong(n))?;
                         }
-                        Reply::Capacity(c)=>state.capacity=Some(c),
-                        Reply::Membership(m)=>state.membership(m)?,
+                        Reply::Capacity(c)=>{
+                            reg.samples.lock().map_err(|_|())?.insert(worker,(c,Instant::now()));
+                            state.capacity=Some(c);
+                        }
+                        Reply::Membership(m)=>{
+                            state.membership(m)?;
+                            reg.samples.lock().map_err(|_|())?.remove(&worker);
+                        }
                         Reply::Pull(p)=>{
                             if let Some(limit)=state.pull(&self.welcome,me,p)? {
                                 if state.looking_up {continue;}
@@ -400,20 +470,7 @@ impl Link {
                                 });
                             }
                         }
-                        Reply::Cleanup(c)=>{
-                            if c.ticket==0 || c.generation==0 {return Err(());}
-                            let ticket=i64::try_from(c.ticket).map_err(|_|())?;
-                            let generation=i64::try_from(c.generation).map_err(|_|())?;
-                            let r=reg.clone();
-                            if jobs.len() < r.pool.options().get_max_connections() as usize {
-                                jobs.spawn(async move {
-                                    let _ = munarium_store_pg::compute::registry::acknowledge_cleanup(
-                                        &r.pool, r.owner.queue, worker, ticket, generation,
-                                    ).await;
-                                    Job::Cleaned
-                                });
-                            }
-                        }
+                        Reply::Cleanup(c)=>confirm(cleanups,c)?,
                     }
                 }
             }
@@ -429,6 +486,120 @@ enum Job {
     Cleaned,
 }
 
+// Worker connections live for 60 seconds. Begin replacement before a
+// Bind needs its full 17/47 second reservation on the old connection.
+type Retired = Arc<std::sync::Mutex<tokio::task::JoinSet<()>>>;
+type Cleanups = std::collections::HashMap<(u64, u64), tokio::sync::oneshot::Sender<()>>;
+
+fn confirm(cleanups: &mut Cleanups, c: v2::Cleanup) -> Result<(), ()> {
+    if c.ticket == 0 || c.generation == 0 {
+        return Err(());
+    }
+    if let Some(tx) = cleanups.remove(&(c.ticket, c.generation)) {
+        let _ = tx.send(());
+    }
+    Ok(())
+}
+
+impl Link {
+    async fn connect(
+        config: super::Connection,
+        addr: std::net::SocketAddr,
+        reg: &Registry,
+    ) -> Result<(Self, Instant), ()> {
+        #[cfg(test)]
+        let test_age = config.rotation;
+        let bytes = config.queue.reply_bytes();
+        let endpoint = tokio::task::spawn_blocking(move || config.dial(Some(addr)))
+            .await
+            .map_err(|_| ())?
+            .map_err(|_| ())?;
+        let start = Instant::now();
+        let channel = endpoint.connect().await.map_err(|_| ())?;
+        let link = Self::open(reg, channel, bytes).await?;
+        let large = link
+            .welcome
+            .profiles
+            .iter()
+            .any(|p| p.profile == munarium_compute_wire::LARGE);
+        let age = Duration::from_secs(if large { 10 } else { 40 });
+        #[cfg(test)]
+        let age = test_age.unwrap_or(age);
+        Ok((link, start + age))
+    }
+
+    // The worker retires the old control on Hello. Its bound transfers
+    // still have their own senders and deliver Cleanup on this stream.
+    async fn retire(mut self, mut cleanups: Cleanups) {
+        cleanups.retain(|_, tx| !tx.is_closed());
+        while !cleanups.is_empty() {
+            let Ok(Some(msg)) = self.rx.message().await else {
+                break;
+            };
+            if let Some(Reply::Cleanup(c)) = msg.frame {
+                let _ = confirm(&mut cleanups, c);
+            }
+        }
+    }
+
+    async fn serve(
+        reg: Arc<Registry>,
+        config: super::Connection,
+        addr: std::net::SocketAddr,
+        retired: Retired,
+        resolved: tokio::sync::watch::Receiver<std::collections::BTreeSet<std::net::SocketAddr>>,
+    ) {
+        let connect = || {
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                Self::connect(config.clone(), addr, &reg),
+            )
+        };
+        let Ok(Ok((mut link, mut rotate))) = connect().await else {
+            return;
+        };
+
+        loop {
+            let mut cleanups = Cleanups::new();
+            let replacement = {
+                let active = link.run(reg.clone(), &mut cleanups);
+                tokio::pin!(active);
+                loop {
+                    tokio::select! {
+                        _ = &mut active => return,
+                        _ = tokio::time::sleep_until(rotate) => {}
+                    }
+                    if resolved.borrow().contains(&addr) {
+                        // Hello can retire the previous stream before Welcome
+                        // reaches us. Finish that same bounded handshake.
+                        let pending = connect();
+                        tokio::pin!(pending);
+                        tokio::select! {
+                            new = &mut pending => if let Ok(Ok(pair)) = new { break pair },
+                            _ = &mut active => match pending.await {
+                                Ok(Ok(pair)) => break pair,
+                                _ => return,
+                            }
+                        }
+                    }
+                    rotate = Instant::now() + Duration::from_millis(500);
+                }
+            };
+            if let Ok(mut tasks) = retired.lock() {
+                while tasks.try_join_next().is_some() {}
+                if !cleanups.is_empty() {
+                    tasks.spawn(async move {
+                        let _ =
+                            tokio::time::timeout(Duration::from_secs(50), link.retire(cleanups))
+                                .await;
+                    });
+                }
+            }
+            (link, rotate) = replacement;
+        }
+    }
+}
+
 pub(super) async fn discover(reg: Arc<Registry>, config: super::Connection) {
     use std::collections::{BTreeMap, BTreeSet};
     let Ok(endpoint) = tonic::transport::Endpoint::from_shared(config.files[0].clone()) else {
@@ -440,6 +611,8 @@ pub(super) async fn discover(reg: Arc<Registry>, config: super::Connection) {
     let host = host.trim_matches(['[', ']']);
     let port = endpoint.uri().port_u16().unwrap_or(443);
     let mut streams = tokio::task::JoinSet::new();
+    let retired = Retired::default();
+    let (resolved, _) = tokio::sync::watch::channel(BTreeSet::new());
     let mut peers = BTreeMap::<std::net::SocketAddr, tokio::task::AbortHandle>::new();
     let mut refresh = tokio::time::interval(Duration::from_secs(3));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -463,31 +636,16 @@ pub(super) async fn discover(reg: Arc<Registry>, config: super::Connection) {
         };
         let addresses = addresses.collect::<BTreeSet<_>>();
         peers.retain(|_, task| !task.is_finished());
-        // Preserve established streams on a transient DNS omission. The
-        // worker rotates them and a retired address is not dialed again.
+        resolved.send_replace(addresses.clone());
         for addr in addresses {
             peers.entry(addr).or_insert_with(|| {
-                let config = config.clone();
-                let reg = reg.clone();
-                streams.spawn(async move {
-                    let bytes = config.queue.reply_bytes();
-                    let Ok(Ok(endpoint)) =
-                        tokio::task::spawn_blocking(move || config.dial(Some(addr))).await
-                    else {
-                        return;
-                    };
-                    let Ok(channel) = endpoint.connect().await else {
-                        return;
-                    };
-                    if let Ok(Ok(link)) = tokio::time::timeout(
-                        Duration::from_secs(2),
-                        Link::open(&reg, channel, bytes),
-                    )
-                    .await
-                    {
-                        let _ = link.run(reg).await;
-                    }
-                })
+                streams.spawn(Link::serve(
+                    reg.clone(),
+                    config.clone(),
+                    addr,
+                    retired.clone(),
+                    resolved.subscribe(),
+                ))
             });
         }
     }

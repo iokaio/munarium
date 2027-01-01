@@ -259,6 +259,22 @@ async fn upload(
     tx: &mpsc::Sender<v1::RunRequest>,
     sent: &mut bool,
 ) -> Result<bool, Value> {
+    upload_from(Table::Store(store), key, open, program, tx, sent).await
+}
+
+enum Table<'a> {
+    Store(&'a dyn SourceStore),
+    Prepared(super::staging::Prepared),
+}
+
+async fn upload_from(
+    table: Table<'_>,
+    key: &SourceKey,
+    open: &v1::Open,
+    program: &[u8],
+    tx: &mpsc::Sender<v1::RunRequest>,
+    sent: &mut bool,
+) -> Result<bool, Value> {
     let mut windows = Windows {
         tx,
         program: Some(program.to_vec()),
@@ -267,17 +283,14 @@ async fn upload(
         sent,
         closed: false,
     };
-    let read = store.read_to(key, open.table_bytes, &mut windows).await;
+    let read = match table {
+        Table::Store(store) => store.read_to(key, open.table_bytes, &mut windows).await,
+        Table::Prepared(prepared) => prepared.read_to(&mut windows).await,
+    };
     if windows.closed {
         return Ok(false);
     }
-    read.map_err(|error| match error {
-        SourceReadError::Integrity => problem::mismatch(false),
-        SourceReadError::Busy | SourceReadError::StageTimeout => {
-            custom_problem(CustomError::overloaded())
-        }
-        SourceReadError::Store(_) => storage(),
-    })?;
+    read.map_err(read_problem)?;
     match std::mem::take(&mut windows.hash).finish(open.table_bytes) {
         SourceDigest::Complete { sha256, .. } if sha256 == key.content_hash => {}
         _ => return Err(problem::mismatch(false)),
@@ -335,33 +348,133 @@ impl Progress {
     }
 }
 
+use wire::v2;
+pub(super) struct Execution<'a> {
+    pub request: &'a Request,
+    pub artifact: &'a EvidenceArtifact,
+    pub open: v1::Open,
+    pub source: &'a [u8],
+    pub key: SourceKey,
+    pub prepared: super::staging::Prepared,
+    pub progress: &'a mut Progress,
+}
+
+pub(super) struct Transfer {
+    tx: mpsc::Sender<v1::RunRequest>,
+    replies: tonic::Streaming<v2::TransferReply>,
+    pub until: tokio::time::Instant,
+}
+
+impl Transfer {
+    pub(super) async fn bind(channel: Channel, bind: &v2::Bind) -> Option<Self> {
+        use v2::transfer_request::Frame;
+        let (tx, rx) = mpsc::channel(1);
+        // No sender escapes before Ready. Sharing the v1 payload types
+        // keeps the same integrity and length checks in both protocols.
+        let first = v2::TransferRequest {
+            frame: Some(Frame::Bind(bind.clone())),
+        };
+        let requests =
+            tokio_stream::once(first).chain(ReceiverStream::new(rx).map(|r: v1::RunRequest| {
+                v2::TransferRequest {
+                    frame: r.frame.map(|f| match f {
+                        v1::run_request::Frame::Open(o) => Frame::Open(o),
+                        v1::run_request::Frame::Program(bytes) => Frame::Program(bytes),
+                        v1::run_request::Frame::Table(bytes) => Frame::Table(bytes),
+                    }),
+                }
+            }));
+        let sent = tokio::time::Instant::now();
+        let mut replies = v2::queue_client::QueueClient::new(channel)
+            .transfer(requests)
+            .await
+            .ok()?
+            .into_inner();
+        let first = replies.message().await.ok()??;
+        match wire::queue::before_ready(bind, first).ok()? {
+            wire::queue::Admission::Ready(ready) => Some(Self {
+                tx,
+                replies,
+                until: sent + Duration::from_millis(ready.lifetime_ms.into()),
+            }),
+            wire::queue::Admission::Requeue(_) => None,
+        }
+    }
+
+    pub(super) async fn execute(
+        self,
+        welcome: &v2::Welcome,
+        execution: Execution<'_>,
+    ) -> Result<Value, Value> {
+        let Execution {
+            request,
+            artifact,
+            open,
+            source,
+            key,
+            prepared,
+            progress,
+        } = execution;
+        let Self {
+            tx, mut replies, ..
+        } = self;
+        send(&tx, v1::run_request::Frame::Open(open.clone())).await?;
+        progress.in_flight = true;
+        let admission = replies
+            .message()
+            .await
+            .map_err(transport)?
+            .ok_or_else(problem::unavailable)?;
+        if let Err(f) = wire::queue::after_open(welcome, admission) {
+            drop(tx);
+            if replies.message().await.map_err(transport)?.is_some() {
+                return Err(problem::unavailable());
+            }
+            return Err(problem::worker(&f, &open.profile));
+        }
+        let digest = progress.admitted(&welcome.worker_sha256, welcome.worker_sha256.clone())?;
+        let uploaded = upload_from(
+            Table::Prepared(prepared),
+            &key,
+            &open,
+            source,
+            &tx,
+            &mut progress.sent,
+        )
+        .await?;
+        drop(tx);
+        let replies = replies.map(|result| {
+            result.map(|r| v1::RunReply {
+                frame: match r.frame {
+                    Some(v2::transfer_reply::Frame::Done(d)) => Some(v1::run_reply::Frame::Done(d)),
+                    _ => None,
+                },
+            })
+        });
+        let done = progress.finish(replies, &digest, uploaded).await?;
+        request.result(artifact, &open, source, progress, done)
+    }
+}
+
+pub(super) fn read_problem(error: SourceReadError) -> Value {
+    match error {
+        SourceReadError::Integrity => problem::mismatch(false),
+        SourceReadError::Busy | SourceReadError::StageTimeout => {
+            custom_problem(CustomError::overloaded())
+        }
+        SourceReadError::Store(_) => storage(),
+    }
+}
+
 impl Request {
-    pub(super) async fn compute(
+    pub(super) fn worker_open(
         &self,
         artifact: &EvidenceArtifact,
         profile: &str,
         source: &[u8],
         output_bytes: usize,
-        progress: &mut Progress,
-    ) -> Result<Value, Value> {
-        use v1::{run_reply::Frame as Reply, run_request::Frame};
+    ) -> Result<v1::Open, Value> {
         let m = &artifact.manifest;
-        let config = self
-            .state
-            .mcp
-            .settings
-            .compute
-            .as_ref()
-            .ok_or_else(problem::unavailable)?;
-        let worker = tokio::time::timeout(Duration::from_secs(2), config.compatible())
-            .await
-            .ok()
-            .flatten()
-            .ok_or_else(problem::unavailable)?;
-        if profile == wire::LARGE && !worker.large {
-            return Err(problem::worker_without_large());
-        }
-        let mut client = worker.client;
         let hash = m
             .artifact_hash
             .strip_prefix("sha256:")
@@ -382,6 +495,36 @@ impl Request {
                 .saturating_duration_since(tokio::time::Instant::now())
                 .as_millis() as u64,
         };
+
+        Ok(open)
+    }
+
+    pub(super) async fn compute(
+        &self,
+        artifact: &EvidenceArtifact,
+        profile: &str,
+        source: &[u8],
+        output_bytes: usize,
+        progress: &mut Progress,
+    ) -> Result<Value, Value> {
+        use v1::{run_reply::Frame as Reply, run_request::Frame};
+        let config = self
+            .state
+            .mcp
+            .settings
+            .compute
+            .as_ref()
+            .ok_or_else(problem::unavailable)?;
+        let worker = tokio::time::timeout(Duration::from_secs(2), config.compatible())
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(problem::unavailable)?;
+        if profile == wire::LARGE && !worker.large {
+            return Err(problem::worker_without_large());
+        }
+        let mut client = worker.client;
+        let open = self.worker_open(artifact, profile, source, output_bytes)?;
         wire::validate_open(&open).map_err(|e| problem::worker(&e, profile))?;
         let (tx, rx) = mpsc::channel(1);
         send(&tx, Frame::Open(open.clone())).await?;
@@ -414,8 +557,12 @@ impl Request {
             _ => return Err(problem::unavailable()),
         };
         // Never open or fetch the object until this worker admits its lengths.
-        let key = SourceKey::new(&self.admission.tenant_id, &artifact.blob_path, hash)
-            .map_err(|_| storage())?;
+        let key = SourceKey::new(
+            &self.admission.tenant_id,
+            &artifact.blob_path,
+            &hex::encode(&open.artifact_sha256),
+        )
+        .map_err(|_| storage())?;
         let store = self.state.source_store();
         let sent = upload(store.as_ref(), &key, &open, source, &tx, &mut progress.sent).await;
         drop(tx);
@@ -431,7 +578,20 @@ impl Request {
                 return Err(problem);
             }
         };
-        let mut done = progress.finish(replies, &digest, uploaded).await?;
+        let done = progress.finish(replies, &digest, uploaded).await?;
+        self.result(artifact, &open, source, progress, done)
+    }
+
+    fn result(
+        &self,
+        artifact: &EvidenceArtifact,
+        open: &v1::Open,
+        source: &[u8],
+        progress: &mut Progress,
+        mut done: v1::Done,
+    ) -> Result<Value, Value> {
+        let m = &artifact.manifest;
+        let profile = &open.profile;
         // Check the original counters before converting microseconds or
         // recording any measurements. PostgreSQL BIGINT is signed.
         if [
@@ -446,7 +606,7 @@ impl Request {
         {
             return Err(problem::unavailable());
         }
-        let valid = wire::validate_done(&open, &done);
+        let valid = wire::validate_done(open, &done);
         let outcome = done.outcome.take();
         let rows = done.rows_read;
         progress.done = Some(done);

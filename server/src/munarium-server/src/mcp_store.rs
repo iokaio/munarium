@@ -295,6 +295,20 @@ pub async fn admit(
     a: &Admission,
     keyed: Option<KeyedRequest<'_>>,
 ) -> std::result::Result<Admitted, AdmissionFailure> {
+    admit_with_queue(state, a, keyed, None).await
+}
+
+/// Install the recovery record in the invocation transaction, before an
+/// owner can disappear. Only references, sizes and digests go to the queue.
+pub(crate) async fn admit_with_queue(
+    state: &crate::state::AppState,
+    a: &Admission,
+    keyed: Option<KeyedRequest<'_>>,
+    queue: Option<(
+        munarium_store_pg::compute::queue::Owner,
+        munarium_store_pg::compute::queue::Admission<'_>,
+    )>,
+) -> std::result::Result<Admitted, AdmissionFailure> {
     let Some(pool) = state.pg_pool() else {
         return Err(AdmissionFailure::NoStore);
     };
@@ -319,6 +333,9 @@ pub async fn admit(
         let outcome = match &keyed {
             None => {
                 insert_admission(&mut tx, a, None).await.map_err(st)?;
+                if let Some((owner, run)) = queue {
+                    owner.prepare(&mut tx, run).await.map_err(st)?;
+                }
                 Admitted::Read
             }
             Some(k) => {

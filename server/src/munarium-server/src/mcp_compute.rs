@@ -10,7 +10,15 @@ use registry::Registry;
 mod run;
 mod schema;
 mod settings;
+mod staging;
 mod worker;
+
+struct StageInput<'a> {
+    state: &'a AppState,
+    key: munarium_core::sources::SourceKey,
+    bytes: u64,
+    deadline: tokio::time::Instant,
+}
 pub(crate) use schema::output_schema;
 pub(crate) use settings::{check_reply_size, Connection};
 
@@ -36,6 +44,7 @@ use tokio::time::{timeout_at, Instant};
 #[cfg(test)]
 pub(crate) fn test_config() -> Connection {
     Connection {
+        rotation: None,
         files: Default::default(),
         queue: queue_settings::QueueSettings::read(&|_| None).unwrap(),
         large: false,
@@ -80,14 +89,18 @@ pub(crate) async fn start_queue(
             2 * required
         )));
     }
-    let reg = Registry::register(pool, env, &connection.queue)
-        .await
-        .map_err(|e| match e {
-            sqlx::Error::Protocol(reason) if reason.starts_with(registry::POLICY_ERROR) => {
-                KernelError::InvalidInput(reason)
-            }
-            _ => KernelError::Storage("Could not register the Code Mode queue".into()),
-        })?;
+    let reg = tokio::time::timeout(
+        Duration::from_secs(2),
+        Registry::register(pool, env, &connection.queue),
+    )
+    .await
+    .map_err(|_| KernelError::Storage("Code Mode registration timed out".into()))?
+    .map_err(|e| match e {
+        sqlx::Error::Protocol(reason) if reason.starts_with(registry::POLICY_ERROR) => {
+            KernelError::InvalidInput(reason)
+        }
+        _ => KernelError::Storage("Could not register the Code Mode queue".into()),
+    })?;
     let (current, owner) = tokio::sync::watch::channel(Some(reg.clone()));
     state
         .mcp
@@ -150,6 +163,17 @@ impl Deadline {
 /// The time for one call in seconds. The operator's limit can shorten it.
 fn call_time(settings: &mcp::McpSettings, seconds: u64) -> Duration {
     Duration::from_secs(settings.call_deadline_secs.min(seconds))
+}
+
+/// Never spend the execution budget waiting for a queue place.
+fn queue_wait(state: &AppState, seconds: u64) -> Duration {
+    let settings = &state.mcp.settings;
+    let Some(c) = settings.compute.as_ref().filter(|c| c.queue.selected) else {
+        return Duration::ZERO;
+    };
+    Duration::from_millis(c.queue.wait_ms as u64).min(Duration::from_secs(
+        settings.call_deadline_secs.saturating_sub(seconds),
+    ))
 }
 
 impl Request {
@@ -282,8 +306,14 @@ impl Request {
         .too_large
     }
 
-    async fn admit(&self) -> Result<(), mcp_store::AdmissionFailure> {
-        mcp_store::admit(&self.state, &self.admission, None)
+    async fn admit(
+        &self,
+        queue: Option<(
+            munarium_store_pg::compute::queue::Owner,
+            munarium_store_pg::compute::queue::Admission<'_>,
+        )>,
+    ) -> Result<(), mcp_store::AdmissionFailure> {
+        mcp_store::admit_with_queue(&self.state, &self.admission, None, queue)
             .await
             .inspect_err(|failure| {
                 self.state.metrics.inc(
@@ -323,7 +353,7 @@ impl Request {
 
     async fn describe(&self, page: Option<(usize, String)>) -> Result<Value, Value> {
         let invocation = &self.admission.invocation_id;
-        if let Err(failure) = self.admit().await {
+        if let Err(failure) = self.admit(None).await {
             if matches!(
                 failure,
                 mcp_store::AdmissionFailure::LostAck | mcp_store::AdmissionFailure::Deadline
@@ -436,16 +466,18 @@ pub(crate) async fn call(
         Ok(a) => a,
         Err(p) => return refused("invalid", p),
     };
-    // A v2 deployment never falls through to the v1 Run RPC.
-    if args.program.is_some() && state.mcp.queue.get().is_some() {
-        return refused("refused", problem::unavailable());
-    }
     if args.program.is_some() && state.mcp.settings.execution == mcp::Execution::RecoveryOnly {
         return refused("refused",custom_problem(CustomError::mcp_tool_unavailable(
             "MUNARIUM_MCP_EXECUTION=recovery-only disables Code Mode runs. Describe is available.")));
     }
     let deadline = Deadline {
-        first: started + call_time(&state.mcp.settings, 15),
+        first: started
+            + call_time(&state.mcp.settings, 15)
+            + if args.program.is_some() {
+                queue_wait(state, 15)
+            } else {
+                Duration::ZERO
+            },
         moved: Default::default(),
     };
     let request = Request {

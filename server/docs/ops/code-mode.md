@@ -151,7 +151,7 @@ port can still fill the queue or saturate the network. The kernel can
 then drop new connections from Server too. Restrict access with a network
 policy or a private Docker network.
 
-If the connection closes or is refused during setup or the compatibility
+In the legacy protocol, if the connection closes during setup or the compatibility
 check, Server tries to reconnect. All attempts share a limit of two seconds
 or the remaining request time, whichever is shorter. Once Server starts
 `Run`, it never retries the program automatically.
@@ -163,7 +163,7 @@ An invalid replacement marks it unready. Check readiness after rotation.
 Existing calls keep their original connections. Replacing the files at
 the same paths requires no restart.
 
-Set a 1 GiB worker container memory limit to cover the supervisor, both
+For legacy workers, set a 1 GiB container memory limit to cover the supervisor, both
 32 MiB uploads and two children with 256 MiB each for writable private
 data. Each child has an 8 MiB stack limit and core dumps disabled.
 The worker samples the Linux high-water mark (`VmHWM`) and the page tables
@@ -190,16 +190,18 @@ configuration and never waits for a worker probe.
 Set a queue name explicitly to select the v2 connection protocol. Server
 registers the policy in PostgreSQL before serving MCP. All replicas must
 agree on the inputs, including the per-Server allowance when the length is
-automatic. An existing policy is never overwritten at startup. The first
-registration creates a disabled gate. This step connects workers only.
-Keep admission disabled until the matching request path has been deployed.
+automatic. A successful registration enables the matching queue, including
+one previously registered for connections only. No database command is
+needed to start it. The installation and tenant switches and grants below
+still govern use. With an explicit queue length you can change the MCP
+request pool without changing queue policy.
 Omitting the queue name retains the legacy protocol during the transition.
 There is no fallback from a failed v2 connection.
 
 | Setting | Default and scope |
 |---|---|
 | `MUNARIUM_COMPUTE_QUEUE` | Unset. Set a name such as `default` within the deployment environment |
-| `MUNARIUM_COMPUTE_CONNECTIONS` | `16` per worker, including overlapping connections during updates and rotation |
+| `MUNARIUM_COMPUTE_CONNECTIONS` | `16` per worker, including overlapping connections during updates and rotation. Allow up to six connections per Server on a worker offering large runs, or two for standard only, plus update overlap. |
 | `MUNARIUM_COMPUTE_QUEUE_LENGTH` | `0` derives the queue length from live Servers times a quarter of each Server's MCP request pool, rounded down with at least one place per Server |
 | `MUNARIUM_COMPUTE_QUEUE_TENANT` | `0` gives each tenant a quarter of the queue, rounded down with at least one place |
 | `MUNARIUM_COMPUTE_TOKEN_RUNS` | `0` gives each token a quarter of its tenant's share, at least one, from enqueue through execution and cleanup |
@@ -245,6 +247,34 @@ With a worker configured, `MUNARIUM_MCP_RESULT_MAX_BYTES` must be at least
 metadata must fit too. See the [Server settings reference](../reference/settings.md)
 for the ordinary MCP defaults.
 
+### Waiting for a worker
+
+A worker offers room when the program and table fit its remaining resources.
+Server holds the caller and program in memory. PostgreSQL holds references,
+sizes and digests for ordering and recovery. A replica can only send work
+for its own callers. Losing that replica ends those calls. The database
+records the outcome, but another replica cannot resume the program.
+
+The wait includes evidence preparation. PostgreSQL tables are staged
+before a worker can claim them. Object reads start after admission.
+With the default 30-second wait, allow at least 45 seconds for a standard
+request or 75 seconds for a large request, plus network time on clients
+and gateways. Server subtracts the full 15 or 45 seconds from
+`MUNARIUM_MCP_CALL_DEADLINE_SECS` before allocating wait time. A call
+deadline no longer than the execution budget leaves no time to queue.
+Set client timeouts accordingly. Disconnecting while waiting cancels the
+call and frees its place.
+
+A full queue, a tenant or token at its limit, or an expired wait returns
+`overloaded` with a retry hint. Nothing ran. A worker that refuses before
+`Ready` can return the claim for a later attempt. After `Ready`, Server
+rechecks the evidence, rights, switch and credential under lock and commits
+a record that prevents reassignment. Only then can it send `Open`, the
+program or the table. If Server stops between commit and transmission,
+the run is lost. It is never sent a second time. Server checks authority
+again before release. Inspect the invocation before resubmitting an
+uncertain outcome. A new request creates a new invocation.
+
 ### Changing queue policy
 
 Use a maintenance window for a change to the registered inputs. Stop
@@ -281,9 +311,9 @@ COMMIT;
 Run with `ON_ERROR_STOP` in a fresh psql session. A missing or ambiguous
 queue, a live owner or a queue that has yet to drain stops the transaction.
 Roll back on error. The example returns 256, 64 and 16. Restart all Servers
-with the matching settings while the gate stays disabled. A mismatch names
-the settings to reconcile. Restore the previous enablement only after
-checking registration and worker connectivity on each replica.
+with matching settings. Registration enables the queue. A mismatch names
+the settings to reconcile. Resume traffic only after checking registration
+and worker connectivity on each replica.
 
 ## Enable one tenant
 
@@ -370,11 +400,11 @@ on the next call to a replica that sees the updated file.
 | Program | 8 KiB of UTF-8 |
 | Result | Up to 32 KiB of canonical JSON. A long list of denied columns lowers `limits.output_bytes`. Nesting depth up to 64, error text up to 1 KiB. |
 | Memory | 128 MiB guest, 256 MiB per child for writable private data |
-| Time | 10 seconds for the child including startup. The request ends at the earlier of 15 seconds and `MUNARIUM_MCP_CALL_DEADLINE_SECS` |
-| Concurrency | Two slots per worker replica, one active run per token across Server replicas |
+| Time | 10 seconds for the child including startup. 15 seconds for the request after any queue wait, subject to `MUNARIUM_MCP_CALL_DEADLINE_SECS` |
+| Concurrency | Queue limits and available worker resources in v2. Two slots per worker replica and one active run per token in legacy mode |
 
-Server must send the opening message (`Open`) within 5 seconds. The
-worker holds no slot while waiting for it. Before accepting any program
+In legacy mode Server must send the opening message (`Open`) within 5 seconds.
+In queue mode the worker reserves resources at `Ready` for up to one second. Before accepting any program
 or table bytes, the worker checks the declared sizes.
 
 | Field in `Open` | Maximum | Problem if exceeded | Limit name |
@@ -469,8 +499,8 @@ containment check, its load test and the accuracy evaluation have passed.
 |---|---|
 | Input | One complete `canon@1` CSV table, 1,000,000 rows, 256 MiB |
 | Memory | 512 MiB guest, 1 GiB for the child |
-| Time | 30 seconds for the child including startup. The request ends at the earlier of 45 seconds and `MUNARIUM_MCP_CALL_DEADLINE_SECS` |
-| Concurrency | One run per worker replica, with no other run beside it |
+| Time | 30 seconds for the child including startup. 45 seconds for the request after any queue wait, subject to `MUNARIUM_MCP_CALL_DEADLINE_SECS` |
+| Concurrency | Large and standard runs can share a v2 worker when both fit. A legacy worker runs one large program at a time, alone |
 
 Columns, program, result and the work for each byte of the table are the same as
 in the standard profile.
@@ -489,7 +519,10 @@ Two settings must agree:
 4. Set `MUNARIUM_COMPUTE_LARGE=enabled` on every Server replica and restart it.
    Server does not start with this setting and without the four worker settings.
 5. Let proxies and MCP clients wait longer than 45 seconds for a reply.
-   `MUNARIUM_MCP_CALL_DEADLINE_SECS` must not be below 45.
+   In queue mode set `MUNARIUM_MCP_CALL_DEADLINE_SECS` to at least 75
+   seconds for the default 30-second wait plus the 45-second request.
+   Increase the client and proxy deadlines to cover both and network time.
+   The legacy path requires at least 45 seconds.
 
 The [Helm chart](../../deploy/helm/munarium/README.md#compute-worker)
 sets both sides with `compute.large`. With Docker Compose add
@@ -542,7 +575,7 @@ its name as `unlisted` when exporting earlier MCP invocation records.
 | `scope-missing` or only `get_evidence` appears | Check all three scopes, the switch and worker settings in Credential preview and Tool sets. |
 | `mcp-tool-unavailable` | Check the switch, file state, worker configuration and set membership. With `MUNARIUM_MCP_EXECUTION=recovery-only`, `run` is disabled and `describe` remains available. |
 | `compute-unavailable` | Check worker health, name, CA, certificate pair and protocol compatibility. For a large table check `COMPUTE_LARGE` on the worker. |
-| `rate-limited` or `overloaded` | Wait up to 17 seconds (47 with large tables) for the active run or its cleanup. A renewed token counts separately. The worker has no queue, so try again when a slot is free. |
+| `rate-limited` or `overloaded` | Check the queue, tenant and token limits and follow the retry hint. In legacy mode allow up to 17 seconds (47 with large tables) for a run and cleanup. |
 | Evidence access refused | Check the tenant, evidence permissions and credential status. A listing proves no access to a particular artifact. |
 | `evidence-not-computable` or `evidence-incomplete` | Inspect `describe`, the declaration and the CSV header and count. Use a complete supported table. Parquet is unsupported. |
 | `evidence-hash-mismatch` | Repeat `describe` to check the submitted hash. If stored bytes disagree with the manifest, stop using the artifact and investigate storage integrity. |

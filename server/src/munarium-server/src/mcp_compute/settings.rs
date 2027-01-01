@@ -6,6 +6,8 @@ use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 
 #[derive(Clone)]
 pub(crate) struct Connection {
+    #[cfg(test)]
+    pub(crate) rotation: Option<std::time::Duration>,
     pub(crate) queue: super::queue_settings::QueueSettings,
     pub(super) files: [String; 4],
     /// The operator allows tables above the standard limits.
@@ -54,6 +56,8 @@ impl Connection {
             ));
         };
         let connection = Self {
+            #[cfg(test)]
+            rotation: None,
             queue,
             files: [url, ca, cert, key],
             large,
@@ -116,6 +120,7 @@ impl Connection {
     #[cfg(test)]
     pub(crate) fn fixture(channel: tonic::transport::Channel) -> Self {
         Self {
+            rotation: None,
             queue: super::queue_settings::QueueSettings::read(&|_| None).unwrap(),
             files: Default::default(),
             large: false,

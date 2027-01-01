@@ -49,7 +49,7 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     ("munarium_direct_build_memory_wait_seconds_total", "counter", "Elapsed seconds pending direct build memory reservation."),
     ("munarium_cache_entries", "gauge", "Entries held by each observed process cache."),
     ("munarium_cache_bytes", "gauge", "Resident payload bytes where the cache tracks them."),
-    ("munarium_download_disk_bytes", "gauge", "Bytes currently reserved for staging original downloads and evidence uploads."),
+    ("munarium_download_disk_bytes", "gauge", "Bytes currently reserved for staging original downloads, evidence uploads and Code Mode tables."),
     ("munarium_download_disk_peak_bytes", "gauge", "Highest simultaneous staging disk reservation in bytes since process start."),
     ("munarium_download_disk_refusals_total", "counter", "Staging disk reservations refused since process start."),
     ("munarium_direct_build_memory_bytes", "gauge", "Preparation bytes held by spooled direct builds."),

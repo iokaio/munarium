@@ -42,22 +42,22 @@ pub async fn register_policy(
     .await?;
     let [length, tenant, token] = policy.configured;
     sqlx::query(
-        "INSERT INTO cq_gate(queue_id,max_waiting,tenant_max,token_max,wait_ms,
+            "INSERT INTO cq_gate(queue_id,max_waiting,tenant_max,token_max,wait_ms,
                      configured_length,configured_tenant,configured_token,per_server,
-                     waiting_target,tenant_target,token_target)
-                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$2,$3,$4) ON CONFLICT(queue_id) DO NOTHING",
-    )
-    .bind(queue)
-    .bind(policy.waiting)
-    .bind(policy.tenant)
-    .bind(policy.token)
-    .bind(policy.wait_ms)
-    .bind(length)
-    .bind(tenant)
-    .bind(token)
-    .bind(policy.per_server)
-    .execute(&mut **tx)
-    .await?;
+                     waiting_target,tenant_target,token_target,enabled)
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$2,$3,$4,true) ON CONFLICT(queue_id) DO NOTHING",
+        )
+        .bind(queue)
+        .bind(policy.waiting)
+        .bind(policy.tenant)
+        .bind(policy.token)
+        .bind(policy.wait_ms)
+        .bind(length)
+        .bind(tenant)
+        .bind(token)
+        .bind(policy.per_server)
+        .execute(&mut **tx)
+        .await?;
     let registered: StoredPolicy = sqlx::query_as(
         "SELECT policy_epoch,wait_ms,configured_length,configured_tenant,
                             configured_token,per_server FROM cq_gate WHERE queue_id=$1",
@@ -142,20 +142,18 @@ pub async fn primary(pool: &PgPool, owner: Owner) -> sqlx::Result<(String, DateT
     .await
 }
 
-/// The control link acknowledges cleanup without reading a result row.
-pub async fn acknowledge_cleanup(
-    pool: &PgPool,
+/// Called only after the registering Server has checked the stored policy.
+pub async fn enable_gate(
+    tx: &mut Transaction<'_, Postgres>,
     queue: i64,
-    worker: Uuid,
-    ticket: i64,
-    generation: i64,
+    epoch: i64,
 ) -> sqlx::Result<()> {
-    sqlx::query("SELECT cq_cleaned_v2($1,$2,$3,$4)")
-        .bind(queue)
-        .bind(worker)
-        .bind(ticket)
-        .bind(generation)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "UPDATE cq_gate SET enabled=true WHERE queue_id=$1 AND policy_epoch=$2 AND NOT enabled",
+    )
+    .bind(queue)
+    .bind(epoch)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }

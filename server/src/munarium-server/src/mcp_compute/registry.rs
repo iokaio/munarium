@@ -12,21 +12,24 @@ use uuid::Uuid;
 pub(super) const POLICY_ERROR: &str = "Code Mode queue limits differ for";
 pub(crate) type ActiveOwner = tokio::sync::watch::Receiver<Option<Arc<Registry>>>;
 
+type WorkerSamples =
+    std::collections::HashMap<Uuid, (munarium_compute_wire::v2::Capacity, Instant)>;
+
 pub(crate) struct Registry {
+    pub(super) samples: std::sync::Mutex<WorkerSamples>,
+    pub(super) demand: tokio::sync::watch::Sender<()>,
     pub(super) owner: Owner,
     pub(super) pool: PgPool,
     pub(super) environment: String,
     pub(super) name: String,
     current: tokio::sync::watch::Sender<Option<(i32, i32, i32)>>,
     pub(super) sessions: std::sync::Mutex<std::collections::HashMap<Uuid, (Uuid, String)>>,
-    pub(super) waiters: std::sync::Mutex<
-        std::collections::HashMap<String, tokio::sync::mpsc::Sender<super::links::Grant>>,
-    >,
+    pub(super) waiters: std::sync::Mutex<std::collections::HashMap<String, super::links::Waiter>>,
 }
 
 impl Registry {
-    /// A fresh migration has no enabled gate. Only an operator can activate
-    /// a queue. Never overwrite another replica's policy on startup.
+    /// Opting into queue mode registers the transport. Installation,
+    /// tool-set and tenant authorization still guard each invocation.
     pub(super) async fn register(
         pool: &PgPool,
         environment: String,
@@ -68,6 +71,9 @@ impl Registry {
                 differences.join(", ")
             )));
         }
+        // A links-only installation may already have registered the same
+        // policy with its gate dormant. Never change a differing policy.
+        store::enable_gate(&mut tx, queue, epoch).await?;
         let owner = Owner {
             queue,
             epoch,
@@ -83,6 +89,8 @@ impl Registry {
             name: policy.name.clone(),
             current: policy.current.clone(),
             sessions: Default::default(),
+            samples: Default::default(),
+            demand: tokio::sync::watch::channel(()).0,
             waiters: Default::default(),
         }))
     }
@@ -150,12 +158,18 @@ impl Registry {
             let mut delay = Duration::from_millis(250);
             loop {
                 tokio::time::sleep(delay).await;
-                if let Ok(next) =
-                    Self::register(&self.pool, self.environment.clone(), &connection.queue).await
-                {
-                    self = next;
-                    current.send_replace(Some(self.clone()));
-                    break;
+                let join = Self::register(&self.pool, self.environment.clone(), &connection.queue);
+                match tokio::time::timeout(Duration::from_secs(2), join).await {
+                    Ok(Ok(next)) => {
+                        self = next;
+                        current.send_replace(Some(self.clone()));
+                        break;
+                    }
+                    Ok(Err(sqlx::Error::Protocol(msg))) if msg.starts_with(POLICY_ERROR) => {
+                        tracing::warn!("{msg}")
+                    }
+                    Ok(Err(_)) => tracing::warn!("Code Mode registration failed in PostgreSQL"),
+                    Err(_) => tracing::warn!("Code Mode registration timed out"),
                 }
                 delay = (delay * 2).min(Duration::from_secs(10));
             }
@@ -168,13 +182,15 @@ impl Registry {
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            match self.owner.heartbeat(&self.pool).await {
-                Ok(true) => {}
-                Ok(false) => {
+            match tokio::time::timeout(Duration::from_secs(2), self.owner.heartbeat(&self.pool))
+                .await
+            {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false)) => {
                     tracing::warn!("Code Mode owner retired, reconnecting under a new identity");
                     return;
                 }
-                Err(_) => tracing::warn!("Code Mode owner renewal unavailable"),
+                Ok(Err(_)) | Err(_) => tracing::warn!("Code Mode owner renewal unavailable"),
             }
         }
     }
@@ -221,7 +237,13 @@ mod tests {
         );
         let old = first.owner;
         let (tx, mut waiting) = tokio::sync::mpsc::channel(1);
-        first.waiters.lock().unwrap().insert("test".to_owned(), tx);
+        first.waiters.lock().unwrap().insert(
+            "test".to_owned(),
+            super::super::links::Waiter {
+                tx,
+                large_since: None,
+            },
+        );
         let (current, mut handle) = tokio::sync::watch::channel(Some(first.clone()));
         sqlx::query("UPDATE cq_owner SET dead_at=clock_timestamp() WHERE queue_id=$1 AND owner=$2")
             .bind(old.queue)

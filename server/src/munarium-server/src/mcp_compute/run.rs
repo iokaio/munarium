@@ -2,8 +2,11 @@
 //! One owned task per request. Losing the client drops both worker streams
 //! but never drops an admission commit or the subsequent completion write.
 use super::*;
+mod admission;
+use compute::queue::{Admission as QueueAdmission, LockedRun};
 use futures_util::FutureExt;
 use munarium_core::evidence::{EvidenceArtifact, EvidenceState};
+use munarium_store_pg::compute::queue;
 use munarium_store_pg::{compute, evidence};
 use std::panic::AssertUnwindSafe;
 use tokio::sync::oneshot;
@@ -17,6 +20,8 @@ struct Run {
     digest: String,
     progress: worker::Progress,
     admitted: bool,
+    registry: Option<Arc<Registry>>,
+    cleanup: Option<admission::Cleanup>,
 }
 
 /// Part of even a one-second call, for the release transaction.
@@ -29,7 +34,28 @@ impl Request {
 
     pub(super) async fn run(self, program: contract::Program<'_>) -> Reply {
         let (tx, rx) = oneshot::channel();
+        let registry = if self
+            .state
+            .mcp
+            .settings
+            .compute
+            .as_ref()
+            .is_some_and(|c| c.queue.selected)
+        {
+            Some(
+                self.state
+                    .mcp
+                    .queue
+                    .get()
+                    .and_then(|w| w.borrow().clone())
+                    .ok_or_else(problem::unavailable)?,
+            )
+        } else {
+            None
+        };
         let run = Run {
+            registry,
+            cleanup: None,
             request: self,
             hash: program.hash.into(),
             source: program.source.into(),
@@ -71,7 +97,7 @@ impl Run {
         let profile = contract::eligible(&artifact.manifest, r.large())
             .inspect_err(contract::record_refusal)?;
         if profile == munarium_compute_wire::LARGE {
-            let end = r.started + call_time(&r.state.mcp.settings, 45);
+            let end = r.started + call_time(&r.state.mcp.settings, 45) + queue_wait(&r.state, 45);
             let _ = r.deadline.moved.set(end);
         }
         let budget = r.column_budget(&artifact.manifest)?;
@@ -80,6 +106,11 @@ impl Run {
             artifact.manifest.schema.columns.len(),
             budget,
         )?;
+        if let Some(reg) = self.registry.clone() {
+            return self
+                .queued(reg, &artifact, profile, contract::output_budget(budget))
+                .await;
+        }
         let pool = r.state.pg_pool().ok_or_else(storage)?;
         if !compute::acquire(
             pool,
@@ -123,6 +154,9 @@ impl Run {
             }
         };
         let r = &self.request;
+        if let Some(cleanup) = self.cleanup.take() {
+            cleanup.confirm();
+        }
         if self.admitted {
             r.record()
                 .interaction(&r.admission.invocation_id, status(&reply), None);
@@ -136,7 +170,26 @@ impl Run {
         tx: &mut oneshot::Sender<Reply>,
     ) -> Result<(Reply, &'static str), Value> {
         let deadline = self.request.deadline.clone();
-        let admission = timeout_at(self.request.work_deadline(), self.request.admit()).await;
+        let queued = self.registry.as_ref().map(|reg| {
+            (
+                reg.owner,
+                QueueAdmission {
+                    invocation: &self.request.admission.invocation_id,
+                    evidence: &self.request.id,
+                    artifact_hash: &self.hash,
+                    program_sha256: &self.digest,
+                    program_bytes: self.source.len() as i64,
+                    remaining_ms: i32::try_from(
+                        self.request
+                            .work_deadline()
+                            .saturating_duration_since(Instant::now())
+                            .as_millis(),
+                    )
+                    .unwrap_or(i32::MAX),
+                },
+            )
+        });
+        let admission = timeout_at(self.request.work_deadline(), self.request.admit(queued)).await;
         let mut reply = match admission {
             Ok(Ok(())) => {
                 self.admitted = true;
@@ -253,6 +306,20 @@ impl Run {
         let r = &self.request;
         let a = &r.admission;
         let mut db = self.completion_tx().await?;
+        let pending = match self.lock_queue(&mut db).await {
+            Ok(row) => row,
+            Err(sqlx::Error::RowNotFound)
+                if !self.progress.sent && *outcome == "refused" && reply.is_err() =>
+            {
+                // The reaper may have committed the refusal before our
+                // timer fired. No new write and no release of worker data.
+                let refused = compute::refusal_recorded(&mut db, &a.tenant_id, &a.invocation_id)
+                    .await
+                    .map_err(|_| self.audit())?;
+                return if refused { Ok(()) } else { Err(self.audit()) };
+            }
+            Err(_) => return Err(self.audit()),
+        };
         let mut keep = false;
         if self.progress.sent {
             let artifact = evidence::lock_for_compute(&mut db, &a.tenant_id, &r.id)
@@ -289,6 +356,9 @@ impl Run {
         if tx.is_closed() && *outcome != "cancelled" {
             return Err(problem::timeout());
         }
+        if let Some(run) = pending {
+            run.finish(&mut db, true).await.map_err(|_| self.audit())?;
+        }
         db.commit().await.map_err(|_| self.audit())?;
         #[cfg(test)]
         if r.state
@@ -320,6 +390,18 @@ impl Run {
         r.release_authority(db).await
     }
 
+    async fn lock_queue(
+        &self,
+        db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> sqlx::Result<Option<LockedRun>> {
+        match &self.registry {
+            Some(reg) => LockedRun::lock(db, reg.owner, &self.request.admission.invocation_id)
+                .await
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+
     async fn fallback(&self, reply: &Reply, outcome: &str) -> Result<(), ()> {
         #[cfg(test)]
         {
@@ -333,9 +415,22 @@ impl Run {
             }
         }
         let mut db = self.completion_tx().await.map_err(|_| ())?;
+        // A previous COMMIT may already have removed the queue row. Check
+        // the durable outcome before attempting a replacement audit write.
+        let pending = match self.lock_queue(&mut db).await {
+            Ok(run) => run,
+            Err(sqlx::Error::RowNotFound) => None,
+            Err(_) => return Err(()),
+        };
         let record = self.record(reply, outcome, false);
         if !record.withhold_unconfirmed(&mut db).await.map_err(|_| ())? {
+            if self.registry.is_some() && pending.is_none() {
+                return Err(());
+            }
             record.save(&mut db).await.map_err(|_| ())?;
+            if let Some(run) = pending {
+                run.finish(&mut db, true).await.map_err(|_| ())?;
+            }
         }
         db.commit().await.map_err(|_| ())
     }
@@ -372,7 +467,7 @@ impl Run {
             outcome,
             status: status(reply),
             program: keep.then_some(self.source.as_bytes()),
-            release: !self.progress.sent || !self.progress.in_flight,
+            release: self.registry.is_none() && (!self.progress.sent || !self.progress.in_flight),
         }
     }
 }

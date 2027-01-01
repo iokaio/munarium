@@ -96,7 +96,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 |---|---|---|---|---|---|
 | `MUNARIUM_METADATA_FILTER_MAX_VALUES` | unsigned integer | 16 | no | yes | Maximum entries per metadata filter list. |
 | `MUNARIUM_METADATA_FILTER_MAX_VALUE_BYTES` | bytes | 1024 | no | yes | Maximum UTF-8 bytes per metadata filter value. |
-| `MUNARIUM_DOWNLOAD_DISK_BYTES` | bytes | 137438953472 | no | yes | Shared temporary disk budget per process. Counts original download ranges and native REST evidence uploads until each staging file closes. |
+| `MUNARIUM_DOWNLOAD_DISK_BYTES` | bytes | 137438953472 | no | yes | Shared temporary disk budget per process. Counts original download ranges, native REST evidence uploads and Code Mode tables from PostgreSQL until each staging file closes. |
 | `MUNARIUM_REQUEST_MEMORY_BYTES` | bytes | half the container memory limit, minimum 1 GiB | no | yes | Process pool for large requests, replies and spooled direct builds. Builds may use up to half. Defaults to 1 GiB without a container limit. |
 | `MUNARIUM_AUDIT_MEMORY_BYTES` | bytes | one eighth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 128 MiB | no | yes | Memory per process for audit records from the start of their requests until they are written. A request without room for its record is refused before it starts. |
 | `MUNARIUM_EMBEDDING_CACHE_BYTES` | bytes | one eighth of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 64 MiB | no | yes | Memory per process for embedding responses that may be asked for again. The response unused for longest leaves first. Zero keeps none. |
@@ -301,7 +301,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 
 | Limit | Unit | Minimum | Default | Maximum | Outside the range | Set by | Description |
 |---|---|---|---|---|---|---|---|
-| `download.disk_bytes` | bytes | 1 | 137438953472 | none | refused | deployment operator | Temporary files for original downloads and native REST evidence uploads |
+| `download.disk_bytes` | bytes | 1 | 137438953472 | none | refused | deployment operator | Temporary files for original downloads, native REST evidence uploads and Code Mode staging |
 | `quota.ingested_bytes_per_day` | bytes | 0 | none | 9223372036854775807 | refused | tenant administrator | Content ingested during the current UTC day |
 | `quota.stored_bytes` | bytes | 0 | none | 9223372036854775807 | refused | tenant administrator | Current source and evidence content |
 | `quota.requests_per_minute` | requests | 0 | none | 9223372036854775807 | refused | tenant administrator | Requests granted across all replicas in the current UTC minute |

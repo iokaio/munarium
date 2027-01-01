@@ -208,3 +208,20 @@ pub async fn lock_tools(
     .fetch_optional(db)
     .await
 }
+
+/// Has recovery already recorded this refusal in both audit tables?
+pub async fn refusal_recorded(
+    db: &mut PgConnection,
+    tenant: &str,
+    invocation: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM mcp_compute_completions c JOIN mcp_invocations i
+                     USING (tenant_id, invocation_id) WHERE c.tenant_id=$1 AND c.invocation_id=$2
+                     AND i.outcome='refused' AND c.outcome='refused')",
+    )
+    .bind(tenant)
+    .bind(invocation)
+    .fetch_one(db)
+    .await
+}
