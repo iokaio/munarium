@@ -274,3 +274,95 @@ async fn grant_change_during_turn() {
     database!(url);
     policy_change_during_request(url, true).await;
 }
+
+// Hold both readers at the last statement before commit. The shared advisory
+// locks mark arrivals in this private database. Polling a separate gate keeps
+// the test independent of the 250 ms timeout on actual row lock waits.
+#[tokio::test]
+async fn concurrent_reuses_hold_answer_evidence_and_access_until_commit() {
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let client = Client::issued(url, true).await;
+    let f = &client.f;
+    client.query().await;
+    let id = client.approve().await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION pause_usage() RETURNS trigger LANGUAGE plpgsql AS $$
+         DECLARE deadline timestamptz := clock_timestamp() + interval '30 seconds';
+         BEGIN
+           IF current_setting('idle_in_transaction_session_timeout')::interval <= interval '0' THEN
+             RAISE EXCEPTION 'a disconnected reader could hold the queue indefinitely';
+           END IF;
+           PERFORM pg_advisory_xact_lock_shared(NEW.answer_id);
+           WHILE NOT pg_try_advisory_xact_lock_shared(-NEW.answer_id) LOOP
+             IF clock_timestamp() >= deadline THEN
+               RAISE EXCEPTION 'usage gate was never released';
+             END IF;
+             PERFORM pg_sleep(0.005);
+           END LOOP;
+           RETURN NEW;
+         END $$;
+         CREATE TRIGGER pause_usage AFTER INSERT ON certified_answer_usage
+         FOR EACH ROW EXECUTE FUNCTION pause_usage()",
+    )
+    .execute(f.pool())
+    .await
+    .unwrap();
+    let mut owner = f.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(-id.as_i64().unwrap())
+        .execute(&mut *owner)
+        .await
+        .unwrap();
+    let observe = async {
+        sqlx::raw_sql(
+            "DO $$
+             DECLARE deadline timestamptz := clock_timestamp() + interval '30 seconds';
+                     target text;
+             BEGIN
+               LOOP
+                 EXIT WHEN 2 = (SELECT count(DISTINCT pid) FROM pg_locks
+                   WHERE locktype='advisory' AND granted AND mode='ShareLock'
+                     AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                     AND classid=0 AND objsubid=1
+                     AND objid::bigint=(SELECT id FROM certified_answers WHERE state='certified'));
+                 IF clock_timestamp() >= deadline THEN
+                   RAISE EXCEPTION 'two reuses did not reach usage together';
+                 END IF;
+                 PERFORM pg_sleep(0.005);
+               END LOOP;
+               IF (SELECT pg_try_advisory_xact_lock(
+                     hashtextextended('certified-answer/' || tenant_id || '/' || id, 0))
+                   FROM certified_answers WHERE state='certified') THEN
+                 RAISE EXCEPTION 'readers did not join the withdrawal queue';
+               END IF;
+               FOREACH target IN ARRAY ARRAY['certified_answers','sources','collections',
+                   'access_tokens','application_registrations','application_grant_policies']
+               LOOP
+                 BEGIN
+                   EXECUTE format('SELECT FROM %I FOR UPDATE NOWAIT', target);
+                   RAISE EXCEPTION '% could change after the final check', target;
+                 EXCEPTION WHEN lock_not_available THEN NULL; END;
+               END LOOP;
+             END $$",
+        )
+        .execute(&mut *owner)
+        .await
+        .unwrap();
+        owner.commit().await.unwrap();
+    };
+    let (_, a, b) = tokio::join!(biased; observe, client.query(), client.query());
+    assert_eq!(a["certification"]["id"], id);
+    assert_eq!(b["certification"]["id"], id);
+    assert_eq!(f.count(), 1);
+    let uses: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM certified_answer_usage WHERE tenant_id=$1 AND answer_id=$2",
+    )
+    .bind(&f.tenant)
+    .bind(id.as_i64())
+    .fetch_one(f.pool())
+    .await
+    .unwrap();
+    assert_eq!(uses, 2);
+}

@@ -380,7 +380,7 @@ async fn same_ordinal_and_new_runbook() {
 
 // Observe in the owner's backend. The client runtime can be descheduled for
 // the entire 250 ms lock wait. Refresh activity for newly opened connections,
-// and require this fixture's FOR UPDATE on certified_answers, not a later
+// and require this fixture's RowShareLock on certified_answers, not a later
 // capture that can also wait for evidence after reuse has given up.
 async fn wait_for_certified_request(owner: &mut sqlx::PgConnection, seconds: u32) {
     sqlx::raw_sql(&format!(
@@ -896,4 +896,75 @@ async fn certified_usage_pages_preserve_the_opening_population() {
             .certified_answers,
         Some(2)
     );
+}
+
+#[tokio::test]
+async fn withdrawal_committed_while_reuse_waits_for_the_answer_wins() {
+    database!(url);
+    let f = Fixture::new(url).await;
+    let id = f.certified_query().await;
+    let mut owner = f.pool().begin().await.unwrap();
+    let result =
+        sqlx::query("UPDATE certified_answers SET state='withdrawn' WHERE tenant_id=$1 AND id=$2")
+            .bind(&f.tenant)
+            .bind(id.as_i64())
+            .execute(&mut *owner)
+            .await
+            .unwrap();
+    assert_eq!(result.rows_affected(), 1);
+    let answer = concurrent_question(owner, f.query(QUESTION)).await;
+    assert!(answer.get("certification").is_none());
+    assert_eq!(answer["content"]["answer"], TEXT);
+    assert_eq!(f.count(), 2);
+}
+
+#[tokio::test]
+async fn concurrent_stale_reuses_retire_the_answer_once() {
+    database!(url);
+    let f = Fixture::new(url).await;
+    let id = f.certified_query().await;
+    // Change a pinned row version without running the active-index trigger.
+    f.change("UPDATE index_versions SET manifest=manifest WHERE tenant_id=$1 AND active")
+        .await;
+    let (a, b) = tokio::join!(f.query(QUESTION), f.query(QUESTION));
+    assert!(a.get("certification").is_none());
+    assert!(b.get("certification").is_none());
+    assert_eq!(f.count(), 3);
+    f.assert_removed(&id).await;
+}
+
+#[tokio::test]
+async fn withdrawal_joins_the_reader_queue_before_locking_the_row() {
+    database!(url);
+    let f = Fixture::new(url).await;
+    let id = f.certified_query().await;
+    let path = format!("{LIST}/{id}/withdraw");
+    // Hold only a reader's queue position. The answer row itself is free.
+    let mut reader = f.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock_shared(
+           hashtextextended('certified-answer/' || tenant_id || '/' || id, 0))
+         FROM certified_answers WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(&f.tenant)
+    .bind(id.as_i64())
+    .fetch_one(&mut *reader)
+    .await
+    .unwrap();
+    let withdraw = |status| {
+        f.call(
+            "POST",
+            &path,
+            "reviewer",
+            "lee",
+            json!({"reason":"Recheck"}),
+            status,
+        )
+    };
+    withdraw(409).await;
+    assert_eq!(f.query(QUESTION).await["certification"]["id"], id);
+    reader.commit().await.unwrap();
+    withdraw(200).await;
+    assert!(f.query(QUESTION).await.get("certification").is_none());
+    assert_eq!(f.count(), 2);
 }

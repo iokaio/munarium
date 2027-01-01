@@ -87,6 +87,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.2 (unreleased)
 
+- Concurrent questions can reuse the same [certified answer](docs/guides/certified-answers.md)
+  without waiting for one another to finish checking the evidence. A withdrawal
+  still prevents any later decision to reuse that answer.
+
 - A slow log reader no longer holds up requests. The 1 MiB log queue
   discards the oldest waiting lines when full. A line larger than the queue
   is dropped whole. Check `munarium_log_dropped_lines_total` on the ops

@@ -47,6 +47,8 @@ on each replica. Each collection starts with the feature off.
    The evaluation runner does so for model answers. To withdraw approval,
    choose **Withdraw certification** and enter a reason, or send
    `POST /v1/certified-answers/42/withdraw` with `{"reason":"Recheck section 3"}`.
+   Once withdrawal is confirmed, new questions cannot reuse that answer.
+   A reply whose reuse committed just before withdrawal can still arrive.
    To stop capture and reuse throughout a collection, repeat step 1 with
    `{"enabled":false}`. Switching back on requires fresh reviews.
 

@@ -8,7 +8,27 @@ pub(crate) enum Reused {
 }
 
 impl Record {
-    pub(super) async fn checked(
+    // Only a holder of FOR UPDATE can retire stale contents. Two readers
+    // trying to upgrade shared locks here would block one another.
+    pub(super) async fn checked_for_update(
+        &mut self,
+        tx: &mut Tx<'_>,
+        state: &AppState,
+        a: &AccessCtx,
+    ) -> Result<Option<Contents>> {
+        let had_contents = self.contents.is_some();
+        let checked = self.checked(tx, state, a).await?;
+        if had_contents && checked.is_none() {
+            sqlx::query("UPDATE certified_answers SET contents=NULL,state=CASE WHEN state='withdrawn' THEN state ELSE 'invalid' END
+                WHERE tenant_id=$1 AND id=$2").bind(&a.tenant_id).bind(self.id).execute(&mut **tx).await.map_err(database)?;
+            if self.state != "withdrawn" {
+                self.state = "invalid".into()
+            }
+        }
+        Ok(checked)
+    }
+
+    async fn checked(
         &mut self,
         tx: &mut Tx<'_>,
         state: &AppState,
@@ -24,11 +44,6 @@ impl Record {
             .as_ref()
             != Some(&contents.snapshot)
         {
-            sqlx::query("UPDATE certified_answers SET contents=NULL,state=CASE WHEN state='withdrawn' THEN state ELSE 'invalid' END
-                WHERE tenant_id=$1 AND id=$2").bind(&a.tenant_id).bind(self.id).execute(&mut **tx).await.map_err(database)?;
-            if self.state != "withdrawn" {
-                self.state = "invalid".into()
-            }
             return Ok(None);
         }
         Ok(Some(contents))
@@ -49,9 +64,22 @@ impl Question {
     async fn try_reuse(&self, state: &AppState, a: &AccessCtx) -> Result<Option<Reused>> {
         let mut tx = begin(state).await?;
         let tenant = &a.tenant_id;
+        // Row locks alone let new readers join ahead of a waiting withdrawal.
+        // Queue on the same key as Record::for_update before locking the row.
+        // The row lock still detects an edit since our repeatable-read snapshot.
+        // Both queue holders cap idle time at two seconds in case a client
+        // disappears. Preserve any shorter limit set by the operator.
         let Some(mut record) = sqlx::query_as::<_, Record>(
-            "SELECT * FROM certified_answers
-            WHERE tenant_id=$1 AND match_key=$2 AND rule=$3 AND state='certified' FOR UPDATE",
+            "WITH candidate AS MATERIALIZED (
+                SELECT id, pg_advisory_xact_lock_shared(
+                    hashtextextended('certified-answer/' || tenant_id || '/' || id, 0)),
+                    (SELECT set_config(name, least(nullif(setting::int, 0), 2000)::text, true)
+                     FROM pg_settings WHERE name='idle_in_transaction_session_timeout')
+                FROM certified_answers
+                WHERE tenant_id=$1 AND match_key=$2 AND rule=$3 AND state='certified'
+            )
+            SELECT a.* FROM certified_answers a JOIN candidate USING (id)
+            WHERE a.tenant_id=$1 FOR SHARE OF a",
         )
         .bind(tenant)
         .bind(&self.key)
@@ -68,6 +96,17 @@ impl Question {
             return Ok(None);
         }
         let Some(contents) = record.checked(&mut tx, state, a).await? else {
+            // Release the reader before taking an exclusive lock. A review
+            // or an evidence edit may have committed in between.
+            tx.rollback().await.map_err(database)?;
+            let mut tx = begin(state).await?;
+            let mut current = Record::for_update(&mut tx, tenant, record.id).await?;
+            if current.state == "certified"
+                && current.visible(&mut tx, a).await?
+                && application(state, &mut tx, a).await? == self.application
+            {
+                current.checked_for_update(&mut tx, state, a).await?;
+            }
             tx.commit().await.map_err(database)?;
             return Ok(None);
         };

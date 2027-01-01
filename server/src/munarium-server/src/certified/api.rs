@@ -76,6 +76,26 @@ async fn audit(tx: &mut Tx<'_>, r: &Reviewer, id: Option<i64>, action: &str) -> 
     Ok(())
 }
 impl Record {
+    pub(super) async fn for_update(tx: &mut Tx<'_>, tenant: &str, id: i64) -> Result<Self> {
+        sqlx::query_as::<_, Self>(
+            "WITH candidate AS MATERIALIZED (
+                SELECT id, pg_advisory_xact_lock(
+                    hashtextextended('certified-answer/' || tenant_id || '/' || id, 0)),
+                    (SELECT set_config(name, least(nullif(setting::int, 0), 2000)::text, true)
+                     FROM pg_settings WHERE name='idle_in_transaction_session_timeout')
+                FROM certified_answers WHERE tenant_id=$1 AND id=$2
+            )
+            SELECT a.* FROM certified_answers a JOIN candidate USING (id)
+            WHERE a.tenant_id=$1 FOR UPDATE OF a",
+        )
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(database)?
+        .ok_or_else(missing)
+    }
+
     fn summary(self) -> AnswerReview {
         AnswerReview {
             id: self.id,
@@ -158,22 +178,14 @@ pub(crate) async fn review(
         }
     }
     let mut tx = begin(state).await?;
-    let mut record = sqlx::query_as::<_, Record>(
-        "SELECT * FROM certified_answers WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
-    )
-    .bind(tenant)
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(database)?
-    .ok_or_else(missing)?;
+    let mut record = Record::for_update(&mut tx, tenant, id).await?;
     if !record.visible(&mut tx, a).await? {
         return Err(missing());
     }
     if !a.jti.is_empty() {
         application(state, &mut tx, a).await?;
     }
-    let mut body = record.checked(&mut tx, state, a).await?;
+    let mut body = record.checked_for_update(&mut tx, state, a).await?;
     let is_certify = matches!(decision, Decision::Certify(_));
     let action = match decision {
         Decision::Read => "read",
