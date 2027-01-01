@@ -130,8 +130,11 @@ pub fn incompatible() -> Failure {
 /// request budget, measured from call entry. A worker first checks that it
 /// offers the profile.
 pub fn validate_open(o: &Open) -> Result<Duration, Failure> {
-    let Some(l) = named_limits(&o.profile).filter(|_| o.protocol_version == PROTOCOL_VERSION)
-    else {
+    validate_versioned_open(o, PROTOCOL_VERSION)
+}
+
+pub(crate) fn validate_versioned_open(o: &Open, version: u32) -> Result<Duration, Failure> {
+    let Some(l) = named_limits(&o.profile).filter(|_| o.protocol_version == version) else {
         return Err(incompatible());
     };
     if o.deadline_ms == 0 {
@@ -183,7 +186,11 @@ pub struct Upload {
 impl Upload {
     pub fn new(open: Open) -> Result<Self, Failure> {
         validate_open(&open)?;
-        Ok(Self {
+        Ok(Self::from_validated(open))
+    }
+
+    pub(crate) fn from_validated(open: Open) -> Self {
+        Self {
             input: Input {
                 open,
                 program: Vec::new(),
@@ -191,7 +198,7 @@ impl Upload {
             },
             table_hash: Sha256::new(),
             program_hash: Sha256::new(),
-        })
+        }
     }
     /// On error terminate the stream. Never process another frame.
     pub fn push(&mut self, request: RunRequest) -> Result<(), Failure> {
