@@ -394,6 +394,10 @@ fn proof(limit: Limit) -> Proof {
         ),
         McpTurns => Check(|n| mcp_page(n, McpTurns)),
         WholeTableQueries => Internal("the console starts these queries one at a time"),
+        AuditBytes => Test(
+            "server/src/report_pages_tests.rs",
+            "audit_bodies_count_the_exact_json_and_keep_metadata_independent",
+        ),
         UsageRows => Send(|n| get(format!("/v1/reports/usage?limit={n}"))),
         ReportList => Send(|n| get(format!("/v1/reports/budgets?limit={n}"))),
         ConsoleList => Send(|n| get(format!("/v1/reports/console-actions?limit={n}"))),
