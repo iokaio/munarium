@@ -17,7 +17,7 @@ function Start-ValidationPostgres {
     if ($binding -notmatch '^127\.0\.0\.1:(\d+)$') { throw 'malformed_output' }
     $script:Validation.DatabaseUrl = "postgres://munarium:munarium-test@127.0.0.1:$($Matches[1])/munarium"
     foreach ($i in 1..60) {
-        Invoke-ValidationCommand docker @('exec',$id,'pg_isready','-U','munarium') -Capture -AcceptExitCodes @(0,1,2) | Out-Null
+        Invoke-ValidationCommand docker @('exec',$id,'pg_isready','-h','127.0.0.1','-U','munarium') -Capture -AcceptExitCodes @(0,1,2) | Out-Null
         if ($script:Validation.Current.commands[-1].exit_code -eq 0) { return }
         Start-Sleep -Seconds 1
     }

@@ -90,8 +90,10 @@ Appendix F in sync by hand. The route index script suggests rows but does
 not preserve the guide's curated chapter links. Rust, Java and .NET compile
 their protobuf bindings at build time. Contract publication is separate.
 
-Run `python -m unittest discover -s tools -p test_regenerate.py` for the fast
-checks. After a clean comparison, `python -B tools/check_regeneration.py`
+Run `python tools/gate_catalog.py regenerate.regression` for the fast tests.
+Both `gates.ps1` and the Server CI formatting step run the full
+`tools.test_regenerate` module. The gate checks the generation command
+without rewriting tracked outputs. After a clean comparison, `python -B tools/check_regeneration.py`
 exercises real builds in disposable copies. It changes one byte in each
 output, then checks the exact files affected by an endpoint, a proto field
 and a setting in separate copies.
@@ -106,6 +108,11 @@ invoke [gate_catalog.py](../../tools/gate_catalog.py). Python uses its running
 interpreter; PowerShell uses `py`. Neither constructs shell command strings.
 The local gate profile now includes the Matrix publisher self-test, DiskANN
 clippy/tests and all-features cargo-deny coverage that CI already required.
+
+The local validation and compatibility runners and both Server CI PostgreSQL
+services check readiness over TCP at `127.0.0.1` inside the container. The
+temporary server used during initialization accepts socket connections
+before the database is ready for TCP clients.
 
 Database provisioning, database-scoped test environments, server ownership,
 document comparisons, notices snapshots, and the embedded consumer remain explicit

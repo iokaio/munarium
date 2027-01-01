@@ -29,6 +29,7 @@ def check(workflow, catalog, baseline):
                 "runner.regression",
                 "catalog.regression",
                 "catalog.equivalence",
+                "regenerate.regression",
                 *ids,
             ]
         replacement = f"      - name: {name}\n        run: python3 tools/gate_catalog.py {' '.join(ids)}\n"

@@ -1,7 +1,8 @@
 {
   "schema_version": 1,
   "source_commit": "5fbc92958552c21612f60b6236e6dbc8b8a81ef4",
-  "preserved_sha256": "301b13fc3efe353b83d18f9432e49aab10de53346a54eef231bc03e513b7894b",
+  "preserved_sha256": "e3d607c6026eeace6459f288f695a266fb4a62e8a4927fa31a7a36a5015ea5b9",
+  "regeneration_audit": "The fmt catalog invocation adds regenerate.regression, which runs the full tools.test_regenerate module with Python and Git. The only changes outside the catalog are the platform-authority and lint-test PostgreSQL health commands. Both now check 127.0.0.1 over TCP so the temporary socket-only server cannot signal readiness. The image, users, ports, intervals, timeouts, retries, triggers, permissions, jobs, existing commands, prerequisites and feature selections are unchanged.",
   "steps": {
     "fmt": {
       "ids": [
@@ -154,6 +155,29 @@
         "required": true,
         "prerequisites": [
           "py"
+        ],
+        "adapters": {
+          "local": "receipt-command-arrays",
+          "ci": "python-command-arrays"
+        }
+      },
+      {
+        "id": "regenerate.regression",
+        "commands": [
+          [
+            "{python}",
+            "-m",
+            "unittest",
+            "tools.test_regenerate"
+          ]
+        ],
+        "features": "default",
+        "depends_on": [],
+        "cwd": "server",
+        "required": true,
+        "prerequisites": [
+          "py",
+          "git"
         ],
         "adapters": {
           "local": "receipt-command-arrays",

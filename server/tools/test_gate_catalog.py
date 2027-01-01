@@ -318,6 +318,33 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual(step["cwd"], "server")
                 self.assertEqual(step["prerequisites"], ["py"])
 
+    def test_regeneration_gate_runs_the_whole_module(self):
+        step = catalog_step(load(), "regenerate.regression")
+        self.assertEqual(
+            step["commands"], [["{python}", "-m", "unittest", "tools.test_regenerate"]]
+        )
+        self.assertTrue(step["required"])
+        self.assertEqual(step["cwd"], "server")
+        self.assertEqual(step["prerequisites"], ["py", "git"])
+        local = (ROOT / "server/gates.ps1").read_text(encoding="utf-8")
+        self.assertRegex(local, r"(?m)^ +Add-CatalogSteps @\([^)]*'regenerate\.regression'")
+
+    def test_postgres_readiness_waits_for_tcp(self):
+        # The image starts a temporary socket-only server during initialization.
+        workflow = (ROOT / ".github/workflows/server-ci.yml").read_text(encoding="utf-8")
+        with self.subTest(path="server-ci.yml"):
+            self.assertEqual(
+                re.findall(r'--health-cmd "pg_isready (.+)"', workflow),
+                ["-h 127.0.0.1 -U platform_test", "-h 127.0.0.1 -U munarium"],
+            )
+        for path, command in (
+            ("validation-tiers.ps1", "'pg_isready','-h','127.0.0.1','-U','munarium'"),
+            ("compat/compat_local.py", '"pg_isready", "-h", "127.0.0.1", "-U", "munarium"'),
+        ):
+            with self.subTest(path=path):
+                source = (ROOT / "server/tools" / path).read_text(encoding="utf-8")
+                self.assertEqual(source.count(command), 1)
+
     def test_ci_pin_checkout_matches_the_tracked_pin(self):
         # The second Matrix checkout must be the exact publisher revision the
         # generated pin names, and the audited extraction stays the input of
@@ -724,6 +751,10 @@ class CatalogTests(unittest.TestCase):
             lambda c: catalog_step(c, "compat.regression").update(commands=[["true"]]),
             lambda c: catalog_step(c, "compat.regression")["commands"][0].__setitem__(5, "tools"),
             lambda c: catalog_step(c, "compat.regression")["commands"][0].__setitem__(7, "test_none.py"),
+            lambda c: c["steps"].remove(catalog_step(c, "regenerate.regression")),
+            lambda c: catalog_step(c, "regenerate.regression").update(required=False),
+            lambda c: catalog_step(c, "regenerate.regression").update(commands=[["true"]]),
+            lambda c: catalog_step(c, "regenerate.regression")["commands"][0].extend(["-k", "inventory"]),
         ):
             broken = copy.deepcopy(catalog)
             edit(broken)
@@ -764,6 +795,9 @@ class CatalogTests(unittest.TestCase):
             ("arguments: --all-features", 'arguments: ""'),
             ("terraform fmt -check -recursive", "true"),
             ("gate_catalog.py clippy.default", "gate_catalog.py format"),
+            ("regenerate.regression format", "format"),
+            ("pg_isready -h 127.0.0.1 -U platform_test", "pg_isready -U platform_test"),
+            ("pg_isready -h 127.0.0.1 -U munarium", "pg_isready -U munarium"),
             ("repository: iokaio/munarium-matrix", "repository: missing/matrix"),
             # The pinned Matrix checkout, its path and the variable that selects it.
             (

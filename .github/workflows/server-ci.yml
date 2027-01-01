@@ -39,7 +39,7 @@ jobs:
           POSTGRES_DB: platform_test
         ports: ["5434:5432"]
         options: >-
-          --health-cmd "pg_isready -U platform_test"
+          --health-cmd "pg_isready -h 127.0.0.1 -U platform_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -87,7 +87,7 @@ jobs:
           POSTGRES_DB: munarium
         ports: ["5433:5432"]
         options: >-
-          --health-cmd "pg_isready -U munarium"
+          --health-cmd "pg_isready -h 127.0.0.1 -U munarium"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -133,7 +133,7 @@ jobs:
         with:
           workspaces: server
       - name: fmt
-        run: python3 tools/gate_catalog.py runner.regression catalog.regression catalog.equivalence format
+        run: python3 tools/gate_catalog.py runner.regression catalog.regression catalog.equivalence regenerate.regression format
       - name: compat harness unit tests
         run: python3 tools/gate_catalog.py compat.regression
       - name: clippy
