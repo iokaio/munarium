@@ -250,3 +250,172 @@ fn source_retention_child() {
         }).await.expect("bounded source recovery fixture");
     });
 }
+
+#[async_trait::async_trait]
+impl munarium_core::sources::SourceReceiver for Recording {
+    async fn receive(&mut self, offset: u64, bytes: Vec<u8>) -> munarium_core::Result<()> {
+        assert_eq!(offset, self.data.len() as u64);
+        assert!(bytes.len() <= munarium_core::sources::SOURCE_WINDOW);
+        if let Some((pool, key)) = self.revoke.take() {
+            retention::change(&pool, &key.tenant, &key.path, "deny").await?;
+        }
+        if let Some(signal) = self.pause.take() {
+            signal.send(()).unwrap();
+            std::future::pending::<()>().await;
+        }
+        self.data.extend(bytes);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Recording {
+    data: Vec<u8>,
+    revoke: Option<(sqlx::PgPool, SourceKey)>,
+    pause: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+#[tokio::test]
+async fn originals_stage_before_release_and_recheck_access_after_reading() {
+    use munarium_core::sources::{SourceReadError, SOURCE_WINDOW};
+    use std::time::Duration;
+    use tokio::time::timeout;
+    let Some((store, _, key)) = fixture().await else {
+        return;
+    };
+    // Both the guard and the reader must work with a single connection.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect(&std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let raw = Arc::new(PgSourceStore::new(pool.clone()));
+    let guarded = retention::GuardedSources::new(pool.clone(), raw.clone());
+    let small = SourceKey::new(&key.tenant, "small.txt", "small").unwrap();
+    let small_data = vec![35; SOURCE_WINDOW * 16];
+    raw.put(&small, "text/plain", &small_data).await.unwrap();
+    let data = vec![42; small_data.len() + 7];
+    let len = data.len() as u64;
+    raw.put(&key, "text/plain", &data).await.unwrap();
+    let mut stage = Recording::default();
+    guarded.read_to(&key, len, &mut stage).await.unwrap();
+    assert_eq!(stage.data, data);
+    // An unconsumed stage must not keep a connection or a transaction.
+    drop(pool.acquire().await.unwrap());
+    let mut wrong = Recording::default();
+    assert!(matches!(
+        raw.read_to(&key, len + 1, &mut wrong).await,
+        Err(SourceReadError::Integrity)
+    ));
+    assert!(wrong.data.is_empty());
+
+    // A different pool holds a transaction grant for all but exactly one
+    // small document. The extra seven bytes cannot be staged. Once the
+    // waiting read is cancelled, a request at the boundary must still fit.
+    let mut other = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtext('munarium:original-bytes'), $1)")
+        .bind((munarium_core::sources::POSTGRES_SOURCE_LIMIT - small_data.len() as u64) as i32)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    {
+        let first = raw.read_to(&key, len, &mut wrong);
+        tokio::pin!(first);
+        assert!(timeout(Duration::from_millis(450), &mut first)
+            .await
+            .is_err());
+        // A later replica cannot pass the first request even though it fits.
+        let later = PgSourceStore::new(store.pool().clone());
+        let mut queued = Recording::default();
+        assert!(timeout(
+            Duration::from_millis(450),
+            later.read_to(&small, small_data.len() as u64, &mut queued)
+        )
+        .await
+        .is_err());
+        assert!(queued.data.is_empty());
+    }
+    assert!(wrong.data.is_empty());
+    let mut quick = Recording::default();
+    timeout(
+        Duration::from_secs(3),
+        raw.read_to(&small, small_data.len() as u64, &mut quick),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(quick.data, small_data);
+    other.rollback().await.unwrap();
+
+    // The shared store allows two of four connections to stage. Two reads
+    // of the same length must each count against the byte budget.
+    let four = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect(&std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let parallel = Arc::new(PgSourceStore::new(four.clone()));
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..2 {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let parallel = parallel.clone();
+        let key = key.clone();
+        tasks.spawn(async move {
+            let mut slow = Recording {
+                pause: Some(tx),
+                ..Default::default()
+            };
+            parallel.read_to(&key, len, &mut slow).await.unwrap();
+        });
+        timeout(Duration::from_secs(3), rx).await.unwrap().unwrap();
+    }
+    assert!(timeout(
+        Duration::from_millis(450),
+        parallel.read_to(&key, len, &mut wrong)
+    )
+    .await
+    .is_err());
+    assert!(wrong.data.is_empty());
+    let free = timeout(Duration::from_secs(2), async {
+        (four.acquire().await.unwrap(), four.acquire().await.unwrap())
+    })
+    .await
+    .unwrap();
+    // A different store has local capacity, but one byte too little is
+    // left in the shared budget. Equal-size grants must count separately.
+    let one_too_many = munarium_core::sources::POSTGRES_SOURCE_LIMIT - 2 * len + 1;
+    assert!(timeout(
+        Duration::from_millis(450),
+        raw.read_to(&key, one_too_many, &mut wrong)
+    )
+    .await
+    .is_err());
+    assert!(wrong.data.is_empty());
+    drop(free);
+    tasks.shutdown().await;
+    // Cancelled receivers release both the local allowance and the database grant.
+    let mut retry = Recording::default();
+    timeout(
+        Duration::from_secs(3),
+        parallel.read_to(&key, len, &mut retry),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(retry.data, data);
+
+    // A second pool changes durable access after the first slice has arrived.
+    // The original check passed, but the result cannot be released.
+    let mut held = Recording {
+        revoke: Some((store.pool().clone(), key.clone())),
+        ..Default::default()
+    };
+    assert!(matches!(
+        guarded.read_to(&key, len, &mut held).await,
+        Err(SourceReadError::Store(munarium_core::KernelError::InvalidInput(e)))
+            if e.starts_with(retention::DENIED_PREFIX)
+    ));
+    assert!(held.revoke.is_none());
+    drop(pool.acquire().await.unwrap());
+}

@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Stage original bytes on one connection. No connection is lent to the
+//! response body. Unfinished reads close their connection on cancellation.
+use crate::storage_err;
+use munarium_core::sources::POSTGRES_SOURCE_LIMIT;
+use munarium_core::{
+    sources::{
+        check_source_window, SourceKey, SourceReadError, SourceReadResult, SourceReceiver,
+        SOURCE_WINDOW,
+    },
+    KernelError,
+};
+use sqlx::{pool::PoolConnection, Connection, PgConnection, PgPool, Postgres};
+use std::time::Duration;
+use tokio::{
+    sync::{Mutex, Semaphore},
+    time::{sleep, timeout, timeout_at, Instant},
+};
+
+const WAIT: Duration = Duration::from_secs(15);
+const READ_LIMIT: Duration = Duration::from_secs(15);
+
+pub(super) struct Admission {
+    turn: Mutex<()>,
+    bytes: Semaphore,
+    connections: Semaphore,
+}
+
+impl Admission {
+    pub(super) fn new(pool: &PgPool) -> Self {
+        // The server shares one PgSourceStore. Keep at least half of the
+        // pool for other work. Server pools have at least two connections.
+        let capacity = (pool.options().get_max_connections() / 2).max(1);
+        Self {
+            turn: Mutex::new(()),
+            bytes: Semaphore::new(POSTGRES_SOURCE_LIMIT as usize),
+            connections: Semaphore::new(capacity as usize),
+        }
+    }
+
+    pub(super) async fn stage(
+        &self,
+        pool: &PgPool,
+        key: &SourceKey,
+        len: u64,
+        sink: &mut dyn SourceReceiver,
+    ) -> SourceReadResult {
+        if len > POSTGRES_SOURCE_LIMIT {
+            return Err(SourceReadError::Integrity);
+        }
+        // One FIFO and one deadline. Only its head can acquire a connection
+        // and enter the database queue. New small reads cannot pass it.
+        let deadline = Instant::now() + WAIT;
+        let turn = timeout_at(deadline, self.turn.lock())
+            .await
+            .map_err(|_| SourceReadError::Busy)?;
+        let (_bytes, _connection, conn) = timeout_at(deadline, async {
+            let bytes = self
+                .bytes
+                .acquire_many(len as u32)
+                .await
+                .map_err(|_| SourceReadError::Busy)?;
+            let connection = self
+                .connections
+                .acquire()
+                .await
+                .map_err(|_| SourceReadError::Busy)?;
+            let conn = pool.acquire().await.map_err(read_error)?;
+            Ok::<_, SourceReadError>((bytes, connection, conn))
+        })
+        .await
+        .map_err(|_| SourceReadError::Busy)??;
+        let mut reading = Reading(Some(conn));
+        let conn = reading.0.as_mut().ok_or(SourceReadError::Busy)?;
+        let mut tx = timeout_at(deadline, conn.begin())
+            .await
+            .map_err(|_| SourceReadError::Busy)?
+            .map_err(read_error)?;
+        timeout_at(deadline, register(&mut tx, len))
+            .await
+            .map_err(|_| SourceReadError::Busy)??;
+        drop(turn);
+        timeout(READ_LIMIT, async {
+            read(&mut tx, key, len, sink).await?;
+            tx.commit().await.map_err(read_error)
+        })
+        .await
+        .map_err(|_| SourceReadError::Busy)??;
+        drop(reading.0.take());
+        Ok(())
+    }
+}
+
+// A dropped fetch can leave unread results on the socket. Detach only on
+// failure or cancellation. The normal path returns a clean pooled connection.
+struct Reading(Option<PoolConnection<Postgres>>);
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        if let Some(conn) = self.0.take() {
+            drop(conn.detach());
+        }
+    }
+}
+
+fn read_error(error: sqlx::Error) -> SourceReadError {
+    if let sqlx::Error::Database(db) = &error {
+        if matches!(db.code().as_deref(), Some("55P03" | "57014")) {
+            return SourceReadError::Busy;
+        }
+    }
+    if matches!(error, sqlx::Error::PoolTimedOut) {
+        return SourceReadError::Busy;
+    }
+    storage_err(error).into()
+}
+
+// Across replicas the head holds the registration lock until its bytes
+// fit. A separate shared transaction lock records the exact length. One
+// row in pg_locks per backend counts simultaneous equal-length reads.
+// Commit, rollback or disconnect removes the grant. The session mutex must
+// be released before staging, so discard the connection on every error.
+async fn register(conn: &mut PgConnection, len: u64) -> SourceReadResult {
+    sqlx::query(
+        "SELECT set_config('statement_timeout', least(nullif(setting::bigint, 0), $1)::text, true)
+           FROM pg_settings WHERE name = 'statement_timeout'",
+    )
+    .bind(READ_LIMIT.as_millis() as i64)
+    .execute(&mut *conn)
+    .await
+    .map_err(read_error)?;
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('munarium:original-read', 0))")
+        .execute(&mut *conn)
+        .await
+        .map_err(read_error)?;
+    loop {
+        let used: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(objid::bigint), 0)::bigint FROM pg_locks
+              WHERE locktype='advisory' AND classid=hashtext('munarium:original-bytes')::oid
+                AND objsubid=2 AND granted AND mode='ShareLock'
+                AND database=(SELECT oid FROM pg_database WHERE datname=current_database())",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(read_error)?;
+        if used <= (POSTGRES_SOURCE_LIMIT - len) as i64 {
+            break;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtext('munarium:original-bytes'), $1)")
+        .bind(len as i32)
+        .execute(&mut *conn)
+        .await
+        .map_err(read_error)?;
+    let released: bool = sqlx::query_scalar(
+        "SELECT pg_advisory_unlock(hashtextextended('munarium:original-read', 0))",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(read_error)?;
+    if !released {
+        return Err(KernelError::Storage("original read admission interrupted".into()).into());
+    }
+    Ok(())
+}
+
+async fn read(
+    conn: &mut PgConnection,
+    key: &SourceKey,
+    len: u64,
+    sink: &mut dyn SourceReceiver,
+) -> SourceReadResult {
+    // OFFSET 0 keeps expansion outside the series loop. Applying substring
+    // to a compressed datum for each offset would decompress each prefix again.
+    let mut rows = sqlx::query_as::<_, (i32, i32, Vec<u8>)>(
+        "SELECT src.total, part.pos, substring(src.raw FROM part.pos + 1 FOR $3)
+           FROM (SELECT octet_length(bytes) AS total,
+                        CASE WHEN octet_length(bytes) != $4 THEN ''::bytea
+                             WHEN pg_column_compression(bytes) IS NOT NULL
+                             THEN bytes || ''::bytea ELSE bytes END AS raw
+                   FROM source_blobs WHERE tenant_id=$1 AND blob_name=$2 OFFSET 0) AS src
+          CROSS JOIN LATERAL generate_series(0, greatest(0, src.total - 1), $3) AS part(pos)",
+    )
+    .bind(&key.tenant)
+    .bind(key.blob_name())
+    .bind(SOURCE_WINDOW as i32)
+    .bind(len as i32)
+    .fetch(&mut *conn);
+    let mut next = 0;
+    let mut found = false;
+    while let Some(row) = std::future::poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+        let (total, offset, bytes) = row.map_err(read_error)?;
+        if found && next == len {
+            return Err(SourceReadError::Integrity);
+        }
+        check_source_window(len, next, total as u64, offset as u64, bytes.len())?;
+        found = true;
+        next += bytes.len() as u64;
+        sink.receive(offset as u64, bytes).await?;
+    }
+    drop(rows);
+    if !found {
+        return Err(KernelError::NotFound {
+            kind: "source blob",
+            id: key.blob_name(),
+        }
+        .into());
+    }
+    if next != len {
+        return Err(SourceReadError::Integrity);
+    }
+    Ok(())
+}

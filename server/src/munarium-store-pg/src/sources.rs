@@ -12,8 +12,12 @@
 //! their own table rather than a column on `sources`, so the object-store
 //! seam does not depend on the metadata row's write ordering.
 
+mod original;
+
 use async_trait::async_trait;
-use munarium_core::sources::{SourceDigest, SourceKey, SourceStore};
+use munarium_core::sources::{
+    SourceDigest, SourceKey, SourceReadResult, SourceReceiver, SourceStore,
+};
 use munarium_core::{KernelError, Result};
 use sqlx::PgPool;
 
@@ -21,11 +25,15 @@ use crate::storage_err;
 
 pub struct PgSourceStore {
     pool: PgPool,
+    downloads: original::Admission,
 }
 
 impl PgSourceStore {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            downloads: original::Admission::new(&pool),
+            pool,
+        }
     }
 }
 
@@ -109,6 +117,15 @@ impl SourceStore for PgSourceStore {
             kind: "source blob",
             id: key.blob_name(),
         })
+    }
+
+    async fn read_to(
+        &self,
+        key: &SourceKey,
+        len: u64,
+        sink: &mut dyn SourceReceiver,
+    ) -> SourceReadResult {
+        self.downloads.stage(&self.pool, key, len, sink).await
     }
 
     async fn read_window(&self, key: &SourceKey, offset: u64) -> Result<(u64, Vec<u8>)> {

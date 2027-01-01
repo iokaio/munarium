@@ -1,6 +1,7 @@
 server/quotas/minute.rs QuotaRequests QuotaDay QuotaStored
 server/body_budget.rs DownloadDisk RequestMemory SmallBody WorkingBytes
 server/rest.rs UploadBytes RequestBytes SealRequest FindingRead
+core/sources.rs UploadBytes
 server/ingest_api.rs BatchFiles BulkDocuments
 extract/isolated/mod.rs PdfMemory PdfCpu PdfWall PdfOutput PdfWorkers
 extract/ocr.rs OcrPages

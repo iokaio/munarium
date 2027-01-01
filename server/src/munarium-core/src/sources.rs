@@ -125,6 +125,51 @@ pub async fn digest_windows(
     }
 }
 
+/// Maximum size of an expanded PostgreSQL original. Larger originals need
+/// an object store even when the upload protocol grows.
+pub const POSTGRES_SOURCE_LIMIT: u64 = munarium_limits::Limit::UploadBytes.max();
+// A future upload increase must keep the PostgreSQL ceiling independent.
+const _: () = assert!(POSTGRES_SOURCE_LIMIT == 256 * 1024 * 1024);
+
+/// A private sink for original bytes. Nothing it receives may be released
+/// until the complete read, digest check and authorization checks succeed.
+#[async_trait]
+pub trait SourceReceiver: Send {
+    async fn receive(&mut self, offset: u64, bytes: Vec<u8>) -> Result<()>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SourceReadError {
+    #[error(transparent)]
+    Store(#[from] KernelError),
+    #[error("inconsistent source window")]
+    Integrity,
+    #[error("source reader at capacity")]
+    Busy,
+}
+
+pub type SourceReadResult = std::result::Result<(), SourceReadError>;
+
+/// Check a fixed-size window before passing it to a receiver. Only the empty
+/// document has a zero-byte window. Callers must also reject a missing tail.
+pub fn check_source_window(
+    len: u64,
+    next: u64,
+    total: u64,
+    offset: u64,
+    size: usize,
+) -> SourceReadResult {
+    if len != total
+        || next != offset
+        || offset > len
+        || (offset == len && len != 0)
+        || size as u64 != (len - offset).min(SOURCE_WINDOW as u64)
+    {
+        return Err(SourceReadError::Integrity);
+    }
+    Ok(())
+}
+
 /// Where document bytes actually live.
 ///
 /// Deliberately narrow: bytes in, bytes out, addressed by logical path. The
@@ -142,6 +187,27 @@ pub trait SourceStore: Send + Sync {
     /// Measure the actual stored revision, independently of the key's hash.
     async fn digest(&self, key: &SourceKey) -> Result<SourceDigest> {
         digest_windows(self, key).await
+    }
+
+    /// Stage a complete original with bounded, ordered chunks. Single-read
+    /// backends can override this fallback without changing range semantics.
+    async fn read_to(
+        &self,
+        key: &SourceKey,
+        len: u64,
+        sink: &mut dyn SourceReceiver,
+    ) -> SourceReadResult {
+        let mut offset = 0;
+        loop {
+            let (total, bytes) = self.read_window(key, offset).await?;
+            check_source_window(len, offset, total, offset, bytes.len())?;
+            let next = offset + bytes.len() as u64;
+            sink.receive(offset, bytes).await?;
+            if next == len {
+                return Ok(());
+            }
+            offset = next;
+        }
     }
 
     /// Report the full stored length and copy at most SOURCE_WINDOW bytes
@@ -301,6 +367,35 @@ mod tests {
                 SourceKey::new("demo", good, "h").is_ok(),
                 "expected acceptance for {good:?}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn reject_inconsistent_windows_before_staging() {
+        let w = SOURCE_WINDOW as u64;
+        assert!(check_source_window(0, 0, 0, 0, 0).is_ok());
+        assert!(check_source_window(w + 1, 0, w + 1, 0, SOURCE_WINDOW).is_ok());
+        assert!(check_source_window(w + 1, w, w + 1, w, 1).is_ok());
+        for (next, total, at, size) in [
+            (0, w, 0, SOURCE_WINDOW),
+            (0, w + 1, 1, SOURCE_WINDOW),
+            (0, w + 1, 0, SOURCE_WINDOW - 1),
+            (0, w + 1, 0, SOURCE_WINDOW + 1),
+            (w, w + 1, w, 0),
+            (w, w + 1, w, 2),
+            (w, w + 1, 0, 1),
+            (w + 1, w + 1, w + 1, 0),
+            (w + 2, w + 1, w + 2, 1),
+        ] {
+            assert!(matches!(
+                check_source_window(w + 1, next, total, at, size),
+                Err(SourceReadError::Integrity)
+            ));
         }
     }
 }
