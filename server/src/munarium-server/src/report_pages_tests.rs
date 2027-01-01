@@ -260,8 +260,18 @@ async fn cost_and_usage_keep_tied_groups_after_backdated_inserts() {
         .execute(pool)
         .await
         .unwrap();
-    let cost = get(&state, "cost?limit=1", "operator", 200).await;
-    let usage = get(&state, "usage?limit=1", "operator", 200).await;
+    // The initial interactions are a minute old and the backdated rows an
+    // hour old. Exclude this test's own report requests even if the writer
+    // records the cost request before the first usage snapshot.
+    let to: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT now() - interval '30 seconds'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let to = to.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let cost = get(&state, &format!("cost?limit=1&to={to}"), "operator", 200).await;
+    let usage = get(&state, &format!("usage?limit=1&to={to}"), "operator", 200).await;
+    assert_eq!(usage["rows"][0]["key"], "user-1");
     assert_eq!(cost["rows"][0]["model"], "model-1");
     sqlx::query(add)
         .bind(&tenant)
@@ -271,20 +281,26 @@ async fn cost_and_usage_keep_tied_groups_after_backdated_inserts() {
         .await
         .unwrap();
     sqlx::query("INSERT INTO interactions (tenant_id,id,uid,plane,method,created_at) VALUES ($1,'backdated','user-3','rest','call',now()-interval '1 hour')").bind(&tenant).execute(pool).await.unwrap();
-    for (name, first, key, expected) in [
-        ("cost", cost, "model", "model-3"),
-        ("usage", usage, "key", "user-3"),
+    for (name, first, key, middle, expected) in [
+        ("cost", cost, "model", "model-2", "model-3"),
+        ("usage", usage, "key", "user-2", "user-3"),
     ] {
         let cursor = first["next_cursor"].as_str().unwrap();
         let page = get(
             &state,
-            &format!("{name}?limit=2&cursor={cursor}"),
+            &format!("{name}?limit=2&to={to}&cursor={cursor}"),
             "operator",
             200,
         )
         .await;
+        assert_eq!(page["rows"][0][key], middle, "{page}");
         assert_eq!(page["rows"][1][key], expected, "{page}");
         assert!(page["next_cursor"].is_null());
+
+        // The same time range with a fresh snapshot must include the late
+        // inserts and rank the previously last group first.
+        let fresh = get(&state, &format!("{name}?limit=1&to={to}"), "operator", 200).await;
+        assert_eq!(fresh["rows"][0][key], expected, "{fresh}");
     }
 }
 
