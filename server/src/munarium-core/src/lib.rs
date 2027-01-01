@@ -40,6 +40,7 @@ pub mod digests;
 pub mod docintel;
 pub mod error;
 pub mod evidence;
+pub mod evidence_csv;
 pub mod gates;
 pub mod governance;
 pub mod hierarchy;

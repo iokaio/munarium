@@ -2,16 +2,21 @@
 
 /// A validated CSV artifact with a byte offset every 64 data records. Sparse
 /// offsets keep even a table of single-byte NULL records cheap to index.
-pub(crate) struct VerifiedCsvTable {
+pub struct VerifiedCsvTable {
     text: String,
     offsets: Vec<u32>,
-    pub(crate) total: usize,
+    total: usize,
 }
 
 const INDEX_STRIDE: usize = 64;
 
 impl VerifiedCsvTable {
-    pub(crate) fn parse(bytes: Vec<u8>, width: usize) -> Result<Self, String> {
+    /// Number of data records, excluding the header.
+    pub fn total(&self) -> usize {
+        self.total
+    }
+
+    pub fn parse(bytes: Vec<u8>, width: usize) -> Result<Self, String> {
         let text =
             String::from_utf8(bytes).map_err(|e| format!("sealed CSV is not valid UTF-8: {e}"))?;
         if text.is_empty() {
@@ -36,13 +41,13 @@ impl VerifiedCsvTable {
         })
     }
 
-    pub(crate) fn resident_bytes(&self) -> usize {
+    pub fn resident_bytes(&self) -> usize {
         self.text.capacity() + self.offsets.capacity() * size_of::<u32>()
     }
 
     /// Estimate the page before constructing maps and their JSON reply.
     /// Use the surrounding sparse offsets so this never scans the artifact.
-    pub(crate) fn page_bytes(&self, from: usize, limit: usize, columns: &[&str]) -> usize {
+    pub fn page_bytes(&self, from: usize, limit: usize, columns: &[&str]) -> usize {
         let count = limit.min(self.total.saturating_sub(from));
         if count == 0 {
             return 0;
@@ -64,7 +69,7 @@ impl VerifiedCsvTable {
             .saturating_add(count.saturating_mul(row))
     }
 
-    pub(crate) fn page(
+    pub fn page(
         &self,
         from: usize,
         limit: usize,

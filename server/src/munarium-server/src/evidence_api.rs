@@ -47,13 +47,13 @@ use munarium_core::evidence::{
     DEFAULT_ROW_LIMIT, EVIDENCE_PATH_PREFIX, GRANT_TTL_SECS, INLINE_SEAL_MAX_BYTES,
     MAX_ARTIFACT_BYTES, MAX_ROW_LIMIT, MEDIA_TYPE_CSV,
 };
+use munarium_core::evidence_csv::VerifiedCsvTable;
 use munarium_core::sources::{
     SourceDigest, SourceKey, SourceWriteError, VerifiedWrite, SOURCE_WINDOW,
 };
 use munarium_core::KernelError;
 
 use crate::error::{ApiError, CustomError};
-use crate::evidence_csv::VerifiedCsvTable;
 
 /// Local alias, matching every other api module in this crate.
 pub type ApiResult<T> = std::result::Result<T, ApiError>;
@@ -644,9 +644,9 @@ pub async fn op_get_rows(
         munarium_api_types::EvidenceRowsResponse {
             evidence_id: artifact.evidence_id,
             from,
-            has_more: from + page.len() < table.total,
+            has_more: from + page.len() < table.total(),
             rows: page,
-            total: Some(table.total),
+            total: Some(table.total()),
         },
         page_memory,
     ))
