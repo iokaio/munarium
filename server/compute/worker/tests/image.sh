@@ -58,6 +58,26 @@ until_ready() {
   }
   address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name"):50052
 }
+# What the kernel counted for the running container. On cgroup version 2,
+# Kubernetes by default ends the whole container when its memory runs out, not
+# only the run. So that must never happen. Version 1 has no such files.
+group() {
+  echo "/sys/fs/cgroup$(cut -d: -f3 "/proc/$(docker inspect -f '{{.State.Pid}}' "$name")/cgroup")"
+}
+memory_stayed_below() {
+  local limit=$1 cgroup
+  if [ "$version" != 2 ]; then
+    echo "cgroup version $version: memory of the container not checked"
+    return
+  fi
+  cgroup=$(group)
+  echo "container peak $(cat "$cgroup/memory.peak") of $(cat "$cgroup/memory.max") bytes"
+  if [ "$(cat "$cgroup/memory.max")" != "$limit" ] || ! grep -qx "oom_kill 0" "$cgroup/memory.events"; then
+    cat "$cgroup/memory.events" >&2
+    echo "the container must have $limit bytes and never reach them" >&2
+    exit 1
+  fi
+}
 # Kubernetes starts a process in the container for each probe. Do the same
 # while programs run: it must not disturb the cleanup of a run.
 step_with_probes() {
@@ -70,6 +90,7 @@ step_with_probes() {
     echo "a live probe failed while programs ran" >&2
     exit 1
   }
+  memory_stayed_below "$2"
   docker stop "$name" >/dev/null
   wait "$probes" || true
   local state logs
@@ -81,6 +102,13 @@ step_with_probes() {
     exit 1
   fi
 }
+
+version=$(docker info -f '{{.CgroupVersion}}')
+echo "cgroup version $version"
+if [ "$version" != 2 ] && [ "${CI:-}" = true ]; then
+  echo "the hosted check needs cgroup version 2" >&2
+  exit 1
+fi
 
 docker network create --internal "$name" >/dev/null
 step write_certificates
@@ -99,7 +127,7 @@ for shell in /bin/sh /bin/bash /busybox/sh; do
   fi
 done
 
-step_with_probes example_limits_and_two_full_tables
+step_with_probes example_limits_and_two_full_tables $((1 << 30))
 docker rm "$name" >/dev/null
 
 # Large tables, with the least memory that the chart accepts for them. A
@@ -114,5 +142,17 @@ fi
 docker rm "$name" >/dev/null
 start 1536m -e COMPUTE_LARGE=enabled
 until_ready
-step_with_probes a_full_large_table_runs_alone
+step_with_probes a_full_large_table_runs_alone $((1536 << 20))
+docker rm "$name" >/dev/null
+
+# The control: where a run does not fit, the same files must show it.
+if [ "$version" = 2 ]; then
+  start 96m
+  until_ready
+  if step example_limits_and_two_full_tables >/dev/null 2>&1 ||
+    ! grep -qE "^oom_kill [1-9]" "$(group)/memory.events"; then
+    echo "the memory check does not see a container that is too small" >&2
+    exit 1
+  fi
+fi
 echo "image check passed"
