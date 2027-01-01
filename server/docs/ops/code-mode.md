@@ -6,13 +6,27 @@ one sealed CSV table. A client first calls `describe` for the manifest, column
 declarations, limits and artifact hash. It then calls `run` with the evidence
 ID, that hash and the program. See the [worked example](../../../docs/roadmap/codemode.md#one-worked-example).
 
-**Availability in Server 1.7.0.** The Cargo feature `code-mode` is off by
-default. The tool stays out of release builds until the independent containment
-review and the accuracy evaluation pass. Check that the Server build includes
-the tool before configuring a worker. Installations and tenants both start
-with Code Mode off. An operator can also allow [large tables](#large-tables),
-which have checks of their own. Everything else in this guide is about the
-standard profile.
+**Availability in Server 1.7.0.** The default Server build includes
+`compute_evidence` and its connection to a separate worker. An unconfigured installation
+keeps MCP off. Existing MCP clients see the same tools until an operator
+configures a worker, enables a set containing the tool and turns on the tenant
+switch. The built-in `evidence` set and the switch both start off. The caller
+also needs the set grant and scopes below. An operator can also allow
+[large tables](#large-tables), which have checks of their own. The rest of
+this guide covers the standard profile.
+
+The Tool sets page shows the Code Mode panel and the available tool and set
+even before a worker is configured. Leave all four worker settings unset
+or supply them together. Server rejects partial settings even with MCP off.
+
+For a custom build without the tool, use
+`cargo build --locked -p munarium-server --no-default-features` from `server/`.
+An empty Docker `FEATURES` argument only omits extra features such as
+`vector-diskann`. Cargo defaults still apply. The image build checks that
+the Server executable contains the worker's Run method path.
+
+Release requires containment review, a second safety review and evaluation
+with real clients on the final image. See the [release checks](../../../docs/roadmap/codemode.md#before-the-tool-can-be-released).
 
 ## Read the declarations
 

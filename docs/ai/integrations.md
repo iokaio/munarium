@@ -165,8 +165,8 @@ Since 1.5.0 the Server can expose a Model Context Protocol endpoint. It is off b
 - Ingestion, runbook authoring, index builds, token issuance and ledger writes stay
   on REST and gRPC.
 
-Server 1.7 source adds named sets. Builds with the optional `code-mode`
-feature can offer `get_evidence` and `compute_evidence` on `POST /mcp/evidence`.
+Server 1.7 source adds named sets. Default builds include the worker connection
+and can offer `get_evidence` and `compute_evidence` on `POST /mcp/evidence`.
 The set and the tenant switch start off. The credential needs the set grant,
 `mcp`, `evidence_read` and `evidence_code` for computation. Check `tools/list`
 on the specific URL. The `describe` mode returns the manifest projection.

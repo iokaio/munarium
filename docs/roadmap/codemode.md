@@ -5,7 +5,7 @@
 
 The tool is meant for tables too large for an agent to read a page at a time: **up to 100,000 rows by default, and up to 1,000,000 rows where an operator allows it**. It also serves a table of any size when the work is computing, selecting or checking, not reading: see [Uses beyond large tables](#uses-beyond-large-tables). It is **off by default**.
 
-**Code Mode is planned for [release 1.7.0](PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets).** The standard and large profiles target the same release. The numbered stages in the roadmap track the internal build order. The tool stays out of the release catalog until its [release checks](#before-the-tool-can-be-released) pass.
+**Code Mode is planned for [release 1.7.0](PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets).** The standard and large profiles target the same release. The numbered stages in the roadmap track the internal build order. The default build includes `compute_evidence` and its connection to the worker. Each tenant starts with the tool off. The [release checks](#before-the-tool-can-be-released) apply to the final image.
 
 ## How it works at a glance
 
@@ -89,12 +89,12 @@ Three improvements help every caller, with or without Code Mode. They are the fi
 
 ## Before the tool can be released
 
-Placing Code Mode in 1.7.0 settles whether to build it. These checks still decide whether the tool may be switched on in a release:
+Before releasing the image, verify all of the following.
 
 1. **Paging is fixed first.** UX11, UX12 and UX13 ship before the tool, in the same release.
 2. **The exception is written down.** [CM1](#work-units) records the exception for agent-written code, the scope, the tool set and the result contract, before any Code Mode code.
 3. **The sandbox can be built.** A short trial ([CM2](#work-units)) must show that the worker meets the limits and isolation described here.
-4. **The containment review passes** ([CM4](#work-units)).
+4. **Both reviews pass.** Complete the containment review ([CM4](#work-units)) and the second safety review for the final image.
 5. **Agents get right answers.** The accuracy evaluation ([CM7](#work-units)) passes with real clients.
 
 The worker trial sets the limits for 1.7.0. UX13 supplies real questions for CM7 and shows how many tables exceed the standard profile, informing the limits for the large profile.
@@ -104,16 +104,16 @@ The worker trial sets the limits for 1.7.0. UX13 supplies real questions for CM7
 ```mermaid
 flowchart TD
     accTitle: Checks before Code Mode is released
-    accDescr: The paging fixes ship first and the exception is recorded. The worker trial must pass before the worker and the tool are built. The containment review and the accuracy evaluation must both pass before the tool may be enabled in a release. A failed trial sends the design back for change. A failed review or evaluation holds the tool back until the finding is fixed.
+    accDescr: The paging fixes ship first and the exception is recorded. The worker trial must pass before the worker and the tool are built. The containment review, second safety review and accuracy evaluation must all pass before release. A failed trial sends the design back for change. A failed review or evaluation holds the tool back until the finding is fixed.
     A["Ship the paging fixes: UX11 to UX13"] --> B["CM1: record the exception"]
     B --> C{"CM2: does the sandbox trial meet the limits and isolation?"}
     C -- No --> R1(["Change the design and repeat the trial"])
     C -- Yes --> D["Build the worker and the tool: CM3, CM5 and CM6"]
-    D --> E{"CM4: does the containment review pass?"}
+    D --> E{"Do the containment and second safety reviews pass?"}
     E -- No --> R2(["Hold the tool back and fix the finding"])
     E -- Yes --> F{"CM7: does the accuracy evaluation pass?"}
     F -- No --> R2
-    F -- Yes --> G(["The tool may be enabled in 1.7.0"])
+    F -- Yes --> G(["Release with the tenant switch off"])
 ```
 
 ## One worked example
@@ -522,7 +522,7 @@ Sizes are first estimates.
 | CM7 | Agent accuracy evaluation and client qualification | M | CM5, CM6 | 1.7.0 |
 | CM8 | Large profile | M | CM4, CM7; [SL3](limits.md#work-units) and its load test | 1.7.3 |
 
-CM5 can be developed while the containment review runs. The tool cannot be enabled in a release until CM4 and CM7 pass.
+CM5 can be developed while the containment review runs. Release requires CM4, the second safety review and CM7 on the final image.
 
 The [release plan](PRIORITIES.md#release-170-code-mode-and-mcp-tool-sets) gives the build order. Tenant quotas follow the tool in the build order. Until then, one credential may have one run in progress at a time.
 

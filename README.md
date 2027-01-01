@@ -69,6 +69,10 @@ citation locators and revocable console sessions. Server **1.4.0** added Haiku 5
 compatibility and experimental Governance Platform support; see the
 [1.4 release and upgrade guide](server/docs/guides/server-1.4.md).
 
+The default Server 1.7 build includes [Code Mode](server/docs/ops/code-mode.md)
+and its connection to the worker. Computing over sealed tables requires a separate worker
+and explicit tenant enablement.
+
 ## Semantic search with Lens
 
 For questions that use different words from the source material, add

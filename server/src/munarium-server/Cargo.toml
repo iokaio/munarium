@@ -12,7 +12,8 @@ name = "munarium-server"
 path = "src/main.rs"
 
 [features]
-# Experimental until containment review and client qualification pass.
+# The worker and the tenant switch are configured separately.
+default = ["code-mode"]
 code-mode = ["dep:munarium-compute-wire", "dep:h2", "dep:futures-util"]
 # Qualification only: tests must establish compatibility before production use.
 json-arbitrary-precision = ["serde_json/arbitrary_precision"]

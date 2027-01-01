@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check that the Code Mode tests of munarium-server exist and that all of them run.
+"""Check the tests unique to either build of munarium-server.
 
-`cargo test` also succeeds when it has nothing to run or reports a test as
-ignored. A Code Mode test here is one that the library lists only with the
-feature `code-mode`, so a new one counts without an entry anywhere. The list
-without the feature comes from `--no-default-features`. The check therefore
-stays valid if `code-mode` becomes a default feature.
+A plain build must list the same tests as an explicit code-mode build.
+Each side of the feature boundary must contribute tests, and neither may
+ignore those tests. Shared tests are covered by the workspace gate.
 
 The PostgreSQL tests are compiled as ignored without MUNARIUM_TEST_DATABASE_URL,
 and some return early without it, so the variable is required.
@@ -29,14 +27,13 @@ def names(output):
     return found
 
 
-def check(without, with_feature, ignored):
-    code_mode = with_feature - without
-    if not code_mode:
-        raise ValueError("no Code Mode test found with the feature code-mode")
-    left_out = sorted(code_mode & ignored)
+def check(label, unique, ignored):
+    if not unique:
+        raise ValueError(f"no tests unique to {label}")
+    left_out = sorted(unique & ignored)
     if left_out:
-        raise ValueError("ignored Code Mode tests: " + ", ".join(left_out))
-    return len(code_mode)
+        raise ValueError(f"ignored tests in {label}: " + ", ".join(left_out))
+    return len(unique)
 
 
 def listed(features, *options, run=subprocess.run):
@@ -51,15 +48,19 @@ def main(environ=os.environ, run=subprocess.run):
         return 1
     feature = ["--features", "code-mode"]
     try:
-        count = check(
-            listed(["--no-default-features"], run=run),
-            listed(feature, run=run),
-            listed(feature, "--ignored", run=run),
+        disabled = ["--no-default-features"]
+        without = listed(disabled, run=run)
+        enabled = listed(feature, run=run)
+        if listed([], run=run) != enabled:
+            raise ValueError("default tests differ from --features code-mode")
+        count = check("code-mode", enabled - without, listed(feature, "--ignored", run=run))
+        other = check(
+            "--no-default-features", without - enabled, listed(disabled, "--ignored", run=run)
         )
     except (ValueError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)
         return 1
-    print(f"{count} Code Mode tests, none of them ignored")
+    print(f"{count} tests only with Code Mode and {other} only without it, none ignored")
     return 0
 
 

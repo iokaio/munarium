@@ -138,13 +138,13 @@ jobs:
       - name: compat harness unit tests
         run: python3 tools/gate_catalog.py compat.regression
       - name: clippy
-        run: python3 tools/gate_catalog.py clippy.default
+        run: python3 tools/gate_catalog.py clippy.default clippy.without-code-mode
       - name: cargo clippy (all features, all targets)
         run: python3 tools/gate_catalog.py clippy.all-features
       - name: test (includes pg integration via MUNARIUM_TEST_DATABASE_URL)
         run: python3 tools/gate_catalog.py tests.workspace
-      - name: Code Mode tests (off by default, so the workspace run never sees them)
-        run: python3 tools/gate_catalog.py inventory.code-mode tests.code-mode
+      - name: Code Mode inventory and Server tests with and without the feature
+        run: python3 tools/gate_catalog.py inventory.code-mode tests.code-mode tests.without-code-mode
       - name: diskann feature (clippy + tests; off by default, so the workspace run never sees it)
         run: python3 tools/gate_catalog.py clippy.diskann tests.diskann
       - name: conformance (in-process + postgres)

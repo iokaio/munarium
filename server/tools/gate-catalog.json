@@ -171,6 +171,48 @@
       }
     },
     {
+      "id": "clippy.without-code-mode",
+      "commands": [
+        [
+          "cargo",
+          "clippy",
+          "--locked",
+          "-p",
+          "munarium-server",
+          "--no-default-features",
+          "--all-targets",
+          "--",
+          "-D",
+          "warnings"
+        ],
+        [
+          "cargo",
+          "clippy",
+          "--locked",
+          "-p",
+          "munarium-server",
+          "--no-default-features",
+          "--features",
+          "vector-diskann",
+          "--all-targets",
+          "--",
+          "-D",
+          "warnings"
+        ]
+      ],
+      "features": "no-default-features and vector-diskann without defaults",
+      "depends_on": [],
+      "cwd": "server",
+      "required": true,
+      "prerequisites": [
+        "cargo"
+      ],
+      "adapters": {
+        "local": "receipt-command-arrays",
+        "ci": "python-command-arrays"
+      }
+    },
+    {
       "id": "clippy.all-features",
       "commands": [
         [
@@ -470,6 +512,32 @@
       "cwd": "server",
       "required": true,
       "features": "code-mode",
+      "depends_on": [
+        "inventory.code-mode"
+      ],
+      "prerequisites": [
+        "cargo"
+      ],
+      "adapters": {
+        "local": "receipt-command-arrays",
+        "ci": "python-command-arrays"
+      }
+    },
+    {
+      "id": "tests.without-code-mode",
+      "commands": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "munarium-server",
+          "--no-default-features"
+        ]
+      ],
+      "cwd": "server",
+      "required": true,
+      "features": "no-default-features",
       "depends_on": [
         "inventory.code-mode"
       ],

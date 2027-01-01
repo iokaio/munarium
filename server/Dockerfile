@@ -50,7 +50,9 @@ RUN --mount=type=cache,id=munarium-cargo-registry,target=/usr/local/cargo/regist
  && mkdir -p /out \
  && cp "target/$target/release/munarium-server" \
        "target/$target/release/mmctl" /out/ \
- && xx-verify --static /out/munarium-server /out/mmctl
+ && xx-verify --static /out/munarium-server /out/mmctl \
+ && LC_ALL=C tr '\000' '\n' < /out/munarium-server \
+    | grep -F '/munarium.compute.v1.Compute/Run' > /dev/null
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 ENV MUNARIUM_LOG_FORMAT=json

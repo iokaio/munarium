@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-# Code Mode for the development stack: Server with the tool compiled in, and the
-# compute worker that runs the programs. Use it on top of docker-compose.yml:
+# The Server image includes compute_evidence. This overlay adds the worker
+# and configures the connection. Use it on top of docker-compose.yml.
 #
 #   export MUNARIUM_TOKEN_SECRET=$(openssl rand -hex 32)
 #   docker compose -f docker-compose.yml -f docker-compose.code-mode.yml up --build
@@ -11,10 +11,6 @@
 # compute-tls-init writes a certificate set of its own into the `compute-tls`
 # volume: the worker's pair and the pair with which Server identifies itself to
 # the worker. Each container mounts only its own pair and the CA.
-x-server-build: &server-build
-  context: .
-  args: { FEATURES: "vector-diskann code-mode" }
-
 x-compute-client: &compute-client
   # MCP needs a key that verifies capability tokens.
   MUNARIUM_TOKEN_SECRET: "${MUNARIUM_TOKEN_SECRET:?set it to a random value, for example with openssl rand -hex 32}"
@@ -31,11 +27,8 @@ x-compute-client-files: &compute-client-files
   - { type: volume, source: compute-tls, target: /compute-tls/tls.key, read_only: true, volume: { subpath: set/munarium-server.key } }
 
 services:
-  tls-init:
-    build: *server-build
-
   compute-tls-init:
-    build: *server-build
+    build: .
     command:
       - tls-init
       - --out
@@ -82,7 +75,6 @@ services:
     networks: [compute]
 
   munarium-server: &with-compute
-    build: *server-build
     depends_on:
       compute:
         condition: service_healthy

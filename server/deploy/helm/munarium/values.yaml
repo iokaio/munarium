@@ -76,8 +76,8 @@ builder:
 # no object and no Server setting for it. Enabled, a separate
 # `munarium-compute` Deployment runs client programs on sealed evidence, each
 # in a process of its own, and the serving pods get the four
-# MUNARIUM_COMPUTE_* settings. The Server image must contain Code Mode, and
-# the tool stays off until an operator turns it on for a tenant.
+# MUNARIUM_COMPUTE_* settings. Default Server 1.7 builds include the tool.
+# The tool stays off until an operator turns it on for a tenant.
 compute:
   enabled: false
   # The worker image, built from server/compute/Dockerfile. An empty

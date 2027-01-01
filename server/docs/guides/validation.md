@@ -220,15 +220,17 @@ The [merged Matrix Q-01 DNS follow-up](https://github.com/iokaio/munarium-matrix
 tests verified-TLS issuer discovery and keys with both address families.
 The generated Server pin and CI checkout select the merged revision.
 
-The January 2027 additions cover Code Mode, which the default build leaves out.
-In `lint-test`, `inventory.code-mode` and `tests.code-mode` follow the workspace
-tests. The first lists the library tests of `munarium-server` with and without
-the feature `code-mode`. It fails if the feature adds no test, if one of the
-added tests is ignored, or if `MUNARIUM_TEST_DATABASE_URL` is not set. The second
-runs the library tests with the feature. `gates.ps1` runs both against its own
-PostgreSQL. If the feature becomes a default, add a catalog step that runs
-`cargo test --locked -p munarium-server --lib --no-default-features` in the same
-change, so that the tests without it keep a command.
+The default Server build includes `code-mode`. In `lint-test`, the workspace
+tests exercise that build. The next step runs three required commands.
+`inventory.code-mode` compares the library test lists for the default build
+and explicit `--features code-mode`. It also checks that both the enabled and
+disabled builds have tests unique to them, that none of those tests is
+ignored and that `MUNARIUM_TEST_DATABASE_URL` is set.
+`tests.code-mode` runs the explicit library suite. `tests.without-code-mode`
+runs `cargo test --locked -p munarium-server --no-default-features`, including
+the binary and integration tests. `clippy.without-code-mode` checks all Server
+targets both without defaults and with only `vector-diskann`. The local
+`gates.ps1` uses the same commands and its own PostgreSQL instance.
 
 The new job `compute` covers the worker workspace `server/compute`: format,
 Clippy, and the tests with the embedded engine and with the stand-in for process

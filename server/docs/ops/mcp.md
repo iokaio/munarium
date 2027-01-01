@@ -138,7 +138,7 @@ granted set that is unavailable returns 404 `mcp-set-unavailable`. If Server
 cannot read the configured state, it returns 500 `storage-error`. A call for
 a tool outside the set returns the same JSON-RPC `-32602` as an unknown tool.
 
-In 1.7.0 builds with the `code-mode` feature, the built-in `evidence` set
+In default Server 1.7.0 builds, the built-in `evidence` set
 starts disabled. It serves `get_evidence` and `compute_evidence` at
 `POST /mcp/evidence`. The tenant switch for computation starts off and
 applies to every set that contains the tool. See [Operate Code Mode](code-mode.md)
@@ -334,8 +334,8 @@ scale report for mismatched files before routing agents to named sets.
 
 Unknown fields and repeated names within a tenant are refused. A built-in
 entry carries only `tenant`, `name` and `enabled`. A missing entry for
-`research`, `audit` or `operator` keeps that built-in enabled. In a Code Mode
-build, missing `evidence` and `compute_evidence` entries leave the set and
+`research`, `audit` or `operator` keeps that built-in enabled. In default Server 1.7
+builds, missing `evidence` and `compute_evidence` entries leave the set and
 switch off. The [file switch](code-mode.md#file-managed-tenants) is read
 again at each call. Other set configuration and the digest reflect startup.
 A custom set carries a positive integer `version` and one

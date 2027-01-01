@@ -7334,6 +7334,115 @@ fn restore_usage_report(reply: &Reply, bytes: &mut String) {
 }
 
 #[tokio::test]
+async fn unconfigured_compute_preserves_the_research_listing() {
+    check_unconfigured_listing(None).await;
+}
+
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "requires isolated PostgreSQL")]
+async fn unconfigured_compute_preserves_the_postgres_listing() {
+    let (_db, url) = crate::quota_tests::isolated_database()
+        .await
+        .expect("requires isolated PostgreSQL");
+    check_unconfigured_listing(Some(url)).await;
+}
+
+async fn check_unconfigured_listing(database: Option<String>) {
+    let app = |settings| {
+        AppState::new_with_mcp(
+            config(database.clone(), "tenant-m", "mcp-listing"),
+            settings,
+        )
+    };
+    let ordinary = ["mcp", "query", "audit_read", "ops_read", "evidence_read"];
+    let mut scopes = ordinary.to_vec();
+    scopes.push("evidence_code");
+    let bearer = token("tenant-m", "reader", 0, &scopes, None);
+    let disabled = McpSettings::from_lookup(|_| None).unwrap();
+    let off = crate::rest::router(app(disabled).await.unwrap());
+    assert_eq!(
+        rpc(&off, &bearer, "tools/list", json!({})).await.status,
+        404
+    );
+
+    let research = [
+        "list",
+        "search",
+        "ask",
+        "get_session",
+        "close_session",
+        "get_evidence",
+    ];
+    for named in [false, true] {
+        let settings = McpSettings::from_lookup(|key| {
+            (key == "MUNARIUM_MCP" || (named && key == "MUNARIUM_MCP_TOOL_SETS"))
+                .then(|| "enabled".to_string())
+        })
+        .unwrap();
+        let router = crate::rest::router(app(settings).await.unwrap());
+        let issue = |grants: &[&str]| {
+            if named {
+                token_with_sets(
+                    "tenant-m",
+                    "reader",
+                    grants,
+                    Some(&["research", "audit", "operator", "evidence"]),
+                )
+            } else {
+                token("tenant-m", "reader", 0, grants, None)
+            }
+        };
+        let bearer = issue(&scopes);
+        let before = issue(&ordinary);
+        for (list, original) in [
+            (
+                rpc(&router, &bearer, "tools/list", json!({})).await,
+                rpc(&router, &before, "tools/list", json!({})).await,
+            ),
+            (
+                legacy(&router, &bearer, "tools/list", json!({})).await,
+                legacy(&router, &before, "tools/list", json!({})).await,
+            ),
+        ] {
+            assert_eq!(list.status, 200);
+            assert_eq!(tool_names(&list), research);
+            assert_eq!(list.bytes, original.bytes);
+        }
+        let call = rpc(
+            &router,
+            &bearer,
+            "tools/call",
+            json!({"name":"compute_evidence","arguments":{}}),
+        )
+        .await;
+        assert_eq!(call.body["error"]["code"], INVALID_PARAMS);
+        assert_eq!(
+            call.body["error"]["message"],
+            "Unknown tool: compute_evidence"
+        );
+        let evidence = rpc_on(&router, "/mcp/evidence", &bearer, "tools/list", json!({})).await;
+        assert_eq!(evidence.status, 404);
+        if named {
+            assert!(evidence.body["type"]
+                .as_str()
+                .unwrap()
+                .ends_with("/mcp-set-unavailable"));
+            for (path, expected) in [
+                ("/mcp/audit", crate::mcp_tool_sets::AUDIT_TOOLS),
+                (OP_PATH, crate::mcp_tool_sets::OPERATOR_TOOLS),
+            ] {
+                let list = rpc_on(&router, path, &bearer, "tools/list", json!({})).await;
+                assert_eq!(list.status, 200);
+                assert_eq!(tool_names(&list), expected);
+                assert!(!expected.contains(&"compute_evidence"));
+                let original = rpc_on(&router, path, &before, "tools/list", json!({})).await;
+                assert_eq!(list.bytes, original.bytes, "{path}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn research_tool_sets_preserve_1_6_listing_except_for_limits_and_search_filter() {
     use sha2::{Digest, Sha256};
 

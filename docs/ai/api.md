@@ -12,7 +12,7 @@ anything not shown here, use the [REST route map](../../server/docs/api/rest.md)
 |---|---|---|
 | REST | `https://<host>:8080/v1/...` and `/v1.2/...` | JSON. Errors are `application/problem+json` |
 | gRPC | `<host>:50051` (TLS), package `mmp.v1` | The same operations. `ServerApiService` covers every documented REST operation |
-| MCP | `POST https://<host>:8080/mcp` | Off by default. Server 1.7 source also supports named sets at `/mcp/{set}`, including [optional Code Mode](../../server/docs/ops/code-mode.md). See [integrations.md](integrations.md) |
+| MCP | `POST https://<host>:8080/mcp` | Off by default. Server 1.7 source also supports named sets at `/mcp/{set}`, including [Code Mode, compiled by default and disabled per tenant](../../server/docs/ops/code-mode.md). See [integrations.md](integrations.md) |
 | Unauthenticated | `GET /healthz`, `/readyz`, `/version`, `/openapi.json`, `/docs` | Health, version, API description |
 
 gRPC services, defined in `server/proto/mmp/v1/`: `CommandService`, `QueryService`,

@@ -143,7 +143,7 @@ Future Consideration is still accepted. It waits for the planning after
 
 - **Evidence pages** that are faster, larger and correct, client libraries that refuse an incomplete page, and a count of how often agents read whole tables (UX11 to UX13).
 - **MCP tool sets:** a versioned tool catalog, routes and set claims, and the console Tool sets page (C1, C1a).
-- **Code Mode, standard profile:** the `compute_evidence` tool for tables of up to 100,000 rows, in a separate compute worker. It is off by default (CM1 to CM7).
+- **Code Mode, standard profile:** the `compute_evidence` tool for tables of up to 100,000 rows, in a separate compute worker. The default Server build includes the tool and its connection to the worker. Tenants start with the tool off (CM1 to CM7).
 - **Groundwork for 1.7.1:** typed Server settings, and the benchmark corpus with its answer keys and grader (QA1).
 
 **Lane A.** Server: the evidence API, the MCP endpoint and the console.
@@ -172,8 +172,8 @@ Future Consideration is still accepted. It waits for the planning after
 **Release checks**
 
 - The acceptance checks for [evidence row reads](application-apis.md#u7-evidence-row-reads) and [tool sets](core.md#work-units) pass.
-- The Code Mode [acceptance tests](codemode.md#acceptance-tests) pass. The tool cannot be enabled in a release until the containment review (CM4) and the accuracy evaluation (CM7) pass.
-- Code Mode is the reason for this release, so this page recommends that 1.7.0 waits for CM4 and CM7. Shipping 1.7.0 without the tool instead is the maintainer's decision.
+- The Code Mode [acceptance tests](codemode.md#acceptance-tests) pass. The final image must pass the containment review (CM4), the second safety review and the accuracy evaluation (CM7).
+- Code Mode is the reason for this release, so this page recommends waiting for both reviews and CM7. Shipping 1.7.0 without the tool instead is the maintainer's decision.
 
 Code Mode ships before tenant quotas exist. In 1.7.0 one credential may run one program at a time. Quotas count every attempt from 1.7.2.
 

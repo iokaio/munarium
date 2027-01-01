@@ -50,6 +50,14 @@ CODE_MODE_TESTS = [
     "--features", "code-mode",
 ]
 
+WITHOUT_CODE_MODE = [
+    "cargo", "test", "--locked", "-p", "munarium-server", "--no-default-features",
+]
+CLIPPY_WITHOUT = [
+    "cargo", "clippy", "--locked", "-p", "munarium-server",
+    "--no-default-features", "--all-targets", "--", "-D", "warnings",
+]
+
 
 def git_fixture(root):
     """Commit `root/contract` in a new repository there. Returns the environment used.
@@ -365,6 +373,7 @@ class CatalogTests(unittest.TestCase):
         for step_id, command, before in (
             ("inventory.code-mode", ["{python}", "tools/check_code_mode_tests.py"], []),
             ("tests.code-mode", CODE_MODE_TESTS, ["inventory.code-mode"]),
+            ("tests.without-code-mode", WITHOUT_CODE_MODE, ["inventory.code-mode"]),
         ):
             with self.subTest(step=step_id):
                 step = catalog_step(catalog, step_id)
@@ -373,17 +382,38 @@ class CatalogTests(unittest.TestCase):
                 self.assertTrue(step["required"])
                 self.assertEqual(step["cwd"], "server")
         local = (ROOT / "server/tools/validation-tiers.ps1").read_text(encoding="utf-8")
-        for step_id in ("inventory.code-mode", "tests.code-mode"):
+        lint = catalog_step(catalog, "clippy.without-code-mode")
+        self.assertTrue(lint["required"])
+        self.assertEqual(lint["commands"], [
+            CLIPPY_WITHOUT,
+            CLIPPY_WITHOUT[:6] + ["--features", "vector-diskann"] + CLIPPY_WITHOUT[6:],
+        ])
+        gates = (ROOT / "server/gates.ps1").read_text(encoding="utf-8")
+        self.assertRegex(gates, r"(?m)^ +Add-CatalogSteps @\([^)]*'clippy\.without-code-mode'")
+        for step_id in ("inventory.code-mode", "tests.code-mode", "tests.without-code-mode"):
+            self.assertEqual(local.count(f"Invoke-CatalogCommand '{step_id}'"), 1)
             self.assertEqual(local.count(f"Add-ValidationStep '{step_id}'"), 1)
+            block = local.split(f"Add-ValidationStep '{step_id}'", 1)[1].split(
+                "Add-ValidationStep", 1
+            )[0]
+            self.assertIn("MUNARIUM_TEST_DATABASE_URL = $script:Validation.DatabaseUrl", block)
+            if step_id.startswith("tests."):
+                self.assertIn(f"Invoke-CatalogCommand '{step_id}' -Tests", block)
+                self.assertIn("-DependsOn @('postgres.setup','inventory.code-mode')", block)
 
     def test_code_mode_tests_must_exist_and_run(self):
-        def run(feature, ignored):
-            """Cargo, whose lists are fixed for the three calls."""
+        def run(feature, ignored, *, default=None, without=("legacy::only",), skipped=()):
+            """Model the three builds and both ignored lists."""
 
             def cargo(command, **_):
                 listed = ["api::old", "db::old"]
-                if "--features" in command:
+                if "--no-default-features" in command:
+                    listed = skipped if "--ignored" in command else listed + list(without)
+                elif "--features" in command:
+                    self.assertIn("code-mode", command)
                     listed = ignored if "--ignored" in command else listed + feature
+                else:
+                    listed += feature if default is None else default
                 text = "".join(f"{name}: test\n" for name in listed)
                 text += f"\n{len(listed)} tests, 0 benchmarks\n"
                 return subprocess.CompletedProcess(command, 0, stdout=text)
@@ -403,6 +433,14 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual(
                     check_code_mode_tests.main(database, run(feature, ignored)), 1
                 )
+        for overrides in (
+            {"without": []},
+            {"skipped": ["legacy::only"]},
+            {"default": ["legacy::only"]},
+            {"default": new + ["unexpected"]},
+        ):
+            with self.subTest(overrides=overrides):
+                self.assertEqual(check_code_mode_tests.main(database, run(new, [], **overrides)), 1)
         # Without a database the PostgreSQL tests would return early or be ignored.
         self.assertEqual(check_code_mode_tests.main({}, run(new, [])), 1)
         failing = Mock(side_effect=subprocess.CalledProcessError(101, "cargo"))
@@ -918,6 +956,15 @@ class CatalogTests(unittest.TestCase):
             lambda c: catalog_step(c, "tests.code-mode").update(depends_on=[]),
             lambda c: catalog_step(c, "tests.code-mode").update(commands=[CODE_MODE_TESTS[:-2]]),
             lambda c: catalog_step(c, "tests.code-mode")["commands"][0].append("compute"),
+            lambda c: c["steps"].remove(catalog_step(c, "tests.without-code-mode")),
+            lambda c: catalog_step(c, "tests.without-code-mode").update(required=False),
+            lambda c: catalog_step(c, "tests.without-code-mode").update(depends_on=[]),
+            lambda c: catalog_step(c, "tests.without-code-mode").update(commands=[WITHOUT_CODE_MODE[:-1]]),
+            lambda c: catalog_step(c, "tests.without-code-mode")["commands"][0].append("--lib"),
+            lambda c: catalog_step(c, "tests.without-code-mode")["commands"][0].append("compute"),
+            lambda c: c["steps"].remove(catalog_step(c, "clippy.without-code-mode")),
+            lambda c: catalog_step(c, "clippy.without-code-mode")["commands"][0].remove("--no-default-features"),
+            lambda c: catalog_step(c, "clippy.without-code-mode")["commands"].pop(),
             lambda c: c["steps"].remove(catalog_step(c, "inventory.code-mode")),
             lambda c: catalog_step(c, "inventory.code-mode").update(commands=[["true"]]),
         ):
@@ -959,6 +1006,8 @@ class CatalogTests(unittest.TestCase):
 
             ("arguments: --all-features", 'arguments: ""'),
             # Code Mode tests, the worker's own job and its dependency check.
+            (" tests.without-code-mode", ""),
+            (" clippy.without-code-mode", ""),
             ("gate_catalog.py inventory.code-mode tests.code-mode", "gate_catalog.py tests.code-mode"),
             ("gate_catalog.py inventory.code-mode tests.code-mode", "gate_catalog.py inventory.code-mode"),
             ("  compute:\n    permissions:\n      contents: read\n", "  compute:\n"),

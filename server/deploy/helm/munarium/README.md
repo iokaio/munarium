@@ -340,8 +340,9 @@ drain and release.
 ## Compute worker
 
 `compute.enabled: true` adds the worker that runs Code Mode programs, a
-Deployment, a Service and a NetworkPolicy named `munarium-compute`. The Server
-image must contain Code Mode, and every tenant starts with it off.
+Deployment, a Service and a NetworkPolicy named `munarium-compute`. The default Server 1.7
+image includes `compute_evidence`. Check custom builds for the `code-mode`
+feature. Every tenant starts with the tool off.
 
 **The NetworkPolicy only has an effect where the cluster's network plugin
 enforces network policies.** Kubernetes accepts the object without an error

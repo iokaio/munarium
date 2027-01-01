@@ -336,8 +336,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 - [Code Mode](docs/ops/code-mode.md) adds an optional worker for computing
   over a sealed CSV table. The `evidence` tool set and the tenant switch
-  start off. The `code-mode` feature stays out of default builds pending
-  containment review and accuracy evaluation. Existing tokens gain no access.
+  start off. Server builds include `compute_evidence` by default. This
+  adds the Code Mode controls to the console and validates the four worker
+  settings together, even with MCP disabled. Existing tool lists and token
+  grants stay unchanged. Custom builds can omit the tool with
+  `--no-default-features`.
 
 - Fixed [MCP version negotiation](docs/ops/mcp.md). In 1.6.0, Server
   returned `-32602` when a legacy client proposed a different revision in

@@ -379,7 +379,7 @@ Copy the built-in `research` set to customize it, or change its enabled state.
 Find saved decision IDs in the set's **History**. Find action outcomes in
 **Console actions**.
 
-In builds with [Code Mode](../ops/code-mode.md), the **Code Mode** panel
+In default Server 1.7 builds, the [Code Mode](../ops/code-mode.md) panel
 shows the MCP and named route settings, the worker version and reachability,
 the tenant switch, who changed it and the built-in `evidence` set state.
 Review a switch change and confirm it with the displayed name and a decision

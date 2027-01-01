@@ -195,8 +195,9 @@ own.
 | `audit` | Read-only governance and audit | 6 | None | Server |
 | `operator` | Read-only operational status | 5 | None | Server |
 
-[Code Mode](codemode.md#who-controls-it) proposes a seventh set, `evidence`,
-and one tool that runs agent-written code. Both are planned for release 1.7.0.
+The default Server 1.7.0 build includes the [Code Mode](codemode.md#who-controls-it)
+tool and the `evidence` set. The set and the tenant switch start off.
+The tool runs agent-written code on a separately configured worker.
 The tool needs a written exception to the rule, at the end of this section, that a tool never
 takes a free-form query language.
 
