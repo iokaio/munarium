@@ -19,10 +19,11 @@ const GAPS: &[&str] = &[
     CACHE.code(),
 ];
 const OVER_LIMIT: u8 = 3;
-const MEASURED: [Limit; 3] = [
+const MEASURED: [Limit; 4] = [
     Limit::WorkbookCells,
     Limit::XlsBytes,
     Limit::WorkbookArchive,
+    Limit::WorkbookText,
 ];
 const OVER_MEMORY: u8 = 2;
 

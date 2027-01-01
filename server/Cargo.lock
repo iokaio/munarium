@@ -2448,6 +2448,8 @@ version = "1.6.0"
 dependencies = [
  "calamine",
  "cfb",
+ "codepage",
+ "encoding_rs",
  "flate2",
  "image",
  "lopdf",

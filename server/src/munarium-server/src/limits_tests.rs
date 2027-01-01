@@ -7,6 +7,189 @@ use axum::http::{Request, StatusCode};
 use serde_json::Value;
 use tower::ServiceExt;
 
+#[tokio::test]
+async fn spreadsheet_limits_match_the_report_and_uploads_stay_unchanged() {
+    let state = test_state_with_auth(
+        None,
+        AuthMode::Static(vec![("read".into(), "fixture".into(), StaticRole::Ro)]),
+    )
+    .await;
+    let (_, body) = fetch(&crate::rest::router(state), Some("read")).await;
+    for (name, bound) in [
+        ("workbook.cells", 10_000_000),
+        ("workbook.text_bytes", 67_108_864),
+        ("workbook.xls_bytes", 134_217_728),
+        ("workbook.archive_bytes", 1_073_741_824),
+        ("upload.bytes", 268_435_456),
+    ] {
+        let row = body["limits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap();
+        for field in ["value", "default", "maximum"] {
+            assert_eq!(row[field], bound, "{name} {field}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn parallel_spreadsheet_builds_wait_and_publish_both_documents() {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let state = test_state_with_auth(Some(url), AuthMode::Disabled).await;
+    let tenant = format!("lake-{}", uuid::Uuid::new_v4());
+    let pg = state.retrieval_for(&tenant).unwrap().with_exact_spans(64);
+    let mut collections = Vec::new();
+    // On every platform use two real CSV documents and the same default
+    // process pool as the isolated workbook worker. Sparse padding leaves
+    // only two values but each reservation exceeds half the default pool.
+    for name in ["Pier", "Bay"] {
+        let col = pg
+            .ensure_collection(name, "para", 0, &[], None)
+            .await
+            .unwrap()
+            .id;
+        let data = format!("{name},Open\n{}", " ".repeat(44 * 1024 * 1024));
+        let (id, _, _) = pg
+            .put_source(
+                "",
+                "text/csv",
+                &format!("{name}.csv"),
+                Some("para"),
+                data.as_bytes(),
+            )
+            .await
+            .unwrap();
+        pg.bind_source(&col, &id, None).await.unwrap();
+        collections.push((col, id, name));
+    }
+    let memory = crate::body_budget::Budget::new(None, None).unwrap();
+    let held = memory.reserve(memory.limit as usize).unwrap();
+    let waiting = [
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    ];
+    let builders = waiting.each_ref().map(|notify| {
+        let notify = notify.clone();
+        let pool = memory.extraction_pool();
+        pg.reference().clone().with_extraction_budget(move |size| {
+            let result = pool.reserve(size);
+            if result.is_err() {
+                notify.notify_one();
+            }
+            result
+        })
+    });
+    let build = |i: usize| builders[i].build_collection_index(&collections[i].0, 400, 7, false);
+    let both = async { tokio::join!(build(0), build(1)) };
+    tokio::pin!(both);
+    // Neither should publish a version missing its source under pressure.
+    tokio::select! {
+        _ = async {tokio::join!(waiting[0].notified(), waiting[1].notified());} => (),
+        result = &mut both => panic!("published while full: {result:?}"),
+        _ = tokio::time::sleep(Duration::from_secs(60)) => panic!("builds did not both wait"),
+    }
+    drop(held);
+    let (first, second) = tokio::time::timeout(Duration::from_secs(60), both)
+        .await
+        .unwrap();
+    for ((col, id, name), version) in collections.iter().zip([first.unwrap(), second.unwrap()]) {
+        assert!(version.manifest.get("deferred_sources").is_none());
+        assert_eq!(
+            pg.source_info(id)
+                .await
+                .unwrap()
+                .extraction_status
+                .as_deref(),
+            Some("ok")
+        );
+        let mut chunks = Vec::new();
+        pg.reference()
+            .export_collection_chunks(col, &version.id, |chunk| {
+                chunks.push(chunk.text);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(chunks, [*name, "Open"]);
+    }
+    assert_eq!(memory.current.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn spreadsheet_extraction_defers_under_memory_pressure_and_retries() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let state = test_state_with_auth(Some(url), AuthMode::Disabled).await;
+    let tenant = format!("lake-{}", uuid::Uuid::new_v4());
+    let worker = munarium_extract::IsolatedPdfExtractor::new(
+        "unused".into(),
+        munarium_extract::IsolatedPdfLimits {
+            queue_wait: std::time::Duration::ZERO,
+            ..munarium_extract::IsolatedPdfLimits::DEFAULT_PROFILE
+        },
+    )
+    .unwrap();
+    let pg = state
+        .retrieval_for(&tenant)
+        .unwrap()
+        .reference()
+        .clone()
+        .with_extractors(std::sync::Arc::new(
+            munarium_extract::ExtractorRegistry::new().with_isolated_pdf(worker),
+        ))
+        .with_exact_spans(64);
+    let col = pg
+        .ensure_collection("lake", "para", 0, &[], None)
+        .await
+        .unwrap()
+        .id;
+    let data = format!("Lake{}Open\n", ",".repeat(100_000));
+    let (id, _, _) = pg
+        .put_source("", "text/csv", "lake.csv", Some("para"), data.as_bytes())
+        .await
+        .unwrap();
+    pg.bind_source(&col, &id, None).await.unwrap();
+    let held = state.memory.reserve(state.memory.limit as usize).unwrap();
+    let attempt = pg.build_collection_index(&col, 400, 7, false).await;
+    assert!(
+        state
+            .memory
+            .refusals
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > 0
+    );
+    assert!(attempt.unwrap().manifest.get("deferred_sources").is_some());
+    drop(held);
+    let retry = pg
+        .build_collection_index(&col, 400, 7, false)
+        .await
+        .unwrap();
+    assert!(retry.manifest.get("deferred_sources").is_none());
+    assert_eq!(
+        pg.source_info(&id)
+            .await
+            .unwrap()
+            .extraction_status
+            .as_deref(),
+        Some("ok")
+    );
+    assert_eq!(
+        state
+            .memory
+            .current
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
 async fn fetch(router: &axum::Router, token: Option<&str>) -> (StatusCode, Value) {
     let mut request = Request::get("/v1/limits").header("x-munarium-uid", "test");
     if let Some(t) = token {

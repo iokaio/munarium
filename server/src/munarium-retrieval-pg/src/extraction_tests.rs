@@ -310,3 +310,47 @@ async fn the_default_registry_keeps_the_v14_identity() {
     let r = PgRetrieval::new(pool, "t-extraction");
     assert_eq!(r.extractor_version(), "extract@1[docx@1,pdf-text@1]");
 }
+
+#[tokio::test]
+async fn spreadsheet_wait_stops_on_cancellation_and_retries_on_release() {
+    use std::time::Duration;
+    let free = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let pg = retrieval(Extracted::empty(ExtractionMethod::Text, ""), None)
+        .with_exact_spans(64)
+        .with_extraction_budget({
+            let free = free.clone();
+            move |_| {
+                if free.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    Err("busy".into())
+                }
+            }
+        });
+    for cancelled in [true, false] {
+        let stop = Cancellation::new();
+        let work = pg.extract_build_source(
+            "text/csv",
+            "lake.csv",
+            Arc::new(b"Lake,Open".to_vec()),
+            Some(&stop),
+        );
+        tokio::pin!(work);
+        assert!(tokio::time::timeout(Duration::from_millis(80), &mut work)
+            .await
+            .is_err());
+        if cancelled {
+            stop.cancel()
+        } else {
+            free.store(true, Ordering::SeqCst)
+        };
+        let output = tokio::time::timeout(Duration::from_secs(2), work)
+            .await
+            .unwrap();
+        if cancelled {
+            assert_eq!(output.extracted.failure, Some(FailureClass::Cancelled));
+        } else {
+            assert_eq!(output.extracted.text, "Lake\nOpen");
+        }
+    }
+}

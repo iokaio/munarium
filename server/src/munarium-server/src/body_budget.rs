@@ -128,6 +128,34 @@ impl Budget {
         })
     }
 
+    /// An in-flight source can release the parent build's reservation only
+    /// by finishing. It may therefore run ahead of not-yet-claimed builds.
+    pub fn extraction_pool(self: &Arc<Self>) -> munarium_extract::ExtractionMemory {
+        let pool = self.clone();
+        munarium_extract::ExtractionMemory::new(
+            usize::try_from(self.limit).unwrap_or(usize::MAX),
+            move |size, final_try| {
+                let mut usage = pool.usage();
+                let next = usage.bytes.saturating_add(size as u128);
+                if next > u128::from(pool.limit) {
+                    if !final_try {
+                        return Err(String::new());
+                    }
+                    pool.refusals
+                        .store(pool.refusals.load(Relaxed).saturating_add(1), Relaxed);
+                    return Err(CustomError::at_capacity(pool.resource, pool.limit as usize).detail);
+                }
+                usage.bytes = next;
+                pool.publish(next);
+                Ok(Reservation {
+                    pool: pool.clone(),
+                    held: size as u64,
+                    build: 0,
+                })
+            },
+        )
+    }
+
     pub fn reserve(self: &Arc<Self>, size: usize) -> Result<Reservation, CustomError> {
         let mut r = Reservation {
             pool: self.clone(),

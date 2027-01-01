@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Bounds checks for the BIFF data passed to the eager XLS reader.
+//! Validate BIFF operands and decode shared strings across record boundaries.
 use super::{le_u16, Check, GRID_LIMIT, WORKBOOK};
 
 fn string_bytes(data: &[u8], count: usize, old_biff: bool) -> Check<usize> {
@@ -85,7 +85,11 @@ pub(super) fn formula(data: &[u8], old_biff: bool) -> Check<bool> {
     Ok(shared)
 }
 
-pub(super) fn shared_strings<'a>(first: &'a [u8], continuations: &[&'a [u8]]) -> Check<u64> {
+pub(super) fn shared_strings<'a>(
+    first: &'a [u8],
+    continuations: &[&'a [u8]],
+    strings: &mut Vec<String>,
+) -> Check<u64> {
     let mut chunks = continuations.iter().copied();
     let mut data = first.get(8..).ok_or(WORKBOOK)?;
     let mut longest = 0;
@@ -112,10 +116,23 @@ pub(super) fn shared_strings<'a>(first: &'a [u8], continuations: &[&'a [u8]]) ->
                 .ok_or(WORKBOOK)?;
             data = rest;
         }
+        let mut units = Vec::with_capacity(count);
         let mut left = count;
         let mut width = if flags & 1 == 0 { 1 } else { 2 };
         while left > 0 {
             let take = left.min(data.len() / width);
+            if width == 1 {
+                units.extend(data[..take].iter().copied().map(u16::from));
+            } else {
+                units.extend(
+                    data[..take * 2]
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(u16::from_le_bytes),
+                );
+            }
             data = &data[take * width..];
             left -= take;
             if left > 0 {
@@ -130,6 +147,10 @@ pub(super) fn shared_strings<'a>(first: &'a [u8], continuations: &[&'a [u8]]) ->
                 data = rest;
             }
         }
+        if strings.len() as u64 >= super::CELL_LIMIT {
+            return Err(GRID_LIMIT);
+        }
+        strings.push(String::from_utf16_lossy(&units));
         while suffix > data.len() {
             suffix -= data.len();
             data = chunks.next().ok_or(WORKBOOK)?;
@@ -154,9 +175,14 @@ mod tests {
     fn validates_sst_framing_and_continued_strings() {
         let mut first = vec![0; 8];
         first.extend([2, 0, 0, b'A']);
-        assert_eq!(shared_strings(&first, &[]), Err(WORKBOOK));
-        assert_eq!(shared_strings(&first, &[&[]]), Err(WORKBOOK));
-        assert_eq!(shared_strings(&first, &[&[0, b'B']]), Ok(2));
+        assert_eq!(shared_strings(&first, &[], &mut Vec::new()), Err(WORKBOOK));
+        assert_eq!(
+            shared_strings(&first, &[&[]], &mut Vec::new()),
+            Err(WORKBOOK)
+        );
+        let mut decoded = Vec::new();
+        assert_eq!(shared_strings(&first, &[&[0, b'B']], &mut decoded), Ok(2));
+        assert_eq!(decoded, ["AB"]);
     }
 
     #[test]

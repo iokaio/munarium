@@ -221,9 +221,10 @@ limits! {
     PdfOutput, "pdf.output_bytes", "bytes", Identity, Deployment, 1, 64 * 1_048_576, None, "Isolated worker output";
     PdfWorkers, "pdf.workers", "requests", SharedResource, Deployment, 1, 2, Some(64), "Isolated extractions in parallel";
     OcrPages, "ocr.pages", "pages", Identity, Fixed, 0, 50, Some(50), "Local OCR pages per document";
-    WorkbookCells, "workbook.cells", "cells", Acceptance, Fixed, 0, 1_000_000, Some(1_000_000), "Worksheet used area";
-    XlsBytes, "workbook.xls_bytes", "bytes", Acceptance, Fixed, 0, 33_554_432, Some(33_554_432), "Legacy XLS file";
-    WorkbookArchive, "workbook.archive_bytes", "bytes", Acceptance, Fixed, 0, 134_217_728, Some(134_217_728), "Unpacked workbook archive";
+    WorkbookCells, "workbook.cells", "cells", Acceptance, Fixed, 0, 10_000_000, Some(10_000_000), "Combined worksheet used area and nonempty cells";
+    WorkbookText, "workbook.text_bytes", "bytes", Acceptance, Fixed, 0, 67_108_864, Some(67_108_864), "Flattened table text including separators";
+    XlsBytes, "workbook.xls_bytes", "bytes", Acceptance, Fixed, 0, 134_217_728, Some(134_217_728), "Legacy XLS file";
+    WorkbookArchive, "workbook.archive_bytes", "bytes", Acceptance, Fixed, 0, 1_073_741_824, Some(1_073_741_824), "Unpacked workbook archive";
     DocxXml, "docx.xml_bytes", "bytes", Acceptance, Fixed, 0, 134_217_728, Some(134_217_728), "Unpacked Word document XML";
     CacheText, "extraction.text_bytes", "bytes", SharedResource, Fixed, 0, 16_777_216, Some(16_777_216), "Text per extraction cache entry";
     CacheCoordinates, "extraction.coordinate_bytes", "bytes", SharedResource, Fixed, 0, 1_048_576, Some(1_048_576), "Coordinates per extraction cache entry";

@@ -39,6 +39,8 @@ use munarium_core::{KernelError, Result};
 mod docx;
 pub mod isolated;
 mod located;
+mod memory;
+pub use memory::ExtractionMemory;
 #[cfg(feature = "ocr")]
 mod ocr;
 mod pdf;
@@ -379,6 +381,7 @@ const TEXT_MEDIA_EXACT: &[&str] = &[
 pub struct ExtractorRegistry {
     extractors: Vec<Box<dyn TextExtractor>>,
     workbook_worker: Option<IsolatedPdfExtractor>,
+    queue_wait: std::time::Duration,
     /// How builds treat the isolated profile's refusals. The default unless
     /// [`ExtractorRegistry::with_isolated_policy`] sets it; it acts only on
     /// failure classes the isolated profile produces.
@@ -397,6 +400,7 @@ impl ExtractorRegistry {
         Self {
             extractors: vec![Box::new(DocxExtractor), Box::new(PdfTextExtractor)],
             workbook_worker: None,
+            queue_wait: IsolatedPdfLimits::DEFAULT_PROFILE.queue_wait,
             isolated_policy: IsolatedPdfPolicy::default(),
         }
     }
@@ -407,6 +411,7 @@ impl ExtractorRegistry {
         Self {
             extractors,
             workbook_worker: None,
+            queue_wait: IsolatedPdfLimits::DEFAULT_PROFILE.queue_wait,
             isolated_policy: IsolatedPdfPolicy::default(),
         }
     }
@@ -421,6 +426,7 @@ impl ExtractorRegistry {
     pub fn with_isolated_pdf(mut self, extractor: IsolatedPdfExtractor) -> Self {
         self.extractors
             .retain(|e| !e.media_types().contains(&pdf::PDF_MEDIA));
+        self.queue_wait = extractor.limits().queue_wait;
         if isolated::workbook_isolation_supported() {
             self.workbook_worker = Some(extractor.clone());
         }

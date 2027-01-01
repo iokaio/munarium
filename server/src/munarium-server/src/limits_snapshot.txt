@@ -15,9 +15,10 @@ pdf.wall_ms milliseconds 10 60000 none
 pdf.output_bytes bytes 1 67108864 none
 pdf.workers requests 1 2 64
 ocr.pages pages 0 50 50
-workbook.cells cells 0 1000000 1000000
-workbook.xls_bytes bytes 0 33554432 33554432
-workbook.archive_bytes bytes 0 134217728 134217728
+workbook.cells cells 0 10000000 10000000
+workbook.text_bytes bytes 0 67108864 67108864
+workbook.xls_bytes bytes 0 134217728 134217728
+workbook.archive_bytes bytes 0 1073741824 1073741824
 docx.xml_bytes bytes 0 134217728 134217728
 extraction.text_bytes bytes 0 16777216 16777216
 extraction.coordinate_bytes bytes 0 1048576 1048576

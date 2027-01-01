@@ -176,21 +176,64 @@ is exceeded, `spreadsheet_isolation_failed` when the child fails,
 `spreadsheet_deferred` when the admission wait expires, and
 `spreadsheet_cancelled` when extraction is cancelled.
 
-The child checks grids, record counts and expansion costs before passing
-input to the parser. The combined grid and cell count limit is one million.
-XLS files and workbook streams have a 32 MiB limit. XLSX and ODS archives
-have a 128 MiB uncompressed limit. XLSX streams cells without expanding
-formula text, rejects duplicate sheet targets and budgets the total worksheet
-XML read across preflight, extraction and recovery. An over-limit sheet or
-workbook reports `spreadsheet_grid_limit`. Empty cells contribute no text.
+The worker reads XLSX cells, XLS records and ODS rows without allocating
+the empty grid. It checks the combined used area across sheets and counts
+cell records, including records with duplicate positions. The limits are:
+
+| Limit | Maximum |
+|---|---:|
+| `workbook.cells` | 10,000,000 cells |
+| `workbook.text_bytes` | 64 MiB of flattened text including separators |
+| `workbook.xls_bytes` | 128 MiB per XLS file or workbook stream |
+| `workbook.archive_bytes` | 1 GiB across unpacked XLSX or ODS archive entries |
+
+The 256 MiB upload limit still applies to the stored input. The worker
+checks declared and observed dimensions. A workbook over a bound reports
+`spreadsheet_grid_limit` with the limit name and received size. XLSX
+rejects duplicate sheet targets and budgets worksheet XML reads across
+preflight, extraction and recovery. Empty cells contribute no text.
 Formulas cite their stored value and report a missing cache as a gap. If
 XLSX formula metadata fails, the reader skips the tail of the failing
 column. Recovered values from other columns have an unknown formula kind.
 
-Table extraction caps the indexed representation at 64 MiB and one million
-nonempty cells. Each nonempty cell creates at least one chunk, so a large
+The text and nonempty cell bounds also apply to CSV. The child memory
+and output limits can be reached first for isolated workbooks.
+For example, ten million populated cells require at least 180 million
+bytes for the frame's cell records alone. A sparse grid of the same area
+can fit in a much smaller frame. Each nonempty cell creates at least one chunk, so a large
 sheet can multiply chunk counts and embedding work. The locator identifies
 one cell at a time. Multi-cell range locators are unavailable.
+
+Before parsing a spreadsheet, Server reserves working memory from the
+[process pool](../ops/admission.md). A workbook takes a worker slot first,
+then waits for memory within the same queue wait (120 seconds by default).
+CSV uses the same memory wait without a child. A waiting extraction holds
+no partial reservation. Cancellation ends the wait. On timeout, Server
+defers the document without calling a paid provider.
+
+With a 1 GiB pool and the default worker settings, an isolated workbook
+reserves the input size plus 640 MiB for the child and response buffers.
+It first exceeds the pool at 402,653,185 input bytes. On a 64-bit server
+CSV reserves the input size, up to three times 64 MiB for text and space
+for up to ten million cell coordinates. It first exceeds the pool at
+392,415,233 input bytes. Both thresholds exceed the 256 MiB upload limit.
+If the reservation exceeds the entire pool, Server immediately reports
+`request.memory_bytes` with the required and configured byte counts.
+Reduce the document size or worker limits, or increase
+`MUNARIUM_REQUEST_MEMORY_BYTES` within the host's available memory.
+
+**Before a rolling upgrade**, restrict submissions and rebuilds to the old
+bounds of 1,000,000 cells, 32 MiB per XLS file or stream and 128 MiB
+unpacked per archive. Inputs within those bounds may proceed during the
+rollout. If you cannot enforce the old bounds, pause workbook builds and
+hold new workbook submissions.
+
+Before replacing a binary, stop any workbook extraction still running on
+that replica or worker. Restart interrupted extractions and resume larger
+inputs only after every serving replica and build worker runs the upgraded
+version. Apply the same restrictions before rolling back. Existing index
+versions and matching cache entries remain reusable. The change does not
+enable paid OCR.
 
 Both local PDF text-layer extractors process pages independently in this
 profile. A blank page preserves its original page number and contributes

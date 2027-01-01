@@ -7,6 +7,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- [Spreadsheet extraction](docs/guides/document-intelligence.md#exact-span-extraction)
+  reads up to ten million cells, 128 MiB per XLS file and 1 GiB per unpacked
+  workbook archive. Upgrade all workers before submitting larger inputs.
+  Upload limits stay unchanged.
+
 - [Server metrics](docs/guides/measuring-performance.md) now report cumulative
   wait seconds for PostgreSQL connections, evidence and inference admission,
   and direct build memory reservations. The pool series cover only explicit

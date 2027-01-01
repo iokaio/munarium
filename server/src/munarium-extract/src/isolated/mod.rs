@@ -229,6 +229,8 @@ enum Document {
     Workbook(WorkbookFormat),
 }
 
+type AdmittedOutput = (ChildOutput, Option<Box<dyn Send>>);
+
 struct ChildOutput {
     observed: Observed,
     overflow: bool,
@@ -285,8 +287,9 @@ impl IsolatedPdfExtractor {
             started,
             &mut report,
             Document::Pdf { located },
+            None,
         ) {
-            Ok(output) => output.classify(&self.limits),
+            Ok((output, _memory)) => output.classify(&self.limits),
             Err(extracted) => extracted,
         };
         if extracted.status != ExtractionStatus::Ok {
@@ -311,6 +314,7 @@ impl IsolatedPdfExtractor {
         format: WorkbookFormat,
         bytes: &[u8],
         cancel: &Cancellation,
+        memory: Option<(&crate::ExtractionMemory, usize)>,
     ) -> Located {
         if !workbook_isolation_supported() {
             return workbook_failure(
@@ -325,8 +329,17 @@ impl IsolatedPdfExtractor {
             Instant::now(),
             &mut report,
             Document::Workbook(format),
+            memory,
         ) {
-            Ok(output) => output.classify_workbook(&self.limits),
+            Ok((output, _memory)) => output.classify_workbook(&self.limits),
+            Err(extracted)
+                if matches!(
+                    extracted.failure,
+                    Some(FailureClass::Deferred | FailureClass::Cancelled)
+                ) =>
+            {
+                crate::located::spreadsheet_admission_failure(extracted)
+            }
             Err(extracted) => workbook_worker_failure(extracted.failure),
         }
     }
@@ -338,7 +351,11 @@ impl IsolatedPdfExtractor {
         started: Instant,
         report: &mut RunReport,
         document: Document,
-    ) -> std::result::Result<ChildOutput, Extracted> {
+        memory: Option<(&crate::ExtractionMemory, usize)>,
+    ) -> std::result::Result<AdmittedOutput, Extracted> {
+        if let Some((pool, size)) = memory {
+            pool.check(size, ExtractionMethod::Table)?;
+        }
         // The child must hold the whole document before it parses; one that
         // cannot fit is over budget without spending a process on it.
         if bytes.len() as u64 >= self.limits.memory_bytes {
@@ -372,10 +389,22 @@ impl IsolatedPdfExtractor {
                 return Err(cancelled());
             }
         };
+        // Always take the worker first. The memory wait holds no bytes,
+        // and both waits spend one queue deadline. Decode owns the guard.
+        let guard = memory
+            .map(|(pool, size)| {
+                pool.acquire(
+                    size,
+                    ExtractionMethod::Table,
+                    self.limits.queue_wait.saturating_sub(started.elapsed()),
+                    cancel,
+                )
+            })
+            .transpose()?;
         report.queued = started.elapsed();
         let extracted = self.supervise(bytes, cancel, report, document);
         report.elapsed = started.elapsed().saturating_sub(report.queued);
-        extracted
+        extracted.map(|output| (output, guard))
     }
 
     fn supervise(

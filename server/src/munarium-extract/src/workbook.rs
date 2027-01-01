@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Preflight eager workbook readers before they allocate dense ranges.
+//! Validate workbook dimensions and expansion costs before emitting cells.
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Cursor, Read};
 
 use quick_xml::events::{BytesStart, Event};
 
 mod biff;
+pub(crate) mod ods;
+mod xls;
 
 pub(crate) const CELL_LIMIT: u64 = munarium_limits::Limit::WorkbookCells.max();
 const XLS_BYTES: u64 = munarium_limits::Limit::XlsBytes.max();
@@ -49,6 +51,17 @@ fn cells(rows: u64, columns: u64, available: u64) -> Check<u64> {
     } else {
         Err(GRID_LIMIT)
     }
+}
+
+pub(crate) fn spend_cells(remaining: &mut u64, limit: u64, used: u64) -> Check<()> {
+    *remaining = remaining.checked_sub(used).ok_or_else(|| {
+        if limit == CELL_LIMIT {
+            Issue::Exceeded(Limit::WorkbookCells, limit - *remaining + used)
+        } else {
+            GRID_LIMIT
+        }
+    })?;
+    Ok(())
 }
 
 type Position = (u32, u32);
@@ -456,11 +469,7 @@ impl XlsxStyles {
     }
 }
 
-pub(crate) fn check_xls(bytes: &[u8]) -> Check<()> {
-    check_xls_grid(bytes, CELL_LIMIT)
-}
-
-pub(crate) fn check_xls_grid(bytes: &[u8], cell_limit: u64) -> Check<()> {
+pub(crate) fn read_xls(bytes: &[u8], cell_limit: u64) -> Check<crate::located::Table> {
     if bytes.len() as u64 > XLS_BYTES {
         return Err(Issue::Exceeded(Limit::XlsBytes, bytes.len() as u64));
     }
@@ -483,8 +492,11 @@ pub(crate) fn check_xls_grid(bytes: &[u8], cell_limit: u64) -> Check<()> {
         return Err(Issue::Exceeded(Limit::XlsBytes, workbook.len() as u64));
     }
 
-    // BIFF stores worksheet offsets in the workbook globals. Validate every
-    // sheet before Xls::new reads any of them, including undeclared positions.
+    // Sheet offsets can be out of tab order. Use the sorted offsets to
+    // bound each stream, then emit the sheets in workbook order.
+    let mut sheet_names = Vec::new();
+    let mut strings = Vec::new();
+    let mut codepage = 1252;
     let mut remaining = workbook.as_slice();
     let mut offsets = BTreeSet::new();
     let mut max_chars = 0;
@@ -502,12 +514,14 @@ pub(crate) fn check_xls_grid(bytes: &[u8], cell_limit: u64) -> Check<()> {
                 old_biff = matches!(version, 0x0002 | 0x0007 | 0x0200 | 0x0300 | 0x0400 | 0x0500)
                     || (version == 0 && le_u16(data, 2).ok() == Some(0x1000));
             }
+            0x0042 => codepage = le_u16(data, 0)?,
             0x0085 => {
                 let offset =
                     u32::from_le_bytes(data.first_chunk().copied().ok_or(WORKBOOK)?) as usize;
                 if !offsets.insert(offset) {
                     return Err(WORKBOOK);
                 }
+                sheet_names.push((offset, data.get(6..).ok_or(WORKBOOK)?));
                 max_sheet_name = max_sheet_name.max(u64::from(*data.get(6).ok_or(WORKBOOK)?));
             }
             0x0018 => {
@@ -521,14 +535,14 @@ pub(crate) fn check_xls_grid(bytes: &[u8], cell_limit: u64) -> Check<()> {
                     check_continue(tag, continuation, &mut continued, CONTINUE_LIMIT)?;
                     parts.push(continuation);
                 }
-                max_chars = biff::shared_strings(data, &parts)?;
+                strings.clear();
+                max_chars = biff::shared_strings(data, &parts, &mut strings)?;
             }
             0x000a => break,
             _ => {}
         }
     }
-    // The eager reader clones shared strings into the cells. Budget each
-    // reference by the largest validated string's UTF-8 bound.
+    // Budget each reference by the largest validated string's UTF-8 bound.
     let max_shared_value = 4 * max_chars;
     // Defined names can each copy a sheet name into their address. Formula
     // tokens can copy a defined name or a quoted sheet name into the result.
@@ -536,17 +550,25 @@ pub(crate) fn check_xls_grid(bytes: &[u8], cell_limit: u64) -> Check<()> {
     bytes_available -= grid(defined_names, 4 * max_sheet_name, bytes_available)?;
     let max_identifier_bytes = (8 * max_sheet_name + 2).max(4 * max_defined_name);
     let mut offsets = offsets.into_iter().peekable();
+    let mut sheets = BTreeMap::new();
     let mut available = cell_limit;
     let mut records_left = cell_limit;
     while let Some(start) = offsets.next() {
         let end = offsets.peek().copied().unwrap_or(workbook.len());
         let sheet = workbook.get(start..end).ok_or(WORKBOOK)?;
-        let costs = xls_sheet(sheet, available, &mut records_left, old_biff)?;
-        available -= costs.area;
+        let costs = xls_sheet(sheet, cell_limit, &mut records_left, old_biff)?;
+        sheets.insert(start, (sheet, costs.unordered));
+        spend_cells(&mut available, cell_limit, costs.area)?;
         bytes_available -=
             costs.expansion(max_shared_value, max_identifier_bytes, bytes_available)?;
     }
-    Ok(())
+    let mut table = crate::located::Table::default();
+    let decoder = xls::Decoder::new(old_biff, codepage, &strings)?;
+    for (start, name) in sheet_names {
+        let &(sheet, unordered) = sheets.get(&start).ok_or(WORKBOOK)?;
+        decoder.sheet(&mut table, name, sheet, unordered)?;
+    }
+    Ok(table)
 }
 
 fn check_continue(tag: u16, data: &[u8], count: &mut usize, limit: usize) -> Check<()> {
@@ -575,6 +597,7 @@ fn record<'a>(stream: &mut &'a [u8]) -> Check<(u16, &'a [u8])> {
 
 #[derive(Default)]
 struct XlsSheet {
+    unordered: bool,
     area: u64,
     string_refs: u64,
     shared_formula_refs: u64,
@@ -618,6 +641,7 @@ fn xls_sheet(
     let mut bounds = Bounds::default();
     let mut costs = XlsSheet::default();
     let mut formula = (0, 0);
+    let mut previous_row = 0;
     let mut depth = 0u32;
     let mut started = false;
     let mut continued = 0;
@@ -650,11 +674,11 @@ fn xls_sheet(
                 let first_column = u32::from(le_u16(data, first_column)?);
                 let end_column = u32::from(le_u16(data, end_column)?);
                 if end_row > first_row && end_column > first_column {
-                    cells(
+                    costs.area = costs.area.max(cells(
                         u64::from(end_row - first_row),
                         u64::from(end_column - first_column),
                         limit,
-                    )?;
+                    )?);
                 }
             }
             0x00e5 => {
@@ -680,15 +704,17 @@ fn xls_sheet(
             }
             0x0207 => {
                 biff::string(data, old_biff)?;
-                *records_left = records_left.checked_sub(1).ok_or(GRID_LIMIT)?;
-                costs.area = bounds.add(formula, limit)?;
+                spend_cells(records_left, limit, 1)?;
+                costs.area = costs.area.max(bounds.add(formula, limit)?);
             }
             0x0203 | 0x0204 | 0x00d6 | 0x0205 | 0x027e | 0x00fd | 0x00bd | 0x0006 => {
-                *records_left = records_left.checked_sub(1).ok_or(GRID_LIMIT)?;
+                spend_cells(records_left, limit, 1)?;
                 let [r0, r1, c0, c1] = *data.first_chunk::<4>().ok_or(WORKBOOK)?;
                 let row = u32::from(u16::from_le_bytes([r0, r1]));
+                costs.unordered |= row < previous_row;
+                previous_row = row;
                 let col = u32::from(u16::from_le_bytes([c0, c1]));
-                costs.area = bounds.add((row, col), limit)?;
+                costs.area = costs.area.max(bounds.add((row, col), limit)?);
                 if tag == 0x0006 {
                     formula = (row, col);
                     let tokens = data.get(20..).ok_or(WORKBOOK)?;
@@ -711,10 +737,8 @@ fn xls_sheet(
                     {
                         return Err(WORKBOOK);
                     }
-                    *records_left = records_left
-                        .checked_sub(u64::from(width - 1))
-                        .ok_or(GRID_LIMIT)?;
-                    costs.area = bounds.add((row, end), limit)?;
+                    spend_cells(records_left, limit, u64::from(width - 1))?;
+                    costs.area = costs.area.max(bounds.add((row, end), limit)?);
                 }
             }
             _ => {}
@@ -773,6 +797,7 @@ fn ods_dimensions(
     mut available: u64,
     mut bytes_available: u64,
 ) -> Check<()> {
+    let cell_limit = available;
     let mut reader = quick_xml::Reader::from_reader(content);
     reader.config_mut().expand_empty_elements = true;
     let mut buffer = Vec::new();
@@ -841,7 +866,13 @@ fn ods_dimensions(
                 sheet.rows = sheet.rows.checked_add(row.repeats).ok_or(GRID_LIMIT)?;
                 cells(sheet.rows, 1, CELL_LIMIT)?;
                 sheet.max_columns = sheet.max_columns.max(row.columns);
-                cells(sheet.rows, sheet.max_columns, available)?;
+                cells(sheet.rows, sheet.max_columns, cell_limit)?;
+                // Row markup is consumed once. Only explicit text-space
+                // runs expand during parsing. Table::cell meters emitted text.
+                if row.spaces == 0 {
+                    buffer.clear();
+                    continue;
+                }
                 let copies = cells(row.repeats, row.max_repeat, CELL_LIMIT)?;
                 let row_bytes = (reader.buffer_position() - row.start)
                     .checked_add(row.spaces)
@@ -850,7 +881,11 @@ fn ods_dimensions(
             }
             Event::End(e) if e.name().as_ref() == b"table:table" => {
                 let sheet = sheet.take().ok_or(WORKBOOK)?;
-                available -= cells(sheet.rows, sheet.max_columns, available)?;
+                spend_cells(
+                    &mut available,
+                    cell_limit,
+                    cells(sheet.rows, sheet.max_columns, cell_limit)?,
+                )?;
             }
             Event::DocType(_) => return Err(WORKBOOK),
             Event::Eof if sheet.is_none() => return Ok(()),
@@ -907,7 +942,7 @@ mod tests {
         assert_eq!(check_continue(0x003c, &[1], &mut count, 1), Err(GRID_LIMIT));
         assert_eq!(check_continue(0x003c, &[], &mut count, 2), Err(WORKBOOK));
         let costs = XlsSheet {
-            wide_formulas: 1001,
+            wide_formulas: 10001,
             shared_formula_refs: 1000,
             ..XlsSheet::default()
         };
@@ -917,15 +952,15 @@ mod tests {
     #[test]
     fn xlsx_counts_until_the_first_excess_cell() {
         let mut budget = XlsxBudget::new(CELL_LIMIT, ARCHIVE_BYTES);
-        for _ in 0..1_000_000 {
+        for _ in 0..10_000_000 {
             budget.cell().unwrap();
         }
-        assert_eq!(budget.cells_seen, 1_000_000);
+        assert_eq!(budget.cells_seen, 10_000_000);
         assert_eq!(
             budget.cell(),
-            Err(Issue::Exceeded(Limit::WorkbookCells, 1_000_001))
+            Err(Issue::Exceeded(Limit::WorkbookCells, 10_000_001))
         );
-        assert_eq!(budget.cells_seen, 1_000_001);
+        assert_eq!(budget.cells_seen, 10_000_001);
     }
 
     #[test]

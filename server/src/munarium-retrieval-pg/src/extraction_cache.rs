@@ -115,9 +115,15 @@ impl PgRetrieval {
         if self.extraction_reuse || budget.is_some() {
             check_cancelled(stop)?;
         }
+        let bytes = Arc::new(bytes);
         timer.extract();
         let mut result = self
-            .extract_build_source(&source.media_type, &source.filename, &bytes, stop)
+            .extract_build_source(
+                &source.media_type,
+                &source.filename,
+                Arc::clone(&bytes),
+                stop,
+            )
             .await;
         let cacheable = cache.is_some()
             && cacheable_extraction(&result, self.exact_max_chars.is_some(), &bytes);

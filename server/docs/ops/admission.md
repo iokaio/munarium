@@ -94,7 +94,7 @@ a 256 MiB build reservation in a 1 GiB pool.
 
 A [spooled direct build](../guides/datastore.md#postgresql-direct-build-preparation)
 reserves its configured preparation bytes in this pool before claiming work.
-Builds can hold half the pool at most. Requests can use the entire pool when
+Build preparation can hold at most half the pool. Requests can use the entire pool when
 no build needs it. A waiting builder gets first use of its share as buffers
 are released. A new large request that would take those bytes receives
 `overloaded`. Completed replies still count even when they exceed the limit.
@@ -102,6 +102,14 @@ A waiting job stays pending without taking a lease. Draining withdraws the
 waiter. The reservation ends when the last worker releases it, including
 blocking extraction or spool writes that finish after cancellation.
 Disabling the spool leaves request admission unchanged.
+
+[Spreadsheet extraction](../guides/document-intelligence.md) is a separate
+charge, even during a spooled build. It can exceed half the pool because
+the isolated child alone can use 512 MiB. The worker reserves all its bytes
+at once before parsing. A running extraction can leave too little room for
+a large request, which receives `overloaded` until capacity returns.
+A waiting extraction holds no partial reservation and can finish before a
+new builder takes a preparation slot.
 
 For an [inline seal](../api/rest.md#upgrading-request-limits) with an
 N-byte JSON body above 2 MiB, REST reserves N for the body, N for parsed

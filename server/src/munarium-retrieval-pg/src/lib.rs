@@ -255,8 +255,7 @@ pub const DEFERRED_BUILD_MESSAGE: &str =
      nothing; retry when extraction load allows";
 
 /// The manifest member listing the sources a recipe-hash (`idx-`) version
-/// skipped as deferred. Present only when a build skipped one, which only
-/// the isolated PDF profile can cause.
+/// skipped as deferred. Present only when a build skipped one.
 pub const DEFERRED_SOURCES_MEMBER: &str = "deferred_sources";
 
 /// Applies the isolated profile's deferred-document policy across one build.
@@ -314,8 +313,8 @@ impl DeferredDocuments {
                 tenant = %tenant_id,
                 scope = %scope,
                 deferred = self.skipped.len(),
-                "build skipped {} deferred document(s): isolated PDF extraction had no slot \
-                 within the queue wait; each is recorded `deferred` on its source and a \
+                "build skipped {} deferred document(s): extraction capacity unavailable; \
+                 each is recorded `deferred` on its source and a \
                  rebuild picks it up (MUNARIUM_PDF_EXTRACTION_DEFERRED=skip)",
                 self.skipped.len()
             );
@@ -360,6 +359,7 @@ pub struct PgRetrieval {
     /// None is the default and a complete configuration.
     pub(crate) doc_intel: Option<Arc<dyn DocumentIntelligence>>,
     direct_guard: Option<Arc<dyn direct::DirectBuildGuard>>,
+    extraction_budget: Option<munarium_extract::ExtractionMemory>,
     pub(crate) index_build_observer: Option<Arc<dyn IndexBuildObserver>>,
     exact_max_chars: Option<usize>,
     extraction_reuse: bool,
@@ -385,6 +385,7 @@ impl PgRetrieval {
             extractors: Arc::new(munarium_extract::ExtractorRegistry::new()),
             doc_intel: None,
             direct_guard: None,
+            extraction_budget: None,
             index_build_observer: None,
             exact_max_chars: None,
             extraction_reuse: false,
@@ -404,6 +405,24 @@ impl PgRetrieval {
     /// concurrency cap is per process rather than per handle.
     pub fn with_extractors(mut self, extractors: Arc<munarium_extract::ExtractorRegistry>) -> Self {
         self.extractors = extractors;
+        self
+    }
+
+    /// Reserve working memory in the process pool shared by all tenants.
+    /// The blocking task owns the reservation even if its caller is dropped.
+    pub fn with_extraction_budget<G: Send + 'static>(
+        mut self,
+        reserve: impl Fn(usize) -> std::result::Result<G, String> + Send + Sync + 'static,
+    ) -> Self {
+        self.extraction_budget = Some(munarium_extract::ExtractionMemory::new(
+            usize::MAX,
+            move |size, _| reserve(size),
+        ));
+        self
+    }
+
+    pub fn with_extraction_pool(mut self, pool: munarium_extract::ExtractionMemory) -> Self {
+        self.extraction_budget = Some(pool);
         self
     }
 
@@ -557,7 +576,7 @@ impl PgRetrieval {
         media_type: &str,
         bytes: &[u8],
     ) -> munarium_extract::Extracted {
-        self.extract_index_source(media_type, "", bytes, None, false)
+        self.extract_index_source(media_type, "", Arc::new(bytes.to_vec()), None, false)
             .await
             .extracted
     }
@@ -572,7 +591,7 @@ impl PgRetrieval {
         &self,
         media_type: &str,
         path: &str,
-        bytes: &[u8],
+        bytes: Arc<Vec<u8>>,
         stop: Option<&munarium_extract::Cancellation>,
         exact: bool,
     ) -> munarium_extract::Located {
@@ -580,9 +599,8 @@ impl PgRetrieval {
         // Local extraction is synchronous CPU work — a PDF parse with no time
         // bound, a DOCX inflate and XML walk — and it ran on the async worker
         // that also serves /readyz, heartbeats and every other request on
-        // this replica. On the blocking pool instead; the copy of the bytes
-        // is what makes the closure `'static`, and it is bounded by the
-        // 256 MiB source ceiling.
+        // this replica. The blocking task and provider share the same
+        // source allocation, including during the admission wait.
         //
         // A blocking task cannot be cancelled, but the isolated PDF profile
         // (R3/B4) can stop its child: dropping this future drops the guard,
@@ -598,12 +616,19 @@ impl PgRetrieval {
         let extractors = Arc::clone(&self.extractors);
         let media = media_type.to_string();
         let path = path.to_string();
-        let owned = bytes.to_vec();
+        let memory = self.extraction_budget.clone();
+        let owned = Arc::clone(&bytes);
         let guard = self.direct_guard.clone();
         let local = match tokio::task::spawn_blocking(move || {
             let _guard = guard;
             if exact {
-                extractors.extract_located(&media, &path, &owned, &cancel)
+                extractors.extract_located_with_memory(
+                    &media,
+                    &path,
+                    &owned,
+                    &cancel,
+                    memory.as_ref(),
+                )
             } else {
                 Located::unknown(extractors.extract_cancellable(&media, &owned, &cancel))
             }
@@ -648,7 +673,7 @@ impl PgRetrieval {
             }
             return local;
         }
-        match provider.analyze(media_type, bytes).await {
+        match provider.analyze(media_type, &bytes).await {
             Ok(analyzed) if !analyzed.is_empty() => {
                 tracing::info!(
                     provider = provider.id(),
@@ -688,7 +713,7 @@ impl PgRetrieval {
         &self,
         media_type: &str,
         path: &str,
-        bytes: &[u8],
+        bytes: Arc<Vec<u8>>,
         stop: Option<&Cancellation>,
     ) -> munarium_extract::Located {
         self.extract_index_source(
@@ -1287,7 +1312,7 @@ impl PgRetrieval {
                 timer.source_fetched(bytes.len());
                 self.assert_build_bytes(&bytes, &hash)?;
                 let extracted = self
-                    .extract_build_source(&media_type, &path, &bytes, None)
+                    .extract_build_source(&media_type, &path, Arc::new(bytes), None)
                     .await;
                 deferred.observe(&sid, &extracted.extracted)?;
                 timer.phase(IndexBuildPhase::Prepare);

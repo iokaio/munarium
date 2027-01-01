@@ -5,7 +5,7 @@ server/ingest_api.rs BatchFiles BulkDocuments
 extract/isolated/mod.rs PdfMemory PdfCpu PdfWall PdfOutput PdfWorkers
 extract/ocr.rs OcrPages
 extract/workbook.rs WorkbookCells XlsBytes WorkbookArchive
-extract/located.rs WorkbookCells
+extract/located.rs WorkbookCells WorkbookText
 extract/docx.rs DocxXml
 retrieval-pg/extraction_cache.rs CacheText CacheCoordinates
 docintel-az/lib.rs DocIntel

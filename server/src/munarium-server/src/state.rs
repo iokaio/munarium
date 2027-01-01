@@ -1461,6 +1461,7 @@ impl AppState {
         )
         .with_doc_intel(self.extraction.doc_intel.clone())
         .with_extractors(Arc::clone(&self.extraction.extractors))
+        .with_extraction_pool(self.memory.extraction_pool())
         .with_extraction_reuse(self.extraction.extraction_reuse);
         if self.metrics.index_build_enabled() {
             pg = pg.with_index_build_observer(self.metrics.clone());
