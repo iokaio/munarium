@@ -155,6 +155,7 @@ mod query_api;
 mod quota_tests;
 mod quotas;
 mod recovery_epoch;
+mod recovery_window;
 mod replica_fleet;
 mod report_page;
 mod reports_api;

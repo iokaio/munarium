@@ -172,6 +172,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_GCS_BUCKET` | text | unset | no | yes | Bucket for Google Cloud Storage sources. |
 | `MUNARIUM_GCS_CREDENTIALS_REF` | credential reference | unset | reference | yes | Reference to Google Cloud service account credentials. |
 | `MUNARIUM_FILE_ROOT` | directory path | unset | no | yes | Local root for the file source store. |
+| `MUNARIUM_RECOVERY_WINDOW_DAYS` | unsigned integer | unset | no | yes | Days that an object stays in object storage after the last row stopped naming it, 1 to 65,535. At least the age of the oldest backup that you may restore. Unset, Server keeps such objects. An erasure does not wait. |
 
 ## Document intelligence
 

@@ -156,6 +156,7 @@ settings! {
         GCS_BUCKET: Text, UNSET, Value, "Bucket for Google Cloud Storage sources.";
         GCS_CREDENTIALS_REF: CredentialReference, UNSET, Reference, "Reference to Google Cloud service account credentials.";
         FILE_ROOT: Directory, UNSET, Directory, "Local root for the file source store.";
+        RECOVERY_WINDOW_DAYS: UnsignedInteger, UNSET, Value, "Days that an object stays in object storage after the last row stopped naming it, 1 to 65,535. At least the age of the oldest backup that you may restore. Unset, Server keeps such objects. An erasure does not wait.";
     }
     "Document intelligence" => {
         DOCINTEL: Choice, "none", Value, "Selects the optional document intelligence provider.";

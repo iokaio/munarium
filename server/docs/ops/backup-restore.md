@@ -61,6 +61,40 @@ restore the old schema and data first, then run the migration once.
   storage (the Barman Cloud plugin) plus a `ScheduledBackup`; until you add
   them, this page has nothing to restore from. Add them before production.
 
+## Recovery window
+
+A restored database can name objects that the live database no longer names.
+Set `MUNARIUM_RECOVERY_WINDOW_DAYS` to at least the age of the oldest time to
+which you may have to restore. This is the time that you keep base backups and
+their WAL archive. A cleanup by Server then removes an object from object storage
+only when the database has known for this long that no row names it. While the
+setting is unset, such a cleanup removes nothing. Give all Servers of an installation
+the same value. Make the window longer before you keep backups longer. Make it
+shorter only after you have given up the older backups. The value counts at the
+moment of removal, and the smallest value on any Server decides for all. A backup
+that is older than the window can name objects that are already gone.
+
+The window does not protect everything:
+
+- **An erasure does not wait.** Deleting sealed evidence, the expiry of evidence
+  without a hold and [deny-and-erase](source-retention.md) of an original in
+  PostgreSQL remove the bytes without regard to the window. Copies can still hold
+  them: earlier versions and snapshots of the object store and, for bytes that are
+  stored in PostgreSQL, base backups and the WAL archive. Remove these copies under
+  your own erasure procedure. After a restore to a time before the erasure, apply it
+  again from your exported records. A denial alone does not remove bytes from object
+  storage.
+- **A replaced original.** An upload to an existing path overwrites the object. A
+  restore to a time before the upload needs the earlier bytes. Turn on object
+  versions in the bucket, or take snapshots of the directory, and keep them for
+  at least the window. Without them, the earlier bytes cannot be restored.
+- **Rules of the bucket.** No lifecycle rule may remove current objects by
+  their age, because rows can still name an old object. A rule that removes
+  earlier versions must wait for at least the window.
+- **A restored copy beside the live installation.** Its uploads and cleanups
+  change the objects that it can write. Give it a copy of the object store, or
+  credentials that can only read.
+
 ## Installation identity and recovery epoch
 
 Migration 0106 creates one random installation UUID and recovery epoch 0
