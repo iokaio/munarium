@@ -106,14 +106,17 @@ impl Limits {
         s + l <= self.runs && cost.bytes <= self.unit.bytes && cost.cpu <= self.unit.cpu
     }
 
+    fn standard_slots(self) -> u128 {
+        self.runs
+            .min(self.unit.cpu / self.standard)
+            .min(self.unit.bytes / SB as u128)
+    }
+
     fn desired(self, demand: Cost, standard: u128, large: u128) -> Option<u128> {
         let by_cpu = demand.cpu.checked_mul(10)?.div_ceil(7 * self.unit.cpu);
         let by_memory = (10 * demand.bytes).div_ceil(7 * self.unit.bytes);
         let by_runs = (10 * (standard + large)).div_ceil(7 * self.runs);
-        let standard_slots = self
-            .runs
-            .min(self.unit.cpu / self.standard)
-            .min(self.unit.bytes / SB as u128);
+        let standard_slots = self.standard_slots();
         let mixed_slots = self.runs.min(self.unit.cpu / self.large);
         let large_slots = mixed_slots.min(self.unit.bytes / LB as u128);
         if large != 0 && large_slots == 0 {
@@ -152,7 +155,7 @@ fn calculate(
     let mut usable = Cost::default();
     let mut reserved = Cost::default();
     let mut demand = Cost::default();
-    let unit = Limits::read(samples.values().next()?.0)?;
+    let mut unit = Limits::read(samples.values().next()?.0)?;
     let (mut standard, mut large) = (0, 0);
     let (mut claimed, mut sealed, mut cleanup) = (0, 0, 0);
     let (mut spare_s, mut spare_l) = (false, false);
@@ -170,7 +173,14 @@ fn calculate(
         if members.insert(id, limits).is_some() {
             return None;
         }
-        same_size &= unit == limits;
+        // Different pid or descriptor ceilings above the number of jobs
+        // that fit cannot change packing. Use the tightest raw ceiling
+        // for the utilization target, independent of iteration order.
+        same_size &= unit.unit == limits.unit
+            && unit.standard == limits.standard
+            && unit.large == limits.large
+            && unit.standard_slots() == limits.standard_slots();
+        unit.runs = unit.runs.min(limits.runs);
         all_large &= capable;
         usable.add(limits.unit);
         reserved.add(Cost {
@@ -403,6 +413,52 @@ mod tests {
         let v = calculate(rows, &samples, now, 42.0).unwrap();
         assert_eq!(v.desired, Some(22));
         assert_eq!(v.sealed, 20);
+    }
+
+    #[test]
+    fn compare_effective_places_but_charge_the_smallest_run_ceiling() {
+        let now = Instant::now();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let target = |runs| {
+            let c = Capacity {
+                usable_bytes: 8 << 30,
+                usable_millicores: 1999,
+                usable_runs: 100,
+                standard_millicores: SC,
+                large_millicores: LC,
+                ..Default::default()
+            };
+            let samples = HashMap::from([
+                (a, (c, now)),
+                (
+                    b,
+                    (
+                        Capacity {
+                            usable_runs: runs,
+                            ..c
+                        },
+                        now,
+                    ),
+                ),
+            ]);
+            let waiting = QueueLoad {
+                standard: 5,
+                ..Default::default()
+            };
+            calculate(
+                vec![worker(a, 0), worker(b, 0), waiting],
+                &samples,
+                now,
+                42.0,
+            )
+            .unwrap()
+            .desired
+        };
+        // CPU fits three jobs. Five jobs need two workers by CPU, but
+        // three at 70 percent of a three-run ceiling.
+        assert_eq!(target(100), Some(2));
+        assert_eq!(target(3), Some(3));
+        assert_eq!(target(2), None);
     }
 
     #[test]
