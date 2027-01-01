@@ -3,7 +3,7 @@
 use std::{ffi::OsStr, io};
 
 /// One large process, its table in this one, and a margin for the worker.
-const CONTAINER_BYTES: u64 = 1536 << 20;
+const CONTAINER_BYTES: u64 = 1600 << 20;
 /// The memory limit of the container in version 2 and in version 1.
 const LIMITS: [&str; 2] = [
     "/sys/fs/cgroup/memory.max",
@@ -28,11 +28,11 @@ pub fn setting(value: Option<&OsStr>) -> io::Result<bool> {
     match limit {
         // Outside a container there is no such file.
         None => tracing::warn!(
-            "COMPUTE_LARGE=enabled needs 1536 MiB of memory, and the limit of this worker is unknown"
+            "COMPUTE_LARGE=enabled needs 1600 MiB of memory, and the limit of this worker is unknown"
         ),
         Some(text) if !enough(&text) => {
             return refuse(
-                "COMPUTE_LARGE=enabled needs a container with at least 1536 MiB of memory",
+                "COMPUTE_LARGE=enabled needs a container with at least 1600 MiB of memory",
             )
         }
         Some(_) => {}
@@ -57,8 +57,8 @@ fn off_unless_chosen_and_never_in_a_small_container() {
     for wrong in ["", "true", "1", "Enabled", "enabled "] {
         assert_eq!(set(wrong), None, "{wrong:?}");
     }
-    assert!(enough("max\n") && enough("1610612736\n"));
-    for small in ["1610612735\n", "1073741824\n", "", "-1", "1.5g"] {
+    assert!(enough("max\n") && enough("1677721600\n"));
+    for small in ["1677721599\n", "1073741824\n", "", "-1", "1.5g"] {
         assert!(!enough(small), "{small:?}");
     }
 }

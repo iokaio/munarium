@@ -134,10 +134,9 @@ compute:
     enabled: false
     minReplicas: 1
     maxReplicas: null
-  # Enable only after both images support the queue. The database policy
+  # With compute enabled every worker uses the queue. The database policy
   # separately controls admission. Names and connections apply to both ends.
   queue:
-    enabled: false
     # Keep the existing installation ID. Changing it separates builder and
     # serving heartbeats from the prior console fleet and node history.
     environment: local
@@ -160,9 +159,9 @@ compute:
     excludeMs: 3000
   replicas: 1
   # `true` also allows tables of up to 1,000,000 rows and 256 MiB, on the
-  # worker and on Server together. In queue mode allow at least 1600Mi and
+  # worker and on Server together. Allow at least 1600Mi and
   # 1250m of CPU limit for one large run and 60 seconds for termination.
-  # Only the transition listener accepts 1536Mi and a grace above 45. Read
+  # Read
   # "Large tables" in docs/ops/code-mode.md before you turn it on.
   large: false
   # Mutual TLS. Both Secrets carry `ca.crt`, `tls.crt` and `tls.key` and must
@@ -174,14 +173,14 @@ compute:
     secretName: munarium-compute-tls
     clientSecretName: munarium-compute-client-tls
     serverName: munarium-server
-  # The render fails below one processor (request, and limit if set) or
-  # 768Mi of memory. Two runs take up to 256Mi each and the worker holds up to
-  # two tables of 32Mi beside them; the rest is the worker itself and a margin.
+  # Set finite limits. The chart requires at least one CPU (request and
+  # limit) and 768Mi of memory. The worker reserves 256Mi and 250m for
+  # the parent before charging per-run and additional connection costs.
   # Write memory in Mi or Gi.
   resources:
     requests: { cpu: "1", memory: 1Gi }
     limits: { cpu: "2", memory: 1Gi }
-  # Defaults to 60 seconds with a queue and 30 during the transition.
+  # Defaults to 60 seconds.
   terminationGracePeriodSeconds: null
   # Only AMD64 is tested.
   nodeSelector:

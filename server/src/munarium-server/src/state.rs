@@ -1368,18 +1368,8 @@ impl AppState {
         Documents::start(&state);
         #[cfg(feature = "code-mode")]
         if let Some(connection) = state.mcp.settings.compute.clone() {
-            if connection.queue.selected {
-                if state.mcp.settings.enabled {
-                    crate::mcp_compute::start_queue(&state, connection).await?;
-                }
-            } else {
-                state.workers.start(async move {
-                    if connection.describe().await.is_none() {
-                        tracing::warn!(
-                            "configured compute worker unavailable or incompatible at startup"
-                        );
-                    }
-                });
+            if state.mcp.settings.enabled {
+                crate::mcp_compute::start_queue(&state, connection).await?;
             }
         }
         state.start_mcp();

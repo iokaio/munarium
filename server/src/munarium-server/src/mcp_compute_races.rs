@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Change a single authority after upload, while the fake worker is paused.
 use super::*;
-use munarium_compute_wire::v1::{Failure, FailureKind};
+use munarium_compute_wire::v2::{Failure, FailureKind};
 use std::time::Duration;
 
 async fn has_completion(f: &Example, outcome: &str) -> bool {
@@ -207,18 +207,28 @@ async fn one_credential_two_replicas() {
             .await
             .unwrap();
         let r = g.run().await;
-        assert_eq!(problem_slug(&r), "rate-limited");
+        assert_eq!(problem_slug(&r), "overloaded");
         assert!(has_completion(&g, "refused").await);
         pause.resume();
     };
     let (r, _) = tokio::join!(f.run(), race);
     assert_eq!(r["structuredContent"]["derived"], true);
     assert_eq!(fake.table_bytes(), CSV_BYTES.len() as u64);
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_compute_leases")
+    // Cleanup follows completion on the separate Control stream.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM cq_run WHERE token_place IS NOT NULL",
+        )
         .fetch_one(f.pool())
         .await
-        .unwrap();
-    assert_eq!(n, 0);
+        .unwrap()
+            != 0
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Cleanup must return the token place");
 }
 
 #[tokio::test]
@@ -227,6 +237,7 @@ async fn cancellation_stops_stream_and_completes_without_releasing_lease_early()
         return;
     };
     let mut fake = worker();
+    fake.withhold_cleanup = true;
     let pause = fake.pause_after_upload();
     let f = example(&url, &fake, |_| {}).await;
     tokio::select! {
@@ -241,11 +252,11 @@ async fn cancellation_stops_stream_and_completes_without_releasing_lease_early()
     .await
     .unwrap();
     let next = f.run().await;
-    assert_eq!(problem_slug(&next), "rate-limited");
+    assert_eq!(problem_slug(&next), "overloaded");
     assert!(next["structuredContent"]["detail"]
         .as_str()
         .unwrap()
-        .contains("17 seconds"));
+        .contains("token run limit reached"));
 }
 
 #[tokio::test]

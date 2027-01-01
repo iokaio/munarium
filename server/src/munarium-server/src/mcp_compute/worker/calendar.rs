@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Optional observations about the artifact, independent of the guest value.
-use munarium_compute_wire::{self as wire, v1};
+use munarium_compute_wire::{self as wire, v2};
 use munarium_core::{
     evidence::{ColumnType, EvidenceManifest},
     evidence_csv::calendar::{MAX_DATE_COLUMNS, MAX_DATE_YEARS},
@@ -16,7 +16,7 @@ fn declared(m: &EvidenceManifest) -> impl Iterator<Item = u32> + '_ {
         .filter_map(|(i, c)| matches!(c.ty, ColumnType::Date).then_some(i as u32))
 }
 
-pub(super) fn request(m: &EvidenceManifest, open: &mut v1::Open) {
+pub(super) fn request(m: &EvidenceManifest, open: &mut v2::Open) {
     open.date_columns = declared(m).take(MAX_DATE_COLUMNS).collect();
     if open.encoded_len() > wire::MAX_OPEN_BYTES {
         open.date_columns.clear();
@@ -25,7 +25,7 @@ pub(super) fn request(m: &EvidenceManifest, open: &mut v1::Open) {
 
 // Ignore absent (old worker) or inconsistent optional metadata. Expose only
 // the requested ordinals. No malformed observation becomes evidence.
-pub(super) fn summary(m: &EvidenceManifest, open: &v1::Open, done: &v1::Done) -> Option<Value> {
+pub(super) fn summary(m: &EvidenceManifest, open: &v2::Open, done: &v2::Done) -> Option<Value> {
     if done.dates.is_empty()
         || done.dates.len() != open.date_columns.len()
         || !declared(m)

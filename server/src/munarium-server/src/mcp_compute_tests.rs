@@ -17,7 +17,7 @@ use crate::mcp_compute::Connection;
 use base64::Engine as _;
 use munarium_compute_wire::{
     fake::FakeWorker,
-    v1::{done::Outcome, Done},
+    v2::{done::Outcome, Done},
 };
 use sha2::{Digest, Sha256};
 

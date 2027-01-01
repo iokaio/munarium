@@ -5,7 +5,6 @@ use munarium_limits::Limit;
 
 #[derive(Clone)]
 pub(crate) struct QueueSettings {
-    pub(crate) selected: bool,
     pub(crate) connections: u32,
     pub(super) inputs: [i32; 3],
     pub(super) per_server: i32,
@@ -31,7 +30,6 @@ impl QueueSettings {
             i32::try_from(value).map_err(|_| format!("{key} exceeds the database integer range"))
         };
         let requested = get(COMPUTE_QUEUE.name);
-        let selected = requested.is_some();
         let name = requested.unwrap_or_else(|| "default".to_owned());
         if name.is_empty() || name.len() > 1024 || name.chars().any(char::is_control) {
             return Err(
@@ -40,7 +38,6 @@ impl QueueSettings {
             );
         }
         Ok(Self {
-            selected,
             inputs: [0; 3],
             per_server: 1,
             current: tokio::sync::watch::channel(None).0,
@@ -93,16 +90,16 @@ mod tests {
 
     #[test]
     fn explicit_queue_and_connection_budget() {
-        let legacy = QueueSettings::read(&|_| None).unwrap();
-        assert!(!legacy.selected);
-        assert_eq!(legacy.reply_bytes(), 4096);
+        let defaults = QueueSettings::read(&|_| None).unwrap();
+        assert_eq!(defaults.name, "default");
+        assert_eq!(defaults.reply_bytes(), 4096);
         let queue = QueueSettings::read(&|k| match k {
             "MUNARIUM_COMPUTE_QUEUE" => Some("default".into()),
             "MUNARIUM_COMPUTE_CONNECTIONS" => Some("300".into()),
             _ => None,
         })
         .unwrap();
-        assert!(queue.selected);
+        assert_eq!(queue.name, "default");
         assert_eq!(queue.reply_bytes(), 5432);
         for value in ["0", "238609293"] {
             assert!(QueueSettings::read(

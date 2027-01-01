@@ -15,6 +15,12 @@ pub(crate) type ActiveOwner = tokio::sync::watch::Receiver<Option<Arc<Registry>>
 type WorkerSamples =
     std::collections::HashMap<Uuid, (munarium_compute_wire::v2::Capacity, Instant)>;
 
+pub(super) struct LinkedWorker {
+    pub(super) nonce: Uuid,
+    pub(super) digest: String,
+    pub(super) large: bool,
+}
+
 pub(crate) struct Registry {
     pub(super) expected: std::sync::Mutex<Option<(usize, Instant)>>,
     pub(super) gauges: super::queue_metrics::Gauges,
@@ -25,12 +31,12 @@ pub(crate) struct Registry {
     pub(super) environment: String,
     pub(super) name: String,
     current: tokio::sync::watch::Sender<Option<(i32, i32, i32)>>,
-    pub(super) sessions: std::sync::Mutex<std::collections::HashMap<Uuid, (Uuid, String)>>,
+    pub(super) sessions: std::sync::Mutex<std::collections::HashMap<Uuid, LinkedWorker>>,
     pub(super) waiters: std::sync::Mutex<std::collections::HashMap<String, super::links::Waiter>>,
 }
 
 impl Registry {
-    /// Opting into queue mode registers the transport. Installation,
+    /// Registering the queue enables the transport. Installation,
     /// tool-set and tenant authorization still guard each invocation.
     pub(super) async fn register(
         pool: &PgPool,

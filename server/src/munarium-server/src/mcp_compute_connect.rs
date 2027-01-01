@@ -2,7 +2,7 @@
 //! A real loopback TLS listener exercises the boundary before Run.
 use super::*;
 use crate::test_support::certs::{LeafFault, RunPki};
-use munarium_compute_wire::{fake::Disconnect, v1::compute_server::ComputeServer};
+use munarium_compute_wire::{fake::Disconnect, v2::queue_server::QueueServer};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio_stream::{wrappers::TcpListenerStream, StreamExt};
 use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
@@ -45,11 +45,11 @@ impl Listener {
         let tls = ServerTlsConfig::new()
             .identity(Identity::from_pem(leaf.cert_pem, leaf.key_pem))
             .client_ca_root(Certificate::from_pem(client.cert.pem()));
-        let server = Server::builder()
-            .tls_config(tls)
-            .unwrap()
-            .add_service(ComputeServer::new(worker))
-            .add_optional_service(queue.map(v2::queue_server::QueueServer::new));
+        let mut server = Server::builder().tls_config(tls).unwrap();
+        let server = match queue {
+            Some(probe) => server.add_service(QueueServer::new(probe)),
+            None => server.add_service(QueueServer::new(worker)),
+        };
         let accepted = Arc::new(AtomicUsize::new(0));
         let count = accepted.clone();
         let startup = Arc::new(tokio::sync::Notify::new());
@@ -63,7 +63,6 @@ impl Listener {
             // only the connections made on behalf of this request.
             if std::mem::take(&mut startup_probe) {
                 started.notify_one();
-                return true;
             }
             count.fetch_add(1, Ordering::SeqCst) >= close_first
         });
@@ -243,7 +242,6 @@ async fn idle_control_can_end_before_replacement_welcome() {
         }),
     )
     .await;
-    endpoint.connection.queue.selected = true;
     endpoint.connection.queue.wait_ms = 3500;
     endpoint.connection.rotation = Some(std::time::Duration::from_secs(2));
     let f = example_pool(&url, &fake, 4, |s| {
@@ -298,7 +296,6 @@ async fn removed_worker_root_retires_a_live_queue_connection() {
         }),
     )
     .await;
-    endpoint.connection.queue.selected = true;
     endpoint.connection.queue.wait_ms = 1500;
     endpoint.connection.queue.token = 2;
     let f = example_pool(&url, &fake, 4, |s| {
@@ -368,7 +365,7 @@ async fn worker_capacity_is_visible_only_while_linked() {
     let (controls, mut streams) = probe_channel::channel(1);
     let (binds, _requests) = probe_channel::channel(1);
     let fake = worker();
-    let mut endpoint = Listener::with_queue(
+    let endpoint = Listener::with_queue(
         fake.clone(),
         0,
         false,
@@ -381,7 +378,6 @@ async fn worker_capacity_is_visible_only_while_linked() {
         }),
     )
     .await;
-    endpoint.connection.queue.selected = true;
     let f = example_pool(&url, &fake, 4, |s| {
         s.compute = Some(endpoint.connection.clone())
     })
@@ -468,7 +464,6 @@ async fn rotated_control_keeps_cleanup_and_revocation_prevents_open() {
         }),
     )
     .await;
-    endpoint.connection.queue.selected = true;
     endpoint.connection.queue.wait_ms = 5000;
     // The first run still owns its token place through Cleanup. Allow
     // the second Bind while asserting the first place remains occupied.
@@ -534,7 +529,6 @@ async fn reaped_queue_wait_keeps_the_overloaded_reply() {
     };
     let fake = worker();
     let mut endpoint = Listener::start(fake.clone(), 0).await;
-    endpoint.connection.queue.selected = true;
     endpoint.connection.queue.wait_ms = 1000;
     let f = example_pool(&url, &fake, 4, |s| {
         s.compute = Some(endpoint.connection.clone())
@@ -574,9 +568,9 @@ async fn queue_never_falls_back_and_releases_waiting_places() {
     let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
         return;
     };
-    let old = worker();
+    let mut old = worker();
+    old.description.protocol_version = 1;
     let mut endpoint = Listener::start(old.clone(), 0).await;
-    endpoint.connection.queue.selected = true;
     endpoint.connection.queue.wait_ms = 750;
     let f = example_pool(&url, &old, 4, |s| {
         s.compute = Some(endpoint.connection.clone())
@@ -587,7 +581,7 @@ async fn queue_never_falls_back_and_releases_waiting_places() {
         .await
         .unwrap());
     let reply = f.run().await;
-    assert_eq!(problem_slug(&reply), "overloaded", "{reply}");
+    assert_eq!(problem_slug(&reply), "compute-unavailable", "{reply}");
     sqlx::query("UPDATE cq_gate SET enabled=false")
         .execute(f.pool())
         .await
@@ -668,7 +662,8 @@ async fn reconnect_before_run_only_with_one_admission() {
             "unreachable" => usize::MAX,
             _ => 0,
         };
-        let listener = Listener::serve(fake.clone(), first, true).await;
+        let mut listener = Listener::serve(fake.clone(), first, true).await;
+        listener.connection.queue.wait_ms = 3500;
         let f = example(&url, &fake, |s| {
             s.compute = Some(listener.connection.clone())
         })

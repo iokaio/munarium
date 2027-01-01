@@ -515,8 +515,8 @@ def without_temporary_disk(rendered: str) -> str:
 
 COMPUTE = ["--set", "compute.enabled=true", "--set", "compute.image.repository=example.invalid/compute"]
 LARGE = [*COMPUTE, "--set", "compute.large=true",
-         "--set", "compute.resources.limits.memory=1536Mi",
-         "--set", "compute.terminationGracePeriodSeconds=46"]
+         "--set", "compute.resources.limits.memory=1600Mi",
+         "--set", "compute.terminationGracePeriodSeconds=60"]
 COMPUTE_ENV = [
     '- { name: MUNARIUM_COMPUTE_URL, value: "https://munarium-compute:50052" }',
     "- { name: MUNARIUM_COMPUTE_CA_FILE, value: /etc/munarium/compute/ca.crt }",
@@ -553,7 +553,7 @@ class ComputeWorkerTests(unittest.TestCase):
             self.assertEqual(reused.stdout, render(*COMPUTE).stdout)
 
     def test_worker_autoscaler_owns_replicas_only_with_a_bounded_queue_pool(self):
-        options = [*COMPUTE, "--set", "compute.queue.enabled=true,compute.queue.name=red"]
+        options = [*COMPUTE, "--set", "compute.queue.name=red"]
         manual = documents(*options)
         self.assertIsNone(named(manual, "HorizontalPodAutoscaler", "munarium-compute"))
         self.assertIn("  replicas: 1", named(manual, "Deployment", "munarium-compute"))
@@ -567,7 +567,7 @@ class ComputeWorkerTests(unittest.TestCase):
                       'queue: "red"', "type: AverageValue", 'averageValue: "1"',
                       "stabilizationWindowSeconds: 300", "periodSeconds: 60", "value: 1"):
             self.assertIn(field, hpa)
-        for option, reason in (("queue.enabled=false", "requires compute.queue.enabled"),
+        for option, reason in (("queue.enabled=false", "Remove compute.queue.enabled"),
                                ("autoscaling.minReplicas=0", "positive minReplicas"),
                                ("autoscaling.minReplicas=9", "exceeds maxReplicas"),
                                ("queue.name=red/blue", "Kubernetes label")):
@@ -576,7 +576,7 @@ class ComputeWorkerTests(unittest.TestCase):
             self.assertIn(reason, out.stderr)
 
     def test_queue_peers_discovery_and_drain(self):
-        options = [*COMPUTE, "--set", "compute.queue.enabled=true"]
+        options = COMPUTE
         docs = documents(*options, *BUILDER, "--set", "compute.queue.environment=lab,compute.queue.name=red",
                          "--set", "compute.queue.connections=24,compute.queue.waitMs=30001",
                          "--set", "compute.queue.parallelism=1,compute.queue.callDeadlineSecs=200")
@@ -601,7 +601,7 @@ class ComputeWorkerTests(unittest.TestCase):
         self.assertEqual(route.count("backendRefs:"), 3)
 
     def test_queue_sizes_both_ends_for_rotation_at_maximum_scale(self):
-        options = [*COMPUTE, "--set", "compute.queue.enabled=true,autoscaling.enabled=true",
+        options = [*COMPUTE, "--set", "autoscaling.enabled=true",
                    "--set", "autoscaling.maxReplicas=50,resources.requests.cpu=1"]
         docs = documents(*options)
         for name, prefix in (("munarium-server", "MUNARIUM_"), ("munarium-compute", "")):
@@ -614,13 +614,13 @@ class ComputeWorkerTests(unittest.TestCase):
     def test_queue_refuses_invalid_identity_and_insufficient_room(self):
         for option, reason in (
             ("queue.name= ", "trimmed name"),
-            ("queue.enabled=true,downloadDiskBytes=67108863", "PostgreSQL originals"),
+            ("enabled=true,downloadDiskBytes=67108863", "PostgreSQL originals"),
             ("queue.connections=500", "more worker memory"),
             ("queue.length=2,compute.queue.tenant=3", "tokenRuns <= tenant"),
             ("terminationGracePeriodSeconds=59", "at least 60"),
             ("large=true,compute.resources.limits.memory=1536Mi", "more worker memory"),
         ):
-            out = render(*COMPUTE, "--set", "compute.queue.enabled=true", "--set", "compute." + option)
+            out = render(*COMPUTE, "--set", "compute." + option)
             self.assertNotEqual(out.returncode, 0, option)
             self.assertIn(reason, out.stderr)
 
@@ -631,6 +631,13 @@ class ComputeWorkerTests(unittest.TestCase):
             "- { name: COMPUTE_CERT_FILE, value: /etc/munarium/compute/tls.crt }",
             "- { name: COMPUTE_KEY_FILE, value: /etc/munarium/compute/tls.key }",
             '- { name: COMPUTE_SERVER_NAME, value: "munarium-server" }',
+            '- { name: COMPUTE_ENVIRONMENT, value: "local" }',
+            '- { name: COMPUTE_QUEUE, value: "default" }',
+            '- { name: COMPUTE_CONNECTIONS, value: "16" }',
+            '- { name: COMPUTE_STANDARD_MILLICORES, value: "500" }',
+            '- { name: COMPUTE_LARGE_MILLICORES, value: "1000" }',
+            '- { name: COMPUTE_EXCLUDE_TICKETS, value: "8" }',
+            '- { name: COMPUTE_EXCLUDE_MS, value: "3000" }',
         ])
         for line in (
             "automountServiceAccountToken: false",
@@ -641,7 +648,7 @@ class ComputeWorkerTests(unittest.TestCase):
             "readOnlyRootFilesystem: true",
             "allowPrivilegeEscalation: false",
             "capabilities: { drop: [ALL] }",
-            "terminationGracePeriodSeconds: 30",
+            "terminationGracePeriodSeconds: 60",
             "kubernetes.io/arch: amd64",
             "exec: { command: [/worker, live] }",
             "exec: { command: [/worker, ready] }",
@@ -684,10 +691,10 @@ class ComputeWorkerTests(unittest.TestCase):
             self.assertIn('secretName: "munarium-compute-client-tls"', serving)
             self.assertIn("fsGroup: 65532", serving)
             self.assertNotIn("compute", named(docs, "Deployment", "munarium-builder"))
-        self.assertEqual(
-            named(documents(*COMPUTE, *BUILDER), "Deployment", "munarium-builder"),
-            named(plain, "Deployment", "munarium-builder"),
-        )
+        builder = named(documents(*COMPUTE, *BUILDER), "Deployment", "munarium-builder")
+        identity = '            - { name: MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID, value: "local" }\n'
+        self.assertEqual(builder.count(identity), 1)
+        self.assertEqual(builder.replace(identity, ""), named(plain, "Deployment", "munarium-builder"))
 
     def test_names_and_image_are_configurable(self):
         app = re.search(r'^appVersion: "([^"]+)"', (CHART / "Chart.yaml").read_text(encoding="utf-8"), re.M)[1]
@@ -709,11 +716,10 @@ class ComputeWorkerTests(unittest.TestCase):
                     "--set", "compute.resources.limits.cpu=1",
                     "--set", "compute.resources.limits.memory=768Mi",
                     "--set", "compute.resources.requests.memory=768Mi",
-                    "--set", "compute.terminationGracePeriodSeconds=16"]
+                    "--set", "compute.terminationGracePeriodSeconds=60"]
         self.assertIn("memory: 768Mi", named(documents(*COMPUTE, *smallest), "Deployment", "munarium-compute"))
-        self.assertNotIn("cpu: \"2\"", named(documents(*COMPUTE, "--set", "compute.resources.limits.cpu=null"),
-                                             "Deployment", "munarium-compute"))
         for args, message in (
+            (["--set", "compute.resources.limits.cpu=null"], "finite CPU and memory limits"),
             (["--set-string", "compute.resources.requests.cpu=999m"], "requests.cpu (999m) must be at least 1"),
             (["--set", "compute.resources.requests.cpu=0.5"], "requests.cpu (0.5) must be at least 1"),
             (["--set", "compute.resources.requests.cpu=null", "--set", "compute.resources.limits.cpu=null"],
@@ -722,7 +728,7 @@ class ComputeWorkerTests(unittest.TestCase):
             (["--set", "compute.resources.limits.memory=767Mi"], "limits.memory (767Mi) must be at least 768Mi"),
             (["--set", "compute.resources.limits.memory=null"], "limits.memory (none) must be at least 768Mi"),
             (["--set", "compute.resources.limits.memory=1G"], "write it in Mi or Gi"),
-            (["--set", "compute.terminationGracePeriodSeconds=15"], "must be above 15"),
+            (["--set", "compute.terminationGracePeriodSeconds=15"], "must be at least 60"),
             (["--set", "compute.replicas=-1"], "compute.replicas"),
             (["--set", "compute.image.repository="], "compute.image.repository is required"),
         ):
@@ -734,22 +740,23 @@ class ComputeWorkerTests(unittest.TestCase):
         docs = documents(*LARGE, *BUILDER)
         worker = named(docs, "Deployment", "munarium-compute")
         self.assertEqual(env_lines(worker)[-1], "- { name: COMPUTE_LARGE, value: enabled }")
-        self.assertIn("memory: 1536Mi", worker)
-        self.assertIn("terminationGracePeriodSeconds: 46", worker)
+        self.assertIn("memory: 1600Mi", worker)
+        self.assertIn("terminationGracePeriodSeconds: 60", worker)
         serving = named(docs, "Deployment", "munarium-server")
         self.assertEqual(env_lines(serving)[-5:],
                          [*COMPUTE_ENV, "- { name: MUNARIUM_COMPUTE_LARGE, value: enabled }"])
         self.assertNotIn("LARGE", named(docs, "Deployment", "munarium-builder"))
         standard = render(*COMPUTE)
         self.assertEqual(standard.returncode, 0, standard.stderr)
-        self.assertNotIn("LARGE", standard.stdout)
+        self.assertNotIn("name: COMPUTE_LARGE,", standard.stdout)
+        self.assertNotIn("name: MUNARIUM_COMPUTE_LARGE,", standard.stdout)
         for off in ("false", "null"):
             self.assertEqual(render(*COMPUTE, "--set", f"compute.large={off}").stdout, standard.stdout)
         for args, message in (
             (["--set", "compute.resources.limits.memory=1535Mi"],
-             "limits.memory (1535Mi) must be at least 1536Mi with compute.large"),
+             "more worker memory"),
             (["--set", "compute.resources.limits.memory=null"], "limits.memory (none) must be at least 768Mi"),
-            (["--set", "compute.terminationGracePeriodSeconds=45"], "must be above 45 with compute.large"),
+            (["--set", "compute.terminationGracePeriodSeconds=45"], "must be at least 60"),
             (["--set-string", "compute.large=yes"], 'compute.large must be true or false; got "yes"'),
         ):
             out = render(*LARGE, *args)

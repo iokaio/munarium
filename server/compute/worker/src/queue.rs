@@ -6,9 +6,9 @@ mod transport;
 use super::{expired, failed, supervisor, unavailable, Credentials, Error, Metrics, OPEN_WITHIN};
 use crate::capacity::{Class, Ledger, Reservation};
 use munarium_compute_wire::{
-    queue as protocol,
-    v1::{self, done::Outcome, Done, Failure},
-    v2 as wire, *,
+    queue as protocol, v2 as wire,
+    v2::{done::Outcome, Done, Failure},
+    *,
 };
 use prost::Message;
 use state::State;
@@ -67,15 +67,24 @@ impl Config {
                     .ok_or_else(invalid),
             }
         }
-        fn name(key: &str) -> io::Result<String> {
-            std::env::var(key)
-                .ok()
-                .filter(|s| !s.trim().is_empty() && s.trim() == s && s.len() <= 1024)
-                .ok_or_else(invalid)
+        fn name(key: &str, default: &str) -> io::Result<String> {
+            let value = match std::env::var(key) {
+                Ok(value) => value,
+                Err(std::env::VarError::NotPresent) => return Ok(default.into()),
+                Err(_) => return Err(invalid()),
+            };
+            if value.is_empty()
+                || value.trim() != value
+                || value.len() > 1024
+                || value.chars().any(char::is_control)
+            {
+                return Err(invalid());
+            }
+            Ok(value)
         }
         Ok(Self {
-            environment: name("COMPUTE_ENVIRONMENT")?,
-            queue: name("COMPUTE_QUEUE")?,
+            environment: name("COMPUTE_ENVIRONMENT", "local")?,
+            queue: name("COMPUTE_QUEUE", "default")?,
             misses: number("COMPUTE_EXCLUDE_TICKETS", 8)?,
             silence: Duration::from_millis(number("COMPUTE_EXCLUDE_MS", 3000)?),
         })
@@ -103,7 +112,7 @@ fn send(tx: &TransferTx, frame: Reply) -> Result<(), Failure> {
         .map_err(|_| unavailable("cancelled"))
 }
 fn refuse(tx: &TransferTx, f: Failure) {
-    let _ = send(tx, Reply::Refused(v1::Refused { failure: Some(f) }));
+    let _ = send(tx, Reply::Refused(wire::Refused { failure: Some(f) }));
 }
 async fn first<T: Message + Default + 'static>(
     req: Request<Streaming<T>>,
@@ -303,7 +312,7 @@ impl QueueService {
         }
         send(
             tx,
-            Reply::Admitted(v1::Admitted {
+            Reply::Admitted(wire::Admitted {
                 worker_sha256: self.welcome.worker_sha256.clone(),
             }),
         )?;
@@ -380,7 +389,7 @@ pub(super) async fn serve(
         .runs
         .min(initial.usable.bytes / protocol::STANDARD_RESERVATION_BYTES);
     let streams = u32::try_from(ceiling.saturating_add(PENDING as u64 + 1))?;
-    let metrics = Arc::new(Metrics::new(Arc::new(Semaphore::new(0))));
+    let metrics = Arc::new(Metrics::new());
     metrics.capacity(true, Some(initial), 0, false);
     let tasks = TaskTracker::new();
     let mut worker = vec![0; 16];
@@ -435,8 +444,17 @@ pub(super) async fn serve(
                 transport::Socket::new(io, connection, permit)
             }))
         });
+    // A test can ask tonic to send GOAWAY before the hard socket deadline.
+    #[cfg(feature = "test-engine")]
+    let age = std::env::var("COMPUTE_TEST_GOAWAY_MS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(QUEUE_AGE);
+    #[cfg(not(feature = "test-engine"))]
+    let age = QUEUE_AGE;
     let rpc = Server::builder()
-        .max_connection_age(QUEUE_AGE)
+        .max_connection_age(age)
         .max_concurrent_streams(streams)
         .initial_connection_window_size(1 << 20)
         .initial_stream_window_size(65535)

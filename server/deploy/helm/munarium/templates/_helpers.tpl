@@ -202,20 +202,17 @@ have none, so the defaults of values.yaml are repeated here.
 {{- $limits := $r.limits | default dict -}}
 {{- $request := $requests.cpu | default $limits.cpu -}}
 {{- if or (not $request) (lt (include "munarium.milliCpu" $request | int) 1000) -}}
-{{- fail (printf "compute.resources.requests.cpu (%v) must be at least 1: two runs share the processor, and a run that waits for it can reach its 10 second limit" ($request | default "none")) -}}
+{{- fail (printf "compute.resources.requests.cpu (%v) must be at least 1: leave headroom for the worker and its runs" ($request | default "none")) -}}
 {{- end -}}
 {{- if and $limits.cpu (lt (include "munarium.milliCpu" $limits.cpu | int) 1000) -}}
-{{- fail (printf "compute.resources.limits.cpu (%v) must be at least 1, or absent" $limits.cpu) -}}
+{{- fail (printf "compute.resources.limits.cpu (%v) must be at least 1" $limits.cpu) -}}
 {{- end -}}
 {{- $memory := 0 -}}
 {{- if $limits.memory -}}
 {{- $memory = include "munarium.memoryMi" $limits.memory | int -}}
 {{- end -}}
 {{- if lt $memory 768 -}}
-{{- fail (printf "compute.resources.limits.memory (%v) must be at least 768Mi: two runs of 256Mi, two tables of 32Mi, the worker itself and a margin" ($limits.memory | default "none")) -}}
-{{- end -}}
-{{- if and (include "munarium.computeLarge" .) (lt $memory 1536) -}}
-{{- fail (printf "compute.resources.limits.memory (%v) must be at least 1536Mi with compute.large: one run of 1Gi, its table of 256Mi, the worker itself and a margin" $limits.memory) -}}
+{{- fail (printf "compute.resources.limits.memory (%v) must be at least 768Mi: allow for the parent, a standard reservation and headroom" ($limits.memory | default "none")) -}}
 {{- end -}}
 {{- toYaml $r -}}
 {{- end -}}

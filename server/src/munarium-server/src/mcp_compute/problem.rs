@@ -187,8 +187,8 @@ const WORKER_FAILURES: &[&str] = &[
     "transfer",
 ];
 
-pub(super) fn worker(f: &munarium_compute_wire::v1::Failure, profile: &str) -> Value {
-    use munarium_compute_wire::v1::FailureKind::*;
+pub(super) fn worker(f: &munarium_compute_wire::v2::Failure, profile: &str) -> Value {
+    use munarium_compute_wire::v2::FailureKind::*;
     if !f.valid() {
         return unavailable();
     }
@@ -251,7 +251,7 @@ mod tests {
     use super::*;
     #[test]
     fn known_worker_failures_are_not_unknown_reasons() {
-        use munarium_compute_wire::v1::{Failure, FailureKind};
+        use munarium_compute_wire::v2::{Failure, FailureKind};
         for reason in [
             "cancelled",
             "child",
@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn only_program_diagnostics_reach_the_caller() {
-        use munarium_compute_wire::v1::{Failure, FailureKind::*};
+        use munarium_compute_wire::v2::{Failure, FailureKind::*};
         for (kind, reason, slug) in [
             (ProgramInvalid, "", "program-invalid"),
             (ProgramFailed, "", "program-failed"),

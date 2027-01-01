@@ -91,14 +91,14 @@ digest value; use a Helm post-renderer to replace the image with
 | `builder.resources` / `builder.strategy` | `{}` / `{}` | the builder container's resources and the builder Deployment's update strategy, rendered verbatim when set |
 | `builder.shutdownGraceSecs` / `builder.terminationGracePeriodSeconds` | `20` / `30` | the builders' `MUNARIUM_SHUTDOWN_GRACE_SECS` (drain bound) and the pod termination grace. The render fails unless `1 <= shutdownGraceSecs < terminationGracePeriodSeconds` |
 | `builder.staging.sizeLimit` | `""` | a size such as `64Gi` mounts a disk-backed `emptyDir` of that size for the build workspace (`MUNARIUM_DATASTORE_STAGING_ROOT=/var/munarium/staging`) and adds the same size to the builder's [`/tmp`](#temporary-disk) for scratch. Empty mounts no build workspace |
-| `compute.enabled` | `false` | 1.7.0: renders the optional [compute worker](#compute-worker) for Code Mode and gives the serving pods the four `MUNARIUM_COMPUTE_*` settings. Off renders nothing for it |
+| `compute.enabled` | `false` | 1.7.0: renders the optional [compute worker](#compute-worker) for Code Mode and gives the serving pods the connection and queue settings. Off renders nothing for it |
 | `compute.image.repository` / `compute.image.tag` / `compute.image.digest` | _(required)_ / `""` / `""` | the worker image, built from `server/compute/Dockerfile`. An empty tag means the chart's app version, because the worker must match Server and a release gives both one version. The chart names no repository while no worker image is published. If you build the worker yourself, set the tag or the digest of your build. A digest (`sha256:...`) replaces the tag |
 | `compute.replicas` | `1` | worker pods. Queue mode derives concurrency from available resources |
 | `compute.tls.secretName` / `compute.tls.clientSecretName` | `munarium-compute-tls` / `munarium-compute-client-tls` | Secrets with `ca.crt`, `tls.crt` and `tls.key`: the worker's own pair, and the pair with which Server identifies itself to the worker |
 | `compute.tls.serverName` | `munarium-server` | `COMPUTE_SERVER_NAME`: the exact DNS name in Server's client certificate. The worker refuses every other caller, also one with a certificate of the same CA |
 | `compute.resources` | 1 CPU and `1Gi` requested, 2 CPU and `1Gi` at most | the worker container's resources. The render fails below 1 CPU (request, and limit if set) or `768Mi` of memory. Write memory in `Mi` or `Gi` |
-| `compute.terminationGracePeriodSeconds` | automatic | 60 seconds or more in queue mode, otherwise 30 by default |
-| `compute.queue.enabled` | `false` | [Enable queue connections](#shared-compute-queue) on Server and worker together |
+| `compute.terminationGracePeriodSeconds` | automatic | 60 seconds by default and at minimum |
+| `compute.queue.name` | `default` | [Shared queue](#shared-compute-queue) on Server and worker |
 | `compute.nodeSelector` | Linux on AMD64 | the tested platform. ARM64 is not offered yet |
 | `tls.enabled` | `true` | 1.6.0: HTTPS on Server's REST and direct gRPC listeners. Mounts the Secret below read-only at `/etc/munarium/tls` (mode `0440`, the pod's `fsGroup` 65532), sets `MUNARIUM_TLS_CERT_FILE` and `MUNARIUM_TLS_KEY_FILE`, and switches the probes to `scheme: HTTPS`, on both pod groups. Values without a `tls` key (as reused from a 1.5 release) render TLS too. `false` renders the explicit plaintext opt-out `MUNARIUM_TLS=disabled` and nothing else |
 | `tls.secretName` | `munarium-server-tls` | a `kubernetes.io/tls` Secret: `tls.crt` holds the leaf and then any intermediates, `tls.key` its key. The certificate must list the names callers use, such as `munarium-server`. `munarium-server tls-init --out <dir> --name munarium-server` generates a set; `kubectl create secret tls munarium-server-tls --cert <dir>/munarium-server.crt --key <dir>/munarium-server.key` installs it. Rotate by replacing the Secret and restarting |
@@ -494,9 +494,8 @@ the chart adds no scrape annotation. The probes run `/worker live` and
 
 ### Shared compute queue
 
-For a new installation, use matching Server and worker builds with queue
-support. Enable `compute.enabled` and `compute.queue.enabled`. The second
-switch defaults to false for the transition. For example, add this to the
+Use matching Server and worker images. Enabling compute configures
+the queue on both sides. For example, add this to the
 image and TLS settings above.
 
 ```yaml
@@ -504,16 +503,13 @@ compute:
   enabled: true
   replicas: 2
   queue:
-    enabled: true
     environment: lab
     name: default
     connections: 16
 ```
 
 1. Before a change, stop new Code Mode admissions and drain work and cleanup
-   holds. Upgrade both images and the database before admitting work. Do
-   not mix the two protocols. The worker and Server never fall back from
-   a queue connection to the old listener.
+   holds. Upgrade both images and the database before admitting work.
 2. Give every serving replica and worker in the pool the same persistent
    installation ID and queue name. The chart maps `environment` (default
    `local`) to `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID` and `COMPUTE_ENVIRONMENT`,
@@ -562,13 +558,10 @@ including room for one replacement connection per serving pod, the budgets are
 | Large | 12 | 13 | 26 | 20 MiB |
 | Extra large | 50 | 51 | 102 | 172 MiB |
 
-Upgrade Server first. A new queue worker advertises 600 seconds and Server
-starts normal replacement after 540 seconds. A changed certificate chain or
-trust bundle stops new work on old connections and allows up to 60 seconds
-for existing calls to finish. Keep the higher floor of six connections per
-serving pod including surge while older workers offering large runs still
-use 60 second connections. Raise memory and descriptor limits before that
-transition. On rollback restore that floor and revert workers first.
+A worker advertises a connection lifetime of 600 seconds. Server starts
+replacement after 540 seconds. A changed certificate chain or trust bundle
+stops new work on old connections and allows up to 60 seconds for existing
+calls to finish.
 
 Allow 96 file descriptors plus one
 per connection above 16 and eight per run. Leave process and CPU headroom
@@ -611,8 +604,7 @@ Other paths retain the general timeouts.
 the Code Mode overlay, run the following after both images are ready.
 
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.code-mode.yml \
-  -f docker-compose.code-mode-queue.yml up --build
+docker compose -f docker-compose.yml -f docker-compose.code-mode.yml up --build
 ```
 
 Set `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`, `MUNARIUM_COMPUTE_QUEUE` and
@@ -707,28 +699,19 @@ count and allow the pool to converge. Then set `compute.replicas` to that
 count and disable autoscaling in the same upgrade. Verify fixed ownership
 before removing the adapter rule.
 
-### Transition listener
+### Large tables
 
-**Amounts.** Two runs share a pod. Each takes up to 256 MiB, and the worker
-holds up to two tables of 32 MiB beside them. With the worker itself and a
-margin, 768 MiB is the least the chart accepts. It also refuses less than one
-processor: a run that waits for the processor reaches its 10 second limit
-although the program is within every other limit. The chart cannot limit the
-number of processes in the pod. Set `podPidsLimit` on the nodes; 64 is enough.
-
-**Large tables.** `compute.large: true` allows tables of up to 1,000,000 rows
-and 256 MiB. It sets the worker and the serving pods together. A large run is
-alone in its worker pod, takes up to 1 GiB beside its table of 256 MiB, and up
-to 45 seconds. Raise these values with it, because the render fails below
-1536Mi and at a grace period of 45 seconds or less:
+`compute.large: true` allows tables of up to 1,000,000 rows and 256 MiB.
+It sets the worker and the serving pods together. One large run takes up
+to 45 seconds. With the default connection budget these limits cover it.
 
 ```yaml
 compute:
   enabled: true
   large: true
   resources:
-    requests: { cpu: "1", memory: 1536Mi }
-    limits: { cpu: "2", memory: 1536Mi }
+    requests: { cpu: "1250m", memory: 1600Mi }
+    limits: { cpu: "2", memory: 1600Mi }
   terminationGracePeriodSeconds: 60
 ```
 
@@ -743,7 +726,7 @@ no MCP request.
 To remove the worker, turn Code Mode off for all tenants and set
 `compute.enabled: false`.
 
-Checked on 1 January 2027 on one k3s 1.33.4 node on AMD64, whose network plugin
+An earlier build was checked on 1 January 2027 on one k3s 1.33.4 node on AMD64, whose network plugin
 enforces policies: the rendered worker started, a pod with the label of the
 serving pods ran the worked example and two tables of the largest size at once,
 pods with other labels were refused, and a pod under the worker's policy reached

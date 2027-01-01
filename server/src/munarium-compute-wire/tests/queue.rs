@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use munarium_compute_wire::{
     queue::{self, Admission, Upload},
-    v1::{self, FailureKind, Open},
     v2::{transfer_reply::Frame as Reply, transfer_request::Frame as Request, *},
     LARGE, STANDARD,
 };
@@ -107,7 +106,7 @@ fn open() -> Open {
         table_bytes: 2,
         program_bytes: 1,
         expected_rows: Some(0),
-        columns: vec![v1::Column {
+        columns: vec![Column {
             name: "x".into(),
             nullable: false,
         }],
@@ -202,9 +201,10 @@ fn bind_and_open_must_match_the_live_offer_and_each_other() {
     }
     let mut o = open();
     assert_eq!(queue::validate_open(&b, &o).unwrap().as_millis(), 15000);
-    assert!(munarium_compute_wire::validate_open(&o).is_err());
-    o.protocol_version = 1;
     munarium_compute_wire::validate_open(&o).unwrap();
+    o.protocol_version = 1;
+    assert!(munarium_compute_wire::validate_open(&o).is_err());
+    assert!(queue::validate_open(&b, &o).is_err());
     assert!(Upload::new(&b, o).is_err());
     for bad in [
         Open {
@@ -239,8 +239,8 @@ fn reply(frame: Reply) -> TransferReply {
 #[test]
 fn refusal_stops_being_requeueable_after_the_fence() {
     let (_, _, b) = ticket();
-    let f = v1::Failure::new(FailureKind::Overloaded, "busy", "Busy");
-    let refusal = reply(Reply::Refused(v1::Refused {
+    let f = Failure::new(FailureKind::Overloaded, "busy", "Busy");
+    let refusal = reply(Reply::Refused(Refused {
         failure: Some(f.clone()),
     }));
     assert_eq!(
@@ -264,14 +264,14 @@ fn refusal_stops_being_requeueable_after_the_fence() {
     }
     .validate(&b)
     .is_err());
-    let admitted = reply(Reply::Admitted(v1::Admitted {
+    let admitted = reply(Reply::Admitted(Admitted {
         worker_sha256: welcome().worker_sha256,
     }));
     assert!(queue::before_ready(&b, admitted.clone()).is_err());
     queue::after_open(&welcome(), admitted).unwrap();
     assert!(queue::after_open(
         &welcome(),
-        reply(Reply::Admitted(v1::Admitted {
+        reply(Reply::Admitted(Admitted {
             worker_sha256: vec![5; 32]
         }))
     )
@@ -545,9 +545,9 @@ fn missing_and_invalid_refusals_end_the_stream() {
     let (_, _, b) = ticket();
     for bad in [
         TransferReply::default(),
-        reply(Reply::Refused(v1::Refused::default())),
-        reply(Reply::Refused(v1::Refused {
-            failure: Some(v1::Failure::default()),
+        reply(Reply::Refused(Refused::default())),
+        reply(Reply::Refused(Refused {
+            failure: Some(Failure::default()),
         })),
     ] {
         assert!(queue::before_ready(&b, bad.clone()).is_err());

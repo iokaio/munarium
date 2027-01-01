@@ -80,11 +80,7 @@ fn start() -> Result<(), worker::Error> {
     let large = worker::large_setting(std::env::var_os("COMPUTE_LARGE").as_deref())?;
     let bind = var("COMPUTE_BIND").unwrap_or_else(|_| "0.0.0.0:50052".into());
     tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(if worker::queue_configured() {
-            worker::capacity::Ledger::runtime_threads()?
-        } else {
-            2
-        })
+        .worker_threads(worker::capacity::Ledger::runtime_threads()?)
         .enable_all()
         .build()?
         .block_on(async move {

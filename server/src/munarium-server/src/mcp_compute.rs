@@ -54,16 +54,13 @@ pub(crate) fn test_config() -> Connection {
 }
 
 pub(crate) async fn worker_version(state: &AppState) -> Option<String> {
-    if let Some(reg) = state.mcp.queue.get() {
-        let reg = reg.borrow().clone()?;
-        let sessions = reg.sessions.lock().ok()?;
-        let (_, first) = sessions.values().next()?;
-        return sessions
-            .values()
-            .all(|(_, digest)| digest == first)
-            .then(|| first.clone());
-    }
-    state.mcp.settings.compute.as_ref()?.describe().await
+    let reg = state.mcp.queue.get()?.borrow().clone()?;
+    let sessions = reg.sessions.lock().ok()?;
+    let first = &sessions.values().next()?.digest;
+    sessions
+        .values()
+        .all(|worker| &worker.digest == first)
+        .then(|| first.clone())
 }
 
 pub(crate) async fn start_queue(
@@ -166,10 +163,11 @@ fn call_time(settings: &mcp::McpSettings, seconds: u64) -> Duration {
     Duration::from_secs(settings.call_deadline_secs.min(seconds))
 }
 
-/// Never spend the execution budget waiting for a queue place.
+/// Extra time for waiting when the caller allows the full execution budget.
+/// A shorter call shares its single deadline between the queue and the run.
 fn queue_wait(state: &AppState, seconds: u64) -> Duration {
     let settings = &state.mcp.settings;
-    let Some(c) = settings.compute.as_ref().filter(|c| c.queue.selected) else {
+    let Some(c) = settings.compute.as_ref() else {
         return Duration::ZERO;
     };
     Duration::from_millis(c.queue.wait_ms as u64).min(Duration::from_secs(

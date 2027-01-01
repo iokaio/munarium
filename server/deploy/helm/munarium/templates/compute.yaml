@@ -10,21 +10,14 @@
 {{- $q := include "munarium.queue" . | fromJson }}
 {{- $term := $c.terminationGracePeriodSeconds }}
 {{- if eq $term nil }}
-{{- $term = ternary 60 30 (not (empty $q)) }}
+{{- $term = 60 }}
 {{- end }}
-{{- if $q }}
 {{- if or (not (regexMatch "^[0-9]+$" (toString $term))) (lt (int $term) 60) }}
-{{- fail "compute.terminationGracePeriodSeconds must be at least 60 in queue mode" }}
-{{- end }}
-{{- include "munarium.queueResources" . }}
-{{- end }}
-{{- if le (int $term) 15 }}
-{{- fail (printf "compute.terminationGracePeriodSeconds (%v) must be above 15, so a stopping worker can finish its runs" $term) }}
+{{- fail "compute.terminationGracePeriodSeconds must be at least 60" }}
 {{- end }}
 {{- $large := include "munarium.computeLarge" . }}
-{{- if and $large (le (int $term) 45) }}
-{{- fail (printf "compute.terminationGracePeriodSeconds (%v) must be above 45 with compute.large, so a stopping worker can finish a large run" $term) }}
-{{- end }}
+{{- $resources := include "munarium.computeResources" . }}
+{{- include "munarium.queueResources" . }}
 # The optional compute worker for Code Mode. It runs client programs, so it gets
 # nothing but its own certificate: no service account token, no other Secret, no
 # writable file system and no way out of the pod.
@@ -37,11 +30,9 @@ spec:
   {{- if not (include "munarium.scaleWorkers" .) }}
   replicas: {{ $replicas }}
   {{- end }}
-  {{- if $q }}
   strategy:
     type: RollingUpdate
     rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
-  {{- end }}
   selector:
     matchLabels: { app: munarium-compute }
   template:
@@ -76,7 +67,6 @@ spec:
             - { name: COMPUTE_CERT_FILE, value: /etc/munarium/compute/tls.crt }
             - { name: COMPUTE_KEY_FILE, value: /etc/munarium/compute/tls.key }
             - { name: COMPUTE_SERVER_NAME, value: {{ dig "tls" "serverName" "munarium-server" $c | quote }} }
-            {{- if $q }}
             - { name: COMPUTE_ENVIRONMENT, value: {{ $q.environment | quote }} }
             - { name: COMPUTE_QUEUE, value: {{ $q.name | quote }} }
             - { name: COMPUTE_CONNECTIONS, value: {{ $q.connections | int64 | quote }} }
@@ -86,7 +76,6 @@ spec:
             - { name: COMPUTE_EXCLUDE_MS, value: {{ $q.excludeMs | int64 | quote }} }
             {{- with $q.parallelism }}
             - { name: COMPUTE_PARALLELISM, value: {{ . | int64 | quote }} }
-            {{- end }}
             {{- end }}
             {{- if $large }}
             - { name: COMPUTE_LARGE, value: enabled }
@@ -99,7 +88,7 @@ spec:
             exec: { command: [/worker, ready] }
             timeoutSeconds: 5
           resources:
-            {{- include "munarium.computeResources" . | nindent 12 }}
+            {{- $resources | nindent 12 }}
           volumeMounts:
             - { name: tls, mountPath: /etc/munarium/compute, readOnly: true }
       volumes:
@@ -113,10 +102,8 @@ kind: Service
 metadata:
   name: munarium-compute
 spec:
-  {{- if $q }}
   # Return every ready worker to each Server, without a load-balancing VIP.
   clusterIP: None
-  {{- end }}
   selector: { app: munarium-compute }
   ports:
     - { name: compute, port: 50052, targetPort: 50052 }

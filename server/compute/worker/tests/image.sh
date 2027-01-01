@@ -120,6 +120,7 @@ step write_certificates
 test -s "$dir/tls.key"
 
 # The amounts of values.yaml.
+cores=2
 start 1g
 until_ready
 docker exec "$name" /worker live
@@ -137,21 +138,20 @@ docker rm "$name" >/dev/null
 
 # Large tables, with the least memory that the chart accepts for them. A
 # container with less must not start.
-start 1535m -e COMPUTE_LARGE=enabled
+start 1599m -e COMPUTE_LARGE=enabled
 state=$(timeout 60 docker wait "$name")
-if [ "$state" != 1 ] || ! docker logs "$name" 2>&1 | grep -q "at least 1536 MiB"; then
+if [ "$state" != 1 ] || ! docker logs "$name" 2>&1 | grep -q "at least 1600 MiB"; then
   docker logs "$name" >&2
   echo "a small container must refuse large tables: exit $state" >&2
   exit 1
 fi
 docker rm "$name" >/dev/null
-start 1536m -e COMPUTE_LARGE=enabled
+start 1600m -e COMPUTE_LARGE=enabled
 until_ready
-step_with_probes a_full_large_table_runs_alone $((1536 << 20))
+step_with_probes a_full_large_table_runs_alone $((1600 << 20))
 docker rm "$name" >/dev/null
 
-# Exercise protocol 2 in addition to the legacy service. Two standard
-# reservations consume exactly 896 MiB and 1.25 cores including the parent.
+# In this named queue, two standard reservations consume exactly 896 MiB and 1.25 cores including the parent.
 cores=1.25 start 896m -e COMPUTE_ENVIRONMENT=lab -e COMPUTE_QUEUE=red
 until_ready
 suite=queue step_with_probes queue_image $((896 << 20))
@@ -193,13 +193,25 @@ control_oom() {
 
 # The control must fail for lack of memory.
 if [ "$version" = 2 ]; then
-  start 96m
+  # The worker rejects 96 MiB at startup. Lower the limit only after
+  # both transfers have reserved their memory and before sending bytes.
+  start 1g
   until_ready
   cgroup=$(group)
   events="$cgroup/memory.events"
   grep -qx 'oom_kill 0' "$events"
   step_failed=false
-  step example_limits_and_two_full_tables >/dev/null 2>&1 || step_failed=true
+  step memory_control >/dev/null 2>&1 &
+  control=$!
+  for _ in {1..600}; do
+    if [ -f "$dir/admitted" ]; then break; fi
+    kill -0 "$control" || break
+    sleep 0.1
+  done
+  test -f "$dir/admitted"
+  docker update --memory 96m --memory-swap 96m "$name" >/dev/null
+  touch "$dir/send"
+  wait "$control" || step_failed=true
   if ! control_oom "$events" || [ "$step_failed" != true ]; then
     echo "the memory check does not see a container that is too small" >&2
     exit 1

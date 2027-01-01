@@ -140,7 +140,13 @@ impl Connection {
     pub(crate) fn fixture(channel: tonic::transport::Channel) -> Self {
         Self {
             rotation: None,
-            queue: super::queue_settings::QueueSettings::read(&|_| None).unwrap(),
+            queue: super::queue_settings::QueueSettings {
+                waiting: 16,
+                tenant: 4,
+                token: 1,
+                wait_ms: 2500,
+                ..super::queue_settings::QueueSettings::read(&|_| None).unwrap()
+            },
             files: Default::default(),
             large: false,
             test_channel: Some(channel),
@@ -203,7 +209,7 @@ mod tests {
     #[tokio::test]
     async fn describe_uses_mutual_tls_and_reloads_credentials_for_each_connection() {
         use crate::test_support::certs::{LeafFault, RunPki};
-        use munarium_compute_wire::{fake::FakeWorker, v1::compute_server::ComputeServer};
+        use munarium_compute_wire::{fake::FakeWorker, v2::queue_server::QueueServer};
         use tokio_stream::wrappers::TcpListenerStream;
         use tonic::transport::{Server, ServerTlsConfig};
         let pki = RunPki::generate();
@@ -223,7 +229,7 @@ mod tests {
         let service = Server::builder()
             .tls_config(tls)
             .unwrap()
-            .add_service(ComputeServer::new(FakeWorker::default()));
+            .add_service(QueueServer::new(FakeWorker::default()));
         let task = tokio::spawn(service.serve_with_incoming(TcpListenerStream::new(listener)));
         let setup = |output: usize| {
             McpSettings::from_lookup(|name| match name {

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 use axum::{extract::State, http::StatusCode, routing::get, Router};
-use munarium_compute_wire::v1::Failure;
+use munarium_compute_wire::v2::Failure;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     Arc, Mutex,
 };
-use tokio::sync::Semaphore;
 
 // Never let arbitrary child-supplied strings become labels or log fields.
 // Protocol admission and transport codes originate in the parent.
@@ -49,11 +48,11 @@ fn diagnostic(code: &str) -> &str {
 
 #[test]
 fn no_unrecognized_diagnostics() {
-    let m = Metrics::new(Arc::new(Semaphore::new(2)));
+    let m = Metrics::new();
     m.record(Some(&Failure {
         limit: "sensitive_limit".into(),
         ..Failure::new(
-            munarium_compute_wire::v1::FailureKind::ProgramFailed,
+            munarium_compute_wire::v2::FailureKind::ProgramFailed,
             "sensitive_reason",
             "sensitive_message",
         )
@@ -64,7 +63,7 @@ fn no_unrecognized_diagnostics() {
 }
 
 pub struct Metrics {
-    slots: Arc<Semaphore>,
+    stopping: AtomicBool,
     refused_connections: AtomicU64,
     tls_ok: AtomicBool,
     quarantined: AtomicU64,
@@ -76,9 +75,9 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    pub fn new(slots: Arc<Semaphore>) -> Self {
+    pub fn new() -> Self {
         Self {
-            slots,
+            stopping: AtomicBool::new(false),
             refused_connections: AtomicU64::new(0),
             tls_ok: AtomicBool::new(true),
             quarantined: AtomicU64::new(0),
@@ -100,7 +99,7 @@ impl Metrics {
         }
     }
     pub fn shutdown(&self) {
-        self.slots.close()
+        self.stopping.store(true, Relaxed)
     }
     pub fn quarantine(&self) {
         self.quarantined.fetch_add(1, Relaxed);
@@ -155,7 +154,7 @@ impl Metrics {
         self.capacity_ok.load(Relaxed)
             && self.tls_ok.load(Relaxed)
             && self.quarantined.load(Relaxed) == 0
-            && !self.slots.is_closed()
+            && !self.stopping.load(Relaxed)
     }
     fn render(&self) -> String {
         let room = self
@@ -163,12 +162,7 @@ impl Metrics {
             .lock()
             .ok()
             .and_then(|s| s.clone())
-            .unwrap_or_else(|| {
-                format!(
-                    "compute_slots_available {}\n",
-                    self.slots.available_permits()
-                )
-            });
+            .unwrap_or_default();
         format!("{room}compute_connections_refused_total {}\ncompute_slots_quarantined {}\ncompute_success_total {}\ncompute_failures_total {}\ncompute_tls_ready {}\n{}",
             self.refused_connections.load(Relaxed),self.quarantined.load(Relaxed),self.success.load(Relaxed),
             self.failures.load(Relaxed),u8::from(self.tls_ok.load(Relaxed)),self.last.lock().map(|v|v.clone()).unwrap_or_default())

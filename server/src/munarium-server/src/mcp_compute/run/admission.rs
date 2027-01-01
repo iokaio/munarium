@@ -69,7 +69,14 @@ impl Run {
         let invocation = &r.admission.invocation_id;
         let m = &artifact.manifest;
         let duration = if profile == wire::LARGE { 45 } else { 15 };
-        let end = r.started + queue_wait(&r.state, duration);
+        let wait = queue_wait(&r.state, duration);
+        // A short caller deadline still permits a prompt start. The same
+        // absolute deadline bounds staging, admission and execution.
+        let end = if wait.is_zero() {
+            r.work_deadline()
+        } else {
+            r.started + wait
+        };
         let remaining = end.saturating_duration_since(Instant::now()).as_millis();
         if remaining == 0 {
             return Err(busy("queue wait expired"));
@@ -144,7 +151,22 @@ impl Run {
         loop {
             let grant = timeout_at(end, rx.recv())
                 .await
-                .map_err(|_| busy("queue wait expired"))?
+                .map_err(|_| {
+                    if wait.is_zero() {
+                        return problem::timeout();
+                    }
+                    match reg.sessions.lock() {
+                        Ok(links) if !links.is_empty() => {
+                            if profile == wire::LARGE && links.values().all(|worker| !worker.large)
+                            {
+                                problem::worker_without_large()
+                            } else {
+                                busy("queue wait expired")
+                            }
+                        }
+                        _ => problem::unavailable(),
+                    }
+                })?
                 .ok_or_else(problem::unavailable)?;
             let (claim, permit, channel, hello, welcome, pull, members, expires, stream) =
                 grant.receive().ok_or_else(problem::unavailable)?;

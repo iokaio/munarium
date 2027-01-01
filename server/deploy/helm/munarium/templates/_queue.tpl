@@ -1,17 +1,12 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */}}
-{{/* Read once per template, including with values from before queue support.
-Return {} for the transition listener. The two peers must agree on identity
-and the maximum size of a Membership reply. */}}
+{{/* Every enabled worker and Server uses the same queue and reply limit. */}}
 {{- define "munarium.queue" -}}
-{{- $v := (.Values.compute | default dict).queue | default dict -}}
-{{- $enabled := toString (dig "enabled" false $v) -}}
-{{- if eq $enabled "false" -}}
-{}
-{{- else if ne $enabled "true" -}}
-{{- fail "compute.queue.enabled must be true or false" -}}
-{{- else -}}
 {{- if not (include "munarium.computeEnabled" .) -}}
-{{- fail "compute.queue.enabled requires compute.enabled" -}}
+{}
+{{- else -}}
+{{- $v := .Values.compute.queue | default dict -}}
+{{- if hasKey $v "enabled" -}}
+{{- fail "Remove compute.queue.enabled. Use compute.enabled to switch Code Mode on or off." -}}
 {{- end -}}
 {{- $q := dict -}}
 {{- range $key, $default := dict "environment" "local" "name" "default" -}}

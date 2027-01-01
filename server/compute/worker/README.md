@@ -2,7 +2,7 @@
 # Compute worker
 
 Run this Linux service only with the matching Server version. It accepts
-the private Compute protocol on `COMPUTE_BIND` (default `0.0.0.0:50052`).
+the private Queue protocol on `COMPUTE_BIND` (default `0.0.0.0:50052`).
 Set `COMPUTE_CA_FILE` to the PEM trust bundle for the client, and
 `COMPUTE_CERT_FILE` and `COMPUTE_KEY_FILE` to the worker certificate
 chain and private key. Set `COMPUTE_SERVER_NAME` to an exact DNS name in
@@ -21,7 +21,6 @@ bundle, it refuses new Bind requests on the old connections immediately
 and reports rotation on Control. Bound runs keep their original channel
 for results and Cleanup. The worker closes those connections within
 60 seconds of detecting the change, even if no replacement arrives.
-Protocol 1 retains its 60 second lifetime.
 
 The unauthenticated operations listener defaults to `127.0.0.1:9091`.
 Keep `COMPUTE_OPS` on loopback. The commands `worker live` and
@@ -29,7 +28,7 @@ Keep `COMPUTE_OPS` on loopback. The commands `worker live` and
 reports capacity, outcomes and the last failure codes.
 At startup the worker first hashes its own executable, and `/ready` answers only
 after that. Send Server to a worker only once it is ready.
-A busy service remains ready and refuses excess work immediately.
+A busy service remains ready and offers work only when it fits.
 
 ## Connections before the certificate is checked
 
@@ -57,29 +56,22 @@ These limits do not replace a closed network:
   also those of Server. Let only Server reach the port. That is the first
   protection: a NetworkPolicy in Kubernetes, or a private Docker network to
   which nothing else belongs.
-- A call that never sends Open holds one of 16 places for up to 5 seconds.
+- A call that never sends Hello or Bind holds one of 16 places for up to 5 seconds.
   Only the holder of Server's client certificate can make such a call.
-
-A protocol 1 connection closes after 60 seconds, when its calls have ended. The client
-then opens a new one under the rules above.
 
 ## Queue service (protocol 2)
 
-Set both `COMPUTE_ENVIRONMENT` and `COMPUTE_QUEUE` to the installation and
-queue names used by Server. Each is a nonempty UTF-8 string of at most
-1,024 bytes without leading or trailing whitespace. The worker rejects
-a partial pair or a mismatch on the authenticated connection. During the
-transition, leaving both unset selects only the protocol 1 service. A
-failed connection never changes protocols.
+Match `COMPUTE_ENVIRONMENT` and `COMPUTE_QUEUE` to Server. When omitted
+they default independently to `local` and `default`. Each name must be
+nonempty, at most 1,024 UTF-8 bytes, without control characters or leading
+or trailing whitespace. A mismatched Hello cannot join the pool.
 
 Set `COMPUTE_CONNECTIONS` to the number of established TLS connections
 the worker can hold, including overlap during rotation. The default is 16.
 For each additional connection reserve another descriptor and 2 MiB of
 parent memory. Startup requires at least 96 descriptors plus the extra
 connections and eight per run. A large run requires 47 seconds remaining.
-Allow two connections per serving Server including rollout surge. Upgrade
-Server first. Until a worker advertises the new lifetime, keep the larger
-budget for short connections. Revert workers first on rollback. The Control
+Allow two connections per serving Server including rollout surge. The Control
 reply limit in bytes is the greater of 4,096 and 32 plus 18 times
 `COMPUTE_CONNECTIONS`. Use the same limit on Server. For each byte above
 4,096 the parent also reserves four bytes per queued reply on every
@@ -132,11 +124,11 @@ reservations and `compute_control_peers` counts connected owners.
 
 ## Run lifecycle
 
-In protocol 1 a call must begin with Open within 5 seconds. Until then it holds no slot.
+Control starts with Hello and Transfer with Bind, each within 5 seconds.
 Admission checks the declared sizes before it accepts any other byte and
 before anything runs. The answer names the limit:
 
-| Declared in Open | Above | Refusal |
+| Declared in Bind or Open | Above | Refusal |
 |---|---:|---|
 | `table_bytes` | 33,554,432 | `evidence-not-computable`, limit `table_bytes` |
 | `expected_rows` | 100,000 | `evidence-not-computable`, limit `rows` |
@@ -149,7 +141,7 @@ profile in Open.
 `program-limit` therefore does not always mean that a program ran. A refusal
 carries no fuel, memory or row count.
 
-In protocol 1 each of two slots covers upload, execution and cleanup. Clients wait for
+Each reservation covers upload, execution and cleanup. Clients wait for
 admission before sending program and table chunks, then half-close the
 request stream. The worker checks both lengths and digests before it
 starts a fresh process. No run uses a temporary file. Only the parent
@@ -159,10 +151,10 @@ through pipes. It prepares the engine before reading any input.
 The 15 second request budget includes a maximum of 10 seconds for the
 child, including startup. A disconnect cancels the run. On SIGTERM or
 SIGINT the worker stops admitting runs and drains existing calls within
-their budgets. Allow more than 15 seconds before forcing termination.
+their budgets. Allow 60 seconds before forcing termination.
 The parent kills the process group and confirms cleanup before returning
 a result. If cleanup cannot be confirmed, it withholds the result, keeps
-the slot unavailable and reports unready until cleanup succeeds. It logs
+the reservation charged and reports unready until cleanup succeeds. It logs
 one warning when it withholds a slot and one line when the slot returns.
 
 As process 1 of a container the worker also inherits processes it did not
@@ -191,7 +183,7 @@ kernel built without `CONFIG_PROC_CHILDREN`.
 
 `COMPUTE_LARGE=enabled` adds a second profile, `large`. It is off by default,
 and any value other than `enabled` or `disabled` stops the start. The worker
-offers the profile in Welcome for protocol 2 or Describe for protocol 1. Without the setting it refuses an Open that
+offers the profile in Welcome. Without the setting it refuses an Open that
 names it and runs nothing.
 
 | | Standard | Large |
@@ -203,20 +195,17 @@ names it and runs nothing.
 | `RLIMIT_AS` of the child | 1 GiB | 2 GiB |
 | Time for the child, including startup | 10 seconds | 30 seconds |
 | Time for the request | 15 seconds | 45 seconds |
-| Slots taken in protocol 1 | one of two | both |
+| Reservation per run | 320 MiB | 1,344 MiB |
 
 The child starts with the name of its profile and prepares that guest, memory
-and time before it reads any input. It ends if Open names another profile. In protocol 1 a
-large run takes both slots in one step, so it starts only when nothing else
-runs, and a run that comes during it is refused.
+and time before it reads any input. It ends if Open names another profile.
 
-For large in protocol 2 allow at least 1,600 MiB and 1.25 cores.
-For protocol 1 give the container at least 1536 MiB of memory. That covers the child, the table
-that the parent holds and a margin. The worker reads the limit of its control
-group and does not start below this amount, because the kernel would otherwise
-end the whole worker during a run. Where no control group shows a limit, as
-outside a container, it starts with a warning. Allow more than 45 seconds before
-forcing termination.
+Allow at least 1,600 MiB and 1.25 cores for a large run with the default
+connection budget. During a large run every concurrent run counts at
+the larger CPU cost. Other runs can start if the remaining resources
+cover them.
+
+The following measurements used an earlier worker build.
 
 On 1 January 2027 a worker container of 1536 MiB and one processor ran large
 tables one after the other for ten minutes. The processor was a Threadripper PRO
@@ -259,18 +248,18 @@ without capabilities and without privilege escalation. It writes no file. Its
 licenses are in `/usr/share/licenses/munarium`, those of the Debian packages in
 `/usr/share/doc`.
 
-For protocol 1 give the container 1 GiB of memory and at least one processor. The memory
-covers two children at their limit of 256 MiB each, two tables of 32 MiB held
-by the parent, the parent itself and a margin. With less than one processor for
-two slots, a program within every other limit can reach the 10 second limit.
+The default chart limits are 1 GiB of memory and two CPUs. With the
+default connection budget these cover two concurrent standard runs.
 
 The second command starts the image with these restrictions and amounts on a
 network without a way out. It runs the worked example, a program that reaches
 the work limit, one that reaches the memory limit, two tables of the largest
 size at the same time and a table of 300 columns and 100,000 rows, while probes
 run in the container. It then stops the container and expects a clean exit. It
-then does the same with large tables: 1536 MiB, one table of the largest size, a
-second caller that is refused, and a container of 1535 MiB that must not start.
+then does the same with large tables at 1,600 MiB, one table of the largest size, a
+second caller that is refused, and a container of 1,599 MiB that must not start.
+On cgroup v2 the negative control lowers memory to 96 MiB after both
+admissions and requires a failed run and a recorded OOM kill.
 
 The Server release builds, checks, signs and publishes this image together with
 the Server image. See

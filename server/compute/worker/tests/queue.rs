@@ -5,7 +5,7 @@
 mod common;
 use common::{Fixture, GUARD};
 use munarium_compute_wire::{
-    v1::{self, done::Outcome},
+    v2::done::Outcome,
     v2::{
         self as wire, control_reply::Frame as Event, control_request::Frame as SendControl,
         queue_client::QueueClient, transfer_reply::Frame as Data,
@@ -17,8 +17,7 @@ use tokio::{
     sync::mpsc,
     time::{timeout, Duration},
 };
-use tokio_stream::wrappers::ReceiverStream;
-use tonic::{transport::Channel, Streaming};
+use tonic::transport::Channel;
 
 const CONFIG: [(&str, &str); 4] = [
     ("COMPUTE_ENVIRONMENT", "lab"),
@@ -27,185 +26,7 @@ const CONFIG: [(&str, &str); 4] = [
     ("COMPUTE_CPU_MILLICORES", "1250"),
 ];
 
-struct Owner {
-    client: QueueClient<Channel>,
-    hello: wire::Hello,
-    welcome: wire::Welcome,
-    events: mpsc::Receiver<Event>,
-    _requests: mpsc::Sender<wire::ControlRequest>,
-}
-fn hello(id: u8) -> wire::Hello {
-    wire::Hello {
-        environment: "lab".into(),
-        queue: "red".into(),
-        owner: vec![id; 16],
-        nonce: vec![id + 30; 16],
-        protocol_version: 2,
-    }
-}
-fn client(f: &Fixture, name: &str) -> QueueClient<Channel> {
-    QueueClient::new(
-        f.endpoint("worker.test", Some(f.ca.identity(name)))
-            .connect_lazy(),
-    )
-}
-async fn control(
-    c: &mut QueueClient<Channel>,
-    h: wire::Hello,
-) -> (
-    mpsc::Sender<wire::ControlRequest>,
-    Result<Streaming<wire::ControlReply>, tonic::Status>,
-) {
-    let (tx, rx) = mpsc::channel(8);
-    tx.send(wire::ControlRequest {
-        frame: Some(SendControl::Hello(h)),
-    })
-    .await
-    .unwrap();
-    let r = c
-        .control(ReceiverStream::new(rx))
-        .await
-        .map(|r| r.into_inner());
-    (tx, r)
-}
-impl Owner {
-    async fn connect(f: &Fixture, id: u8) -> Self {
-        Self::with_target(f, id, id).await
-    }
-    async fn with_target(f: &Fixture, id: u8, target: u8) -> Self {
-        Self::start(client(f, "server.test"), id, target).await
-    }
-    async fn start(mut client: QueueClient<Channel>, id: u8, target: u8) -> Self {
-        let hello = hello(id);
-        let (tx, r) = control(&mut client, hello.clone()).await;
-        let mut stream = r.unwrap();
-        let Some(Event::Welcome(welcome)) = stream.message().await.unwrap().unwrap().frame else {
-            panic!()
-        };
-        welcome
-            .validate(&hello.nonce, engine::BASE_FUEL, engine::FUEL_PER_BYTE)
-            .unwrap();
-        let (out, events) = mpsc::channel(128);
-        let keep = tx.clone();
-        tokio::spawn(async move {
-            let mut members = wire::Membership::default();
-            let mut capacity = false;
-            while let Ok(Some(reply)) = stream.message().await {
-                match reply.frame.unwrap() {
-                    Event::Ping(n) => {
-                        if keep
-                            .send(wire::ControlRequest {
-                                frame: Some(SendControl::Pong(n)),
-                            })
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Event::Capacity(_) => capacity = true,
-                    Event::Membership(m) => {
-                        m.validate(members.revision).unwrap();
-                        members = m
-                    }
-                    Event::Pull(p) => {
-                        assert!(capacity);
-                        capacity = false;
-                        assert_eq!(p.revision, members.revision);
-                        if p.lookup_owner == vec![id; 16] {
-                            let owner = if members.owners.contains(&vec![target; 16]) {
-                                vec![target; 16]
-                            } else {
-                                vec![]
-                            };
-                            let head = wire::Head {
-                                ticket: p.ticket,
-                                revision: p.revision,
-                                owner,
-                            };
-                            if keep
-                                .send(wire::ControlRequest {
-                                    frame: Some(SendControl::Head(head)),
-                                })
-                                .await
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    event => {
-                        if out.send(event).await.is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-        Self {
-            client,
-            hello,
-            welcome,
-            events,
-            _requests: tx,
-        }
-    }
-    async fn event(&mut self) -> Event {
-        timeout(GUARD, self.events.recv()).await.unwrap().unwrap()
-    }
-    async fn bind(&mut self, o: &v1::Open) -> wire::Bind {
-        loop {
-            if let Event::Head(p) = self.event().await {
-                if p.owner == self.hello.owner {
-                    return wire::Bind {
-                        worker: self.welcome.worker.clone(),
-                        ticket: p.ticket,
-                        owner: self.hello.owner.clone(),
-                        nonce: self.hello.nonce.clone(),
-                        generation: p.ticket + 100,
-                        profile: o.profile.clone(),
-                        program_bytes: o.program_bytes,
-                        table_bytes: o.table_bytes,
-                    };
-                }
-            }
-        }
-    }
-    async fn cleanup(&mut self, b: &wire::Bind) {
-        loop {
-            if let Event::Cleanup(end) = self.event().await {
-                assert_eq!((end.ticket, end.generation), (b.ticket, b.generation));
-                return;
-            }
-        }
-    }
-}
-type Upload = mpsc::Sender<wire::TransferRequest>;
-type Replies = Streaming<wire::TransferReply>;
-async fn send(tx: &Upload, frame: SendData) {
-    tx.send(wire::TransferRequest { frame: Some(frame) })
-        .await
-        .unwrap()
-}
-async fn next(r: &mut Replies) -> Data {
-    timeout(Duration::from_secs(50), r.message())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap()
-        .frame
-        .unwrap()
-}
-async fn begin(c: &mut QueueClient<Channel>, b: &wire::Bind) -> (Upload, Replies) {
-    let (tx, rx) = mpsc::channel(2);
-    send(&tx, SendData::Bind(b.clone())).await;
-    let r = c
-        .transfer(ReceiverStream::new(rx))
-        .await
-        .unwrap()
-        .into_inner();
-    (tx, r)
-}
+use common::owner::*;
 async fn ready(c: &mut QueueClient<Channel>, b: &wire::Bind) -> (Upload, Replies) {
     let (tx, mut r) = begin(c, b).await;
     let Data::Ready(ack) = next(&mut r).await else {
@@ -219,7 +40,7 @@ async fn refused(c: &mut QueueClient<Channel>, b: &wire::Bind) {
     assert!(matches!(next(&mut r).await, Data::Refused(_)));
     assert!(r.message().await.unwrap().is_none());
 }
-async fn admit(c: &mut Owner, mut o: v1::Open) -> (wire::Bind, Upload, Replies) {
+async fn admit(c: &mut Owner, mut o: wire::Open) -> (wire::Bind, Upload, Replies) {
     let b = c.bind(&o).await;
     let (tx, mut r) = ready(&mut c.client, &b).await;
     o.protocol_version = 2;
@@ -230,7 +51,7 @@ async fn admit(c: &mut Owner, mut o: v1::Open) -> (wire::Bind, Upload, Replies) 
     assert_eq!(a.worker_sha256, c.welcome.worker_sha256);
     (b, tx, r)
 }
-async fn finish(tx: Upload, mut r: Replies, program: &[u8], table: &[u8]) -> v1::Done {
+async fn finish(tx: Upload, mut r: Replies, program: &[u8], table: &[u8]) -> wire::Done {
     send(&tx, SendData::Program(program.to_vec())).await;
     for chunk in table.chunks(MAX_CHUNK_BYTES) {
         send(&tx, SendData::Table(chunk.to_vec())).await
@@ -244,10 +65,32 @@ async fn finish(tx: Upload, mut r: Replies, program: &[u8], table: &[u8]) -> v1:
 }
 
 #[tokio::test]
-async fn reject_partial_and_mismatched_identities() {
+async fn unnamed_worker_registers_on_default_queue() {
+    let mut f = Fixture::with(&CONFIG[2..]).await;
+    let mut c = client(&f, "server.test");
+    let mut h = hello(1);
+    h.environment = "local".into();
+    h.queue = "default".into();
+    let (_tx, stream) = control(&mut c, h.clone()).await;
+    let Some(Event::Welcome(w)) = timeout(GUARD, stream.unwrap().message())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .frame
+    else {
+        panic!("Welcome expected")
+    };
+    w.validate(&h.nonce, engine::BASE_FUEL, engine::FUEL_PER_BYTE)
+        .unwrap();
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn reject_invalid_and_mismatched_identities() {
     for config in [
-        &CONFIG[..1],
-        &CONFIG[1..],
+        &[("COMPUTE_ENVIRONMENT", "")][..],
+        &[("COMPUTE_QUEUE", "bad\nname")],
         &[CONFIG[0], ("COMPUTE_QUEUE", " ")],
     ][..]
         .iter()
@@ -281,7 +124,9 @@ async fn reject_partial_and_mismatched_identities() {
         }
         assert!(control(&mut c, h).await.1.is_err())
     }
-    assert!(f.client().describe(v1::DescribeRequest {}).await.is_err());
+    let mut old = hello(4);
+    old.protocol_version = 1;
+    assert!(control(&mut c, old).await.1.is_err());
     f.stop().await;
 }
 
@@ -316,7 +161,14 @@ async fn one_connection_one_spend_and_one_cleanup() {
     .await
     .unwrap();
     refused(&mut c.client, &b).await;
-    send(&tx, SendData::Open(o.clone())).await; // v1 Open is terminal
+    send(
+        &tx,
+        SendData::Open(wire::Open {
+            protocol_version: 1,
+            ..o.clone()
+        }),
+    )
+    .await; // Wrong version is terminal
     assert!(matches!(next(&mut r).await, Data::Refused(_)));
     assert!(r.message().await.unwrap().is_none());
     c.cleanup(&b).await;
@@ -406,6 +258,7 @@ async fn full_service() {
     let links: u8 = std::env::var("COMPUTE_LINKS").unwrap().parse().unwrap();
     let program=b"rows => {const a=new Uint8Array(67108864); let n=0; for(;;){n=(n*1664525+1013904223)&67108863; a[n]++}}";
     let mut cfg = CONFIG[..2].to_vec();
+    cfg.push(("COMPUTE_CPU_MILLICORES", common::UNSET));
     let large_count = mix.matches('l').count();
     let small_count = mix.matches('s').count();
     assert_eq!(large_count + small_count, mix.len());
@@ -453,7 +306,7 @@ async fn full_service() {
     let mut ok = true;
     while let Some(j) = tasks.join_next().await {
         let (b, done, o, table) = j.unwrap();
-        let expected = matches!(done.outcome,Some(Outcome::Failure(ref f)) if f.kind()==v1::FailureKind::ProgramLimit && f.limit=="work");
+        let expected = matches!(done.outcome,Some(Outcome::Failure(ref f)) if f.kind()==wire::FailureKind::ProgramLimit && f.limit=="work");
         eprintln!(
             "{} run_us={} total_us={} peak={} expected={expected}",
             b.profile, done.run_micros, done.total_micros, done.peak_memory_bytes

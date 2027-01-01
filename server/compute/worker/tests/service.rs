@@ -2,7 +2,9 @@
 #![cfg(all(target_os = "linux", feature = "test-engine"))]
 mod common;
 use common::*;
-use munarium_compute_wire::v1::{done::Outcome, run_reply::Frame as Reply, run_request::Frame, *};
+use munarium_compute_wire::v2::{
+    done::Outcome, transfer_reply::Frame as Reply, transfer_request::Frame, *,
+};
 use std::{
     fs,
     net::SocketAddr,
@@ -18,19 +20,6 @@ use tokio::{
 };
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
 
-async fn slots(c: &mut Client, n: u32) {
-    timeout(GUARD, async {
-        loop {
-            let d = c.describe(DescribeRequest {}).await.unwrap().into_inner();
-            if d.available_slots == n {
-                return;
-            }
-            sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap()
-}
 async fn ready(f: &Fixture, wanted: bool) {
     timeout(GUARD, async {
         while f.get("ready").await.starts_with("HTTP/1.1 200") != wanted {
@@ -57,11 +46,7 @@ fn success(done: Done) -> Vec<u8> {
 async fn mutually_authenticated_and_rotated() {
     let mut f = Fixture::start().await;
     let mut client = f.client();
-    let d = client
-        .describe(DescribeRequest {})
-        .await
-        .unwrap()
-        .into_inner();
+    let d = client.welcome().await.unwrap();
     assert_eq!(
         d.profiles,
         vec![munarium_compute_wire::standard_limits(
@@ -75,9 +60,9 @@ async fn mutually_authenticated_and_rotated() {
     for _ in 0..20 {
         let endpoint = f.endpoint("worker.test", Some(f.ca.identity("server.test")));
         let start = Instant::now();
-        let mut fresh = Client::new(endpoint.connect().await.unwrap());
+        let fresh = Client::new(endpoint.connect().await.unwrap());
         handshakes.push(start.elapsed().as_micros());
-        fresh.describe(DescribeRequest {}).await.unwrap();
+        fresh.welcome().await.unwrap();
         times.push(start.elapsed().as_micros());
     }
     times.sort();
@@ -87,7 +72,7 @@ async fn mutually_authenticated_and_rotated() {
         handshakes[10], handshakes[18]
     );
     eprintln!(
-        "fresh mutual TLS connection and Describe median {} us, p95 {} us",
+        "fresh mutual TLS connection and Welcome median {} us, p95 {} us",
         times[10], times[18]
     );
     for (name, id) in [
@@ -98,11 +83,8 @@ async fn mutually_authenticated_and_rotated() {
         ("worker.test", Some(Ca::new().identity("server.test"))),
         ("wrong.test", Some(f.ca.identity("server.test"))),
     ] {
-        let mut bad = f.connect(name, id);
-        assert!(timeout(GUARD, bad.describe(DescribeRequest {}))
-            .await
-            .unwrap()
-            .is_err())
+        let bad = f.connect(name, id);
+        assert!(timeout(GUARD, bad.welcome()).await.unwrap().is_err())
     }
     let (tx, stream, reply) = begin(&mut client, open(b"ok", b"42")).await;
     assert!(matches!(reply, Reply::Admitted(_)));
@@ -112,13 +94,15 @@ async fn mutually_authenticated_and_rotated() {
     assert!(f.get("live").await.starts_with("HTTP/1.1 200"));
     fs::write(f.dir.path().join("key"), key).unwrap();
     ready(&f, true).await;
-    assert!(f.client().describe(DescribeRequest {}).await.is_err());
+    assert!(f.client().welcome().await.is_err());
     f.connect("replaced.test", Some(f.ca.identity("server.test")))
-        .describe(DescribeRequest {})
+        .welcome()
         .await
         .unwrap();
     for frame in [Frame::Program(b"ok".to_vec()), Frame::Table(b"42".to_vec())] {
-        tx.send(RunRequest { frame: Some(frame) }).await.unwrap();
+        tx.send(TransferRequest { frame: Some(frame) })
+            .await
+            .unwrap();
     }
     drop(tx);
     let done = finish(stream).await;
@@ -178,13 +162,12 @@ async fn admission_transfer_and_deadlines() {
     let (tx1, stream1, _) = begin(&mut c, o.clone()).await;
     let (tx2, stream2, _) = begin(&mut c, o.clone()).await;
     let start = Instant::now();
-    let (_, _, reply) = begin(&mut c, o.clone()).await;
-    let Reply::Refused(r) = reply else { panic!() };
-    assert_eq!(r.failure.unwrap().kind(), FailureKind::Overloaded);
+    c.reserved(2).await;
+    c.check_full(o.clone()).await;
     eprintln!("busy refusal {} us", start.elapsed().as_micros());
     assert!(start.elapsed() < Duration::from_secs(10));
     drop((tx1, stream1, tx2, stream2));
-    slots(&mut c, 2).await;
+    c.reserved(0).await;
     for (table, expected) in [
         (&b"4"[..], "short_input"),
         (b"420", "chunk_length"),
@@ -192,7 +175,7 @@ async fn admission_transfer_and_deadlines() {
     ] {
         let d = finish(submit(&mut c, o.clone(), b"ok", table).await).await;
         assert_eq!(failure(d).reason, expected);
-        slots(&mut c, 2).await;
+        c.reserved(0).await;
     }
     assert_eq!(
         failure(finish(submit(&mut c, o.clone(), b"no", b"42").await).await).reason,
@@ -213,7 +196,7 @@ async fn admission_transfer_and_deadlines() {
         FailureKind::ComputeTimeout
     );
     assert!(start.elapsed() < Duration::from_secs(10));
-    slots(&mut c, 2).await;
+    c.reserved(0).await;
     let start = Instant::now();
     assert_eq!(
         failure(run(&mut c, b"block", b"42").await).kind(),
@@ -228,20 +211,21 @@ async fn admission_transfer_and_deadlines() {
 async fn caller_disappears_and_child_exits() {
     let mut f = Fixture::start().await;
     let mut c = f.client();
-    let (silent, rx) = tokio::sync::mpsc::channel::<RunRequest>(1);
+    let (silent, rx) = tokio::sync::mpsc::channel::<TransferRequest>(1);
     assert!(timeout(
         Duration::from_millis(100),
-        c.run(tokio_stream::wrappers::ReceiverStream::new(rx))
+        c.rpc
+            .transfer(tokio_stream::wrappers::ReceiverStream::new(rx))
     )
     .await
     .is_err());
     drop(silent);
-    slots(&mut c, 2).await;
+    c.reserved(0).await;
     for stage in 0..5 {
         let (tx, stream, r) = begin(&mut c, open(b"block", b"42")).await;
         assert!(matches!(r, Reply::Admitted(_)));
         if stage > 0 {
-            tx.send(RunRequest {
+            tx.send(TransferRequest {
                 frame: Some(Frame::Program(if stage == 1 {
                     b"blo".to_vec()
                 } else {
@@ -252,7 +236,7 @@ async fn caller_disappears_and_child_exits() {
             .unwrap()
         }
         if stage > 2 {
-            tx.send(RunRequest {
+            tx.send(TransferRequest {
                 frame: Some(Frame::Table(b"42"[..stage - 2].to_vec())),
             })
             .await
@@ -263,7 +247,7 @@ async fn caller_disappears_and_child_exits() {
             child(&f).await;
         }
         drop(stream);
-        slots(&mut c, 2).await;
+        c.reserved(0).await;
         assert!(f.children().is_empty());
     }
     let stream = submit(&mut c, open(b"block", b"0"), b"block", b"0").await;
@@ -335,7 +319,7 @@ async fn hard_memory_limit_and_graceful_shutdown() {
     let pid = child(&f).await;
     assert_eq!(unsafe { libc::kill(f.pid() as i32, libc::SIGTERM) }, 0);
     sleep(Duration::from_millis(100)).await;
-    assert!(f.client().describe(DescribeRequest {}).await.is_err());
+    assert!(f.client().welcome().await.is_err());
     assert_eq!(success(finish(stream).await), b"42");
     assert!(timeout(GUARD, f.process.wait())
         .await
@@ -356,15 +340,8 @@ async fn cleanup_holds_slot_and_withholds_result() {
     let mut stream = submit(&mut c, o, b"ok", b"42").await;
     assert!(stream.message().await.is_err());
     assert!(f.get("ready").await.starts_with("HTTP/1.1 503"));
-    assert_eq!(
-        c.describe(DescribeRequest {})
-            .await
-            .unwrap()
-            .into_inner()
-            .available_slots,
-        1
-    );
-    slots(&mut c, 2).await;
+    c.reserved(1).await;
+    c.reserved(0).await;
     assert!(f.get("ready").await.starts_with("HTTP/1.1 200"));
     f.stop().await;
 }
@@ -387,7 +364,7 @@ async fn unknown_process_is_removed_and_slots_return() {
     .unwrap();
     assert!(stream.message().await.is_err(), "the result is withheld");
     let start = Instant::now();
-    slots(&mut c, 2).await;
+    c.reserved(0).await;
     ready(&f, true).await;
     assert!(start.elapsed() < Duration::from_secs(3));
     eprintln!("both slots returned after {:?}", start.elapsed());
@@ -451,21 +428,22 @@ async fn exit_code(f: &mut Fixture) -> Option<i32> {
 }
 
 #[tokio::test]
-async fn call_without_open_ends_and_takes_no_slot() {
+async fn call_without_bind_ends_and_takes_no_slot() {
     let mut f = Fixture::start().await;
-    let mut c = f.client();
-    let (silent, rx) = tokio::sync::mpsc::channel::<RunRequest>(1);
+    let c = f.client();
+    let (silent, rx) = tokio::sync::mpsc::channel::<TransferRequest>(1);
     let mut waiting = f.client();
     let call = tokio::spawn(async move {
         let start = Instant::now();
         let status = waiting
-            .run(tokio_stream::wrappers::ReceiverStream::new(rx))
+            .rpc
+            .transfer(tokio_stream::wrappers::ReceiverStream::new(rx))
             .await
-            .expect_err("no Open was sent");
+            .expect_err("no Bind was sent");
         (status.code(), start.elapsed())
     });
     sleep(Duration::from_millis(500)).await;
-    slots(&mut c, 2).await;
+    c.reserved(0).await;
     let (mut a, mut b) = (c.clone(), c.clone());
     let both = tokio::join!(run(&mut a, b"hold", b"1"), run(&mut b, b"hold", b"2"));
     assert_eq!(
@@ -533,7 +511,7 @@ async fn thousand_runs() {
         assert_eq!(success(a), b"0");
         *others.entry(outcome).or_default() += 1;
         if n % 100 == 20 {
-            slots(&mut c, 2).await;
+            c.reserved(0).await;
         }
         assert!(f.children().is_empty());
     }
@@ -557,7 +535,7 @@ async fn thousand_runs() {
     assert_eq!(before.1, after.1);
     // Allow allocator and async runtime caches, not one retained table per request.
     assert!(after.2 <= before.2 + 4096);
-    slots(&mut c, 2).await;
+    c.reserved(0).await;
     f.stop().await;
 }
 
@@ -617,12 +595,12 @@ async fn connect(f: &Fixture, attempts: &mut u32) -> Client {
     timeout(CONNECT, async {
         loop {
             *attempts += 1;
-            let mut client = match endpoint.connect().await {
+            let client = match endpoint.connect().await {
                 Ok(channel) => Client::new(channel),
                 Err(_) => continue,
             };
             // With TLS 1.3 a client learns only now that it was removed.
-            if client.describe(DescribeRequest {}).await.is_ok() {
+            if client.welcome().await.is_ok() {
                 return client;
             }
         }
@@ -649,7 +627,7 @@ async fn server_gets_through(count: usize, first: &[u8]) {
         most = most.max(attempts);
         assert_eq!(run_ok(&mut fresh).await, b"42");
         // No load removes a connection that has finished its handshake.
-        held.describe(DescribeRequest {}).await.unwrap();
+        held.welcome().await.unwrap();
         let (descriptors, _, memory) = resources(&f);
         (open, peak) = (open.max(descriptors), peak.max(memory));
     }
@@ -736,9 +714,9 @@ async fn a_round_trip_of_20_ms_does_not_shut_server_out() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connection_age_under_load_loses_no_run() {
     let _one = ONE_LOAD.lock().await;
-    let f = Fixture::spawn(&[("COMPUTE_TEST_CONNECTION_MS", "500")]);
+    let f = Fixture::spawn(&[("COMPUTE_TEST_GOAWAY_MS", "500")]);
     timeout(GUARD, async {
-        while f.client().describe(DescribeRequest {}).await.is_err() {
+        while f.client().welcome().await.is_err() {
             sleep(Duration::from_millis(10)).await;
         }
     })
@@ -750,15 +728,15 @@ async fn connection_age_under_load_loses_no_run() {
     assert!(matches!(reply, Reply::Admitted(_)));
     sleep(Duration::from_millis(1500)).await;
     for frame in [Frame::Program(b"ok".to_vec()), Frame::Table(b"42".to_vec())] {
-        tx.send(RunRequest { frame: Some(frame) }).await.unwrap();
+        tx.send(TransferRequest { frame: Some(frame) })
+            .await
+            .unwrap();
     }
     drop(tx);
     assert_eq!(success(finish(stream).await), b"42");
-    timeout(CONNECT, async {
-        while client.describe(DescribeRequest {}).await.is_err() {}
-    })
-    .await
-    .expect("the channel connects again");
+    timeout(CONNECT, async { while client.register().await.is_err() {} })
+        .await
+        .expect("the channel connects again");
 }
 
 /// A caller that stays silent is closed in any case, also without load.
@@ -793,14 +771,14 @@ async fn refused(c: &mut Client, o: Open) -> Failure {
 async fn large_runs_need_the_setting() {
     let mut f = Fixture::start().await;
     let mut c = f.client();
-    let d = c.describe(DescribeRequest {}).await.unwrap().into_inner();
-    assert_eq!((d.profiles.len(), d.slots), (1, 2));
+    let d = c.welcome().await.unwrap();
+    assert_eq!(d.profiles.len(), 1);
     let failure = refused(&mut c, large_open(b"ok", b"42")).await;
     assert_eq!(
         (failure.kind(), failure.reason.as_str()),
         (FailureKind::ComputeUnavailable, "incompatible")
     );
-    slots(&mut c, 2).await;
+    c.reserved(0).await;
     assert!(f.children().is_empty());
     f.stop().await;
     for value in ["", "yes", "true"] {
@@ -813,10 +791,10 @@ async fn large_runs_need_the_setting() {
 }
 
 #[tokio::test]
-async fn a_large_run_is_alone_and_has_its_own_limits() {
+async fn a_large_run_fills_a_small_worker_and_has_its_own_limits() {
     let mut f = Fixture::large().await;
     let mut c = f.client();
-    let d = c.describe(DescribeRequest {}).await.unwrap().into_inner();
+    let d = c.welcome().await.unwrap();
     let fuel = (engine::BASE_FUEL, engine::FUEL_PER_BYTE);
     assert_eq!(
         d.profiles,
@@ -838,34 +816,35 @@ async fn a_large_run_is_alone_and_has_its_own_limits() {
         let (tx, stream, reply) = begin(&mut c, at.clone()).await;
         assert!(matches!(reply, Reply::Admitted(_)));
         drop((tx, stream));
-        slots(&mut c, 2).await;
+        c.reserved(0).await;
         let (mut bytes, mut rows) = (at.clone(), at);
         bytes.table_bytes += 1;
         rows.expected_rows = Some(profile.rows + 1);
         assert_eq!(refused(&mut c, bytes).await.limit, "table_bytes");
         assert_eq!(refused(&mut c, rows).await.limit, "rows");
     }
-    // A large run keeps every other run out, and waits for none.
+    // The test budget admits one large run or two standard runs.
     let (tx, stream, _) = begin(&mut c, large_open(b"ok", b"42")).await;
-    slots(&mut c, 0).await;
+    c.reserved(1).await;
     for o in [large_open(b"ok", b"42"), open(b"ok", b"42")] {
-        assert_eq!(refused(&mut c, o).await.kind(), FailureKind::Overloaded);
+        c.check_full(o).await;
     }
     for frame in [Frame::Program(b"ok".to_vec()), Frame::Table(b"42".to_vec())] {
-        tx.send(RunRequest { frame: Some(frame) }).await.unwrap();
+        tx.send(TransferRequest { frame: Some(frame) })
+            .await
+            .unwrap();
     }
     drop(tx);
     assert_eq!(success(finish(stream).await), b"42");
-    slots(&mut c, 2).await;
+    c.reserved(0).await;
     let standard = begin(&mut c, open(b"ok", b"42")).await;
-    let beside = refused(&mut c, large_open(b"ok", b"42")).await;
-    assert_eq!(beside.kind(), FailureKind::Overloaded);
+    c.check_full(large_open(b"ok", b"42")).await;
     drop(standard);
-    slots(&mut c, 2).await;
+    c.reserved(0).await;
     for (table, expected) in [(&b"4"[..], "short_input"), (b"41", "stored_bytes")] {
         let d = finish(submit(&mut c, large_open(b"ok", b"42"), b"ok", table).await).await;
         assert_eq!(failure_reason(d), expected);
-        slots(&mut c, 2).await;
+        c.reserved(0).await;
     }
     for o in [large_open(b"limits", b"0"), open(b"limits", b"0")] {
         let done = finish(submit(&mut c, o, b"limits", b"0").await).await;
@@ -879,7 +858,7 @@ async fn a_large_run_is_alone_and_has_its_own_limits() {
     let stream = submit(&mut c, large_open(b"block", b"0"), b"block", b"0").await;
     child(&f).await;
     drop(stream);
-    slots(&mut c, 2).await;
+    c.reserved(0).await;
     assert!(f.children().is_empty());
     let start = Instant::now();
     let done = finish(submit(&mut c, large_open(b"block", b"0"), b"block", b"0").await).await;

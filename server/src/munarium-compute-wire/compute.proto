@@ -1,37 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 syntax = "proto3";
-package munarium.compute.v1;
-
-// Private, version-matched transport. Not part of the public Server API.
-service Compute {
-  rpc Describe(DescribeRequest) returns (DescribeReply);
-  rpc Run(stream RunRequest) returns (stream RunReply);
-}
-
-message DescribeRequest {}
-message DescribeReply {
-  uint32 protocol_version = 1;
-  bytes worker_sha256 = 2; // All SHA-256 fields are 32 raw bytes.
-  repeated Limits profiles = 3;
-  uint32 slots = 4;
-  uint32 available_slots = 5;
-}
-
-message Limits {
-  string profile = 1;
-  uint64 rows = 2;
-  uint64 table_bytes = 3;
-  uint64 program_bytes = 4;
-  uint64 output_bytes = 5;
-  uint64 sandbox_bytes = 6;
-  uint64 process_bytes = 7;
-  uint32 run_millis = 8;
-  uint32 request_millis = 9;
-  uint32 slots = 10;
-  uint64 fuel_base = 11;
-  uint64 fuel_per_byte = 12;
-  uint64 error_bytes = 13;
-}
+package munarium.compute.v2;
 
 message Column {
   string name = 1;
@@ -50,25 +19,6 @@ message Open {
   uint64 output_bytes = 10;
   uint64 deadline_ms = 11; // Remaining from call entry, capped by the profile.
   repeated uint32 date_columns = 12; // Optional sorted zero-based ordinals.
-}
-
-// Send Open alone. After Admitted, send nonempty program chunks, then table
-// chunks (at most 1 MiB each). Half-close to confirm the end of input.
-// Drop both sides to cancel. After half-close, drop the response stream.
-message RunRequest {
-  oneof frame {
-    Open open = 1;
-    bytes program = 2;
-    bytes table = 3;
-  }
-}
-
-message RunReply {
-  oneof frame {
-    Admitted admitted = 1;
-    Refused refused = 2;
-    Done done = 3;
-  }
 }
 
 message Admitted {

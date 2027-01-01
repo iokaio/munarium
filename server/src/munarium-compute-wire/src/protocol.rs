@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{
     canonicalize,
-    v1::{done::Outcome, run_request::Frame, FailureKind::*, *},
+    v2::{done::Outcome, transfer_request::Frame, FailureKind::*, *},
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, time::Duration};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub use crate::queue::PROTOCOL_VERSION;
 pub const STANDARD: &str = "standard";
 pub const LARGE: &str = "large";
 pub const MAX_OPEN_BYTES: usize = 1 << 20;
@@ -20,8 +20,8 @@ pub const ERROR_BYTES: usize = 1024;
 
 /// The engine supplies the measured fuel coefficients. Every worker offers
 /// this profile.
-pub fn standard_limits(fuel_base: u64, fuel_per_byte: u64) -> Limits {
-    Limits {
+pub fn standard_limits(fuel_base: u64, fuel_per_byte: u64) -> Profile {
+    Profile {
         profile: STANDARD.to_owned(),
         rows: 100_000,
         table_bytes: 32 << 20,
@@ -31,7 +31,6 @@ pub fn standard_limits(fuel_base: u64, fuel_per_byte: u64) -> Limits {
         process_bytes: 256 << 20,
         run_millis: 10_000,
         request_millis: 15_000,
-        slots: 2,
         fuel_base,
         fuel_per_byte,
         error_bytes: ERROR_BYTES as u64,
@@ -40,8 +39,8 @@ pub fn standard_limits(fuel_base: u64, fuel_per_byte: u64) -> Limits {
 
 /// Offered only by a worker whose operator turned on the large setting. The
 /// limits that are not listed here are those of the standard profile.
-pub fn large_limits(fuel_base: u64, fuel_per_byte: u64) -> Limits {
-    Limits {
+pub fn large_limits(fuel_base: u64, fuel_per_byte: u64) -> Profile {
+    Profile {
         profile: LARGE.to_owned(),
         rows: 1_000_000,
         table_bytes: 256 << 20,
@@ -49,12 +48,11 @@ pub fn large_limits(fuel_base: u64, fuel_per_byte: u64) -> Limits {
         process_bytes: 1 << 30,
         run_millis: 30_000,
         request_millis: 45_000,
-        slots: 1,
         ..standard_limits(fuel_base, fuel_per_byte)
     }
 }
 
-fn named_limits(profile: &str) -> Option<Limits> {
+fn named_limits(profile: &str) -> Option<Profile> {
     match profile {
         STANDARD => Some(standard_limits(0, 0)),
         LARGE => Some(large_limits(0, 0)),
@@ -201,7 +199,7 @@ impl Upload {
         }
     }
     /// On error terminate the stream. Never process another frame.
-    pub fn push(&mut self, request: RunRequest) -> Result<(), Failure> {
+    pub fn push(&mut self, request: TransferRequest) -> Result<(), Failure> {
         let i = &mut self.input;
         let (bytes, buffer, len, hash) = match request.frame {
             Some(Frame::Program(bytes)) if i.table.is_empty() => (

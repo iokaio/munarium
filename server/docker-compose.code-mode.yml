@@ -5,7 +5,6 @@
 #   export MUNARIUM_TOKEN_SECRET=$(openssl rand -hex 32)
 #   docker compose -f docker-compose.yml -f docker-compose.code-mode.yml up --build
 #
-# For protocol 2 add -f docker-compose.code-mode-queue.yml after this file.
 # See deploy/helm/munarium/README.md for activation and sizing.
 # Without this file the stack has no worker and no compute setting. Every tenant
 # starts with Code Mode off; an operator turns it on in the console.
@@ -18,6 +17,15 @@ x-compute-client: &compute-client
   MUNARIUM_TOKEN_SECRET: "${MUNARIUM_TOKEN_SECRET:?set it to a random value, for example with openssl rand -hex 32}"
   MUNARIUM_MCP: enabled
   MUNARIUM_MCP_TOOL_SETS: enabled
+  MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID: &installation "${MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID:-local}"
+  MUNARIUM_COMPUTE_QUEUE: &queue "${MUNARIUM_COMPUTE_QUEUE:-default}"
+  MUNARIUM_COMPUTE_CONNECTIONS: &connections "${MUNARIUM_COMPUTE_CONNECTIONS:-16}"
+  MUNARIUM_COMPUTE_QUEUE_LENGTH: "${MUNARIUM_COMPUTE_QUEUE_LENGTH:-0}"
+  MUNARIUM_COMPUTE_QUEUE_TENANT: "${MUNARIUM_COMPUTE_QUEUE_TENANT:-0}"
+  MUNARIUM_COMPUTE_TOKEN_RUNS: "${MUNARIUM_COMPUTE_TOKEN_RUNS:-0}"
+  # Leave 55 seconds after the wait and another 15 before Docker kills Server.
+  MUNARIUM_COMPUTE_WAIT_MS: "30000"
+  MUNARIUM_SHUTDOWN_GRACE_SECS: "85"
   MUNARIUM_COMPUTE_URL: https://compute:50052
   MUNARIUM_COMPUTE_CA_FILE: /compute-tls/ca.crt
   MUNARIUM_COMPUTE_CERT_FILE: /compute-tls/tls.crt
@@ -48,6 +56,13 @@ services:
       compute-tls-init:
         condition: service_completed_successfully
     environment:
+      COMPUTE_ENVIRONMENT: *installation
+      COMPUTE_QUEUE: *queue
+      COMPUTE_CONNECTIONS: *connections
+      COMPUTE_STANDARD_MILLICORES: "${COMPUTE_STANDARD_MILLICORES:-500}"
+      COMPUTE_LARGE_MILLICORES: "${COMPUTE_LARGE_MILLICORES:-1000}"
+      COMPUTE_EXCLUDE_TICKETS: "${COMPUTE_EXCLUDE_TICKETS:-8}"
+      COMPUTE_EXCLUDE_MS: "${COMPUTE_EXCLUDE_MS:-3000}"
       COMPUTE_CA_FILE: /tls/ca.crt
       COMPUTE_CERT_FILE: /tls/tls.crt
       COMPUTE_KEY_FILE: /tls/tls.key
@@ -65,8 +80,7 @@ services:
     memswap_limit: 1g
     cpus: 2
     pids_limit: 64
-    # A stopping worker finishes its runs, which takes up to 15 seconds.
-    stop_grace_period: 30s
+    stop_grace_period: 60s
     healthcheck:
       test: ["CMD", "/worker", "ready"]
       interval: 3s
@@ -76,6 +90,7 @@ services:
     networks: [compute]
 
   munarium-server: &with-compute
+    stop_grace_period: 100s
     depends_on:
       compute:
         condition: service_healthy

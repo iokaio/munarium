@@ -20,7 +20,7 @@ struct Run {
     digest: String,
     progress: worker::Progress,
     admitted: bool,
-    registry: Option<Arc<Registry>>,
+    registry: Arc<Registry>,
     cleanup: Option<admission::Cleanup>,
 }
 
@@ -34,25 +34,13 @@ impl Request {
 
     pub(super) async fn run(self, program: contract::Program<'_>) -> Reply {
         let (tx, rx) = oneshot::channel();
-        let registry = if self
+        let registry = self
             .state
             .mcp
-            .settings
-            .compute
-            .as_ref()
-            .is_some_and(|c| c.queue.selected)
-        {
-            Some(
-                self.state
-                    .mcp
-                    .queue
-                    .get()
-                    .and_then(|w| w.borrow().clone())
-                    .ok_or_else(problem::unavailable)?,
-            )
-        } else {
-            None
-        };
+            .queue
+            .get()
+            .and_then(|w| w.borrow().clone())
+            .ok_or_else(problem::unavailable)?;
         let run = Run {
             registry,
             cleanup: None,
@@ -106,37 +94,11 @@ impl Run {
             artifact.manifest.schema.columns.len(),
             budget,
         )?;
-        if let Some(reg) = self.registry.clone() {
-            return self
-                .queued(reg, &artifact, profile, contract::output_budget(budget))
-                .await;
-        }
-        let pool = r.state.pg_pool().ok_or_else(storage)?;
-        if !compute::acquire(
-            pool,
-            &a.tenant_id,
-            &a.token_jti,
-            &a.invocation_id,
-            r.deadline
-                .at()
-                .saturating_duration_since(Instant::now())
-                .as_millis() as i64,
-        )
-        .await
-        .map_err(|_| storage())?
-        {
-            // The longest run with the margin of its lease.
-            let wait = if r.large() { 47 } else { 17 };
-            return Err(kernel_problem(&KernelError::RateLimited(format!(
-                "An earlier run is active or being cleaned up. Wait up to {wait} seconds before trying again."
-            ))));
-        }
-        r.compute(
+        self.queued(
+            self.registry.clone(),
             &artifact,
             profile,
-            self.source.as_bytes(),
             contract::output_budget(budget),
-            &mut self.progress,
         )
         .await
     }
@@ -170,25 +132,23 @@ impl Run {
         tx: &mut oneshot::Sender<Reply>,
     ) -> Result<(Reply, &'static str), Value> {
         let deadline = self.request.deadline.clone();
-        let queued = self.registry.as_ref().map(|reg| {
-            (
-                reg.owner,
-                QueueAdmission {
-                    invocation: &self.request.admission.invocation_id,
-                    evidence: &self.request.id,
-                    artifact_hash: &self.hash,
-                    program_sha256: &self.digest,
-                    program_bytes: self.source.len() as i64,
-                    remaining_ms: i32::try_from(
-                        self.request
-                            .work_deadline()
-                            .saturating_duration_since(Instant::now())
-                            .as_millis(),
-                    )
-                    .unwrap_or(i32::MAX),
-                },
-            )
-        });
+        let queued = Some((
+            self.registry.owner,
+            QueueAdmission {
+                invocation: &self.request.admission.invocation_id,
+                evidence: &self.request.id,
+                artifact_hash: &self.hash,
+                program_sha256: &self.digest,
+                program_bytes: self.source.len() as i64,
+                remaining_ms: i32::try_from(
+                    self.request
+                        .work_deadline()
+                        .saturating_duration_since(Instant::now())
+                        .as_millis(),
+                )
+                .unwrap_or(i32::MAX),
+            },
+        ));
         let admission = timeout_at(self.request.work_deadline(), self.request.admit(queued)).await;
         let mut reply = match admission {
             Ok(Ok(())) => {
@@ -356,9 +316,10 @@ impl Run {
         if tx.is_closed() && *outcome != "cancelled" {
             return Err(problem::timeout());
         }
-        if let Some(run) = pending {
-            run.finish(&mut db, true).await.map_err(|_| self.audit())?;
-        }
+        pending
+            .finish(&mut db, true)
+            .await
+            .map_err(|_| self.audit())?;
         db.commit().await.map_err(|_| self.audit())?;
         #[cfg(test)]
         if r.state
@@ -393,13 +354,13 @@ impl Run {
     async fn lock_queue(
         &self,
         db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    ) -> sqlx::Result<Option<LockedRun>> {
-        match &self.registry {
-            Some(reg) => LockedRun::lock(db, reg.owner, &self.request.admission.invocation_id)
-                .await
-                .map(Some),
-            None => Ok(None),
-        }
+    ) -> sqlx::Result<LockedRun> {
+        LockedRun::lock(
+            db,
+            self.registry.owner,
+            &self.request.admission.invocation_id,
+        )
+        .await
     }
 
     async fn fallback(&self, reply: &Reply, outcome: &str) -> Result<(), ()> {
@@ -418,19 +379,15 @@ impl Run {
         // A previous COMMIT may already have removed the queue row. Check
         // the durable outcome before attempting a replacement audit write.
         let pending = match self.lock_queue(&mut db).await {
-            Ok(run) => run,
+            Ok(run) => Some(run),
             Err(sqlx::Error::RowNotFound) => None,
             Err(_) => return Err(()),
         };
         let record = self.record(reply, outcome, false);
         if !record.withhold_unconfirmed(&mut db).await.map_err(|_| ())? {
-            if self.registry.is_some() && pending.is_none() {
-                return Err(());
-            }
+            let run = pending.ok_or(())?;
             record.save(&mut db).await.map_err(|_| ())?;
-            if let Some(run) = pending {
-                run.finish(&mut db, true).await.map_err(|_| ())?;
-            }
+            run.finish(&mut db, true).await.map_err(|_| ())?;
         }
         db.commit().await.map_err(|_| ())
     }
@@ -444,7 +401,7 @@ impl Run {
         let r = &self.request;
         let a = &r.admission;
         let done = self.progress.done.as_ref();
-        let metric = |f: fn(&munarium_compute_wire::v1::Done) -> u64| {
+        let metric = |f: fn(&munarium_compute_wire::v2::Done) -> u64| {
             done.map(f).and_then(|n| i64::try_from(n).ok())
         };
         compute::Completion {
@@ -467,7 +424,7 @@ impl Run {
             outcome,
             status: status(reply),
             program: keep.then_some(self.source.as_bytes()),
-            release: self.registry.is_none() && (!self.progress.sent || !self.progress.in_flight),
+            release: false,
         }
     }
 }

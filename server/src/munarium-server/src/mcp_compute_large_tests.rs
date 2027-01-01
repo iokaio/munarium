@@ -18,7 +18,9 @@ fn worker_for(large: bool, rows: usize) -> FakeWorker {
     let mut fake = worker();
     fake.done.as_mut().unwrap().rows_read = rows as u64;
     if large {
-        fake.description.profiles.push(large_limits(1, 1));
+        fake.description
+            .profiles
+            .push(large_limits(1_000_000_000, 256));
     }
     fake
 }
@@ -102,7 +104,7 @@ async fn a_worker_with_other_large_limits_is_not_compatible() {
             "rows" => profiles[1].rows += 1,
             "name" => profiles[1].profile = "huge".into(),
             "fuel" => profiles[1].fuel_per_byte += 1,
-            _ => profiles.push(large_limits(1, 1)),
+            _ => profiles.push(large_limits(1_000_000_000, 256)),
         }
         let f = example(&url, &fake, allow_large).await;
         assert_eq!(problem_slug(&f.run().await), "compute-unavailable");
@@ -131,8 +133,8 @@ async fn a_large_run_has_its_own_time_and_the_worker_for_itself() {
         assert_eq!(problem_slug(&g.run_on(&id, &csv).await), "overloaded");
         assert_eq!(problem_slug(&g.run().await), "overloaded");
         let again = f.run().await;
-        assert_eq!(problem_slug(&again), "rate-limited");
-        assert!(detail(&again).contains("47 seconds"));
+        assert_eq!(problem_slug(&again), "overloaded");
+        assert!(detail(&again).contains("token run limit reached"));
     };
     let (r, _) = tokio::join!(f.run_on(&id, &csv), other);
     assert_eq!(r["structuredContent"]["derived"], true, "{r}");

@@ -3,7 +3,7 @@
 //! permit. Cancellation only changes the outcome, never cleanup ownership.
 use crate::{expired, metrics::Metrics, unavailable};
 use munarium_compute_wire::{
-    v1::{Done, Failure, FailureKind},
+    v2::{Done, Failure, FailureKind},
     Input, MAX_REPLY_BYTES,
 };
 use prost::Message;
@@ -360,7 +360,7 @@ pub async fn execute<T>(
     };
     done.peak_memory_bytes = peak.load(Relaxed);
     if done.peak_memory_bytes > profile.process_bytes {
-        done.outcome = Some(munarium_compute_wire::v1::done::Outcome::Failure(
+        done.outcome = Some(munarium_compute_wire::v2::done::Outcome::Failure(
             Failure::limited(FailureKind::ProgramLimit, engine::Limit::Memory.as_str()),
         ))
     }

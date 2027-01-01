@@ -7,11 +7,8 @@ mod common;
 
 use common::*;
 use munarium_compute_wire::{
-    v1::{
-        compute_client::ComputeClient, done::Outcome, run_reply::Frame as Reply, Column,
-        DescribeRequest, FailureKind, Open,
-    },
-    validate_done, MAX_REPLY_BYTES,
+    v2::{done::Outcome, Column, FailureKind, Open},
+    validate_done,
 };
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, time::Instant};
@@ -50,26 +47,25 @@ fn client(name: &str) -> Client {
             read(&format!("{name}.key")),
         ));
     let endpoint = Endpoint::from_shared(format!("https://{address}")).unwrap();
-    ComputeClient::new(endpoint.tls_config(tls).unwrap().connect_lazy())
-        .max_decoding_message_size(MAX_REPLY_BYTES)
+    Client::new(endpoint.tls_config(tls).unwrap().connect_lazy())
 }
 
 #[tokio::test]
 #[ignore = "second step of image.sh"]
 async fn example_limits_and_two_full_tables() {
-    assert!(client("other").describe(DescribeRequest {}).await.is_err());
-    let describe = || async {
-        client("server")
-            .describe(DescribeRequest {})
-            .await
-            .unwrap()
-            .into_inner()
-    };
-    let before = describe().await;
+    let full = padded(
+        PROGRAM,
+        engine::MAX_TABLE_BYTES as usize,
+        engine::MAX_ROWS as usize,
+    );
+    let wide_table = wide(300);
+    assert!(client("other").welcome().await.is_err());
+    let mut c = client("server");
+    let before = c.welcome().await.unwrap();
     eprintln!("worker {}", hex(&before.worker_sha256));
 
     let o = example(PROGRAM);
-    let done = finish(submit(&mut client("server"), o.clone(), PROGRAM, TABLE).await).await;
+    let done = finish(submit(&mut c, o.clone(), PROGRAM, TABLE).await).await;
     validate_done(&o, &done).unwrap();
     assert_eq!(done.worker_sha256, before.worker_sha256);
     assert_eq!(
@@ -84,7 +80,7 @@ async fn example_limits_and_two_full_tables() {
             "memory",
         ),
     ] {
-        let run = submit(&mut client("server"), example(program), program, TABLE).await;
+        let run = submit(&mut c, example(program), program, TABLE).await;
         let Some(Outcome::Failure(f)) = finish(run).await.outcome else {
             panic!("the program must fail")
         };
@@ -94,15 +90,13 @@ async fn example_limits_and_two_full_tables() {
         );
     }
 
-    let (o, table) = padded(
-        PROGRAM,
-        engine::MAX_TABLE_BYTES as usize,
-        engine::MAX_ROWS as usize,
-    );
+    let (o, table) = full;
     let start = Instant::now();
-    let one =
-        || async { finish(submit(&mut client("server"), o.clone(), PROGRAM, &table).await).await };
-    let (left, right) = tokio::join!(one(), one());
+    let mut other = c.clone();
+    let first = submit(&mut c, o.clone(), PROGRAM, &table);
+    let second = submit(&mut other, o.clone(), PROGRAM, &table);
+    let (left, right) = tokio::join!(first, second);
+    let (left, right) = tokio::join!(finish(left), finish(right));
     eprintln!("two full tables at once: {:?}", start.elapsed());
     for done in [left, right] {
         validate_done(&o, &done).unwrap();
@@ -119,8 +113,8 @@ async fn example_limits_and_two_full_tables() {
         );
     }
 
-    let (o, table) = wide(300);
-    let done = finish(submit(&mut client("server"), o.clone(), PROGRAM, &table).await).await;
+    let (o, table) = wide_table;
+    let done = finish(submit(&mut c, o.clone(), PROGRAM, &table).await).await;
     validate_done(&o, &done).unwrap();
     assert_eq!(
         done.outcome,
@@ -135,7 +129,7 @@ async fn example_limits_and_two_full_tables() {
         done.peak_memory_bytes
     );
     assert!(done.run_micros < 10_000_000 && done.peak_memory_bytes <= engine::PROCESS_BYTES);
-    assert_eq!(describe().await.available_slots, 2);
+    c.reserved(0).await;
 }
 
 /// The most rows, with empty cells between the two that the program reads.
@@ -165,6 +159,11 @@ fn wide(columns: usize) -> (Open, Vec<u8>) {
 #[ignore = "third step of image.sh"]
 async fn a_full_large_table_runs_alone() {
     let mut c = client("server");
+    let (template, table) = large(
+        PROGRAM,
+        engine::LARGE.table_bytes as usize,
+        engine::LARGE.rows as usize,
+    );
     for (program, memory) in [
         (PROGRAM, false),
         // All memory that the program can get, beside the table.
@@ -173,19 +172,17 @@ async fn a_full_large_table_runs_alone() {
             true,
         ),
     ] {
-        let (o, table) = large(
-            program,
-            engine::LARGE.table_bytes as usize,
-            engine::LARGE.rows as usize,
-        );
+        let mut o = template.clone();
+        o.program_bytes = program.len() as u64;
+        o.program_sha256 = Sha256::digest(program).to_vec();
         let start = Instant::now();
-        let run = submit(&mut c, o.clone(), program, &table).await;
-        let (_tx, _stream, second) = begin(&mut client("server"), example(PROGRAM)).await;
-        let Reply::Refused(second) = second else {
-            panic!("a run beside a large one must be refused")
-        };
-        assert_eq!(second.failure.unwrap().kind(), FailureKind::Overloaded);
-        let done = finish(run).await;
+        let (tx, stream, admitted) = begin(&mut c, o.clone()).await;
+        assert!(matches!(
+            admitted,
+            munarium_compute_wire::v2::transfer_reply::Frame::Admitted(_)
+        ));
+        c.check_full(example(PROGRAM)).await;
+        let done = finish(upload(tx, stream, program, &table).await).await;
         validate_done(&o, &done).unwrap();
         eprintln!(
             "full large table in {:?}, run {} us, process peak {} bytes",
@@ -205,11 +202,48 @@ async fn a_full_large_table_runs_alone() {
             other => panic!("unexpected outcome {other:?}"),
         }
     }
-    // Both places are free again, and a standard run still works.
+    // The reservation has been released, and a standard run still works.
     let done = finish(submit(&mut c, example(PROGRAM), PROGRAM, TABLE).await).await;
     assert!(matches!(done.outcome, Some(Outcome::CanonicalJson(_))));
-    let describe = c.describe(DescribeRequest {}).await.unwrap().into_inner();
-    assert_eq!(describe.available_slots, 2);
+    c.reserved(0).await;
+}
+
+/// Negative control for the cgroup observer. A missing OOM event still
+/// fails image.sh even if this client loses the connection.
+#[tokio::test]
+#[ignore = "image.sh lowers the memory limit after both admissions"]
+async fn memory_control() {
+    let mut c = client("server");
+    let (o, table) = padded(
+        PROGRAM,
+        engine::MAX_TABLE_BYTES as usize,
+        engine::MAX_ROWS as usize,
+    );
+    let (a, ra, admitted) = begin(&mut c, o.clone()).await;
+    assert!(matches!(
+        admitted,
+        munarium_compute_wire::v2::transfer_reply::Frame::Admitted(_)
+    ));
+    let (b, rb, admitted) = begin(&mut c, o).await;
+    assert!(matches!(
+        admitted,
+        munarium_compute_wire::v2::transfer_reply::Frame::Admitted(_)
+    ));
+    std::fs::write(dir().join("admitted"), []).unwrap();
+    tokio::time::timeout(GUARD, async {
+        while !dir().join("send").is_file() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (left, right) = tokio::join!(
+        upload(a, ra, PROGRAM, &table),
+        upload(b, rb, PROGRAM, &table)
+    );
+    for done in [finish(left).await, finish(right).await] {
+        assert!(matches!(done.outcome, Some(Outcome::CanonicalJson(_))));
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {

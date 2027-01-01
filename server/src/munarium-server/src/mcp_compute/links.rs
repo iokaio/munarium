@@ -292,7 +292,7 @@ impl Drop for Registration {
         if let Ok(mut seen) = self.registry.sessions.lock() {
             if seen
                 .get(&self.worker)
-                .is_some_and(|(nonce, _)| *nonce == self.nonce)
+                .is_some_and(|session| session.nonce == self.nonce)
             {
                 seen.remove(&self.worker);
                 if let Ok(mut samples) = self.registry.samples.lock() {
@@ -313,17 +313,22 @@ impl Link {
         let mut sessions = reg.sessions.lock().map_err(|_| ())?;
         // A new stream for this same worker replaces the guard under
         // the sessions lock. Dropping the old guard keeps its sample.
-        if let Some((old, _)) = sessions.get(&self.worker) {
-            if !previous.is_some_and(|p| p.worker == self.worker && p.nonce == *old) {
+        if let Some(old) = sessions.get(&self.worker) {
+            if !previous.is_some_and(|p| p.worker == self.worker && p.nonce == old.nonce) {
                 return Err(());
             }
         }
         sessions.insert(
             self.worker,
-            (
+            super::registry::LinkedWorker {
                 nonce,
-                format!("sha256:{}", hex::encode(&self.welcome.worker_sha256)),
-            ),
+                digest: format!("sha256:{}", hex::encode(&self.welcome.worker_sha256)),
+                large: self
+                    .welcome
+                    .profiles
+                    .iter()
+                    .any(|p| p.profile == munarium_compute_wire::LARGE),
+            },
         );
         drop(sessions);
         Ok(Registration {
@@ -716,6 +721,24 @@ async fn monitor(config: super::Connection, tx: tokio::sync::watch::Sender<Optio
 }
 
 pub(super) async fn discover(reg: Arc<Registry>, config: super::Connection) {
+    #[cfg(test)]
+    if let Some(channel) = config.test_channel.clone() {
+        let (_sender, trust) = tokio::sync::watch::channel(None);
+        if let Ok(mut link) = Link::open(&reg, channel, config.queue.reply_bytes()).await {
+            if let Ok(_registration) = link.register(reg.clone(), None) {
+                let _ = link
+                    .run(
+                        reg,
+                        &mut Cleanups::new(),
+                        trust,
+                        Instant::now() + Duration::from_secs(600),
+                    )
+                    .await;
+                return;
+            }
+        }
+        std::future::pending::<()>().await;
+    }
     let (tx, mut trust) = tokio::sync::watch::channel(None);
     tokio::select! {
         _ = monitor(config.clone(), tx) => {},

@@ -228,8 +228,8 @@ settings! {
         COMPUTE_CA_FILE: File, UNSET, File, "CA certificate file for verifying the compute worker in builds with code-mode.";
         COMPUTE_CERT_FILE: File, UNSET, File, "Client certificate chain for Server to present to the compute worker in builds with code-mode.";
         COMPUTE_KEY_FILE: File, UNSET, File, "Private key file for the compute client certificate in builds with code-mode.";
-        COMPUTE_LARGE: Choice, "disabled", Value, "Allows Code Mode tables of up to 1,000,000 rows and 256 MiB in builds with code-mode. The compute worker needs COMPUTE_LARGE=enabled as well.";
-        COMPUTE_QUEUE: Text, UNSET, Value, "Set a name such as default to select the v2 worker queue in this deployment environment.";
+        COMPUTE_LARGE: Choice, "disabled", Value, "Allows Code Mode tables of up to 1,000,000 rows and 256 MiB in builds with code-mode. The worker needs COMPUTE_LARGE=enabled, at least 1600 MiB of memory and 1.25 CPUs at the default connection budget.";
+        COMPUTE_QUEUE: Text, "default", Value, "Worker queue name within this deployment environment.";
         COMPUTE_QUEUE_LENGTH: UnsignedInteger, munarium_limits::Limit::CodeWaiting.default_text(), Value, "Maximum waiting and claimed runs. Zero uses a quarter of MCP request capacity per live Server, at least one per Server.";
         COMPUTE_QUEUE_TENANT: UnsignedInteger, munarium_limits::Limit::CodeTenant.default_text(), Value, "Maximum waiting and claimed runs per tenant. Zero uses a quarter of the queue, at least one.";
         COMPUTE_TOKEN_RUNS: UnsignedInteger, munarium_limits::Limit::CodeToken.default_text(), Value, "Maximum simultaneous runs per tenant and token, including cleanup. Zero uses a quarter of the tenant share, at least one.";

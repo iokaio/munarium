@@ -3,9 +3,9 @@
 mod common;
 
 use common::*;
-use munarium_compute_wire::v1::{Done, FailureKind};
+use munarium_compute_wire::v2::{Done, FailureKind};
 use munarium_compute_wire::{
-    v1::{done::Outcome, DescribeRequest, RunReply},
+    v2::{done::Outcome, TransferReply},
     validate_done,
 };
 use sha2::{Digest, Sha256};
@@ -15,12 +15,16 @@ async fn execute(client: &mut Client, program: &[u8]) -> Done {
     finish(submit(client, example(program), program, TABLE).await).await
 }
 
+const ENDLESS: &[u8] = b"rows => { for (;;) {} }";
+
 /// A program that runs until its work is used up. The amount of work grows
 /// with the table: two seconds or more for this. Returns the engine's process.
-async fn endless(f: &Fixture, c: &mut Client) -> (Streaming<RunReply>, i32) {
-    let endless = b"rows => { for (;;) {} }";
-    let (o, table) = padded(endless, 32 << 20, 1000);
-    let stream = submit(c, o, endless, &table).await;
+async fn endless(
+    f: &Fixture,
+    c: &mut Client,
+    input: &(munarium_compute_wire::v2::Open, Vec<u8>),
+) -> (Streaming<TransferReply>, i32) {
+    let stream = submit(c, input.0.clone(), ENDLESS, &input.1).await;
     let run = child(f).await;
     // The guest memory is in place, so the engine has set up its process.
     tokio::time::timeout(GUARD, async {
@@ -45,8 +49,9 @@ async fn endless(f: &Fixture, c: &mut Client) -> (Streaming<RunReply>, i32) {
 #[tokio::test]
 async fn killed_worker_leaves_no_engine() {
     let mut f = Fixture::start().await;
+    let input = padded(ENDLESS, 32 << 20, 1000);
     let mut c = f.client();
-    let (_stream, run) = endless(&f, &mut c).await;
+    let (_stream, run) = endless(&f, &mut c, &input).await;
     kill_worker_during(&mut f, run, std::time::Duration::from_millis(1500)).await;
 }
 
@@ -55,13 +60,14 @@ async fn killed_worker_leaves_no_engine() {
 #[tokio::test]
 async fn an_engine_ended_by_a_signal_gives_everything_back() {
     let mut f = Fixture::start().await;
+    let input = padded(ENDLESS, 32 << 20, 1000);
     let mut c = f.client();
     let want = execute(&mut c, PROGRAM).await.outcome;
     assert!(matches!(want, Some(Outcome::CanonicalJson(_))));
     let mut before = None;
     for _ in 0..3 {
         for signal in [libc::SIGSEGV, libc::SIGABRT, libc::SIGKILL] {
-            let (stream, run) = endless(&f, &mut c).await;
+            let (stream, run) = endless(&f, &mut c, &input).await;
             assert!(running(run), "the run is active");
             let start = std::time::Instant::now();
             assert_eq!(unsafe { libc::kill(run, signal) }, 0);
@@ -72,8 +78,7 @@ async fn an_engine_ended_by_a_signal_gives_everything_back() {
             assert_eq!(failure.kind(), FailureKind::ComputeUnavailable);
             assert!(failure.limit.is_empty(), "{}", failure.limit);
             assert!(!std::path::Path::new(&format!("/proc/{run}")).exists());
-            let slots = c.describe(DescribeRequest {}).await.unwrap();
-            assert_eq!(slots.into_inner().available_slots, 2);
+            c.reserved(0).await;
             assert_eq!(execute(&mut c, PROGRAM).await.outcome, want);
         }
         // The first round fills the worker's own buffers.
@@ -137,14 +142,7 @@ async fn real_memory_limit_and_cleanup() {
     eprintln!("100 real runs (fds, files, RSS KiB) {before:?} -> {after:?}");
     assert_eq!((before.0, before.1), (after.0, after.1));
     assert!(after.2 <= before.2 + 4096);
-    assert_eq!(
-        a.describe(DescribeRequest {})
-            .await
-            .unwrap()
-            .into_inner()
-            .available_slots,
-        2
-    );
+    a.reserved(0).await;
     f.stop().await;
 }
 
@@ -233,11 +231,7 @@ async fn worked_example() {
     let mut fixture = Fixture::start().await;
     assert!(fixture.get("ready").await.starts_with("HTTP/1.1 200"));
     let mut client = fixture.client();
-    let desc = client
-        .describe(DescribeRequest {})
-        .await
-        .unwrap()
-        .into_inner();
+    let desc = client.welcome().await.unwrap();
     let o = example(PROGRAM);
 
     assert_eq!(

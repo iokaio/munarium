@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use munarium_compute_wire::{
-    v1::{compute_client::ComputeClient, run_reply::Frame as Reply, run_request::Frame, *},
+    v2::{queue_client::QueueClient, transfer_reply::Frame as Reply, transfer_request::Frame, *},
     *,
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
@@ -13,7 +13,7 @@ use tokio::{
     sync::mpsc,
     time::{sleep, timeout},
 };
-use tokio_stream::wrappers::ReceiverStream;
+
 use tonic::{
     transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity},
     Streaming,
@@ -23,7 +23,9 @@ use tonic::{
 pub const UNSET: &str = "(unset)";
 /// Only guards against a wait that never ends, also on a busy computer.
 pub const GUARD: Duration = Duration::from_secs(30);
-pub type Client = ComputeClient<Channel>;
+#[allow(dead_code)] // Some integration binaries only use the transfer helpers.
+pub mod owner;
+use owner::Owner;
 pub struct Ca {
     pub pem: String,
     issuer: Issuer<'static, KeyPair>,
@@ -90,7 +92,11 @@ impl Fixture {
     /// with at least 2 GiB, because the worker refuses a smaller container.
     #[allow(dead_code)] // The test with the real engine needs a release build.
     pub async fn large() -> Self {
-        Self::with(&[("COMPUTE_LARGE", "enabled")]).await
+        Self::with(&[
+            ("COMPUTE_LARGE", "enabled"),
+            ("COMPUTE_MEMORY_BYTES", "1677721600"),
+        ])
+        .await
     }
     pub async fn with(extra: &[(&str, &str)]) -> Self {
         let mut f = Self::spawn(extra);
@@ -135,6 +141,8 @@ impl Fixture {
             .env("COMPUTE_CERT_FILE", dir.path().join("cert"))
             .env("COMPUTE_KEY_FILE", dir.path().join("key"))
             .env("COMPUTE_SERVER_NAME", "server.test")
+            .env("COMPUTE_MEMORY_BYTES", "939524096")
+            .env("COMPUTE_CPU_MILLICORES", "1250")
             .envs(extra.iter().copied())
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
@@ -169,8 +177,7 @@ impl Fixture {
         Ok(data)
     }
     pub fn connect(&self, name: &str, client: Option<Identity>) -> Client {
-        ComputeClient::new(self.endpoint(name, client).connect_lazy())
-            .max_decoding_message_size(MAX_REPLY_BYTES)
+        Client::new(self.endpoint(name, client).connect_lazy())
     }
     pub fn endpoint(&self, name: &str, client: Option<Identity>) -> Endpoint {
         let mut tls = ClientTlsConfig::new()
@@ -294,21 +301,129 @@ pub fn large(program: &[u8], bytes: usize, rows: usize) -> (Open, Vec<u8>) {
     (o, table)
 }
 
-pub type Sender = mpsc::Sender<RunRequest>;
-pub async fn begin(client: &mut Client, o: Open) -> (Sender, Streaming<RunReply>, Reply) {
-    let (tx, rx) = mpsc::channel(2);
-    tx.send(RunRequest {
-        frame: Some(Frame::Open(o)),
-    })
-    .await
-    .unwrap();
-    let mut stream = client
-        .run(ReceiverStream::new(rx))
+// Serialize the ticket exchange only. Clones share one connection and
+// can transfer and run concurrently after Ready.
+#[derive(Clone)]
+pub struct Client {
+    pub rpc: QueueClient<Channel>,
+    session: std::sync::Arc<tokio::sync::Mutex<Option<Owner>>>,
+}
+impl Client {
+    pub fn new(channel: Channel) -> Self {
+        Self {
+            rpc: QueueClient::new(channel).max_decoding_message_size(MAX_REPLY_BYTES),
+            session: Default::default(),
+        }
+    }
+    pub async fn register(&self) -> Result<Owner, Box<tonic::Status>> {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        static NEXT: AtomicU8 = AtomicU8::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed) % 220 + 1;
+        let h = Hello {
+            environment: "local".into(),
+            queue: "default".into(),
+            ..owner::hello(id)
+        };
+        Owner::register(self.rpc.clone(), h, id).await
+    }
+    pub async fn welcome(&self) -> Result<Welcome, Box<tonic::Status>> {
+        let mut lock = self.session.lock().await;
+        if let Some(owner) = lock.as_mut() {
+            owner
+                .capacity
+                .changed()
+                .await
+                .map_err(|_| tonic::Status::unavailable("control closed"))?;
+            return Ok(owner.welcome.clone());
+        }
+        let owner = self.register().await?;
+        let welcome = owner.welcome.clone();
+        *lock = Some(owner);
+        Ok(welcome)
+    }
+    /// A full pool offers no ticket. A caller trying the spent ticket
+    /// cannot force another run, regardless of profile.
+    #[allow(dead_code)] // exercised by service and image
+    pub async fn check_full(&self, o: Open) {
+        let mut lock = self.session.lock().await;
+        let c = lock.as_mut().unwrap();
+        let mut b = c.last.clone().unwrap();
+        b.profile = o.profile;
+        b.table_bytes = o.table_bytes;
+        b.program_bytes = o.program_bytes;
+        // Watch for longer than one ticket lifetime. A different profile may fit.
+        sleep(Duration::from_millis(900)).await;
+        assert!(c.offers.has_changed().is_ok(), "Control closed");
+        let offered = match b.profile.as_str() {
+            STANDARD => c.offers.borrow().standard,
+            LARGE => c.offers.borrow().large,
+            _ => panic!("unexpected profile"),
+        };
+        assert!(
+            offered <= b.ticket,
+            "worker offered {} while full",
+            b.profile
+        );
+        let (_tx, mut replies) = owner::begin(&mut c.client, &b).await;
+        let Reply::Refused(r) = owner::next(&mut replies).await else {
+            panic!("spent ticket accepted")
+        };
+        assert_eq!(r.failure.unwrap().kind(), FailureKind::ComputeUnavailable);
+        assert!(replies.message().await.unwrap().is_none());
+    }
+    pub async fn reserved(&self, n: u64) {
+        timeout(GUARD, async {
+            let mut lock = self.session.lock().await;
+            if lock.is_none() {
+                *lock = Some(self.register().await.unwrap());
+            }
+            let rx = &mut lock.as_mut().unwrap().capacity;
+            rx.mark_unchanged();
+            loop {
+                rx.changed().await.unwrap();
+                if rx.borrow().reserved_runs == n {
+                    return;
+                }
+            }
+        })
         .await
         .unwrap()
-        .into_inner();
-    let answer = stream.message().await.unwrap().unwrap().frame.unwrap();
-    (tx, stream, answer)
+    }
+}
+pub type Sender = mpsc::Sender<TransferRequest>;
+pub async fn begin(client: &mut Client, o: Open) -> (Sender, Streaming<TransferReply>, Reply) {
+    let mut lock = client.session.lock().await;
+    if lock.is_none() {
+        *lock = Some(client.register().await.unwrap());
+    }
+    let c = lock.as_mut().unwrap();
+    timeout(GUARD, async {
+        loop {
+            let b = c.bind(&o).await;
+            let (tx, mut stream) = owner::begin(&mut c.client, &b).await;
+            match owner::next(&mut stream).await {
+                Reply::Ready(r) => {
+                    r.validate(&b).unwrap();
+                    c.last = Some(b);
+                }
+                Reply::Refused(r) => {
+                    let reason = r.failure.as_ref().unwrap().reason.as_str();
+                    if reason == "busy"
+                        || (reason == "incompatible" && c.offers.borrow().latest > b.ticket)
+                    {
+                        continue;
+                    }
+                    return (tx, stream, Reply::Refused(r));
+                }
+                other => return (tx, stream, other),
+            }
+            owner::send(&tx, Frame::Open(o)).await;
+            let answer = owner::next(&mut stream).await;
+            return (tx, stream, answer);
+        }
+    })
+    .await
+    .unwrap()
 }
 
 pub async fn submit(
@@ -316,9 +431,17 @@ pub async fn submit(
     o: Open,
     program: &[u8],
     table: &[u8],
-) -> Streaming<RunReply> {
+) -> Streaming<TransferReply> {
     let (tx, stream, admission) = begin(client, o).await;
     assert!(matches!(admission, Reply::Admitted(_)));
+    upload(tx, stream, program, table).await
+}
+pub async fn upload(
+    tx: Sender,
+    stream: Streaming<TransferReply>,
+    program: &[u8],
+    table: &[u8],
+) -> Streaming<TransferReply> {
     for frame in program
         .chunks(MAX_CHUNK_BYTES)
         .map(|b| Frame::Program(b.to_vec()))
@@ -328,14 +451,18 @@ pub async fn submit(
                 .map(|b| Frame::Table(b.to_vec())),
         )
     {
-        if tx.send(RunRequest { frame: Some(frame) }).await.is_err() {
+        if tx
+            .send(TransferRequest { frame: Some(frame) })
+            .await
+            .is_err()
+        {
             break;
         }
     }
     drop(tx);
     stream
 }
-pub async fn finish(mut stream: Streaming<RunReply>) -> Done {
+pub async fn finish(mut stream: Streaming<TransferReply>) -> Done {
     let Reply::Done(done) = stream.message().await.unwrap().unwrap().frame.unwrap() else {
         panic!()
     };

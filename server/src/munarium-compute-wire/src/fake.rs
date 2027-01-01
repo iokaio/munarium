@@ -2,10 +2,10 @@
 //! Scripted test double. Uses the generated gRPC transport over an in-memory
 //! duplex stream. It never parses a program or reads from a network socket.
 use crate::{
-    v1::{
-        compute_server::{Compute, ComputeServer},
+    v2::{
         done::Outcome,
-        run_reply::Frame,
+        queue_server::{Queue, QueueServer},
+        transfer_reply::Frame,
         *,
     },
     *,
@@ -34,12 +34,15 @@ pub enum Disconnect {
 
 #[derive(Clone)]
 pub struct FakeWorker {
-    pub description: DescribeReply,
+    pub description: Welcome,
+    offers: Arc<Mutex<std::collections::HashMap<u64, Offer>>>,
+    ticket: Arc<AtomicU64>,
     pub refusal: Option<Failure>,
     /// Returned verbatim to allow tests of malformed replies. By default
     /// the result is null and rows_read matches the manifest.
     pub done: Option<Done>,
     pub delay: Duration,
+    pub withhold_cleanup: bool,
     pause: Option<Pause>,
     pub disconnect: Option<Disconnect>,
     slots: Arc<Semaphore>,
@@ -50,18 +53,25 @@ pub struct FakeWorker {
 
 impl Default for FakeWorker {
     fn default() -> Self {
-        let limits = standard_limits(1, 1);
+        static ID: AtomicU64 = AtomicU64::new(1);
+        let limits = standard_limits(1_000_000_000, 256);
         Self {
-            description: DescribeReply {
+            ticket: Default::default(),
+            offers: Default::default(),
+            description: Welcome {
                 protocol_version: PROTOCOL_VERSION,
                 worker_sha256: vec![7; 32],
-                slots: limits.slots,
-                available_slots: limits.slots,
+                worker: u128::from(ID.fetch_add(1, Ordering::Relaxed))
+                    .to_be_bytes()
+                    .to_vec(),
+                nonce: vec![],
+                connection_age_seconds: 600,
                 profiles: vec![limits],
             },
             refusal: None,
             done: None,
             delay: Duration::ZERO,
+            withhold_cleanup: false,
             pause: None,
             disconnect: None,
             slots: Arc::new(Semaphore::new(2)),
@@ -76,7 +86,10 @@ impl FakeWorker {
     /// As with the large setting in the worker.
     pub fn with_large() -> Self {
         let mut worker = Self::default();
-        worker.description.profiles.push(large_limits(1, 1));
+        worker
+            .description
+            .profiles
+            .push(large_limits(1_000_000_000, 256));
         worker
     }
 }
@@ -121,11 +134,11 @@ impl FakeWorker {
         self.slots.available_permits()
     }
 
-    /// Configure the fake first, then pass the channel to ComputeClient::new.
+    /// Configure the fake first, then pass the channel to QueueClient::new.
     /// Cloned workers and channels share admission slots and counters.
     pub fn channel(&self) -> Channel {
         let (tx, rx) = mpsc::channel(1);
-        let service = ComputeServer::new(self.clone()).max_decoding_message_size(MAX_REQUEST_BYTES);
+        let service = QueueServer::new(self.clone()).max_decoding_message_size(MAX_REQUEST_BYTES);
         tokio::spawn(async move {
             let _ = Server::builder()
                 .add_service(service)
@@ -148,12 +161,12 @@ impl FakeWorker {
 
     async fn receive(
         &self,
-        mut input: Streaming<RunRequest>,
+        mut input: Streaming<TransferRequest>,
         o: Open,
-        mut upload: Upload,
+        mut upload: queue::Upload,
     ) -> Result<Done, Box<Status>> {
         while let Some(request) = input.message().await? {
-            if let Some(run_request::Frame::Table(bytes)) = &request.frame {
+            if let Some(transfer_request::Frame::Table(bytes)) = &request.frame {
                 self.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
             }
             if let Err(f) = upload.push(request) {
@@ -195,58 +208,168 @@ impl FakeWorker {
     }
 }
 
-#[tonic::async_trait]
-impl Compute for FakeWorker {
-    type RunStream = ReceiverStream<Result<RunReply, Status>>;
-    async fn describe(
-        &self,
-        _: Request<DescribeRequest>,
-    ) -> Result<Response<DescribeReply>, Status> {
-        Ok(Response::new(DescribeReply {
-            available_slots: self.available_slots() as u32,
-            ..self.description.clone()
-        }))
+type Control = mpsc::Sender<Result<ControlReply, Status>>;
+struct Offer {
+    hello: Hello,
+    members: Membership,
+    pull: Pull,
+    control: Control,
+}
+struct CleanupGuard(Control, u64, u64);
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        let _ = self.0.try_send(Ok(ControlReply {
+            frame: Some(control_reply::Frame::Cleanup(Cleanup {
+                ticket: self.1,
+                generation: self.2,
+            })),
+        }));
     }
-    async fn run(
+}
+
+#[tonic::async_trait]
+impl Queue for FakeWorker {
+    type ControlStream = ReceiverStream<Result<ControlReply, Status>>;
+    type TransferStream = ReceiverStream<Result<TransferReply, Status>>;
+    async fn control(
         &self,
-        request: Request<Streaming<RunRequest>>,
-    ) -> Result<Response<Self::RunStream>, Status> {
-        let mut input = request.into_inner();
-        let Some(run_request::Frame::Open(o)) = input.message().await?.and_then(|r| r.frame) else {
-            return Err(Status::invalid_argument("expected Open"));
+        request: Request<Streaming<ControlRequest>>,
+    ) -> Result<Response<Self::ControlStream>, Status> {
+        use control_reply::Frame as R;
+        use control_request::Frame as F;
+        let mut rx = request.into_inner();
+        let Some(F::Hello(hello)) = rx.message().await?.and_then(|r| r.frame) else {
+            return Err(Status::invalid_argument("expected Hello"));
         };
-        if let Ok(mut opened) = self.opened.lock() {
-            opened.push((o.profile.clone(), o.deadline_ms));
-        }
-        if self.disconnect == Some(Disconnect::Open) {
-            return Err(Status::unavailable("test disconnect"));
-        }
-        let (tx, rx) = mpsc::channel(2);
-        let offered = |o: &Open| {
-            let mut profiles = self.description.profiles.iter();
-            profiles.any(|l| l.profile == o.profile)
+        let (tx, output) = mpsc::channel(16);
+        let members = Membership {
+            owners: vec![hello.owner.clone()],
+            revision: 1,
         };
-        let admission = validate_open(&o).and_then(|budget| {
-            if !offered(&o) {
-                return Err(incompatible());
+        let mut welcome = self.description.clone();
+        welcome.nonce.clone_from(&hello.nonce);
+        let message = |frame| ControlReply { frame: Some(frame) };
+        let capacity = Capacity {
+            usable_bytes: 2 << 30,
+            usable_millicores: 1000,
+            usable_runs: 2,
+            ..Default::default()
+        };
+        for r in [
+            R::Welcome(welcome.clone()),
+            R::Membership(members.clone()),
+            R::Capacity(capacity),
+        ] {
+            tx.send(Ok(message(r)))
+                .await
+                .map_err(|_| Status::unavailable("control"))?;
+        }
+        let fake = self.clone();
+        tokio::spawn(async move {
+            let mut ping = tokio::time::interval(Duration::from_millis(150));
+            let mut waiting = false;
+            let mut outstanding = None;
+            loop {
+                let reply = tokio::select! {
+                    _=tx.closed()=>break,
+                    _=ping.tick()=> {
+                        if tx.send(Ok(message(R::Ping(1)))).await.is_err(){break;}
+                        if !waiting {continue;}
+                        if let Some((_,since))=outstanding {
+                            if tokio::time::Instant::now() < since {continue;}
+                        }
+                        let pull=Pull{worker:welcome.worker.clone(),ticket:fake.ticket.fetch_add(1,Ordering::Relaxed)+1,revision:1,lookup_owner:hello.owner.clone(),lifetime_ms:750,fits:welcome.profiles.iter().map(|p|p.profile.clone()).collect()};
+                        if let Ok(mut offers)=fake.offers.lock(){
+                            if let Some((n,_))=outstanding.take(){offers.remove(&n);}
+                            offers.insert(pull.ticket,Offer{hello:hello.clone(),members:members.clone(),pull:pull.clone(),control:tx.clone()});
+                        }
+                        outstanding=Some((pull.ticket,tokio::time::Instant::now()+Duration::from_millis(750)));
+                        R::Pull(pull)
+                    }
+                    msg=rx.message()=>match msg {
+                        Ok(Some(r))=>match r.frame {
+                            Some(F::Demand(d))=>{waiting=d.waiting;continue;}
+                            Some(F::Head(h)) if !h.owner.is_empty()=>R::Head(h),
+                            _=>continue,
+                        },
+                        _=>break,
+                    }
+                };
+                if tx.send(Ok(message(reply))).await.is_err() {
+                    break;
+                }
             }
-            if let Some(f) = self.refusal.clone() {
-                return Err(f);
+            if let (Some((n, _)), Ok(mut offers)) = (outstanding, fake.offers.lock()) {
+                offers.remove(&n);
             }
-            // A large run is the only one.
-            let permits = if o.profile == LARGE { 2 } else { 1 };
-            let slots = self.slots.clone().try_acquire_many_owned(permits);
-            let slot = slots.map_err(|_| {
-                Failure::new(FailureKind::Overloaded, "busy", "All slots are busy.")
-            })?;
-            Ok((budget, slot, Upload::new(o.clone())?))
         });
+        Ok(Response::new(ReceiverStream::new(output)))
+    }
+
+    async fn transfer(
+        &self,
+        request: Request<Streaming<TransferRequest>>,
+    ) -> Result<Response<Self::TransferStream>, Status> {
+        let mut input = request.into_inner();
+        let Some(transfer_request::Frame::Bind(bind)) =
+            input.message().await?.and_then(|r| r.frame)
+        else {
+            return Err(Status::invalid_argument("expected Bind"));
+        };
+        let offer = self
+            .offers
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&bind.ticket))
+            .ok_or_else(|| Status::invalid_argument("ticket"))?;
+        let cleanup = (!self.withhold_cleanup)
+            .then(|| CleanupGuard(offer.control, bind.ticket, bind.generation));
+        let (tx, rx) = mpsc::channel(2);
+        if let Err(f) = bind.validate(&offer.hello, &offer.members, &offer.pull) {
+            let _ = tx.try_send(Ok(TransferReply {
+                frame: Some(Frame::Refused(Refused { failure: Some(f) })),
+            }));
+            return Ok(Response::new(ReceiverStream::new(rx)));
+        }
+        let _ = tx.try_send(Ok(TransferReply {
+            frame: Some(Frame::Ready(Ready {
+                ticket: bind.ticket,
+                generation: bind.generation,
+                lifetime_ms: 1000,
+            })),
+        }));
         let worker = self.clone();
         tokio::spawn(async move {
+            let _cleanup = cleanup;
+            let Some(transfer_request::Frame::Open(o)) =
+                input.message().await.ok().flatten().and_then(|r| r.frame)
+            else {
+                return;
+            };
+            if let Ok(mut opened) = worker.opened.lock() {
+                opened.push((o.profile.clone(), o.deadline_ms));
+            }
+            if worker.disconnect == Some(Disconnect::Open) {
+                return;
+            }
+            let admission = queue::validate_open(&bind, &o).and_then(|budget| {
+                if let Some(f) = worker.refusal.clone() {
+                    return Err(f);
+                }
+                let permits = if o.profile == LARGE { 2 } else { 1 };
+                let slot = worker
+                    .slots
+                    .clone()
+                    .try_acquire_many_owned(permits)
+                    .map_err(|_| {
+                        Failure::new(FailureKind::Overloaded, "busy", "All slots are busy.")
+                    })?;
+                Ok((budget, slot, queue::Upload::new(&bind, o.clone())?))
+            });
             let (budget, _slot, upload) = match admission {
                 Err(f) => {
                     let _ = tx
-                        .send(Ok(RunReply {
+                        .send(Ok(TransferReply {
                             frame: Some(Frame::Refused(Refused { failure: Some(f) })),
                         }))
                         .await;
@@ -258,7 +381,7 @@ impl Compute for FakeWorker {
                 worker_sha256: worker.description.worker_sha256.clone(),
             };
             if tx
-                .send(Ok(RunReply {
+                .send(Ok(TransferReply {
                     frame: Some(Frame::Admitted(admitted)),
                 }))
                 .await
@@ -279,7 +402,7 @@ impl Compute for FakeWorker {
             if let Some(r) = result {
                 if r.is_ok() || worker.disconnect.is_some() {
                     let _ = tx
-                        .send(r.map_err(|e| *e).map(|d| RunReply {
+                        .send(r.map_err(|e| *e).map(|d| TransferReply {
                             frame: Some(Frame::Done(d)),
                         }))
                         .await;

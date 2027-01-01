@@ -86,6 +86,14 @@ async fn prepare_with(
 }
 
 impl Prepared {
+    #[cfg(test)]
+    pub(super) fn for_object(store: Arc<dyn SourceStore>, key: SourceKey, bytes: u64) -> Self {
+        Self {
+            source: Source::Object(store),
+            key,
+            bytes,
+        }
+    }
     /// Consumed once after seal. The owner now enforces the run deadline.
     pub(super) async fn read_to(self, receiver: &mut dyn SourceReceiver) -> SourceReadResult {
         let mut checked = Checked::new(receiver, self.bytes);

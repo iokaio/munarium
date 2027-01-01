@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use munarium_compute_wire::{
-    v1::{run_request::Frame, FailureKind::*, *},
+    v2::{transfer_request::Frame, FailureKind::*, *},
     *,
 };
 use prost::Message;
@@ -173,12 +173,12 @@ fn chunks() {
         let mut input = Upload::new(open()).unwrap();
         let res = bad
             .into_iter()
-            .try_for_each(|f| input.push(RunRequest { frame: Some(f) }));
+            .try_for_each(|f| input.push(TransferRequest { frame: Some(f) }));
         assert!(res.is_err() || input.finish().is_err());
     }
     let mut input = Upload::new(open()).unwrap();
     for frame in [p, t] {
-        input.push(RunRequest { frame: Some(frame) }).unwrap()
+        input.push(TransferRequest { frame: Some(frame) }).unwrap()
     }
     assert_eq!(input.finish().unwrap().table, b"x\n");
 }
@@ -238,32 +238,97 @@ fn output_and_diagnostics() {
 mod service {
     use super::*;
     use fake::FakeWorker;
-    use run_reply::Frame as Reply;
     use tokio::{
         sync::mpsc,
         time::{timeout, Duration},
     };
     use tokio_stream::wrappers::ReceiverStream;
-    use v1::compute_client::ComputeClient;
+    use transfer_reply::Frame as Reply;
+    use v2::queue_client::QueueClient;
     async fn start(
         fake: &FakeWorker,
         o: Open,
-    ) -> (mpsc::Sender<RunRequest>, tonic::Streaming<RunReply>) {
-        let mut client = ComputeClient::new(fake.channel());
-        let (tx, rx) = mpsc::channel(2);
-        tx.send(RunRequest {
-            frame: Some(Frame::Open(o)),
+    ) -> (
+        mpsc::Sender<TransferRequest>,
+        tonic::Streaming<TransferReply>,
+    ) {
+        use control_reply::Frame as R;
+        use control_request::Frame as F;
+        let mut client = QueueClient::new(fake.channel());
+        let (ctx, crx) = mpsc::channel(4);
+        let hello = Hello {
+            protocol_version: 2,
+            queue: "default".into(),
+            environment: "local".into(),
+            owner: vec![1; 16],
+            nonce: vec![2; 16],
+        };
+        for frame in [
+            F::Hello(hello.clone()),
+            F::Demand(Demand {
+                waiting: true,
+                aged_large: false,
+            }),
+        ] {
+            ctx.send(ControlRequest { frame: Some(frame) })
+                .await
+                .unwrap();
+        }
+        let mut control = client
+            .control(ReceiverStream::new(crx))
+            .await
+            .unwrap()
+            .into_inner();
+        let pull = timeout(Duration::from_secs(2), async {
+            loop {
+                match control.message().await.unwrap().unwrap().frame.unwrap() {
+                    R::Welcome(w) => w.validate(&hello.nonce, 1_000_000_000, 256).unwrap(),
+                    R::Capacity(c) => assert_eq!(c.usable_runs, 2),
+                    R::Pull(p) => break p,
+                    _ => {}
+                }
+            }
         })
         .await
         .unwrap();
-        let stream = timeout(Duration::from_secs(2), client.run(ReceiverStream::new(rx)))
+        let bind = Bind {
+            worker: pull.worker,
+            owner: hello.owner,
+            nonce: hello.nonce,
+            ticket: pull.ticket,
+            generation: 1,
+            profile: o.profile.clone(),
+            program_bytes: o.program_bytes,
+            table_bytes: o.table_bytes,
+        };
+        let (tx, rx) = mpsc::channel(2);
+        tx.send(TransferRequest {
+            frame: Some(Frame::Bind(bind.clone())),
+        })
+        .await
+        .unwrap();
+        let mut stream = timeout(
+            Duration::from_secs(2),
+            client.transfer(ReceiverStream::new(rx)),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .into_inner();
+        if o.table_bytes <= standard_limits(0, 0).table_bytes {
+            let Reply::Ready(ready) = next(&mut stream).await else {
+                panic!()
+            };
+            ready.validate(&bind).unwrap();
+            tx.send(TransferRequest {
+                frame: Some(Frame::Open(o)),
+            })
             .await
-            .unwrap()
-            .unwrap()
-            .into_inner();
+            .unwrap();
+        }
         (tx, stream)
     }
-    async fn next(stream: &mut tonic::Streaming<RunReply>) -> Reply {
+    async fn next(stream: &mut tonic::Streaming<TransferReply>) -> Reply {
         timeout(Duration::from_secs(2), stream.message())
             .await
             .unwrap()
@@ -275,16 +340,6 @@ mod service {
     #[tokio::test]
     async fn refusal_before_data_and_full_chunk() {
         let fake = FakeWorker::default();
-        let mut client = ComputeClient::new(fake.channel());
-        assert_eq!(
-            client
-                .describe(DescribeRequest {})
-                .await
-                .unwrap()
-                .into_inner()
-                .slots,
-            2
-        );
         let (_tx, mut response) = start(
             &fake,
             Open {
@@ -307,7 +362,9 @@ mod service {
         let (tx, mut response) = start(&fake, o.clone()).await;
         assert!(matches!(next(&mut response).await, Reply::Admitted(_)));
         for frame in [Frame::Program(b"f".to_vec()), Frame::Table(table)] {
-            tx.send(RunRequest { frame: Some(frame) }).await.unwrap()
+            tx.send(TransferRequest { frame: Some(frame) })
+                .await
+                .unwrap()
         }
         drop(tx);
         let Reply::Done(done) = next(&mut response).await else {
@@ -328,7 +385,9 @@ mod service {
         let (tx, mut response) = start(&fake, open()).await;
         assert!(matches!(next(&mut response).await, Reply::Admitted(_)));
         for frame in [Frame::Program(b"f".to_vec()), Frame::Table(b"x\n".to_vec())] {
-            tx.send(RunRequest { frame: Some(frame) }).await.unwrap()
+            tx.send(TransferRequest { frame: Some(frame) })
+                .await
+                .unwrap()
         }
         drop(tx);
         timeout(Duration::from_secs(2), pause.wait()).await.unwrap();
@@ -351,7 +410,9 @@ mod service {
                     Frame::Program(b"f".to_vec()),
                     Frame::Table(b"x\n"[..stage].to_vec()),
                 ] {
-                    tx.send(RunRequest { frame: Some(frame) }).await.unwrap();
+                    tx.send(TransferRequest { frame: Some(frame) })
+                        .await
+                        .unwrap();
                 }
 
                 timeout(Duration::from_secs(2), async {

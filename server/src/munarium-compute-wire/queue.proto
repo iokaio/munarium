@@ -4,7 +4,6 @@ package munarium.compute.v2;
 import "compute.proto";
 
 // Server opens both streams to an authenticated worker. Never retry Transfer.
-// v1 supplies the shared evidence and result messages, not a fallback service.
 service Queue {
   rpc Control(stream ControlRequest) returns (stream ControlReply);
   rpc Transfer(stream TransferRequest) returns (stream TransferReply);
@@ -135,7 +134,7 @@ message Ready {
 message TransferRequest {
   oneof frame {
     Bind bind = 1;
-    munarium.compute.v1.Open open = 2; // protocol_version 2, remaining phase budget
+    Open open = 2; // protocol_version 2, remaining phase budget
     bytes program = 3;
     bytes table = 4;
   }
@@ -143,8 +142,8 @@ message TransferRequest {
 message TransferReply {
   oneof frame {
     Ready ready = 1;
-    munarium.compute.v1.Admitted admitted = 2;
-    munarium.compute.v1.Refused refused = 3;
-    munarium.compute.v1.Done done = 4;
+    Admitted admitted = 2;
+    Refused refused = 3;
+    Done done = 4;
   }
 }

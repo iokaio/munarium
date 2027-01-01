@@ -3,8 +3,7 @@
 //! consumption, reservation and database checks. A valid frame grants no work.
 use crate::{
     incompatible, large_limits, standard_limits,
-    v1::{self, Failure, Open},
-    v2::{self, transfer_request::Frame, Bind, Profile},
+    v2::{self, Bind, Failure, Open, Profile},
     Input, LARGE, STANDARD,
 };
 use std::{collections::HashSet, time::Duration};
@@ -45,44 +44,15 @@ fn id(bytes: &[u8]) -> bool {
     bytes.len() == 16 && bytes.iter().any(|&b| b != 0)
 }
 
-/// Preserve every execution limit. v1's replica slot count has no v2 field.
 pub fn profile(name: &str, base: u64, per_byte: u64) -> Result<Profile, Failure> {
     if base == 0 || per_byte == 0 {
         return Err(incompatible());
     }
-    let v1::Limits {
-        profile,
-        rows,
-        table_bytes,
-        program_bytes,
-        output_bytes,
-        sandbox_bytes,
-        process_bytes,
-        run_millis,
-        request_millis,
-        slots: _,
-        fuel_base,
-        fuel_per_byte,
-        error_bytes,
-    } = match name {
-        STANDARD => standard_limits(base, per_byte),
-        LARGE => large_limits(base, per_byte),
-        _ => return Err(incompatible()),
-    };
-    Ok(Profile {
-        profile,
-        rows,
-        table_bytes,
-        program_bytes,
-        output_bytes,
-        sandbox_bytes,
-        process_bytes,
-        run_millis,
-        request_millis,
-        fuel_base,
-        fuel_per_byte,
-        error_bytes,
-    })
+    match name {
+        STANDARD => Ok(standard_limits(base, per_byte)),
+        LARGE => Ok(large_limits(base, per_byte)),
+        _ => Err(incompatible()),
+    }
 }
 
 impl v2::Hello {
@@ -180,10 +150,20 @@ impl Bind {
             || self.generation == 0
             || !pull.fits.contains(&self.profile)
             || self.program_bytes == 0
-            || self.program_bytes > limit.program_bytes
-            || self.table_bytes > limit.table_bytes
         {
             return Err(incompatible());
+        }
+        if self.program_bytes > limit.program_bytes {
+            return Err(Failure::limited(
+                v2::FailureKind::ProgramLimit,
+                "program_bytes",
+            ));
+        }
+        if self.table_bytes > limit.table_bytes {
+            return Err(Failure {
+                reason: "table_too_large".into(),
+                ..Failure::limited(v2::FailureKind::EvidenceNotComputable, "table_bytes")
+            });
         }
         Ok(())
     }
@@ -223,12 +203,7 @@ impl Upload {
 
     pub fn push(&mut self, request: v2::TransferRequest) -> Result<(), Failure> {
         let mut inner = self.0.take().ok_or_else(incompatible)?;
-        let frame = match request.frame {
-            Some(Frame::Program(bytes)) => v1::run_request::Frame::Program(bytes),
-            Some(Frame::Table(bytes)) => v1::run_request::Frame::Table(bytes),
-            _ => return Err(incompatible()),
-        };
-        inner.push(v1::RunRequest { frame: Some(frame) })?;
+        inner.push(request)?;
         self.0 = Some(inner);
         Ok(())
     }
@@ -253,7 +228,7 @@ pub fn before_ready(bind: &Bind, reply: v2::TransferReply) -> Result<Admission, 
             ready.validate(bind)?;
             Ok(Admission::Ready(ready))
         }
-        Some(Frame::Refused(v1::Refused { failure: Some(f) })) if f.valid() => {
+        Some(Frame::Refused(v2::Refused { failure: Some(f) })) if f.valid() => {
             Ok(Admission::Requeue(f))
         }
         _ => Err(incompatible()),
@@ -269,7 +244,7 @@ pub fn after_open(welcome: &v2::Welcome, reply: v2::TransferReply) -> Result<(),
         {
             Ok(())
         }
-        Some(Frame::Refused(v1::Refused { failure: Some(f) })) if f.valid() => Err(f),
+        Some(Frame::Refused(v2::Refused { failure: Some(f) })) if f.valid() => Err(f),
         _ => Err(incompatible()),
     }
 }

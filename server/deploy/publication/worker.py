@@ -31,7 +31,7 @@ PLATFORMS = ('amd64',)
 ENTRYPOINT = '/worker'
 CHECKS = frozenset({'oci-audit', 'vulnerabilities', 'secrets', 'image-check'})
 # The path of the call that runs a program. Only the feature code-mode links it.
-CODE_MODE = b'/munarium.compute.v1.Compute/Run'
+CODE_MODE = b'/munarium.compute.v2.Queue/Transfer'
 # Findings of the vulnerability scan that the maintainer accepts for this image,
 # each through its last day (UTC). Anything that differs stops the release, and so
 # does a corrected package. Never extend a date or change a version without the

@@ -139,7 +139,6 @@ spec:
             {{- end }}
             {{- end }}
             {{- if $compute }}
-            {{- if $q }}
             - { name: MUNARIUM_COMPUTE_QUEUE, value: {{ $q.name | quote }} }
             - { name: MUNARIUM_COMPUTE_CONNECTIONS, value: {{ $q.connections | int64 | quote }} }
             - { name: MUNARIUM_COMPUTE_QUEUE_LENGTH, value: {{ $q.length | int64 | quote }} }
@@ -148,7 +147,6 @@ spec:
             - { name: MUNARIUM_COMPUTE_WAIT_MS, value: {{ $q.waitMs | int64 | quote }} }
             - { name: MUNARIUM_MCP_CALL_DEADLINE_SECS, value: {{ $q.callDeadlineSecs | int64 | quote }} }
             - { name: MUNARIUM_SHUTDOWN_GRACE_SECS, value: {{ $q.grace | int64 | quote }} }
-            {{- end }}
             # The compute worker for Code Mode, over mutual TLS (compute.enabled).
             - { name: MUNARIUM_COMPUTE_URL, value: "https://munarium-compute:50052" }
             - { name: MUNARIUM_COMPUTE_CA_FILE, value: /etc/munarium/compute/ca.crt }

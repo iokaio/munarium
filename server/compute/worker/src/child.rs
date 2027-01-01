@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Synchronous child entry. No async runtime, TLS configuration or logger.
 use munarium_compute_wire::{
-    v1::{done::Outcome, Done, Failure, FailureKind, Open},
+    v2::{done::Outcome, Done, Failure, FailureKind, Open},
     MAX_OPEN_BYTES, MAX_REPLY_BYTES,
 };
 use prost::Message;
@@ -82,7 +82,7 @@ pub fn run(profile: &str) -> io::Result<()> {
     let (answer, calendar) = engine::run_with_calendar(input, calendar);
     #[cfg(not(feature = "test-engine"))]
     let dates = if answer.result.is_ok() {
-        use munarium_compute_wire::v1::{CalendarYear, DateCoverage};
+        use munarium_compute_wire::v2::{CalendarYear, DateCoverage};
         calendar
             .into_columns()
             .into_iter()

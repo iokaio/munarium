@@ -3,7 +3,7 @@
 use super::*;
 use munarium_compute_wire::{
     fake::Disconnect,
-    v1::{Failure, FailureKind},
+    v2::{Failure, FailureKind},
 };
 
 #[tokio::test]
@@ -18,13 +18,16 @@ async fn no_read_before_admission_and_distinct_hash_failures() {
         "never forwarded",
     ));
     let f = example(&url, &busy, |_| {}).await;
-    // A corrupt object would fail a premature storage read.
+    // Fill the staging share. A premature read would find the corrupt object.
+    let disk = &f.app.download_disk;
+    let held = disk.reserve_compute(disk.build_limit()).unwrap();
     sqlx::query("UPDATE source_blobs SET bytes='invalid' WHERE tenant_id=$1")
         .bind(TENANT)
         .execute(f.pool())
         .await
         .unwrap();
     assert_eq!(problem_slug(&f.run().await), "overloaded");
+    drop(held);
     let mut args = f.arguments();
     args["artifact_hash"] = json!(format!("sha256:{}", "ab".repeat(32)));
     let p = f.call(Revision::Modern, args).await;
@@ -444,7 +447,7 @@ async fn a_damaged_or_shortened_table_never_arrives_complete_and_frees_the_lease
     let len = csv.len();
     let mut last_byte = csv.clone().into_bytes();
     last_byte[len - 3] ^= 1;
-    for (stored, arrives) in [(&last_byte[..], true), (&csv.as_bytes()[..len - 1], false)] {
+    for stored in [&last_byte[..], &csv.as_bytes()[..len - 1]] {
         let before = fake.table_bytes();
         store(stored).await;
         let r = f.run_on(&id, &csv).await;
@@ -454,12 +457,12 @@ async fn a_damaged_or_shortened_table_never_arrives_complete_and_frees_the_lease
             .unwrap()
             .contains("stored"));
         let arrived = fake.table_bytes() - before;
-        assert!(arrived < len as u64);
-        assert_eq!(arrived > 0, arrives);
-        let leases: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_compute_leases")
-            .fetch_one(f.pool())
-            .await
-            .unwrap();
+        assert_eq!(arrived, 0, "staging must finish before transfer");
+        let leases: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM cq_run WHERE token_place IS NOT NULL")
+                .fetch_one(f.pool())
+                .await
+                .unwrap();
         assert_eq!(leases, 0);
     }
     // A program is kept exactly when it was sent.
@@ -467,7 +470,7 @@ async fn a_damaged_or_shortened_table_never_arrives_complete_and_frees_the_lease
         .fetch_one(f.pool())
         .await
         .unwrap();
-    assert_eq!(programs, 1);
+    assert_eq!(programs, 0);
     store(csv.as_bytes()).await;
     let r = f.run_on(&id, &csv).await;
     assert_eq!(r["structuredContent"]["derived"], true, "{r}");

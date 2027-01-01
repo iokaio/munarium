@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 mod common;
 use munarium_compute_wire::{
-    v1::{done::Outcome, Done},
+    v2::{done::Outcome, Done},
     MAX_REPLY_BYTES,
 };
 use prost::Message;
@@ -127,7 +127,7 @@ fn measure(large: bool, all: Arc<Barrier>) -> bool {
     let time = start.elapsed().as_millis();
     let result = io.join().unwrap();
     #[cfg(not(feature = "test-engine"))]
-    let ok = matches!(&result, Ok(Some(Outcome::Failure(f))) if f.kind()==munarium_compute_wire::v1::FailureKind::ProgramLimit && f.limit=="work");
+    let ok = matches!(&result, Ok(Some(Outcome::Failure(f))) if f.kind()==munarium_compute_wire::v2::FailureKind::ProgramLimit && f.limit=="work");
     #[cfg(feature = "test-engine")]
     let ok = matches!(&result,Ok(Some(Outcome::CanonicalJson(bytes))) if bytes==b"true");
     eprintln!(

@@ -2,7 +2,7 @@
 {{- if include "munarium.scaleWorkers" . }}
 {{- $q := include "munarium.queue" . | fromJson }}
 {{- if not $q }}
-{{- fail "compute.autoscaling requires compute.queue.enabled" }}
+{{- fail "compute.autoscaling requires compute.enabled" }}
 {{- end }}
 {{- if or (gt (len $q.name) 63) (not (regexMatch "^[A-Za-z0-9]([-_.A-Za-z0-9]*[A-Za-z0-9])?$" $q.name)) }}
 {{- fail "compute.autoscaling needs a queue name suitable for a Kubernetes label" }}

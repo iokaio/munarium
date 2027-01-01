@@ -13,11 +13,6 @@
 )]
 
 #[allow(clippy::result_large_err)] // tonic-generated method signatures
-pub mod v1 {
-    tonic::include_proto!("munarium.compute.v1");
-}
-
-#[allow(clippy::result_large_err)] // tonic-generated method signatures
 pub mod v2 {
     tonic::include_proto!("munarium.compute.v2");
 }
@@ -34,22 +29,15 @@ macro_rules! redact {
     )+ };
 }
 redact!(
-    v1::DescribeRequest,
-    v1::DescribeReply,
-    v1::Limits,
-    v1::Column,
-    v1::Open,
-    v1::RunRequest,
-    v1::run_request::Frame,
-    v1::RunReply,
-    v1::run_reply::Frame,
-    v1::Admitted,
-    v1::Refused,
-    v1::Failure,
-    v1::Done,
-    v1::CalendarYear,
-    v1::DateCoverage,
-    v1::done::Outcome,
+    v2::Column,
+    v2::Open,
+    v2::Admitted,
+    v2::Refused,
+    v2::Failure,
+    v2::Done,
+    v2::CalendarYear,
+    v2::DateCoverage,
+    v2::done::Outcome,
     v2::Hello,
     v2::Demand,
     v2::Cleanup,
@@ -77,7 +65,7 @@ pub use canonical::{canonicalize, CanonicalError};
 mod protocol;
 pub use canonical::MAX_DEPTH;
 pub use protocol::*;
-impl std::fmt::Debug for v1::FailureKind {
+impl std::fmt::Debug for v2::FailureKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str_name())
     }
