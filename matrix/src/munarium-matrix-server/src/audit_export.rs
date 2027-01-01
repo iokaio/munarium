@@ -4,10 +4,13 @@
 use crate::{config::Config, state::AppState};
 use chrono::{DateTime, Utc};
 use munarium_matrix_server_client::{OutboundPolicy, OutboundTls};
-use munarium_matrix_store::audit_export::{sweep, Form, Status, Stream};
+use munarium_matrix_store::{
+    audit_export::{sweep, Form, Status, Stream},
+    session,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::{postgres::PgPoolOptions, PgPool};
+use sqlx::PgPool;
 use std::{
     collections::HashSet,
     sync::{atomic::Ordering, Arc, Mutex},
@@ -397,7 +400,7 @@ pub(crate) fn spawn(
         return;
     }
     let count = export.as_ref().map_or(0, |e| e.slots.len());
-    let pool = PgPoolOptions::new()
+    let pool = session::pool_options(session::IDLE_TRANSACTION)
         .max_connections(count as u32 + 1)
         .acquire_timeout(Duration::from_secs(3))
         .connect_lazy_with((*state.store.pool().connect_options()).clone());

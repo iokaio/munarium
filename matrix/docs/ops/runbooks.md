@@ -1,8 +1,8 @@
 # Runbooks
 
 Connect directly to Matrix when the Server console is unavailable. This guide
-maps console actions to `mxctl` and covers resnapshotting, retention and the
-circuit breaker.
+maps console actions to `mxctl` and covers resnapshotting, retention, the
+circuit breaker and database limits.
 
 ---
 
@@ -221,3 +221,30 @@ refusing on at least half its turns is badged red. Those turns **still return
 200**. The answers get thinner, the runbook keeps claiming the layer, and
 nothing else on any dashboard goes red — which is the whole reason that page
 exists.
+
+---
+
+## 4. Database limits
+
+Matrix sets these limits on each connection to its own database. A shorter
+limit that you set for the role, the database or in
+`MUNARIUM_MATRIX_DATABASE_URL` stays in force. Only the renewal of a Confluence
+token always uses 25 seconds for a transaction whose client sends nothing.
+
+| PostgreSQL setting | Matrix sets | Effect |
+|---|---|---|
+| `idle_in_transaction_session_timeout` | 60 seconds | Ends a transaction whose client sends nothing, and with it its locks. 120 seconds while Matrix uploads a query document to Server. |
+| `tcp_keepalives_idle`, `_interval`, `_count` | 60 s, 10 s, 3 | On Linux, PostgreSQL finds a node that has gone within about 90 seconds. It cannot see a node behind a proxy that stays up. |
+
+A page of a document sync has no idle limit from Matrix, because its
+transaction stays open while the worker lists, downloads and uploads. If the
+worker vanishes behind a proxy that keeps the connection open, the next sync
+and a new version of this document source wait. Find the session and end it:
+
+```sql
+SELECT pid, state_change, client_addr FROM pg_stat_activity
+ WHERE state = 'idle in transaction' AND state_change < now() - interval '30 minutes';
+SELECT pg_terminate_backend(<pid>);
+```
+
+Connections to the databases that Matrix reads as sources are not affected.

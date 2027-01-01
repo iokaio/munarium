@@ -55,6 +55,7 @@ impl MatrixStore {
             String,
         );
         let mut transaction = self.pool().begin().await?;
+        crate::session::may_wait(&mut transaction, Some(crate::session::UPLOAD)).await?;
         let row: Option<Row> = sqlx::query_as("SELECT path, document_ref, slice_date, fingerprint, body, metadata, state FROM matrix.query_document_publications WHERE tenant_id = $1 AND document_ref = $2 AND slice_date = $3 AND state = 'pending' FOR UPDATE")
             .bind(tenant).bind(document_ref).bind(slice).fetch_optional(&mut *transaction).await?;
         Ok(row.map(
@@ -184,6 +185,7 @@ impl MatrixStore {
             String,
         );
         let mut transaction = self.pool().begin().await?;
+        crate::session::may_wait(&mut transaction, Some(crate::session::UPLOAD)).await?;
         let row: Option<Row> = sqlx::query_as("SELECT document_ref, slice_date, fingerprint, body, metadata, state FROM matrix.query_document_publications WHERE tenant_id = $1 AND path = $2 FOR UPDATE")
             .bind(tenant).bind(path).fetch_optional(&mut *transaction).await?;
         let (document_ref, slice, fingerprint, body, metadata, state) =

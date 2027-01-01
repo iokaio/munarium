@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **New limit for silent database connections.** PostgreSQL now ends a
+  transaction of Matrix after 60 seconds without a statement. A Matrix
+  process that vanished behind a proxy could keep its locks, so that every
+  budgeted query on the same source waited. A page of a document sync has no
+  limit of its own, because it waits for the document source and for Server.
+  The upload of a query document may wait 120 seconds. A shorter limit that
+  you set yourself stays in force. See
+  [Database limits](docs/ops/runbooks.md#4-database-limits).
+
 - A slow log reader no longer holds up requests. The 1 MiB log queue
   discards the oldest waiting lines when full. A line larger than the queue
   is dropped whole. Check `munarium_matrix_log_dropped_lines_total` on the ops
