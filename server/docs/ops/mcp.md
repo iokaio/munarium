@@ -629,8 +629,8 @@ console Health page warn when digests differ. All replicas sharing the fleet
 must use the same PostgreSQL database and `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`.
 During a mixed policy rollout,
 generation waits for agreement across the observed fleet and a current
-heartbeat from the answering replica. Allow up to 45 seconds for a stopped
-replica's heartbeat to expire.
+heartbeat from the answering replica. Allow up to 45 seconds for the heartbeat
+of an interrupted replica to expire.
 
 ```json
 {

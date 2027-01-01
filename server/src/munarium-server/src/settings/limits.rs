@@ -81,7 +81,9 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
         None
     };
     let legacy_vocabulary = match state.pg_pool() {
-        Some(pool) => !crate::replica_fleet::large_vocabularies(state, pool).await?,
+        Some(pool) => crate::replica_fleet::vocabulary_obstacle(state, pool)
+            .await?
+            .is_some(),
         None => false,
     };
     let pdf = match state.extraction.pdf_extraction {

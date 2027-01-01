@@ -2932,9 +2932,15 @@ pub struct ReplicaMembership {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_tool_sets_file_mismatch: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_configuration_mismatch: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_setting_missing: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub replicas: Vec<LiveReplica>,
     pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unconfirmed: Option<Vec<LiveReplica>>,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }

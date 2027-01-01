@@ -150,7 +150,7 @@ pub(crate) async fn fresh_window(state: &AppState, needed: i64) {
     }
 }
 
-fn minute(value: i64, revision: i64) -> Value {
+pub(crate) fn minute(value: i64, revision: i64) -> Value {
     json!({"quota":"requests_per_minute","value":value,"revision":revision})
 }
 
@@ -835,7 +835,7 @@ async fn quota_byte_limits_can_be_set_and_audited() {
     }
 }
 
-async fn set_bytes(router: &axum::Router, name: &str, value: i64, revision: i64) {
+pub(crate) async fn set_bytes(router: &axum::Router, name: &str, value: i64, revision: i64) {
     let (code, _, reply) = request(
         router,
         "PUT",
@@ -847,7 +847,7 @@ async fn set_bytes(router: &axum::Router, name: &str, value: i64, revision: i64)
     assert_eq!(code, 200, "{reply}");
 }
 
-async fn put_source(
+pub(crate) async fn put_source(
     router: &axum::Router,
     path: &str,
     declared: Option<usize>,

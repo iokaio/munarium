@@ -1018,7 +1018,7 @@
         "coverage": "PostgreSQL multi-replica tests cover heartbeat expiry and pruning, the cutover preflight refusals, the epoch bump and refusal of earlier-epoch handles."
       },
       "logical_removal": {
-        "read": "Expired heartbeats are ignored by every reader; the fleet mode row is overwritten in place on each change.",
+        "read": "Heartbeats that expired more than 10 minutes ago are ignored by every reader; until then an expired one only holds back changes that every replica must support. The fleet mode row is overwritten in place on each change.",
         "cleanup": "Lifecycle state changes do not imply deletion.",
         "holds": "No new hold mechanism.",
         "restore": "Older backups can resurrect a fleet mode; check it before serving.",
@@ -1026,14 +1026,14 @@
       },
       "physical_erasure": {
         "read": "No erasure API.",
-        "cleanup": "Each heartbeat deletes its environment's expired heartbeat rows; a stopped fleet's last rows remain until another replica in that environment beats, and an operator may delete them directly. The fleet mode row (one per environment) is never deleted by the Server.",
+        "cleanup": "A Server that stops in order deletes its own heartbeat, and each heartbeat deletes rows of its environment that expired more than 10 minutes ago. replicas confirm-stopped deletes one expired row and adds a permanent record; a stopped fleet's last rows remain until another replica in that environment beats, and an operator may delete them directly. The fleet mode row (one per environment) is never deleted by the Server.",
         "holds": "No per-row hold.",
         "restore": "No durable erasure journal/replay contract; restored state cannot claim general erasure compliance.",
         "coverage": "Gap: no all-copy erasure, partial-failure or backup-restore closure fixture."
       },
       "protected_retention": {
         "read": "Retained for fleet operations (which replicas are live, which console login the fleet serves, who changed it) under the mgmt scale report, the console Health page and the database credential.",
-        "cleanup": "Heartbeats are retained only until expiry plus the next heartbeat; the fleet mode only while the environment exists.",
+        "cleanup": "Heartbeats are retained until the Server signs off, or until the next heartbeat 10 minutes after they expired. Confirmations of stopped replicas are retained. The fleet mode only while the environment exists.",
         "holds": "Evidence holds are separate; no legal-hold API here.",
         "restore": "Preserve the epoch; never restore a lower epoch over a higher one.",
         "coverage": "History fixtures prove their stated invariants, not general retention deadlines."
@@ -3983,7 +3983,7 @@
         "last_seen_at": "timestamptz",
         "expires_at": "timestamptz"
       },
-      "content": "Process metadata only: deployment environment, replica and instance ids, build version, deployment plane, configured replica count, capability names, document settings, running and proposed PDF identities, memory pool and job size, optional digests of the MCP generation policy, tool sets file and collection policy, and heartbeat times. No policy contents, credentials or corpus content.",
+      "content": "Process metadata only: deployment environment, replica and instance ids, build version, deployment plane, configured replica count, capability names, including whether a quota setting is missing, document settings, running and proposed PDF identities, memory pool and job size, optional digests of the MCP generation policy, tool sets file and collection policy, and heartbeat times. No policy contents, credentials or corpus content.",
       "json_content": {},
       "owner": "Deployment/environment operator.",
       "policy": "replica_fleet",
@@ -3993,7 +3993,27 @@
         "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql",
         "src/munarium-store-pg/migrations/0116_mcp_set_policy.sql",
         "src/munarium-store-pg/migrations/0128_document_defaults_history.sql",
+        "src/munarium-store-pg/src/fleet.rs",
         "src/munarium-server/src/replica_fleet.rs"
+      ]
+    },
+    "server_replica_confirmations": {
+      "columns": {
+        "confirmed_at": "timestamptz",
+        "confirmed_by": "text",
+        "environment_id": "text",
+        "replica_id": "text",
+        "instance_id": "text",
+        "version": "text",
+        "last_seen_at": "timestamptz"
+      },
+      "content": "One row for each replicas confirm-stopped: when, the operator-supplied actor label, and the deployment environment, replica and instance ids, build version and last heartbeat of the Server that had stopped. No credential.",
+      "json_content": {},
+      "owner": "Database operator, who adds a row with munarium-server replicas confirm-stopped.",
+      "policy": "replica_fleet",
+      "origins": [
+        "src/munarium-store-pg/migrations/0139_replica_confirmations.sql",
+        "src/munarium-store-pg/src/fleet.rs"
       ]
     },
     "console_fleet_mode": {

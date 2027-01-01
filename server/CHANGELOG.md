@@ -111,11 +111,22 @@ for registry availability, digests and public signing instructions. The detailed
 
 - The Helm chart can give the serving pods resources, an autoscaler, a
   disruption budget and a spread over nodes. All of it is optional. The
-  production profile sets resources, the budget and the spread, so check that
-  your nodes have room for them. The chart now always states the number of
+  production profile turns all of it on, with two to six serving pods. Check that
+  your nodes have room for them and that the cluster has a metrics server, or set
+  `autoscaling.enabled: false` and `replicas`. The chart now always states the number of
   Server processes in `MUNARIUM_REPLICA_COUNT`; before, it did so only with
   `providerReplicaCount`. Remove an override of that variable and use the
   value. See [more serving pods](deploy/helm/munarium/README.md#more-serving-pods).
+
+- Quotas, large vocabularies, larger document defaults and console sessions can
+  now be enabled with any number of running replicas, so also with an
+  autoscaler. Before, the number had to equal `MUNARIUM_REPLICA_COUNT` on every
+  replica. That variable now only states how many processes the database
+  connections are planned for. A replica that stops in order signs off. One that
+  disappears holds such a change back for 10 minutes, or until
+  `munarium-server replicas confirm-stopped` records that it has stopped.
+  Each replica opens one database connection more, for its heartbeat. See
+  [replicas that stop or lose contact](docs/ops/clustering.md#replicas-that-stop-or-lose-contact).
 
 - All replicas now count the `rpm` and `tpm` limits of a provider configuration
   together in PostgreSQL. Each replica used to enforce its own share, or the

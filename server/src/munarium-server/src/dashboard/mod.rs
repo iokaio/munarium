@@ -671,7 +671,7 @@ async fn form_body(
     next: axum::middleware::Next,
 ) -> Response {
     if req.method() != axum::http::Method::POST {
-        if state.quotas.enabled()
+        if crate::quotas::counting(&state)
             && !matches!(
                 req.uri().path(),
                 "/" | "/admin/login" | "/admin/health" | "/admin/oidc/callback"
@@ -10996,17 +10996,8 @@ operators:
             "{refused:?}"
         );
         assert_eq!(set_cookies(&login(&a, &m).await), v14_cookie);
-        // The legacy replica leaves (its heartbeat expires): all capable,
-        // two live as expected.
-        sqlx::query(
-            "UPDATE server_replica_heartbeats SET expires_at = now() - interval '1 second'
-              WHERE environment_id = $1 AND replica_id = $2",
-        )
-        .bind(&fleet)
-        .bind(&legacy.fleet.replica_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        // The legacy replica stops: all capable, two live as expected.
+        crate::replica_fleet::sign_off(&legacy).await;
         assert!(matches!(
             crate::replica_fleet::enable(&pool, &fleet, 2, "op")
                 .await

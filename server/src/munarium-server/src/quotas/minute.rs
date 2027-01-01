@@ -143,7 +143,7 @@ impl Quotas {
     }
 
     pub(crate) async fn charge(&self, state: &AppState, tenant: &str, app: &str) -> Decision {
-        if !self.enabled() {
+        if !self.enabled() && state.fleet.in_contact() {
             return Ok(());
         }
         let stripe = self.cache.hash.hash_one(tenant) as usize % self.cache.stripes.len();
@@ -212,7 +212,7 @@ impl Quotas {
 }
 
 pub(crate) async fn principal(state: &AppState, headers: &HeaderMap) -> Decision {
-    if !state.quotas.enabled() {
+    if !super::counting(state) {
         return Ok(());
     }
     let (tenant, app) = identity(state, headers).await?;

@@ -15,6 +15,12 @@ resources:
   requests: { cpu: "1", memory: 2Gi }
   limits: { memory: 4Gi }
 
+# Two to six serving pods, by the processor time they use. This needs a metrics
+# server in the cluster. Do not set `replicas` beside it. The database must
+# accept the connections of the most pods: see the notes after the install.
+autoscaling:
+  enabled: true
+
 # A node drain stops one serving pod at a time.
 podDisruptionBudget:
   enabled: true

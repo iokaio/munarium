@@ -250,7 +250,12 @@ where
 
 /// Subcommands that run once against the configuration and bind no
 /// listener: they read no certificate and need no plaintext opt-out.
-const ONE_SHOT_SUBCOMMANDS: [&str; 3] = ["artifact-damage", "console-fleet", "platform-enroll"];
+const ONE_SHOT_SUBCOMMANDS: [&str; 4] = [
+    "artifact-damage",
+    "console-fleet",
+    "platform-enroll",
+    "replicas",
+];
 
 async fn serve() {
     if std::env::args().nth(1).as_deref() == Some("openapi") {
@@ -463,6 +468,11 @@ async fn run_command(config: &Config) -> bool {
         logging::output::exit(replica_fleet::run(config, &args).await);
     }
 
+    if std::env::args().nth(1).as_deref() == Some("replicas") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        logging::output::exit(replica_fleet::operator::run(config, &args).await);
+    }
+
     if std::env::args().nth(1).as_deref() == Some("platform-enroll") {
         let settings = config.platform.as_ref().unwrap_or_else(|| {
             startup_failure("platform-enroll requires platform-v1 configuration")
@@ -551,8 +561,14 @@ impl Listeners {
             Err(error) => {
                 // A required listener failed after earlier starts. Do not
                 // spend the normal serving grace period on a failed boot.
-                state.workers.shutdown();
+                // Without a listener nothing was served, so a start that is
+                // tried again and again does not hold back other replicas.
+                let served = !tasks.is_empty();
+                state.workers.stopped().await;
                 tasks.shutdown().await;
+                if !served {
+                    replica_fleet::sign_off(state).await;
+                }
                 Err(error)
             }
         }
@@ -606,9 +622,9 @@ impl Listeners {
         if let Some(export) = export {
             export.start(state)?;
         }
-        // The replica heartbeat (ClearView SCALE-3 and LOGIN1): written now and
-        // every 15 s, so the scale report and the console cutover see this
-        // process. Never fatal.
+        // The replica heartbeat (ClearView SCALE-3 and LOGIN1): `quotas::startup`
+        // wrote the first one before it read what is required of this process.
+        // A later failure is never fatal.
         replica_fleet::spawn_heartbeat(state);
 
         // Drain visibility: the moment a shutdown signal fires, both planes'
@@ -824,7 +840,12 @@ async fn drain(state: &Arc<AppState>, tasks: Planes, shutdown: Shutdown) -> bool
         failed
     };
     let (failed, ()) = tokio::join!(listeners, builder);
-    state.workers.shutdown();
+    state.workers.stopped().await;
+    // A plane that failed or ran past the grace period may have left a request
+    // behind. Its heartbeat then expires and the replica stays unconfirmed.
+    if !failed {
+        replica_fleet::sign_off(state).await;
+    }
     failed
 }
 

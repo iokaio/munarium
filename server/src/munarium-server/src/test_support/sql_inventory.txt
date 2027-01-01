@@ -40,11 +40,11 @@ mcp_tools.rs 4
 original_api.rs 3
 platform_records.rs 3
 providers_api.rs 2
-quotas.rs 5
+quotas.rs 4
 quotas/bytes.rs 20
 quotas/minute.rs 3
 recovery_epoch.rs 3
-replica_fleet.rs 9
+replica_fleet.rs 6
 report_page.rs 2
 reports_api.rs 21
 runbooks_api.rs 26

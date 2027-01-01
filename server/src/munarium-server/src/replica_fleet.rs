@@ -7,9 +7,17 @@
 //!   [`HEARTBEAT_INTERVAL`], with an expiry [`HEARTBEAT_TTL_SECS`] ahead on the
 //!   database clock. A row identifies the process by a random
 //!   [`FleetIdentity::replica_id`] and records its build version, deployment
-//!   plane, configured `MUNARIUM_REPLICA_COUNT` and capabilities. Expired rows
-//!   are ignored by every reader and deleted by the next heartbeat. The memory
-//!   store is single-replica by validation, so it reports itself.
+//!   plane, configured `MUNARIUM_REPLICA_COUNT` and capabilities. A Server
+//!   that stops in order removes its row. One whose row expired without that
+//!   stays *unconfirmed* for [`UNCONFIRMED_SECS`] or until an operator confirms
+//!   with `munarium-server replicas` that it has stopped. The memory store is
+//!   single-replica by validation, so it reports itself.
+//! - **Changes that every Server must support** ask [`known_replicas`]: each
+//!   live Server needs the capability and none may be unconfirmed. The number
+//!   of Servers is not compared, because it changes with the load.
+//! - **Lost contact.** A Server that cannot renew its heartbeat counts requests
+//!   and uploads against the quotas in the database even if quotas are not
+//!   configured on it (`contact`).
 //! - **Scale report.** `GET /v1/reports/scale` and the console Health page
 //!   show the live replicas against the configured count and warn when more
 //!   are live than configured. A failed read is `unavailable`, never 0.
@@ -21,9 +29,9 @@
 //!   only when its own `MUNARIUM_CONSOLE_SESSIONS=enabled` allows them AND the
 //!   fleet mode is `enabled`; otherwise it serves the v1.4 login.
 //! - **Cutover preflight.** `console-fleet enable` is refused unless every
-//!   live replica reports the `console-sessions` capability, every one is
-//!   configured with the expected replica count, and exactly that many are
-//!   live. A v1.4 process writes no heartbeat, so it shows as a shortfall.
+//!   live replica reports the `console-sessions` capability, none is
+//!   unconfirmed, and exactly the number that the operator states is live. A
+//!   v1.4 process writes no heartbeat, so it shows as a shortfall.
 //! - **Epoch.** Switching back to `legacy` increments the epoch. Sessions
 //!   record the epoch they were issued under and are honoured only at that
 //!   epoch, so re-enabling refuses every handle issued before a rollback.
@@ -31,11 +39,21 @@
 //! The design is `docs/design/console-sessions.md`.
 
 use crate::state::AppState;
+use contact::Contact;
 use munarium_core::{KernelError, Result};
+pub use munarium_store_pg::fleet::UNCONFIRMED_SECS;
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
 use utoipa::ToSchema;
+
+mod contact;
+#[cfg(test)]
+mod contact_tests;
+pub(crate) mod operator;
+#[cfg(test)]
+pub(crate) use contact::beat;
+pub(crate) use contact::{join, sign_off, spawn_heartbeat};
 
 /// How often a replica renews its heartbeat.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
@@ -49,6 +67,9 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// its `MUNARIUM_CONSOLE_SESSIONS=enabled` allows them.
 pub const CAP_CONSOLE_SESSIONS: &str = "console-sessions";
 const CAP_VOCABULARY: &str = "indexed-vocabulary";
+/// Reported when a tenant has a quota and this replica runs without the
+/// setting that names its operator.
+pub(crate) const QUOTA_SETTING_MISSING: &str = "quota-setting-missing";
 
 /// This process's place in the fleet.
 #[derive(Debug)]
@@ -58,6 +79,7 @@ pub struct FleetIdentity {
     /// `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID` (default `local`): the scope of
     /// heartbeats and of the console fleet mode.
     environment: std::sync::RwLock<String>,
+    contact: std::sync::Mutex<Contact>,
 }
 
 impl FleetIdentity {
@@ -65,6 +87,7 @@ impl FleetIdentity {
         Self {
             replica_id: format!("r-{}", uuid::Uuid::new_v4().simple()),
             environment: std::sync::RwLock::new(environment),
+            contact: Default::default(),
         }
     }
 
@@ -143,6 +166,9 @@ pub fn capabilities(state: &AppState) -> Vec<String> {
         crate::document_adoption::CAPABILITY.to_owned(),
     ];
     caps.extend(state.quotas.capability());
+    if state.fleet.misses_quota_setting() {
+        caps.push(QUOTA_SETTING_MISSING.to_owned());
+    }
     if state.console.settings.sessions() {
         caps.push(CAP_CONSOLE_SESSIONS.to_string());
     }
@@ -184,110 +210,6 @@ async fn bounded<T>(
         .map_err(|e| KernelError::Storage(e.to_string()))
 }
 
-/// Writes this replica's heartbeat and deletes the environment's expired
-/// rows. A no-op on the memory store.
-pub async fn beat(state: &AppState) -> Result<()> {
-    let Some(pool) = state.pg_pool() else {
-        return Ok(());
-    };
-    let me = this_replica(state);
-    let env = state.fleet.environment();
-    use crate::config::PdfExtractionConfig;
-    let extraction = &state.extraction;
-    let required = extraction.proposed_pdf.and_then(|profile| match profile {
-        PdfExtractionConfig::Inline => Some(0_i64), // no isolated worker
-        PdfExtractionConfig::Isolated(limits, _) => i64::try_from(
-            limits.reservation(munarium_limits::Limit::UploadBytes.default_value() as usize),
-        )
-        .ok(),
-    });
-    bounded(
-        "replica heartbeat",
-        sqlx::query(
-            "INSERT INTO server_replica_heartbeats
-                 (environment_id, replica_id, instance_id, version, plane, replica_count,
-                  capabilities, mcp_generation_policy_sha256, mcp_tool_sets_file_sha256,
-                  mcp_set_policy_sha256, started_at, last_seen_at, expires_at,
-                  document_pool_bytes, document_worker_bytes, document_worker_identity,
-                  document_next_identity, running_larger_cache, running_larger_workers)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), now(),
-                     now() + make_interval(secs => $11::double precision),$12,$13,$14,$15,$16,$17)
-             ON CONFLICT (environment_id, replica_id) DO UPDATE SET
-                 instance_id = EXCLUDED.instance_id,
-                 version = EXCLUDED.version,
-                 plane = EXCLUDED.plane,
-                 replica_count = EXCLUDED.replica_count,
-                 capabilities = EXCLUDED.capabilities,
-                 document_pool_bytes = EXCLUDED.document_pool_bytes,
-                 document_worker_bytes = EXCLUDED.document_worker_bytes,
-                 document_worker_identity = EXCLUDED.document_worker_identity,
-                 document_next_identity = EXCLUDED.document_next_identity,
-                 running_larger_cache = EXCLUDED.running_larger_cache,
-                 running_larger_workers = EXCLUDED.running_larger_workers,
-                 mcp_generation_policy_sha256 = EXCLUDED.mcp_generation_policy_sha256,
-                 mcp_set_policy_sha256 = EXCLUDED.mcp_set_policy_sha256,
-                 mcp_tool_sets_file_sha256 = EXCLUDED.mcp_tool_sets_file_sha256,
-                 last_seen_at = now(),
-                 expires_at = EXCLUDED.expires_at",
-        )
-        .bind(&env)
-        .bind(&me.replica_id)
-        .bind(&me.instance_id)
-        .bind(&me.version)
-        .bind(&me.plane)
-        .bind(i32::try_from(me.replica_count).unwrap_or(i32::MAX))
-        .bind(&me.capabilities)
-        .bind(&me.mcp_generation_policy_sha256)
-        .bind(&me.mcp_tool_sets_file_sha256)
-        .bind(&me.mcp_set_policy_sha256)
-        .bind(HEARTBEAT_TTL_SECS as f64)
-        .bind(i64::try_from(state.memory.limit).ok())
-        .bind(required)
-        .bind(extraction.document_identity(extraction.pdf_extraction))
-        .bind(
-            extraction
-                .proposed_pdf
-                .map(|profile| extraction.document_identity(profile)),
-        )
-        .bind(extraction.larger_cache)
-        .bind(extraction.larger_workers)
-        .execute(pool),
-    )
-    .await?;
-    bounded(
-        "replica heartbeat prune",
-        sqlx::query(
-            "DELETE FROM server_replica_heartbeats
-              WHERE environment_id = $1 AND expires_at <= now()",
-        )
-        .bind(&env)
-        .execute(pool),
-    )
-    .await?;
-    Ok(())
-}
-
-/// Renews the heartbeat every [`HEARTBEAT_INTERVAL`] until the state is
-/// dropped. A failed write is logged, never fatal: the row then expires and
-/// the scale report and cutover preflight see one replica fewer, which is
-/// the conservative reading.
-pub fn spawn_heartbeat(state: &Arc<AppState>) {
-    if state.pg_pool().is_none() {
-        return;
-    }
-    let weak = Arc::downgrade(state);
-    state.workers.start(async move {
-        loop {
-            let Some(state) = weak.upgrade() else { return };
-            if let Err(e) = beat(&state).await {
-                tracing::warn!(error = %e, "replica heartbeat failed");
-            }
-            drop(state);
-            tokio::time::sleep(HEARTBEAT_INTERVAL).await;
-        }
-    });
-}
-
 type HeartbeatRow = (
     String,
     String,
@@ -299,31 +221,78 @@ type HeartbeatRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    bool,
 );
 
-/// The live replicas of `environment`: rows whose expiry is still ahead by
-/// the database clock.
-pub async fn read_live<'e, E: sqlx::PgExecutor<'e>>(
+/// The Servers that may be serving requests, by the clock of the database.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KnownReplicas {
+    /// Their heartbeat has not expired.
+    pub live: Vec<LiveReplica>,
+    /// Their heartbeat expired less than [`UNCONFIRMED_SECS`] ago and they
+    /// did not sign off. They may have stopped or only lost the database.
+    pub unconfirmed: Vec<LiveReplica>,
+}
+
+impl KnownReplicas {
+    /// Why a change that needs `capability` on every Server must wait, or
+    /// `None`. `own` is the Server that makes the change.
+    pub(crate) fn obstacle(&self, own: &str, capability: &str) -> Option<String> {
+        if let Some(r) = self.unconfirmed.first() {
+            return Some(format!(
+                "replica {id} on {} stopped reporting {:.0} seconds ago without signing off. Wait until it reports again or {} minutes have passed. If it has stopped, an operator can confirm this with munarium-server replicas confirm-stopped {id}",
+                r.instance_id,
+                r.seconds_since_heartbeat,
+                UNCONFIRMED_SECS / 60,
+                id = r.replica_id,
+            ));
+        }
+        if !self.live.iter().any(|r| r.replica_id == own) {
+            return Some("the replica that answered has no current heartbeat".into());
+        }
+        self.live
+            .iter()
+            .find(|r| !r.capabilities.iter().any(|c| c == capability))
+            .map(|r| {
+                format!(
+                    "replica {} on {}, version {}, does not report it",
+                    r.replica_id, r.instance_id, r.version
+                )
+            })
+    }
+}
+
+/// Reads the live and the unconfirmed replicas of `environment`. Inside a
+/// transaction each call sees the present time, not the time of its start.
+pub async fn known_replicas<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     environment: &str,
-) -> Result<Vec<LiveReplica>> {
+) -> Result<KnownReplicas> {
     let rows: Vec<HeartbeatRow> = bounded(
         "replica heartbeat read",
         sqlx::query_as(
             "SELECT replica_id, instance_id, version, plane, replica_count, capabilities,
-                    GREATEST(EXTRACT(EPOCH FROM now() - last_seen_at), 0)::float8,
-                    mcp_generation_policy_sha256, mcp_tool_sets_file_sha256, mcp_set_policy_sha256
+                    GREATEST(EXTRACT(EPOCH FROM statement_timestamp() - last_seen_at), 0)::float8,
+                    mcp_generation_policy_sha256, mcp_tool_sets_file_sha256, mcp_set_policy_sha256,
+                    expires_at > statement_timestamp()
                FROM server_replica_heartbeats
-              WHERE environment_id = $1 AND expires_at > now()
+              WHERE environment_id = $1
+                AND expires_at > statement_timestamp() - make_interval(secs => $2::double precision)
               ORDER BY instance_id, replica_id",
         )
         .bind(environment)
+        .bind(UNCONFIRMED_SECS as f64)
         .fetch_all(exec),
     )
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| LiveReplica {
+    let mut known = KnownReplicas::default();
+    for r in rows {
+        let list = if r.10 {
+            &mut known.live
+        } else {
+            &mut known.unconfirmed
+        };
+        list.push(LiveReplica {
             replica_id: r.0,
             instance_id: r.1,
             version: r.2,
@@ -334,42 +303,37 @@ pub async fn read_live<'e, E: sqlx::PgExecutor<'e>>(
             mcp_generation_policy_sha256: r.7,
             mcp_tool_sets_file_sha256: r.8,
             mcp_set_policy_sha256: r.9,
-        })
-        .collect())
+        });
+    }
+    Ok(known)
 }
 
-/// An older binary can have the same package version. Require positive
-/// support from every expected heartbeat, including this process.
-pub(crate) async fn large_vocabularies<'e>(
+/// Why larger vocabularies must wait, or `None`. Only builds without the
+/// index lack the capability, and a build that has it never starts without,
+/// so this needs no lock against Servers that join.
+pub(crate) async fn vocabulary_obstacle<'e>(
     state: &AppState,
     db: impl sqlx::PgExecutor<'e>,
-) -> Result<bool> {
-    // A second check after indexing must see expiries since BEGIN. PostgreSQL
-    // now() would keep the first check's transaction timestamp.
-    bounded(
-        "vocabulary replica check",
-        sqlx::query_scalar(
-            "SELECT count(*) = $2 AND COALESCE(bool_or(replica_id=$3), false)
-                AND bool_and(replica_count=$2 AND COALESCE($4=ANY(capabilities), false))
-             FROM server_replica_heartbeats
-             WHERE environment_id=$1 AND expires_at > statement_timestamp()",
-        )
-        .bind(state.fleet.environment())
-        .bind(i64::from(state.config.replica_count))
-        .bind(&state.fleet.replica_id)
-        .bind(CAP_VOCABULARY)
-        .fetch_one(db),
-    )
-    .await
+) -> Result<Option<String>> {
+    Ok(known_replicas(db, &state.fleet.environment())
+        .await?
+        .obstacle(&state.fleet.replica_id, CAP_VOCABULARY))
 }
 
-/// The live replicas sharing this replica's database and environment. The
+/// The replicas sharing this replica's database and environment. The
 /// memory store is a single replica by validation and reports itself.
-pub async fn live_replicas(state: &AppState) -> Result<Vec<LiveReplica>> {
+pub async fn known(state: &AppState) -> Result<KnownReplicas> {
     match state.pg_pool() {
-        Some(pool) => read_live(pool, &state.fleet.environment()).await,
-        None => Ok(vec![this_replica(state)]),
+        Some(pool) => known_replicas(pool, &state.fleet.environment()).await,
+        None => Ok(KnownReplicas {
+            live: vec![this_replica(state)],
+            unconfirmed: Vec::new(),
+        }),
     }
+}
+
+pub async fn live_replicas(state: &AppState) -> Result<Vec<LiveReplica>> {
+    Ok(known(state).await?.live)
 }
 
 /// The policy a replica will use to admit a physical MCP attempt.
@@ -554,8 +518,8 @@ pub enum Refusal {
     MembershipUnavailable,
     /// A live replica does not report the `console-sessions` capability.
     ReplicaLacksConsoleSessions,
-    /// A live replica is configured with a different `MUNARIUM_REPLICA_COUNT`.
-    ReplicaCountMismatch,
+    /// A replica stopped reporting without signing off and may still serve.
+    ReplicaUnconfirmed,
     /// Fewer replicas are live than expected: a v1.4 process, a replica of
     /// unknown version or one that cannot write its heartbeat may be serving.
     ReplicaShortfall,
@@ -568,23 +532,25 @@ impl Refusal {
         match self {
             Refusal::MembershipUnavailable => "membership_unavailable",
             Refusal::ReplicaLacksConsoleSessions => "replica_lacks_console_sessions",
-            Refusal::ReplicaCountMismatch => "replica_count_mismatch",
+            Refusal::ReplicaUnconfirmed => "replica_unconfirmed",
             Refusal::ReplicaShortfall => "replica_shortfall",
             Refusal::ReplicaExcess => "replica_excess",
         }
     }
 }
 
-/// The cutover rule: every live replica can serve sessions, every one is
-/// configured with `expected` replicas, and exactly `expected` are live.
-pub fn preflight(live: &[LiveReplica], expected: u32) -> std::result::Result<(), Refusal> {
-    if live.iter().any(|r| !r.supports_console_sessions()) {
+/// The cutover rule: every live replica can serve sessions, none is
+/// unconfirmed, and exactly `expected` are live. The number is what the
+/// operator sees on the platform now: it also covers a process that writes
+/// no heartbeat at all.
+pub fn preflight(known: &KnownReplicas, expected: u32) -> std::result::Result<(), Refusal> {
+    if known.live.iter().any(|r| !r.supports_console_sessions()) {
         return Err(Refusal::ReplicaLacksConsoleSessions);
     }
-    if live.iter().any(|r| r.replica_count != expected) {
-        return Err(Refusal::ReplicaCountMismatch);
+    if !known.unconfirmed.is_empty() {
+        return Err(Refusal::ReplicaUnconfirmed);
     }
-    let n = live.len() as u64;
+    let n = known.live.len() as u64;
     match n.cmp(&u64::from(expected)) {
         std::cmp::Ordering::Less => Err(Refusal::ReplicaShortfall),
         std::cmp::Ordering::Greater => Err(Refusal::ReplicaExcess),
@@ -636,8 +602,8 @@ pub async fn enable(
     if current.mode == FleetMode::Enabled {
         return Ok(Change::Unchanged(current));
     }
-    let live = match read_live(&mut *tx, environment).await {
-        Ok(live) => live,
+    let known = match known_replicas(&mut *tx, environment).await {
+        Ok(known) => known,
         Err(e) => {
             tracing::warn!(error = %e, "console fleet preflight could not read heartbeats");
             return Ok(Change::Refused {
@@ -646,10 +612,10 @@ pub async fn enable(
             });
         }
     };
-    if let Err(refusal) = preflight(&live, expected) {
+    if let Err(refusal) = preflight(&known, expected) {
         return Ok(Change::Refused {
             refusal,
-            live: Some(live.len()),
+            live: Some(known.live.len()),
         });
     }
     bounded(
@@ -807,10 +773,13 @@ pub async fn execute(
                 .await
                 .map_err(|e| e.to_string())?;
             let mut v = fleet_json(environment, &fleet);
-            v["live_replicas"] = match read_live(pool, environment).await {
-                Ok(live) => serde_json::to_value(&live).unwrap_or_default(),
-                Err(_) => "unavailable".into(),
-            };
+            match known_replicas(pool, environment).await {
+                Ok(known) => {
+                    v["live_replicas"] = serde_json::json!(known.live);
+                    v["unconfirmed_replicas"] = serde_json::json!(known.unconfirmed);
+                }
+                Err(_) => v["live_replicas"] = "unavailable".into(),
+            }
             Ok((0, render(v)))
         }
         "enable" => {
@@ -911,8 +880,16 @@ mod tests {
             .any(|v| v == "document-defaults"));
     }
 
+    fn live(replicas: &[LiveReplica]) -> KnownReplicas {
+        KnownReplicas {
+            live: replicas.to_vec(),
+            unconfirmed: Vec::new(),
+        }
+    }
+
     #[test]
-    fn the_preflight_requires_capable_agreeing_replicas_in_the_expected_number() {
+    fn the_preflight_requires_capable_replicas_in_the_expected_number() {
+        let preflight = |replicas: &[LiveReplica], n| super::preflight(&live(replicas), n);
         let two = [replica(2, true), replica(2, true)];
         assert_eq!(preflight(&two, 2), Ok(()));
         // A v1.4 or silent replica: one heartbeat short.
@@ -927,12 +904,49 @@ mod tests {
             preflight(&mixed, 2),
             Err(Refusal::ReplicaLacksConsoleSessions)
         );
-        // A replica configured with another count.
-        let disagree = [replica(2, true), replica(3, true)];
-        assert_eq!(preflight(&disagree, 2), Err(Refusal::ReplicaCountMismatch));
-        // The expected count the operator states must also match the
-        // replicas' configured count.
-        assert_eq!(preflight(&two, 3), Err(Refusal::ReplicaCountMismatch));
+        // The configured counts are limits for the database, not a promise
+        // of how many replicas run now.
+        let planned = [replica(8, true), replica(3, true)];
+        assert_eq!(preflight(&planned, 2), Ok(()));
+        // A replica that disappeared may still serve.
+        let silent = KnownReplicas {
+            live: two.to_vec(),
+            unconfirmed: vec![replica(2, true)],
+        };
+        assert_eq!(
+            super::preflight(&silent, 2),
+            Err(Refusal::ReplicaUnconfirmed)
+        );
+    }
+
+    #[test]
+    fn a_change_waits_for_silent_absent_and_older_replicas_by_name() {
+        let new = || {
+            let mut r = replica(1, true);
+            r.capabilities = vec!["wanted".into()];
+            r
+        };
+        let (a, b) = (new(), new());
+        let mut known = live(&[a.clone(), b.clone()]);
+        assert_eq!(known.obstacle(&a.replica_id, "wanted"), None);
+        // More replicas than configured are as good as one.
+        known.live.push(new());
+        assert_eq!(known.obstacle(&a.replica_id, "wanted"), None);
+        assert!(known.obstacle("r-other", "wanted").is_some());
+        let old = replica(1, true);
+        known.live.push(old.clone());
+        let text = known.obstacle(&a.replica_id, "wanted").unwrap();
+        assert!(
+            text.contains(&old.replica_id) && text.contains("1.5.0"),
+            "{text}"
+        );
+        known.live.pop();
+        known.unconfirmed.push(b.clone());
+        let text = known.obstacle(&a.replica_id, "wanted").unwrap();
+        assert!(
+            text.contains(&format!("confirm-stopped {}", b.replica_id)),
+            "{text}"
+        );
     }
 
     #[test]
@@ -943,7 +957,7 @@ mod tests {
                 Refusal::ReplicaLacksConsoleSessions,
                 "replica_lacks_console_sessions",
             ),
-            (Refusal::ReplicaCountMismatch, "replica_count_mismatch"),
+            (Refusal::ReplicaUnconfirmed, "replica_unconfirmed"),
             (Refusal::ReplicaShortfall, "replica_shortfall"),
             (Refusal::ReplicaExcess, "replica_excess"),
         ] {
@@ -970,7 +984,7 @@ mod pg_tests {
     use crate::console_sessions::ConsoleSessionSettings;
     use tower::ServiceExt;
 
-    fn url() -> Option<String> {
+    pub(super) fn url() -> Option<String> {
         let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").ok();
         if url.is_none() {
             eprintln!("unavailable: isolated PostgreSQL required");
@@ -978,13 +992,13 @@ mod pg_tests {
         url
     }
 
-    fn environment() -> String {
+    pub(super) fn environment() -> String {
         format!("fleet-test-{}", uuid::Uuid::new_v4().simple())
     }
 
     /// A replica in `env` configured with `count` and, when `sessions`,
     /// `MUNARIUM_CONSOLE_SESSIONS=enabled`.
-    async fn replica(url: &str, env: &str, count: u32, sessions: bool) -> Arc<AppState> {
+    pub(super) async fn replica(url: &str, env: &str, count: u32, sessions: bool) -> Arc<AppState> {
         let base = crate::providers_api::usage_tests::test_state_with_auth(
             Some(url.to_string()),
             AuthMode::Static(vec![(
@@ -1009,13 +1023,17 @@ mod pg_tests {
         state
     }
 
-    async fn expire(pool: &sqlx::PgPool, env: &str, replica: &AppState) {
+    /// The heartbeat of `replica` expired `ago` seconds ago.
+    pub(super) async fn expire(pool: &sqlx::PgPool, env: &str, replica: &AppState, ago: i64) {
         sqlx::query(
-            "UPDATE server_replica_heartbeats SET expires_at = now() - interval '1 second'
+            "UPDATE server_replica_heartbeats
+                SET last_seen_at = now() - make_interval(secs => $3::double precision + 45),
+                    expires_at = now() - make_interval(secs => $3::double precision)
               WHERE environment_id = $1 AND replica_id = $2",
         )
         .bind(env)
         .bind(&replica.fleet.replica_id)
+        .bind(ago as f64)
         .execute(pool)
         .await
         .unwrap();
@@ -1032,7 +1050,7 @@ mod pg_tests {
     }
 
     /// A heartbeat is live until its expiry by the database clock; an
-    /// expired row is ignored at once and deleted by the next heartbeat.
+    /// expired row is unconfirmed for 10 minutes and then deleted.
     /// Rows record the replica's version, plane, count and capabilities,
     /// and another environment's rows are never counted.
     #[tokio::test]
@@ -1092,13 +1110,17 @@ mod pg_tests {
         }
         assert!(mine.seconds_since_heartbeat < HEARTBEAT_TTL_SECS as f64);
 
-        // Expired: ignored before any prune...
-        expire(&pool, &env, &b).await;
+        // Expired: no longer live, and known for 10 minutes...
+        expire(&pool, &env, &b, 590).await;
+        beat(&a).await.unwrap();
         assert_eq!(rows(&pool, &env).await, 2);
-        let live = live_replicas(&a).await.unwrap();
-        assert_eq!(live.len(), 1);
-        assert_eq!(live[0].replica_id, a.fleet.replica_id);
-        // ...and deleted by the next heartbeat in the environment.
+        let now = known(&a).await.unwrap();
+        assert_eq!((now.live.len(), now.unconfirmed.len()), (1, 1));
+        assert_eq!(now.live[0].replica_id, a.fleet.replica_id);
+        assert_eq!(now.unconfirmed[0].replica_id, b.fleet.replica_id);
+        // ...and deleted by the next heartbeat after that.
+        expire(&pool, &env, &b, 601).await;
+        assert!(known(&a).await.unwrap().unconfirmed.is_empty());
         beat(&a).await.unwrap();
         assert_eq!(rows(&pool, &env).await, 1);
         // The expiry is HEARTBEAT_TTL_SECS ahead on the database clock.
@@ -1174,11 +1196,15 @@ mod pg_tests {
         );
         assert!(html.contains("warning: 3 replicas are live"), "{html}");
 
-        // One stops: back within the configured count, no warning.
-        expire(&pool, &env, &c).await;
+        // One stops: back within the configured count, and it is named.
+        expire(&pool, &env, &c, 1).await;
         let r = crate::scale_diagnostics::op_scale_report(&b, "fleet").await;
         assert_eq!(r.observed_replicas, Some(2));
         assert_eq!(r.replica_membership.exceeds_configured, Some(false));
+        assert_eq!(r.replica_membership.unconfirmed.len(), 1);
+        let html = crate::scale_diagnostics::health_section(&r);
+        assert!(html.contains(&c.fleet.replica_id), "{html}");
+        assert!(html.contains("without signing off"), "{html}");
     }
 
     /// A heartbeat read that fails is unavailable with a null count, never 0.
@@ -1188,7 +1214,7 @@ mod pg_tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://nobody:nothing@127.0.0.1:1/none")
             .unwrap();
-        let read = read_live(&pool, "env").await;
+        let read = known_replicas(&pool, "env").await;
         assert!(read.is_err());
         let m =
             crate::scale_diagnostics::membership_report("env".into(), 2, None, None, None, read);
@@ -1208,10 +1234,10 @@ mod pg_tests {
     }
 
     /// LOGIN1 preflight: enabling is refused while a live replica lacks the
-    /// session capability, while fewer replicas are live than expected (a
-    /// v1.4, stale or unknown replica), while more are live, or while a
-    /// replica's configured count disagrees; it succeeds once every live
-    /// replica is capable and the count matches. A refusal writes nothing.
+    /// session capability, while one is unconfirmed, while fewer replicas are
+    /// live than expected (a v1.4 or unknown replica) or while more are live;
+    /// it succeeds once every live replica is capable and the number matches.
+    /// A refusal writes nothing.
     #[tokio::test]
     async fn the_cutover_is_refused_until_every_expected_replica_is_capable() {
         let Some(url) = url() else { return };
@@ -1242,13 +1268,19 @@ mod pg_tests {
             refused(enable(&pool, &env, 2, "op").await.unwrap()),
             Refusal::ReplicaLacksConsoleSessions
         );
-        expire(&pool, &env, &legacy).await;
         let b = replica(&url, &env, 2, true).await;
         beat(&b).await.unwrap();
-        // The operator's expected count disagrees with the configured one.
+        // It disappears: it may still serve the earlier login.
+        expire(&pool, &env, &legacy, 1).await;
+        assert_eq!(
+            refused(enable(&pool, &env, 2, "op").await.unwrap()),
+            Refusal::ReplicaUnconfirmed
+        );
+        sign_off(&legacy).await;
+        // The operator expects one more than report.
         assert_eq!(
             refused(enable(&pool, &env, 3, "op").await.unwrap()),
-            Refusal::ReplicaCountMismatch
+            Refusal::ReplicaShortfall
         );
         // A third capable replica: more live than expected.
         let c = replica(&url, &env, 2, true).await;
@@ -1257,9 +1289,9 @@ mod pg_tests {
             refused(enable(&pool, &env, 2, "op").await.unwrap()),
             Refusal::ReplicaExcess
         );
-        // A stale heartbeat counts as missing.
-        expire(&pool, &env, &c).await;
-        expire(&pool, &env, &b).await;
+        // Replicas that stopped in order are missing at once.
+        sign_off(&c).await;
+        sign_off(&b).await;
         assert_eq!(
             refused(enable(&pool, &env, 2, "op").await.unwrap()),
             Refusal::ReplicaShortfall

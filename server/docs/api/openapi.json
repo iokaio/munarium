@@ -17269,7 +17269,7 @@
               "boolean",
               "null"
             ],
-            "description": "True when more replicas are live than `replica_count` states: some\nfleet-wide changes then wait. Null when unavailable."
+            "description": "True when more replicas are live than `replica_count` states: the\ndatabase connections are planned for that number. Null when unavailable."
           },
           "mcp_generation_policy_mismatch": {
             "type": [
@@ -17292,6 +17292,20 @@
             ],
             "description": "Whether the answering replica and live members have different tool sets files.\nAbsent when membership is unavailable or no replica has a file."
           },
+          "quota_configuration_mismatch": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when live replicas name different tenants in\n`MUNARIUM_QUOTA_OPERATORS`. Omitted when none does or when unavailable."
+          },
+          "quota_setting_missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Live replicas that run without the operator of an active quota. They\ncount requests and uploads, and need a restart with the setting."
+          },
           "reason": {
             "type": [
               "string",
@@ -17309,6 +17323,13 @@
           "status": {
             "type": "string",
             "description": "`observed`, or `unavailable` when the heartbeat read failed or timed\nout (the count is then null, never 0)."
+          },
+          "unconfirmed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveReplica"
+            },
+            "description": "Replicas that stopped reporting in the last 10 minutes without signing\noff. Changes that every replica must support wait for them. Omitted\nwhen there is none."
           }
         }
       },

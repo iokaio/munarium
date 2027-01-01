@@ -620,6 +620,8 @@ impl Documents {
 
 struct Ledger {
     stores: StoreRegistry,
+    /// One more connection, for the heartbeat and the run leases.
+    upkeep: Option<sqlx::PgPool>,
     /// Idempotency records for the MEMORY store only — pg mode is
     /// table-backed (idempotency_keys, shared across instances and pruned
     /// by the janitor task AppState::new spawns; MUNARIUM_IDEMPOTENCY_TTL_SECS).
@@ -658,8 +660,13 @@ impl Ledger {
                 )
             }
         };
+        let upkeep = match &stores {
+            StoreRegistry::Pg(base) => Some(munarium_store_pg::upkeep::pool(base.pool())),
+            StoreRegistry::Mem(_) => None,
+        };
         Ok(Self {
             stores,
+            upkeep,
             idem: Default::default(),
             chrono_rules_mem: Default::default(),
         })
@@ -1377,6 +1384,13 @@ impl AppState {
     /// persistence live there); None on the memory store.
     pub fn pg_pool(&self) -> Option<&sqlx::PgPool> {
         self.ledger.pg_pool()
+    }
+
+    /// The one connection that tells the other replicas that this one runs.
+    /// Use it only through `munarium_store_pg::upkeep::execute`, for short
+    /// statements that must not wait for requests. None on the memory store.
+    pub(crate) fn upkeep_pool(&self) -> Option<&sqlx::PgPool> {
+        self.ledger.upkeep.as_ref()
     }
 
     /// Concrete PostgreSQL handle for coordinated transactions.

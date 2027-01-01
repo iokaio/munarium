@@ -150,8 +150,9 @@ can still switch off a saved vocabulary or remove entire groups. Keep the
 remaining groups in order and leave their contents unchanged. Generation
 and edits that add, replace or reorder groups still need fleet support to
 exceed the earlier limits. Check [Server limits](../api/rest.md#server-limits)
-for current values. Heartbeats expire and cannot identify an unreported process.
-Keep the replica count accurate and drain old processes before admitting writes.
+for current values. A replica that stopped reporting holds these writes back
+for [10 minutes](../ops/clustering.md#replicas-that-stop-or-lose-contact). A
+process that never reported is not seen, so drain old processes first.
 Reduce oversized vocabularies before rolling back if they must remain editable.
 
 ### Refresh from samples

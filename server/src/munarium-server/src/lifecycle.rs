@@ -8,7 +8,8 @@
 //!
 //! Serving planes and the job builder share a grace period. The PostgreSQL
 //! interaction writer gets a short final flush once serving has stopped.
-//! Other loops stay live through drain and stop together at its end.
+//! Other loops stay live through drain and stop together at its end. Only
+//! then does the Server remove its heartbeat.
 
 use std::future::Future;
 use std::sync::Mutex;
@@ -82,6 +83,13 @@ impl Workers {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .abort_all();
+    }
+
+    /// Stops every loop and waits until none of them can act any more.
+    pub(crate) async fn stopped(&self) {
+        self.shutdown();
+        let mut tasks = std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
+        while tasks.join_next().await.is_some() {}
     }
 }
 

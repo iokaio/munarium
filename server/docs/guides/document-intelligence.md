@@ -462,8 +462,10 @@ the Server database credential. It has no tenant session or HTTP endpoint.
 1. Upgrade all serving replicas and builders. Check that migration 0128 has
    run. Use the same deployment environment and database as Server. Set
    `--expected-replicas` to the total number of processes, including builders.
-   Every live heartbeat must report that count, document support, the
-   running choices and a process pool. A missing process, an extra process
+   Every live heartbeat must report document support, the
+   running choices and a process pool. A missing process, an extra process,
+   one that stopped reporting
+   [without signing off](../ops/clustering.md#replicas-that-stop-or-lose-contact)
    or another live environment sharing this database prevents acceptance.
    Worker adoption also requires a consistent proposed PDF identity across
    live processes. If the profiles differ, check worker overrides and

@@ -275,7 +275,7 @@ repository root.
 ## More serving pods
 
 Everything here is optional. The [production profile](values-production.yaml)
-sets resources, a disruption budget and a spread over nodes.
+sets resources, the autoscaler, a disruption budget and a spread over nodes.
 
 **Resources.** The profile asks for one processor and 2 GiB of memory for each
 serving pod, with a memory limit of 4 GiB and no processor limit. If your nodes
@@ -284,6 +284,8 @@ by the requests, and the autoscaler measures the load against them.
 
 **Autoscaler.** `autoscaling.enabled: true` creates a HorizontalPodAutoscaler
 from `minReplicas` (2) to `maxReplicas` (6). The cluster needs a metrics server.
+The production profile turns it on; `autoscaling.enabled: false` with `replicas`
+returns to a fixed number.
 The chart then no longer writes a fixed number of pods: an upgrade repeats the
 number that runs at that moment. `helm template` and tools that render without
 the cluster write no number, and Kubernetes may then go to one pod until the
@@ -299,7 +301,8 @@ autoscaler acts. Let such a tool ignore `spec.replicas` of the Deployment.
   memory for reuse, so the use does not fall with the load.
 - `behavior` and `metrics` are rendered verbatim (`autoscaling/v2`).
 
-**Database connections.** Each Server process has its own pool. The notes after
+**Database connections.** Each Server process has its own pool and one
+connection for its heartbeat. The notes after
 an install add up the serving pods at their maximum, the builders and the extra
 pods of an update. PostgreSQL's `max_connections` must be higher than that sum
 ([pool math](../../../docs/ops/clustering.md#pool-math)).

@@ -2277,9 +2277,12 @@ public final class OpenApiModels {
             @JsonProperty("mcp_generation_policy_mismatch") Boolean mcpGenerationPolicyMismatch,
             @JsonProperty("mcp_set_policy_mismatch") Boolean mcpSetPolicyMismatch,
             @JsonProperty("mcp_tool_sets_file_mismatch") Boolean mcpToolSetsFileMismatch,
+            @JsonProperty("quota_configuration_mismatch") Boolean quotaConfigurationMismatch,
+            @JsonProperty("quota_setting_missing") List<String> quotaSettingMissing,
             @JsonProperty("reason") String reason,
             @JsonProperty("replicas") List<LiveReplica> replicas,
-            @JsonProperty("status") String status) {}
+            @JsonProperty("status") String status,
+            @JsonProperty("unconfirmed") List<LiveReplica> unconfirmed) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Report(

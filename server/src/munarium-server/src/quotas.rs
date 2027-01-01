@@ -40,6 +40,8 @@ pub(crate) fn counted(method: &str, route: &str) -> bool {
         )
 }
 
+/// Followed by the digest of the tenants that have an operator.
+pub(crate) const CAPABILITY: &str = "quotas-v1/";
 pub(crate) const MINUTE: &str = "requests_per_minute";
 
 #[derive(Default)]
@@ -101,11 +103,20 @@ impl Quotas {
         self.operators.get()?.get(tenant)
     }
 
+    pub(crate) fn tenants(&self) -> Vec<String> {
+        let operators = self.operators.get();
+        operators
+            .into_iter()
+            .flatten()
+            .map(|(t, _)| t.clone())
+            .collect()
+    }
+
     pub(crate) fn capability(&self) -> Option<String> {
         let operators = self.operators.get().filter(|m| !m.is_empty())?;
         let tenants = operators.keys().collect::<Vec<_>>();
         Some(format!(
-            "quotas-v1/{}",
+            "{CAPABILITY}{}",
             request_hash(&serde_json::to_vec(&tenants).ok()?)
         ))
     }
@@ -121,23 +132,14 @@ pub(crate) async fn initialize(state: &AppState, operators: &str) -> Result<()> 
     if state.quotas.capability().is_some() {
         database(state)?;
     }
-    if let Some(pool) = state.pg_pool() {
-        let enabled = state
-            .quotas
-            .operators
-            .get()
-            .into_iter()
-            .flat_map(|ops| ops.keys().cloned())
-            .collect::<Vec<_>>();
-        let missing:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM quota_policies WHERE ceiling IS NOT NULL AND NOT (tenant_id=ANY($1)))")
-            .bind(enabled).fetch_one(pool).await.map_err(storage)?;
-        if missing {
-            return Err(KernelError::InvalidInput(
-                "clear active quotas before removing their operator".into(),
-            ));
-        }
-    }
-    Ok(())
+    crate::replica_fleet::join(state).await
+}
+
+/// Whether requests and uploads are counted here. Without operators no tenant
+/// has a quota, so nothing is read, while the other replicas know of this one.
+/// After it lost contact a quota may have been set, and the database decides.
+pub(crate) fn counting(state: &AppState) -> bool {
+    state.quotas.enabled() || !state.fleet.in_contact()
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -181,21 +183,19 @@ async fn registered(db: &mut PgConnection, tenant: &str, app: &str) -> Result<()
     Ok(())
 }
 
+/// Takes the lock of the environment until the change commits, so a replica
+/// that starts meanwhile reads the quota or is seen here.
 async fn compatible(state: &AppState, db: &mut PgConnection) -> Result<()> {
-    let expected = state.config.replica_count;
     let own = state.quotas.capability().ok_or_else(forbidden)?;
-    let live = crate::replica_fleet::read_live(db, &state.fleet.environment()).await?;
-    if live.len() != expected as usize
-        || !live.iter().any(|r| r.replica_id == state.fleet.replica_id)
-        || live
-            .iter()
-            .any(|r| r.replica_count != expected || !r.capabilities.contains(&own))
-    {
-        return Err(KernelError::InvalidInput(
-            "wait for every configured replica to support the same quota configuration".into(),
-        ));
+    let environment = state.fleet.environment();
+    munarium_store_pg::fleet::lock_for_change(db, &environment).await?;
+    let known = crate::replica_fleet::known_replicas(db, &environment).await?;
+    match known.obstacle(&state.fleet.replica_id, &own) {
+        None => Ok(()),
+        Some(obstacle) => Err(KernelError::InvalidInput(format!(
+            "a quota needs the same quota configuration on every running replica: {obstacle}"
+        ))),
     }
-    Ok(())
 }
 
 fn empty(name: &str) -> Usage {
@@ -228,7 +228,7 @@ pub(crate) async fn usage(
     if !matches!(name, MINUTE | DAY | STORED) {
         return Err(invalid());
     }
-    if !state.quotas.enabled() && app.is_none() {
+    if !counting(state) && app.is_none() {
         return Ok(empty(name));
     }
     let mut db = crate::waits::DATABASE

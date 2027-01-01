@@ -76,6 +76,8 @@ struct Snapshot {
     cache: bool,
     workers: bool,
     replicas: Vec<Replica>,
+    /// Servers that stopped reporting without signing off.
+    unconfirmed: Vec<(String, String)>,
     jobs: Vec<(String, String)>,
 }
 
@@ -103,11 +105,21 @@ async fn snapshot(db: &mut PgConnection, workers: bool) -> sqlx::Result<Snapshot
            FROM server_replica_heartbeats
           WHERE expires_at > statement_timestamp()
           ORDER BY environment_id, replica_id"
-    ).bind(CAPABILITY).fetch_all(db).await?;
+    ).bind(CAPABILITY).fetch_all(&mut *db).await?;
+    let unconfirmed = sqlx::query_as(
+        "SELECT replica_id, instance_id FROM server_replica_heartbeats
+          WHERE expires_at <= statement_timestamp()
+            AND expires_at > statement_timestamp() - make_interval(secs => $1::double precision)
+          ORDER BY environment_id, replica_id",
+    )
+    .bind(crate::fleet::UNCONFIRMED_SECS as f64)
+    .fetch_all(db)
+    .await?;
     Ok(Snapshot {
         cache,
         workers: active,
         replicas,
+        unconfirmed,
         jobs,
     })
 }
@@ -237,6 +249,12 @@ fn describe(request: &Proposal, state: &Snapshot, impact: Value) -> Value {
         };
         reasons.push(format!("replica {issue}: {live} live, {expected} expected"));
     }
+    for (replica, instance) in &state.unconfirmed {
+        reasons.push(format!(
+            "{replica}: {instance} stopped reporting and did not sign off; confirm that it has stopped or wait {} minutes",
+            crate::fleet::UNCONFIRMED_SECS / 60
+        ));
+    }
     let adopted = if request.workers {
         state.workers
     } else {
@@ -257,12 +275,6 @@ fn describe(request: &Proposal, state: &Snapshot, impact: Value) -> Value {
         let id = &r.replica_id;
         if r.environment_id != request.environment {
             reasons.push(format!("{id}: other environment {}", r.environment_id));
-        }
-        if r.replica_count as usize != expected {
-            reasons.push(format!(
-                "{id}: configured count {}, expected {expected}",
-                r.replica_count
-            ));
         }
         if !r.capable {
             reasons.push(format!("{id}: missing {CAPABILITY} capability"));

@@ -171,11 +171,12 @@ failure for a routine drain, except that a drained final claim is failed with
 ## Pool math
 
 ```
-N_instances × MUNARIUM_DB_MAX_CONNS  +  in-flight runbook executions
+N_instances × (MUNARIUM_DB_MAX_CONNS + 1)  +  in-flight runbook executions
     < postgres max_connections (CNPG default 100)
 ```
 
-Each runbook execution holds ONE extra connection outside the pool (the
+Each instance keeps one connection outside the pool for its heartbeat, and
+each runbook execution holds ONE extra connection (the
 advisory-lock guard). `MUNARIUM_DB_MAX_CONNS` has a floor of 2: the append
 path holds a pool connection for its `FOR UPDATE` transaction, and a pool
 of 1 deadlocks writers against any concurrent work. Two instances at the
@@ -193,20 +194,69 @@ ClearView SCALE-3. Three views read the same snapshot:
 
 **Counting replicas.** Each process writes an expiring heartbeat (migration
 0087) at startup and every 15 seconds; a row expires 45 seconds after its last
-write by the database clock and is then ignored and pruned. The report's
+write by the database clock. The report's
 `observed_replicas` is the number of live heartbeats in the answering
 replica's `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`, shown beside its configured
 `MUNARIUM_REPLICA_COUNT`. When more processes are live than the count, as
-during a rollout surge, quota changes, large vocabularies and the adoption of
-larger document defaults wait until both agree: the Health page warns, and `replica_membership.exceeds_configured` is true. A
+during a rollout surge, the Health page warns and
+`replica_membership.exceeds_configured` is true, because the connections of
+PostgreSQL are planned for that number. Nothing else depends on it. A
 failed heartbeat read is `unavailable`, never 0. A v1.4 process writes no
 heartbeat, so during a mixed-version rollout fewer live than configured is
 expected; compare with ready pods (`kubectl get deploy munarium-server`, or
 kube-state-metrics `kube_deployment_status_replicas_ready` beside
 `kube_deployment_spec_replicas`) and with `count(munarium_build_info)` across
-scrape targets. A terminated process stays counted until its heartbeat
-expires, up to 45 seconds. The same heartbeats gate the
-[console cutover](../design/console-sessions.md#cutover).
+scrape targets. A process that stops in order is removed at once. One that was
+interrupted stays counted until its heartbeat expires, up to 45 seconds. The
+same heartbeats gate the [console cutover](../design/console-sessions.md#cutover).
+
+### Replicas that stop or lose contact
+
+Some changes need every replica: a [quota](quotas.md), a large
+[vocabulary](../guides/collection-vocabularies.md), the larger
+[document defaults](../guides/document-intelligence.md#review-document-defaults)
+and [console sessions](../design/console-sessions.md#cutover). Server accepts
+them with any number of replicas, as long as each live one reports that it
+supports the change and none is unconfirmed.
+
+A replica is unconfirmed when its heartbeat expired less than 10 minutes ago
+and it did not sign off. Signing off is the last step of an orderly stop, after
+the last request and the background work. A replica that was killed, or whose
+requests ran past `MUNARIUM_SHUTDOWN_GRACE_SECS`, does not sign off. The change is
+refused and names the replica. Wait until the 10 minutes have passed, or look at
+your platform and confirm that the process is gone:
+
+```console
+munarium-server replicas status
+munarium-server replicas confirm-stopped REPLICA_ID --actor shift-lead
+```
+
+Both commands need the database credential of Server and use
+`MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID` or `--environment`. A replica that still
+reports cannot be confirmed. Each confirmation is recorded in
+`server_replica_confirmations` with the operator label, the time, the replica
+and its last heartbeat.
+
+A running replica can lose the database, or only its heartbeat. After 45 seconds
+without one it assumes that changes were made without it. It then reads the
+quotas of the tenant with each request and counts requests and uploads, even if
+quotas are not configured on it. If it cannot read them, it refuses the request.
+When the heartbeat returns, it checks once whether anything in force is missing in
+its configuration. If so, it goes on counting, and the scale report
+(`quota_setting_missing`) and the Health page name it until you restart it with
+the setting.
+
+- A request or upload that began before the contact was lost and runs for more
+  than 10 minutes can end without being counted against a quota that was set
+  meanwhile.
+- A replica of 1.5 or 1.6 reports, but without the abilities of 1.7.0, so it
+  holds these changes back while it is live. It does not sign off and does not
+  count quotas. It cannot hold back a change that is made before it starts.
+  Before you set the first quota or allow large vocabularies, check with your
+  platform that none of them runs any more and that nothing starts one.
+- A replica from before 1.5.0 writes no heartbeat. Replace all of them first.
+- The heartbeat uses one database connection of its own, beside the pool of the
+  requests, so a busy replica is not taken for a stopped one.
 
 **Pools.** Busy connections are `open - idle`. Sum `max_connections` across
 every pod, including surge pods, against PostgreSQL `max_connections` (see

@@ -428,7 +428,8 @@ one exists; a failure without a code has no stable machine-readable cause.
 [`munarium-server document-defaults`](../guides/document-intelligence.md#review-document-defaults)
 prints the reviewed effect as JSON. On exit 3, `reason` distinguishes a stale
 preview, a failed preflight or a busy build or adoption. Check
-`effect.refusals` for missing reports, replica counts, affected processes,
+`effect.refusals` for missing reports, the number of live replicas, replicas
+that stopped reporting without signing off, affected processes,
 memory requirements or running jobs. No switch or history row changes on
 refusal. Review the new output before accepting again.
 
@@ -438,7 +439,9 @@ refusal. Review the new output before accepting again.
 runs the cutover preflight before it switches a deployment environment's console fleet
 mode to `enabled`. A refusal writes nothing, exits with status 3 and prints
 `{"result": "refused", "reason": <code>, "live_replicas": <count or null>}`. The codes
-name the failed rule only; they carry no replica identity or configuration. This is an
+name the failed rule only; `console-fleet status` and
+[`munarium-server replicas status`](../ops/clustering.md#replicas-that-stop-or-lose-contact)
+name the replicas. This is an
 operator command, not an HTTP problem type. See
 [console sessions](../design/console-sessions.md#cutover).
 
@@ -446,13 +449,21 @@ operator command, not an HTTP problem type. See
 |---|---|
 | `membership_unavailable` | the replica heartbeats could not be read |
 | `replica_lacks_console_sessions` | a live replica does not report the `console-sessions` capability (its `MUNARIUM_CONSOLE_SESSIONS` is not `enabled`) |
-| `replica_count_mismatch` | a live replica's `MUNARIUM_REPLICA_COUNT` differs from `--expected-replicas` |
+| `replica_unconfirmed` | a replica stopped reporting less than 10 minutes ago without signing off and may still serve |
 | `replica_shortfall` | fewer replicas are live than expected: a v1.4 replica, one of unknown version or one whose heartbeat fails may be serving |
 | `replica_excess` | more replicas are live than expected |
+
+Before 1.7.0 the code `replica_count_mismatch` reported a live replica whose
+`MUNARIUM_REPLICA_COUNT` differed from `--expected-replicas`. The configured count
+is no longer compared.
 
 `console-fleet disable` is never refused. A usage error exits with status 2 and a
 database that cannot be reached with status 1 (status 2 when the failure occurs after
 connecting).
+
+`munarium-server replicas confirm-stopped` uses the same exit statuses. Its refusals are
+`replica_live`, when the replica still reports, and `replica_unknown`, when there is no
+heartbeat with this replica id in the deployment environment.
 
 ## Platform action records
 

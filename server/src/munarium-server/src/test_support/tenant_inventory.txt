@@ -22,7 +22,6 @@ munarium-server/src/mcp_store.rs prune_keys mcp_operations 1: removes expired ke
 munarium-server/src/mcp_store.rs record_opened_session mcp_operations 1: the invocation ID is one that Server created for this call
 munarium-server/src/mcp_store.rs record_outcome mcp_invocations 1: the ID is a primary key that Server created for this call
 munarium-server/src/mcp_store.rs record_outcome mcp_operations 1: the invocation ID is one that Server created for this call
-munarium-server/src/quotas.rs initialize quota_policies 1: a start looks for quotas of tenants that have no operator
 munarium-server/src/reports_api.rs usage_page sessions 1: joined on the tenant of the turns, in the other part of the statement
 munarium-server/src/scale_diagnostics.rs read_build_queue index_build_jobs 1: the operator metric counts all tenants, a tenant report passes its tenant
 munarium-server/src/state.rs open_platform platform_authority 1: a start asks whether any tenant is enrolled
@@ -51,4 +50,5 @@ munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_jobs 2: a build
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_tenant_turns 1: joined on the tenant of each job
 munarium-store-pg/src/jobs.rs fail_expired_final_claims index_build_jobs 2: ends abandoned jobs of all tenants by age
 munarium-store-pg/src/partitions.rs ensure_ledger_partitions ledger_events 1: the table needs new partitions for the highest number of any tenant
+munarium-store-pg/src/quota.rs outside quota_policies 1: a replica looks for quotas of tenants whose operator it does not know
 munarium-store-pg/src/source_retention.rs sweep source_retention 1: lists pending removals of all tenants, each one runs with its tenant

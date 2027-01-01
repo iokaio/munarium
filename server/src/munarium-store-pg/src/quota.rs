@@ -29,6 +29,18 @@ pub async fn lock(db: &mut PgConnection, tenant: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether a tenant outside `configured` has a quota. Its operator would be
+/// unknown to this Server.
+pub async fn outside(db: &mut PgConnection, configured: &[String]) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM quota_policies WHERE ceiling IS NOT NULL AND NOT (tenant_id=ANY($1)))",
+    )
+    .bind(configured)
+    .fetch_one(db)
+    .await
+    .map_err(storage)
+}
+
 /// Check the lease again before writing an object, including when the
 /// complete stream fit the original reservation. The metadata transaction
 /// still validates the ticket on conversion.

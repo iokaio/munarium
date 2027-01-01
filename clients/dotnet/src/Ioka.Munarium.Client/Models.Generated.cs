@@ -2320,9 +2320,12 @@ public sealed record ReplicaMembership
     [JsonPropertyName("mcp_generation_policy_mismatch")] public bool? McpGenerationPolicyMismatch { get; init; }
     [JsonPropertyName("mcp_set_policy_mismatch")] public bool? McpSetPolicyMismatch { get; init; }
     [JsonPropertyName("mcp_tool_sets_file_mismatch")] public bool? McpToolSetsFileMismatch { get; init; }
+    [JsonPropertyName("quota_configuration_mismatch")] public bool? QuotaConfigurationMismatch { get; init; }
+    [JsonPropertyName("quota_setting_missing")] public List<string>? QuotaSettingMissing { get; init; }
     [JsonPropertyName("reason")] public string? Reason { get; init; }
     [JsonPropertyName("replicas")] public required List<LiveReplica> Replicas { get; init; }
     [JsonPropertyName("status")] public required string Status { get; init; }
+    [JsonPropertyName("unconfirmed")] public List<LiveReplica>? Unconfirmed { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 

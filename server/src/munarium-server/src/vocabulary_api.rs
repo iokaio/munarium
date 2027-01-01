@@ -227,9 +227,9 @@ pub(crate) async fn check_fleet(
     } else {
         return Ok(());
     };
-    if !crate::replica_fleet::large_vocabularies(state, db).await? {
+    if let Some(obstacle) = crate::replica_fleet::vocabulary_obstacle(state, db).await? {
         return Err(KernelError::InvalidInput(format!(
-            "{} until all expected replicas support indexed vocabulary",
+            "{} until every running replica supports indexed vocabulary: {obstacle}",
             limit.refusal(bound, Some(size as u64))
         )));
     }

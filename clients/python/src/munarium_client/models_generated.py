@@ -1885,9 +1885,12 @@ class ReplicaMembership(_Model):
     mcp_generation_policy_mismatch: bool | None = None
     mcp_set_policy_mismatch: bool | None = None
     mcp_tool_sets_file_mismatch: bool | None = None
+    quota_configuration_mismatch: bool | None = None
+    quota_setting_missing: list[str] | None = None
     reason: str | None = None
     replicas: list[LiveReplica]
     status: str
+    unconfirmed: list[LiveReplica] | None = None
 
 
 class Report(_Model):

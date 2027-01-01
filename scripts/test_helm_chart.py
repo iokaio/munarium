@@ -142,7 +142,7 @@ class ProviderReplicaCountTests(unittest.TestCase):
         self.assertNotIn("strategy:", doc)
         self.assertEqual(replica_env(deployment("--set", "replicas=3")), ["3"])
         self.assertEqual(replica_env(deployment("--set", "replicas=0")), ["1"])
-        self.assertEqual(replica_env(deployment("-f", str(PRODUCTION))), ["2"])
+        self.assertEqual(replica_env(deployment("-f", str(PRODUCTION))), ["6"])
 
     def test_keys_absent_under_reuse_values_read_as_auto(self):
         # `--reuse-values` from a v1.4 release carries the v1.4 chart's values,
@@ -299,6 +299,8 @@ class BuilderGroupTests(unittest.TestCase):
                     replica_env(builder) if builder else None)
 
         prod = ["-f", str(PRODUCTION)]
+        self.assertEqual(counts(*prod, *BUILDER), (["7"], ["7"]))
+        prod += ["--set", "autoscaling.enabled=false"]
         self.assertEqual(counts(*prod, *BUILDER), (["3"], ["3"]))
         self.assertEqual(counts(*prod, *BUILDER, "--set", "builder.replicas=2"), (["4"], ["4"]))
         self.assertEqual(counts(*prod, *BUILDER, "--set", "builder.replicas=0"), (["2"], ["2"]))
@@ -1213,7 +1215,7 @@ class Cluster(ThreadingHTTPServer):
 
 @unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
 class ScalingTests(unittest.TestCase):
-    AUTO = ("-f", str(PRODUCTION), "--set", "autoscaling.enabled=true")
+    AUTO = ("-f", str(PRODUCTION))
 
     def test_nothing_is_rendered_without_the_values(self):
         names = ("resources", "autoscaling", "podDisruptionBudget", "topologySpreadConstraints")
@@ -1226,7 +1228,9 @@ class ScalingTests(unittest.TestCase):
     def test_the_production_profile_reserves_resources_and_spreads_the_pods(self):
         docs = documents("-f", str(PRODUCTION))
         pods = named(docs, "Deployment", "munarium-server")
-        self.assertIn("  replicas: 2\n", pods)
+        self.assertNotIn("\n  replicas:", pods)
+        scaler = named(docs, "HorizontalPodAutoscaler", "munarium-server")
+        self.assertIn("minReplicas: 2\n  maxReplicas: 6\n", scaler)
         for text in ('cpu: "1"', "memory: 2Gi", "memory: 4Gi", "whenUnsatisfiable: ScheduleAnyway"):
             self.assertIn(text, pods)
         spread = pods.split("topologySpreadConstraints:")[1].split("containers:")[0]
@@ -1256,7 +1260,7 @@ class ScalingTests(unittest.TestCase):
             out = Cluster(running).install(*self.AUTO)
             pods = next(d for d in out.split("\n---\n") if "\nkind: Deployment\n" in d)
             self.assertIn(f"\n  replicas: {running}\n", pods)
-        fixed = Cluster(5).install("-f", str(PRODUCTION))
+        fixed = Cluster(5).install("-f", str(PRODUCTION), "--set", "autoscaling.enabled=false")
         self.assertIn("\n  replicas: 2\n", fixed)
 
     def test_other_metrics_and_limits_render_verbatim(self):
@@ -1300,11 +1304,11 @@ class ScalingTests(unittest.TestCase):
             return " ".join(Cluster(None).install(*args).split("\nNOTES:\n")[1].split())
 
         self.assertIn("Up to 3 Server processes", notes())
-        self.assertIn("together 30, and", notes())
+        self.assertIn("together 33, and", notes())
         # Six serving pods and a quarter more in an update, one builder and one more.
         full = notes(*self.AUTO, "--set", "builder.enabled=true")
         self.assertIn("Up to 10 Server processes can run at the same time: 6 serving, 1 building and 3 more", full)
-        self.assertIn("together 100, and", full)
+        self.assertIn("together 110, and", full)
         bounded = notes("--set", "strategy.rollingUpdate.maxSurge=0")
         self.assertIn("Up to 2 Server processes", bounded)
 

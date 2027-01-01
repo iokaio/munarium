@@ -19,7 +19,8 @@
 //! (`replica_fleet.rs`, migration 0087): the report sets `observed_replicas`
 //! to the live heartbeats of this replica's deployment environment beside the
 //! configured `MUNARIUM_REPLICA_COUNT`, and warns when more are live than
-//! configured. A failed heartbeat read is `unavailable` with a null count,
+//! configured. It also lists the replicas that stopped reporting without
+//! signing off. A failed heartbeat read is `unavailable` with a null count,
 //! never 0. A v1.4 process writes no heartbeat, so it is not counted; fewer
 //! live than configured is therefore shown but not a warning. The memory
 //! store is single-replica by validation and reports itself.
@@ -127,8 +128,8 @@ pub struct ReplicaMembership {
     pub status: String,
     /// `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID`: the scope of the heartbeats.
     pub environment_id: String,
-    /// True when more replicas are live than `replica_count` states: some
-    /// fleet-wide changes then wait. Null when unavailable.
+    /// True when more replicas are live than `replica_count` states: the
+    /// database connections are planned for that number. Null when unavailable.
     pub exceeds_configured: Option<bool>,
     /// True when the answering replica and a live heartbeat disagree on the
     /// MCP generation policy. Null when membership is unavailable.
@@ -141,8 +142,21 @@ pub struct ReplicaMembership {
     /// Omitted when no file is in use or membership is unavailable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_set_policy_mismatch: Option<bool>,
+    /// True when live replicas name different tenants in
+    /// `MUNARIUM_QUOTA_OPERATORS`. Omitted when none does or when unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_configuration_mismatch: Option<bool>,
+    /// Live replicas that run without the operator of an active quota. They
+    /// count requests and uploads, and need a restart with the setting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota_setting_missing: Vec<String>,
     /// The live replicas, ordered by instance id. Empty when unavailable.
     pub replicas: Vec<crate::replica_fleet::LiveReplica>,
+    /// Replicas that stopped reporting in the last 10 minutes without signing
+    /// off. Changes that every replica must support wait for them. Omitted
+    /// when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed: Vec<crate::replica_fleet::LiveReplica>,
     /// A short reason when `status` is `unavailable`.
     pub reason: Option<String>,
 }
@@ -194,10 +208,13 @@ pub fn membership_report(
     local_policy_digest: Option<&str>,
     local_tool_sets_digest: Option<&str>,
     set_policy: Option<&str>,
-    read: Result<Vec<crate::replica_fleet::LiveReplica>>,
+    read: Result<crate::replica_fleet::KnownReplicas>,
 ) -> ReplicaMembership {
     match read {
-        Ok(replicas) => ReplicaMembership {
+        Ok(crate::replica_fleet::KnownReplicas {
+            live: replicas,
+            unconfirmed,
+        }) => ReplicaMembership {
             status: "observed".into(),
             environment_id,
             exceeds_configured: Some(replicas.len() as u64 > u64::from(configured)),
@@ -222,6 +239,17 @@ pub fn membership_report(
                     .iter()
                     .any(|r| r.mcp_tool_sets_file_sha256.as_deref() != local_tool_sets_digest)
             }),
+            quota_configuration_mismatch: quota_mismatch(&replicas),
+            quota_setting_missing: replicas
+                .iter()
+                .filter(|r| {
+                    r.capabilities
+                        .iter()
+                        .any(|c| c == crate::replica_fleet::QUOTA_SETTING_MISSING)
+                })
+                .map(|r| r.replica_id.clone())
+                .collect(),
+            unconfirmed,
             replicas,
             reason: None,
         },
@@ -234,6 +262,9 @@ pub fn membership_report(
                 mcp_generation_policy_mismatch: None,
                 mcp_tool_sets_file_mismatch: None,
                 mcp_set_policy_mismatch: None,
+                quota_configuration_mismatch: None,
+                quota_setting_missing: Vec::new(),
+                unconfirmed: Vec::new(),
                 replicas: Vec::new(),
                 reason: Some(match e {
                     KernelError::Storage(m) if m == "replica heartbeat read timed out" => m,
@@ -242,6 +273,20 @@ pub fn membership_report(
             }
         }
     }
+}
+
+/// Whether live replicas have different quota configurations; `None` when none
+/// has one.
+fn quota_mismatch(replicas: &[crate::replica_fleet::LiveReplica]) -> Option<bool> {
+    let all: std::collections::BTreeSet<Option<&String>> = replicas
+        .iter()
+        .map(|r| {
+            r.capabilities
+                .iter()
+                .find(|c| c.starts_with(crate::quotas::CAPABILITY))
+        })
+        .collect();
+    (all.len() > 1 || all.iter().any(Option::is_some)).then_some(all.len() > 1)
 }
 
 fn builder_enabled() -> bool {
@@ -331,7 +376,7 @@ pub async fn op_scale_report(state: &AppState, tenant: &str) -> ScaleReport {
             .set_policy
             .as_ref()
             .map(|p| p.digest.as_str()),
-        crate::replica_fleet::live_replicas(state).await,
+        crate::replica_fleet::known(state).await,
     );
     ScaleReport {
         next_cursor: None,
@@ -481,7 +526,7 @@ pub fn health_section(report: &ScaleReport) -> String {
         ));
     } else if m.exceeds_configured == Some(true) {
         note.push_str(&format!(
-            r#"<div class="notice" role="alert">warning: {} replicas are live but MUNARIUM_REPLICA_COUNT is {}. Quota changes, large vocabularies and the adoption of larger document defaults wait until both numbers agree.</div>"#,
+            r#"<div class="notice" role="alert">warning: {} replicas are live but MUNARIUM_REPLICA_COUNT is {}. The connections of the database are planned for that number.</div>"#,
             m.replicas.len(),
             report.replica_count
         ));
@@ -491,6 +536,22 @@ pub fn health_section(report: &ScaleReport) -> String {
             r#"<div class="notice" role="alert">warning: {}.</div>"#,
             esc(&warning)
         ));
+    }
+    for r in &m.unconfirmed {
+        note.push_str(&format!(
+            r#"<div class="notice">Replica {} on {} stopped reporting {:.0} s ago without signing off. Quotas, large vocabularies, larger document defaults and console sessions cannot be enabled until it reports again, 10 minutes have passed or an operator runs <code>munarium-server replicas confirm-stopped</code>.</div>"#,
+            esc(&r.replica_id),
+            esc(&r.instance_id),
+            r.seconds_since_heartbeat
+        ));
+    }
+    if !m.quota_setting_missing.is_empty() {
+        note.push_str(&format!(
+            r#"<div class="notice" role="alert">warning: a tenant has a quota, but MUNARIUM_QUOTA_OPERATORS does not name its operator on {}. The quota is counted there. Restart with the setting.</div>"#,
+            esc(&m.quota_setting_missing.join(", "))
+        ));
+    } else if m.quota_configuration_mismatch == Some(true) {
+        note.push_str(r#"<div class="notice" role="alert">warning: live replicas disagree on MUNARIUM_QUOTA_OPERATORS. Quotas cannot be set until they agree.</div>"#);
     }
     if m.mcp_generation_policy_mismatch == Some(true) {
         note.push_str(
@@ -577,7 +638,7 @@ mod tests {
     use super::*;
 
     fn report(queue: Option<Result<BuildQueueBacklog>>) -> ScaleReport {
-        let membership = membership_report("env".into(), 2, None, None, None, Ok(Vec::new()));
+        let membership = membership_report("env".into(), 2, None, None, None, known(Vec::new()));
         ScaleReport {
             next_cursor: None,
             instance_id: "pod-<a>".into(),
@@ -610,6 +671,47 @@ mod tests {
         }
     }
 
+    fn known(
+        live: Vec<crate::replica_fleet::LiveReplica>,
+    ) -> Result<crate::replica_fleet::KnownReplicas> {
+        Ok(crate::replica_fleet::KnownReplicas {
+            live,
+            unconfirmed: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn replicas_without_the_same_quota_setting_are_named() {
+        let with = |name: &str, capabilities: &[&str]| {
+            let mut r = live(name);
+            r.capabilities = capabilities.iter().map(|c| (*c).to_owned()).collect();
+            r
+        };
+        let health = |replicas| {
+            let mut scale = report(None);
+            scale.replica_membership =
+                membership_report("env".into(), 2, None, None, None, known(replicas));
+            (health_section(&scale), scale.replica_membership)
+        };
+        let (_, none) = health(vec![live("a"), live("b")]);
+        assert_eq!(none.quota_configuration_mismatch, None);
+        let (_, same) = health(vec![
+            with("a", &["quotas-v1/x"]),
+            with("b", &["quotas-v1/x"]),
+        ]);
+        assert_eq!(same.quota_configuration_mismatch, Some(false));
+        let (html, other) = health(vec![with("a", &["quotas-v1/x"]), live("b")]);
+        assert_eq!(other.quota_configuration_mismatch, Some(true));
+        assert!(
+            html.contains("disagree on MUNARIUM_QUOTA_OPERATORS"),
+            "{html}"
+        );
+        // One replica alone is enough to miss the operator of a quota.
+        let (html, alone) = health(vec![with("a", &["quota-setting-missing"])]);
+        assert_eq!(alone.quota_setting_missing, ["r-a"]);
+        assert!(html.contains("does not name its operator on r-a"), "{html}");
+    }
+
     fn live(instance: &str) -> crate::replica_fleet::LiveReplica {
         crate::replica_fleet::LiveReplica {
             replica_id: format!("r-{instance}"),
@@ -639,7 +741,7 @@ mod tests {
             None,
             digest.as_deref(),
             None,
-            Ok(vec![configured.clone(), other]),
+            known(vec![configured.clone(), other]),
         );
         assert_eq!(
             scale.replica_membership.mcp_tool_sets_file_mismatch,
@@ -653,11 +755,11 @@ mod tests {
             None,
             digest.as_deref(),
             None,
-            Ok(vec![configured.clone(), live("older")]),
+            known(vec![configured.clone(), live("older")]),
         );
         assert_eq!(with_old_replica.mcp_tool_sets_file_mismatch, Some(true));
         let local_without_file =
-            membership_report("env".into(), 1, None, None, None, Ok(vec![configured]));
+            membership_report("env".into(), 1, None, None, None, known(vec![configured]));
         assert_eq!(local_without_file.mcp_tool_sets_file_mismatch, Some(true));
 
         let unavailable = membership_report(
@@ -681,10 +783,10 @@ mod tests {
             None,
             None,
             None,
-            Ok(vec![live("a"), live("b")]),
+            known(vec![live("a"), live("b")]),
         );
         assert_eq!(two.exceeds_configured, Some(false));
-        let one = membership_report("env".into(), 2, None, None, None, Ok(vec![live("a")]));
+        let one = membership_report("env".into(), 2, None, None, None, known(vec![live("a")]));
         assert_eq!(
             one.exceeds_configured,
             Some(false),
@@ -696,7 +798,7 @@ mod tests {
             None,
             None,
             None,
-            Ok(vec![live("a"), live("b"), live("<c>")]),
+            known(vec![live("a"), live("b"), live("<c>")]),
         );
         assert_eq!(three.exceeds_configured, Some(true));
         let mut r = report(None);
@@ -743,7 +845,7 @@ mod tests {
                 None,
                 None,
                 None,
-                Ok(Vec::new())
+                known(Vec::new())
             )),
             Some(0),
             "an observed empty fleet is 0"

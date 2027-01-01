@@ -11475,7 +11475,7 @@ async fn operator_set_pg_pages_unknown_work_across_equal_times() {
 
 #[tokio::test]
 async fn lifecycle_heartbeat_preserves_policy_and_expires_after_drain() {
-    use crate::replica_fleet::{beat, large_vocabularies, live_replicas, HEARTBEAT_INTERVAL};
+    use crate::replica_fleet::{beat, live_replicas, vocabulary_obstacle, HEARTBEAT_INTERVAL};
     use std::time::Duration;
     // Starting listeners checks active quotas across the database. This
     // replica must not inherit another test's operator requirements.
@@ -11503,7 +11503,7 @@ async fn lifecycle_heartbeat_preserves_policy_and_expires_after_drain() {
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !large_vocabularies(&state, pool).await.unwrap() {
+        while vocabulary_obstacle(&state, pool).await.unwrap().is_some() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -11553,14 +11553,16 @@ async fn lifecycle_heartbeat_preserves_policy_and_expires_after_drain() {
             "circuit":"closed","consecutive_failures":0})
     );
 
-    // Keep the old state alive past a renewal. A detached heartbeat would
-    // make the old replica live again and prevent the new one serving alone.
-    assert!(!large_vocabularies(&next, pool).await.unwrap());
-    sqlx::query("UPDATE server_replica_heartbeats SET expires_at=now()-interval '1 second' WHERE environment_id=$1 AND replica_id=$2")
-        .bind(&tenant).bind(&state.fleet.replica_id).execute(pool).await.unwrap();
-    tokio::time::sleep(HEARTBEAT_INTERVAL + Duration::from_secs(1)).await;
-    assert!(large_vocabularies(&next, pool).await.unwrap());
-    assert!(!large_vocabularies(&state, pool).await.unwrap());
+    // The old state signed off after its workers stopped. Keep it alive past
+    // a renewal: a detached heartbeat would bring it back.
+    for wait in [Duration::ZERO, HEARTBEAT_INTERVAL + Duration::from_secs(1)] {
+        tokio::time::sleep(wait).await;
+        let live = live_replicas(&next).await.unwrap();
+        assert_eq!(live.len(), 1, "{live:?}");
+        assert_eq!(live[0].replica_id, next.fleet.replica_id);
+        assert_eq!(vocabulary_obstacle(&next, pool).await.unwrap(), None);
+    }
+    assert!(vocabulary_obstacle(&state, pool).await.unwrap().is_some());
 }
 
 #[tokio::test]

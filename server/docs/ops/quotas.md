@@ -16,12 +16,14 @@ credentials count against the tenant only.
    hexadecimal SHA-256 fingerprints of the exact token bytes, without
    the `Bearer ` prefix or a newline. Keep the token private. Never grant
    a tenant manager access to its operator's credential.
-3. Configure the same selection and `MUNARIUM_REPLICA_COUNT` on every
-   replica. Restart them and wait until every process serving the database
-   is reporting a live heartbeat for the same deployment environment.
-   Drain older processes before activation. The set operation checks the
-   live replica count and the quota capability for the selected tenants.
-   A stopped heartbeat alone cannot prevent an old binary receiving traffic.
+3. Configure the same selection on every replica and restart them. The set
+   operation checks that every live replica of the deployment environment
+   reports the quota capability for the selected tenants. Their number does
+   not matter. If a replica stopped reporting without signing off, the
+   operation is refused for 10 minutes or until you
+   [confirm that it has stopped](clustering.md#replicas-that-stop-or-lose-contact).
+   Drain processes of earlier versions before the first quota. A stopped
+   heartbeat alone cannot prevent an old binary receiving traffic.
 4. Before a rollback, clear the quotas while the new processes are still
    running. A process that finds active values for tenants outside its
    configuration refuses startup.
@@ -34,7 +36,10 @@ credential for the same tenant, select its fingerprint on every replica,
 restart and use the new credential to clear the limits before removing
 the operator.
 
-With no operators configured, admission does no quota SQL. On an enabled
+With no operators configured, admission does no quota SQL while the replica
+reports to the others. After it
+[lost contact](clustering.md#replicas-that-stop-or-lose-contact) it counts
+like an enabled process. On an enabled
 process each eligible request reads current policy and PostgreSQL time,
 including for tenants without a policy.
 A database error returns the usual storage error, including on a replica
