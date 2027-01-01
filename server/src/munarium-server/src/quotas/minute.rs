@@ -69,12 +69,40 @@ impl Refusal {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Balance {
+    held: Held,
+    /// The policy has issued all of this minute. Issued units never come
+    /// back, so this stays true for its minute and revision.
+    exhausted: bool,
+}
+
+enum Spent {
+    Yes,
+    /// The policies have to be asked for more.
+    No,
+    /// Seconds until the next minute.
+    Refused(u64),
+}
+
 #[derive(Default)]
 struct Balances {
     /// By tenant and application.
-    held: HashMap<(String, String), Held>,
+    held: HashMap<(String, String), Balance>,
     /// The refill of a tenant that runs or has others waiting for it.
     refills: HashMap<String, Weak<tokio::sync::Mutex<()>>>,
+}
+
+impl Balances {
+    fn make_room(&mut self, new: usize, keep: impl Fn(&(String, String)) -> bool) {
+        if self.held.len() + new > 1024 {
+            self.held.retain(|subject, _| keep(subject));
+        }
+    }
+}
+
+fn until_next(seconds: i64) -> u64 {
+    (60 - seconds % 60) as u64
 }
 
 /// The locks of the stripes are never held across a wait.
@@ -93,21 +121,42 @@ impl Cache {
     }
 
     /// Uses one unit of each policy, or none if one of them has no unit left.
-    fn spend(&self, tenant: &str, policies: &[Policy]) -> bool {
+    fn spend(&self, tenant: &str, policies: &[Policy]) -> Spent {
         let mut balances = self.of(tenant);
-        if policies
-            .iter()
-            .any(|p| p.unspent(&balances.held, tenant) == 0)
-        {
-            return false;
-        }
+        let mut spent = Spent::Yes;
         for policy in policies {
-            let subject = (tenant.to_owned(), policy.application_id.clone());
-            if let Some(held) = balances.held.get_mut(&subject) {
-                held.left -= 1;
+            match policy.balance(&balances.held, tenant) {
+                Some(b) if b.held.left > 0 => {}
+                Some(b) if b.exhausted => return Spent::Refused(until_next(policy.seconds)),
+                _ => spent = Spent::No,
             }
         }
-        true
+        if let Spent::Yes = spent {
+            for policy in policies {
+                let subject = (tenant.to_owned(), policy.application_id.clone());
+                if let Some(balance) = balances.held.get_mut(&subject) {
+                    balance.held.left -= 1;
+                }
+            }
+        }
+        spent
+    }
+
+    /// Remembers that a policy has issued all of its minute.
+    fn exhaust(&self, tenant: &str, refused: &Refill) {
+        let mut balances = self.of(tenant);
+        balances.make_room(1, |(t, _)| t == tenant);
+        balances.held.insert(
+            (tenant.to_owned(), refused.application_id.clone()),
+            Balance {
+                held: Held {
+                    minute: refused.minute,
+                    revision: refused.revision,
+                    left: 0,
+                },
+                exhausted: true,
+            },
+        );
     }
 
     /// A refill draws for the tenant too, so a tenant has one at a time.
@@ -131,10 +180,10 @@ impl Cache {
             if units.iter().any(|(taken, _)| taken == subject) {
                 continue;
             }
-            let held = balances
+            let balance = balances
                 .held
                 .get_mut(&(tenant.to_owned(), subject.to_owned()));
-            if let Some(held) = held.filter(|held| held.left > 0) {
+            if let Some(held) = balance.map(|b| &mut b.held).filter(|held| held.left > 0) {
                 held.left -= 1;
                 units.push((subject.to_owned(), Held { left: 1, ..*held }));
             }
@@ -172,29 +221,25 @@ impl Reserved<'_> {
         self.units.clear();
         let mut balances = self.cache.of(self.tenant);
         // Evict before inserting, while preserving both subjects of this call.
-        if balances.held.len() + refills.len() > 1024 {
-            balances
-                .held
-                .retain(|(t, a), _| t == self.tenant && (a.is_empty() || a == app));
-        }
+        balances.make_room(refills.len(), |(t, a)| {
+            t == self.tenant && (a.is_empty() || a == app)
+        });
         for refill in refills.into_iter().filter(|r| r.granted > 0) {
-            let granted = Held {
-                minute: refill.minute,
-                revision: refill.revision,
-                left: refill.granted - 1,
+            let mut granted = Balance {
+                held: Held {
+                    minute: refill.minute,
+                    revision: refill.revision,
+                    left: refill.granted - 1,
+                },
+                exhausted: false,
             };
-            balances
-                .held
-                .entry((self.tenant.to_owned(), refill.application_id))
-                .and_modify(|held| {
-                    let same = (held.minute, held.revision) == (granted.minute, granted.revision);
-                    let kept = if same { held.left } else { 0 };
-                    *held = Held {
-                        left: granted.left + kept,
-                        ..granted
-                    };
-                })
-                .or_insert(granted);
+            let subject = (self.tenant.to_owned(), refill.application_id);
+            if let Some(Balance { held, .. }) = balances.held.get(&subject) {
+                if (held.minute, held.revision) == (refill.minute, refill.revision) {
+                    granted.held.left += held.left;
+                }
+            }
+            balances.held.insert(subject, granted);
         }
         Ok(())
     }
@@ -207,7 +252,8 @@ impl Drop for Reserved<'_> {
         }
         let mut balances = self.cache.of(self.tenant);
         for (subject, unit) in self.units.drain(..) {
-            if let Some(held) = balances.held.get_mut(&(self.tenant.to_owned(), subject)) {
+            let balance = balances.held.get_mut(&(self.tenant.to_owned(), subject));
+            if let Some(Balance { held, .. }) = balance {
                 if (held.minute, held.revision) == (unit.minute, unit.revision) {
                     held.left += 1;
                 }
@@ -220,21 +266,25 @@ impl Drop for Reserved<'_> {
 struct Policy {
     application_id: String,
     revision: i64,
-    minute: i64,
+    /// The time of the database at this read.
+    seconds: i64,
 }
 
 impl Policy {
-    fn unspent(&self, held: &HashMap<(String, String), Held>, tenant: &str) -> i64 {
+    fn balance<'a>(
+        &self,
+        held: &'a HashMap<(String, String), Balance>,
+        tenant: &str,
+    ) -> Option<&'a Balance> {
         held.get(&(tenant.to_owned(), self.application_id.clone()))
-            .filter(|b| b.minute == self.minute && b.revision == self.revision)
-            .map_or(0, |b| b.left)
+            .filter(|b| (b.held.minute, b.held.revision) == (self.seconds / 60, self.revision))
     }
 }
 
 async fn policies(db: &mut PgConnection, tenant: &str, app: &str) -> Result<Vec<Policy>> {
     sqlx::query_as(
         "SELECT application_id,revision,
-        floor(extract(epoch FROM statement_timestamp()))::bigint/60 AS minute
+        floor(extract(epoch FROM statement_timestamp()))::bigint AS seconds
         FROM quota_policies WHERE tenant_id=$1 AND application_id IN ('',$2)
         AND quota=$3 AND ceiling IS NOT NULL ORDER BY application_id",
     )
@@ -273,14 +323,19 @@ impl Quotas {
         // No lock is held while this waits. Requests with units left do not
         // wait for each other or for a refill.
         let policies = policies(&mut *connection().await?, tenant, app).await?;
-        if policies.is_empty() || self.cache.spend(tenant, &policies) {
-            return Ok(());
+        let spend = || match self.cache.spend(tenant, &policies) {
+            Spent::Yes => Some(Ok(())),
+            Spent::Refused(wait) => Some(Err(Refusal::Limit(MINUTE, wait))),
+            Spent::No => None,
+        };
+        if let Some(decision) = spend() {
+            return decision;
         }
         let refill = self.cache.refill(tenant);
         let _turn = refill.lock().await;
-        // The refill of another request can have been enough for this one.
-        if self.cache.spend(tenant, &policies) {
-            return Ok(());
+        // The refill of another request can have decided this one.
+        if let Some(decision) = spend() {
+            return decision;
         }
         let mut db = connection().await?;
         let reserved = self.cache.reserve(tenant, app);
@@ -296,7 +351,8 @@ impl Quotas {
         .await
         .map_err(refill_error)?;
         if let Some(refused) = refills.iter().find(|r| r.refused) {
-            return Err(Refusal::Limit(MINUTE, (60 - refused.seconds % 60) as u64));
+            self.cache.exhaust(tenant, refused);
+            return Err(Refusal::Limit(MINUTE, until_next(refused.seconds)));
         }
         reserved.spend(app, refills)?;
         Ok(())

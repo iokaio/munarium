@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The refill of the minute quota in one statement (migration 0144), on a
+//! The refill of the minute quota in one statement (migration 0159), on a
 //! database that held policies before it. The clock is a row of the test.
 
 use munarium_store_pg::quota::{lock, refill, Held, Refill};
@@ -82,7 +82,7 @@ async fn check(options: PgConnectOptions) {
     let pool = PgPool::connect_with(options).await.unwrap();
     let all: Migrator = sqlx::migrate!("./migrations");
     let mut before: Migrator = sqlx::migrate!("./migrations");
-    before.migrations.to_mut().retain(|m| m.version < 144);
+    before.migrations.to_mut().retain(|m| m.version < 159);
     before.run(&pool).await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO quota_policies(tenant_id,application_id,quota,ceiling,revision,window_id,issued,grants)
@@ -101,7 +101,7 @@ async fn check(options: PgConnectOptions) {
          CREATE TABLE test_clock.now AS SELECT 6000::bigint AS at;
          CREATE FUNCTION test_clock.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE
           AS 'SELECT to_timestamp(at) FROM test_clock.now';
-         ALTER FUNCTION quota_refill SET search_path=test_clock,public,pg_catalog;",
+         ALTER FUNCTION quota_draw SET search_path=test_clock,public,pg_catalog;",
     )
     .execute(&pool)
     .await
@@ -147,10 +147,33 @@ async fn check(options: PgConnectOptions) {
     assert_eq!(rows, [row("", 2, 101, 8, false)]);
     assert_eq!(counts(&pool).await[0], (101, 8, 1));
 
+    // Large blocks shrink at the end and add up to the limit exactly.
+    sqlx::raw_sql(
+        "UPDATE quota_policies SET ceiling=180000,revision=3
+         WHERE tenant_id='lake' AND application_id='' AND quota='requests_per_minute';
+         UPDATE test_clock.now SET at=6120",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (mut blocks, mut issued) = (Vec::new(), 0);
+    loop {
+        let rows = refill(&mut db, "lake", "", None, None).await.unwrap();
+        if rows[0].refused {
+            break;
+        }
+        issued += rows[0].granted;
+        blocks.push(rows[0].granted);
+    }
+    assert_eq!((blocks[0], blocks[blocks.len() - 2]), (300, 8));
+    assert!(blocks.is_sorted_by(|a, b| a >= b));
+    assert!(blocks.len() < 800, "{}", blocks.len());
+    assert_eq!(issued, 180_000);
+
     let rows = behind(
         &pool,
         None,
-        "UPDATE quota_policies SET ceiling=NULL,revision=3 WHERE tenant_id='lake'",
+        "UPDATE quota_policies SET ceiling=NULL,revision=4 WHERE tenant_id='lake'",
     )
     .await;
     assert_eq!(rows, []);

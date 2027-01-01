@@ -173,16 +173,22 @@ rolls back activation. Other tenants have independent locks.
 ## Understand current use and refusals
 
 Replicas draw blocks from one PostgreSQL counter per subject and UTC
-minute. Each block contains the smaller of the remaining capacity and
-one sixteenth of the limit rounded down, bounded to two through eight
-requests. A tenant and an application draw together in one statement.
-A replica spends its own grants locally. No grant can increase total
-issued capacity above the limit in effect when issued.
+minute. Up to a limit of 4,800, a block contains one sixteenth of the
+limit rounded down, bounded to two through eight requests. Above it, a
+block grows to 1/600 of the limit, a tenth of a second of it. It is never
+larger than 1/32 of the remaining capacity or eight requests, whichever
+is more, and never exceeds the remaining capacity. A tenant and an
+application draw together in one statement. A replica spends its own
+grants locally. No grant can increase total issued capacity above the
+limit in effect when issued. When the limit is used up, a replica
+remembers that until the next minute or the next change of the limit.
 
-`used` counts issued units. Each live replica can hold up to seven unused
-units per subject. A replica may refuse early while others hold those
-units. A restart, eviction or policy revision can strand up to seven
-more per discarded balance. A lost commit acknowledgment, or a caller
+`used` counts issued units. Each live replica can hold up to one block
+less one request unused per subject. A replica may refuse early while
+others hold those units. With even traffic that is about eight requests
+per replica. Above a limit of 4,800, with uneven traffic, it is at most
+1/600 of the limit per replica. A restart, eviction or policy revision can strand
+as much again per discarded balance. A lost commit acknowledgment, or a caller
 that leaves during a draw, can strand a whole block. Stranded units
 expire at the next minute. Lowering a value below already issued use
 stops new grants and invalidates old balances.

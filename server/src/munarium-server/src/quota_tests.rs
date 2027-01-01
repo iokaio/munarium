@@ -272,6 +272,59 @@ async fn quota_reads_of_one_tenant_run_side_by_side() {
     assert_eq!(issued, 128);
 }
 
+/// A limit that is used up stays so until the next minute or the next change.
+#[tokio::test]
+async fn quota_refusals_of_one_minute_send_one_refill() {
+    let Some((_db, tenant, states)) = fixture_with(1, Some(8)).await else {
+        return;
+    };
+    let state = &states[0];
+    let pool = state.pg_pool().unwrap();
+    let router = crate::rest::router(state.clone());
+    sqlx::raw_sql(
+        "CREATE SEQUENCE refills;
+         ALTER FUNCTION quota_draw RENAME TO quota_draw_kept;
+         CREATE FUNCTION quota_draw(text,text,bigint,bigint,bigint,bigint,bigint,bigint)
+         RETURNS TABLE (application_id text, revision bigint, ceiling bigint,
+             minute bigint, seconds bigint, granted bigint, refused boolean)
+         LANGUAGE sql VOLATILE AS
+         $$SELECT nextval('refills'); SELECT * FROM quota_draw_kept($1,$2,$3,$4,$5,$6,$7,$8)$$",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    fresh_window(state, 10).await;
+    let set = request(&router, "PUT", "/v1/quotas", "operator", minute(4, 0)).await;
+    assert_eq!(set.0, 200);
+    let charge = |n: usize| {
+        let mut jobs = tokio::task::JoinSet::new();
+        for _ in 0..n {
+            let (state, tenant) = (state.clone(), tenant.clone());
+            jobs.spawn(async move { state.quotas.charge(&state, &tenant, "").await });
+        }
+        jobs.join_all()
+    };
+    let admitted = charge(30).await.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(admitted, 4);
+    for refused in charge(30).await {
+        let Err(crate::quotas::Refusal::Limit(crate::quotas::MINUTE, wait)) = refused else {
+            panic!("the limit is used up");
+        };
+        assert!((1..=60).contains(&wait));
+    }
+    let refills: i64 = sqlx::query_scalar("SELECT last_value FROM refills")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    // Two blocks of two, and one refusal for the other 56 requests.
+    assert_eq!(refills, 3);
+
+    let set = request(&router, "PUT", "/v1/quotas", "operator", minute(6, 1)).await;
+    assert_eq!(set.0, 200);
+    let admitted = charge(30).await.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(admitted, 2);
+}
+
 /// The check of an application token names the application, so the quota
 /// reads the token once. Nothing of it is kept for the next request.
 #[tokio::test]
@@ -362,11 +415,15 @@ async fn quota_changes_preserve_issued_grants_and_require_current_authority() {
         .bind(&tenant).fetch_all(pool).await.unwrap();
     assert_eq!(changes.len(), 4);
     assert_eq!(changes[1], ("operator".into(), 2, Some(0), Some(2)));
-    sqlx::query("UPDATE quota_policies SET window_id=window_id-1 WHERE tenant_id=$1")
-        .bind(&tenant)
-        .execute(pool)
-        .await
-        .unwrap();
+    // As if the next minute had begun. The revision ends the refusal that the
+    // Server remembers for the present one.
+    sqlx::query(
+        "UPDATE quota_policies SET window_id=window_id-1,revision=revision+1 WHERE tenant_id=$1",
+    )
+    .bind(&tenant)
+    .execute(pool)
+    .await
+    .unwrap();
     state.quotas.charge(state, &tenant, "").await.unwrap();
     pool.close().await;
     let e = state.quotas.charge(state, &tenant, "").await.unwrap_err();
@@ -1493,13 +1550,17 @@ async fn quota_stream_retains_admission_when_both_windows_change() {
             "outstanding reservations are not committed use"
         );
     }
-    // Simulate moving both windows without changing the machine clock.
-    sqlx::query("UPDATE quota_policies SET window_id=window_id-1 WHERE tenant_id=$1 AND quota=$2")
-        .bind(&tenant)
-        .bind(MINUTE)
-        .execute(pool)
-        .await
-        .unwrap();
+    // Simulate moving both windows without changing the machine clock. The
+    // revision ends the refusal that the second replica remembers.
+    sqlx::query(
+        "UPDATE quota_policies SET window_id=window_id-1,revision=revision+1
+         WHERE tenant_id=$1 AND quota=$2",
+    )
+    .bind(&tenant)
+    .bind(MINUTE)
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE quota_holds SET day_id=day_id-1 WHERE tenant_id=$1")
         .bind(&tenant)
         .execute(pool)

@@ -49,7 +49,7 @@ pub struct Refill {
 }
 
 /// Draw new blocks for the tenant and the application in one statement
-/// (migration 0144). Read all rows: a failed commit is only reported after them.
+/// (migration 0159). Read all rows: a failed commit is only reported after them.
 pub async fn refill(
     db: &mut PgConnection,
     tenant: &str,
@@ -59,7 +59,7 @@ pub async fn refill(
 ) -> std::result::Result<Vec<Refill>, sqlx::Error> {
     let mut query = sqlx::query_as(
         "SELECT application_id,revision,minute,seconds,granted,refused
-         FROM quota_refill($1,$2,$3,$4,$5,$6,$7,$8)",
+         FROM quota_draw($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind(tenant)
     .bind(app);
