@@ -22,7 +22,15 @@ metadata:
   name: munarium-server
   labels: { app: munarium-server }
 spec:
+  {{- if include "munarium.autoscaling" . }}
+  {{- /* The autoscaler owns the number. Removing the field would make
+  Kubernetes set it to 1, so an upgrade repeats what runs now. */}}
+  {{- with (lookup "apps/v1" "Deployment" .Release.Namespace "munarium-server").spec }}
+  replicas: {{ .replicas }}
+  {{- end }}
+  {{- else }}
   replicas: {{ .Values.replicas }}
+  {{- end }}
   {{- with .Values.strategy }}
   # Rendered only when set. Empty keeps the Kubernetes default (RollingUpdate,
   # 25% surge, 25% unavailable) that v1.4 used. A platform-v1 deployment
@@ -77,6 +85,12 @@ spec:
         fsGroup: 65532
         {{- end }}
         seccompProfile: { type: RuntimeDefault }
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- range . }}
+        {{- toYaml (list (merge (deepCopy .) (dict "labelSelector" (dict "matchLabels" (dict "app" "munarium-server"))))) | nindent 8 }}
+        {{- end }}
+      {{- end }}
       containers:
         - name: munarium-server
           image: "{{ required "image.repository is required: name the image to run, for example docker.io/iokaio/munarium" .Values.image.repository }}:{{ .Values.image.tag }}"
@@ -127,6 +141,10 @@ spec:
             httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
           readinessProbe:
             httpGet: { path: /readyz, port: 8080{{ include "munarium.probeScheme" . }} }
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             {{- include "munarium.scratchMount" . | nindent 12 }}
             {{- if $hasSetPolicy }}

@@ -76,7 +76,11 @@ digest value; use a Helm post-renderer to replace the image with
 | `image.repository` | _(required)_ | server image; `helm install` refuses without it |
 | `image.tag` | `"1.6.0"` | image tag — the update lever |
 | `replicas` | `2` | server pods |
-| `providerReplicaCount` | _(omitted)_ | `MUNARIUM_REPLICA_COUNT`. Above 1 it arms the cluster startup checks. Omitted: no entry is rendered, as in v1.4. `auto`: `replicas`, plus `builder.replicas` when the builder group is enabled. A positive integer: that number. Anything else fails the render. See [replica count](#replica-count-and-provider-limits) |
+| `providerReplicaCount` | _(omitted)_ | `MUNARIUM_REPLICA_COUNT`: the most Server processes that may share the database. Omitted or `auto`: `replicas`, or `autoscaling.maxReplicas` with the autoscaler, plus `builder.replicas` when the builder group is enabled. A positive integer: that number. Anything else fails the render. See [replica count](#replica-count-and-provider-limits) |
+| `resources` | `{}` | container resources of the serving pods, rendered verbatim. Without a memory limit Server uses 1 GiB for large requests, with one half of the limit, but at least 1 GiB. The program and its caches come on top, so set a limit of `2Gi` or more |
+| `autoscaling.*` | disabled | autoscaler of the serving pods. See [more serving pods](#more-serving-pods) |
+| `podDisruptionBudget.*` | disabled | how many serving pods a planned disruption may stop at once: `maxUnavailable` (`1`) or `minAvailable` |
+| `topologySpreadConstraints` | `[]` | spread of the serving pods over nodes or zones, rendered verbatim. An entry without a `labelSelector` gets the one of the serving pods |
 | `strategy` | `{}` | Deployment update strategy, rendered verbatim when set. Empty keeps the Kubernetes default (RollingUpdate, 25% surge) |
 | `downloadDiskBytes` | `17179869184` | `MUNARIUM_DOWNLOAD_DISK_BYTES` of each Server pod: the node disk, in bytes, that simultaneous raw uploads and original downloads may take. Only this budget limits them. The pod's `/tmp` is a disk-backed `emptyDir` whose own limit, 1 GiB higher, normally does not count these files. See [temporary disk](#temporary-disk) |
 | `mcp.setPolicy` | `null` | Optional [MCP collection policy](../../../docs/ops/mcp.md#collection-policy). The chart mounts the same read-only file on serving and builder pods and rolls both groups on changes. |
@@ -214,36 +218,30 @@ All Server pods count the RPM and TPM limits of a provider configuration
 together in PostgreSQL
 ([provider limits](../../../docs/ops/clustering.md#provider-limits)), however
 many pods there are. Before 1.7.0 each pod divided them by
-`MUNARIUM_REPLICA_COUNT`. A count above 1 makes startup refuse a memory ledger
-or memory source store. The binary default is 1. Without the value the chart
-renders no count, as in v1.4, and these checks stay off. `providerReplicaCount`
-controls it
+`MUNARIUM_REPLICA_COUNT`.
+
+`MUNARIUM_REPLICA_COUNT` states the most Server processes that may share the
+database, without the extra pods of an update. Above 1 Server refuses to start
+with a memory ledger or memory source store. The binary default is 1.
+`providerReplicaCount` controls it
 ([design](../../../docs/design/scale-out.md#helm-installation-upgrade-and-rollback)):
 
-| Setting | Rendered on every pod | Use |
-|---|---|---|
-| omitted (bare chart) | nothing | v1.4 behavior. A count supplied by a post-render or `kubectl set env` override keeps its effect |
-| `auto` | `replicas`, plus `builder.replicas` when `builder.enabled` (at least 1) | the [production profile](values-production.yaml). Every Server process counts once: a serving pod that also builds through an override is one process, and each separate builder is one more |
-| a positive integer | that integer | a fixed number, even when it differs from `replicas` |
+| Setting | Rendered on every pod |
+|---|---|
+| omitted or `auto` | `replicas`, or `autoscaling.maxReplicas` with the autoscaler, plus `builder.replicas` when `builder.enabled` (at least 1). A serving pod that also builds through an override is one process, and each separate builder is one more |
+| a positive integer | that integer, even when it differs from `replicas` |
 
-**Fresh production install.** Pass `-f deploy/helm/munarium/values-production.yaml`
-with your own values. Two pods each run with count 2. Keep the profile in the values of every later
-upgrade.
-
-**Upgrade a v1.4 release with its original values.** Omit the key. The
-chart then renders no count, like the v1.4 chart for the same values, so
-each pod keeps its previous effective count, ordinarily 1. `--reuse-values`
-carries the v1.4 chart's values, which lack both new keys; both read as
-omitted.
-
-**Migrate that release to the production profile.** First confirm shared
-stores (PostgreSQL ledger and a shared source store), pool capacity for the
-peak live pod count, and the surge allowance. If a count is currently
-supplied by an override, remove the override and set the equivalent chart
-value in the same change. Then upgrade with the profile and wait for the
-rollout. Check that `munarium_replica_count` on every pod's `/metrics` reports
-the expected count, and that the console Health page shows it. A storage
-refusal at startup means the storage configuration must be fixed first.
+**Upgrade from an earlier release.** Charts before 1.7.0 rendered no count when
+the value was omitted, so two pods each ran with count 1. Now they run with 2.
+`--reuse-values` gives the same result. If a post-render or `kubectl set env`
+override supplies the count, remove it and set `providerReplicaCount` in the
+same change. First confirm shared stores (PostgreSQL ledger and a shared source
+store) and pool capacity for the peak live pod count. Check that
+`munarium_replica_count` on every pod's `/metrics` reports the expected count,
+and that the console Health page shows it. A storage refusal at startup means
+the storage configuration must be fixed first. One serving pod and one builder
+count as 2, and then `MUNARIUM_ARTIFACT_DAMAGE_REPLICAS=single` is refused at
+startup too.
 
 **Surge.** The default RollingUpdate adds one pod above `replicas` during a
 rollout. It needs its own PostgreSQL connections, but it does not add to the
@@ -253,16 +251,18 @@ serving capacity during the rollout.
 
 **platform-v1.** The platform authority profile requires one Server process
 and a count of 1; startup refuses any other count, even with shared storage.
-Set `replicas: 1`, `providerReplicaCount: 1` (or `auto`) and
+Set `replicas: 1`, `providerReplicaCount: 1` and
 `strategy: {type: Recreate}`, so Kubernetes stops the old pod before starting
 its replacement. A count of 1 on a multi-pod deployment hides the extra
 processes from the startup guard, so never raise `replicas` on this profile.
+The render fails when the autoscaler is enabled together with this strategy or
+this count.
 
 **Roll back.** Restore the prior values, post-render overrides and chart
 revision together (`helm rollback` restores all three for a Helm-managed
-release). The v1.4 chart ignores `providerReplicaCount` and renders no count,
-so its pods return to count 1 and each uses the full provider limit. If a count
-of 2 is still required, carry it through a deployment override on the v1.4 chart.
+release). Charts before 1.7.0 render no count unless the value is set,
+so their pods return to count 1 and each uses the full provider limit. If a
+count of 2 is still required, carry it through a deployment override.
 Drain or limit provider work during the transition and check the effective
 count on each pod before resuming traffic.
 
@@ -271,6 +271,42 @@ aggregate admissions at steady state and during surge, two upgrades and a
 rollback ([SCALE-1-T1](../../../docs/design/scale-out.md#scale-1-t1)). The
 rendering cases are checked by `scripts/test_helm_chart.py` from the
 repository root.
+
+## More serving pods
+
+Everything here is optional. The [production profile](values-production.yaml)
+sets resources, a disruption budget and a spread over nodes.
+
+**Resources.** The profile asks for one processor and 2 GiB of memory for each
+serving pod, with a memory limit of 4 GiB and no processor limit. If your nodes
+have less room, the pods stay pending: lower the requests. Kubernetes schedules
+by the requests, and the autoscaler measures the load against them.
+
+**Autoscaler.** `autoscaling.enabled: true` creates a HorizontalPodAutoscaler
+from `minReplicas` (2) to `maxReplicas` (6). The cluster needs a metrics server.
+The chart then no longer writes a fixed number of pods: an upgrade repeats the
+number that runs at that moment. `helm template` and tools that render without
+the cluster write no number, and Kubernetes may then go to one pod until the
+autoscaler acts. Let such a tool ignore `spec.replicas` of the Deployment.
+
+- `targetCPUUtilizationPercentage` (70) compares the used processor time with
+  `resources.requests.cpu`. A Server that waits for the database, a model
+  provider or storage uses little processor time, so this target does not see
+  that it is busy. In that case add your own metric in `autoscaling.metrics`,
+  for example `munarium_admission_slots_in_use` against
+  `munarium_admission_slots` through a metrics adapter. More pods do not help a database at its limit.
+- `targetMemoryUtilizationPercentage` (off) is rarely useful. Server keeps
+  memory for reuse, so the use does not fall with the load.
+- `behavior` and `metrics` are rendered verbatim (`autoscaling/v2`).
+
+**Database connections.** Each Server process has its own pool. The notes after
+an install add up the serving pods at their maximum, the builders and the extra
+pods of an update. PostgreSQL's `max_connections` must be higher than that sum
+([pool math](../../../docs/ops/clustering.md#pool-math)).
+
+**Disruption budget.** It applies to planned disruptions such as a node drain,
+not to updates, which follow `strategy`. With one serving pod,
+`maxUnavailable: 1` allows the only pod to stop.
 
 ## Temporary disk
 

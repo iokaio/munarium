@@ -1,32 +1,67 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */}}
 {{/*
-The MUNARIUM_REPLICA_COUNT value to render, or "" to render none (SCALE-1).
+The MUNARIUM_REPLICA_COUNT value: the most Server processes that may share the
+database, without the extra pods of an update. Every Server group renders it.
 
-providerReplicaCount omitted, null or "": "" -- the v1.4 chart rendered no
-entry, so an upgrade with the original values, and any count supplied by a
-post-render or `kubectl set env` override, keeps its effect.
-"auto": the Server processes the chart runs: the serving replicas plus, when
-the optional builder group is enabled (SCALE-2), the builder replicas. A
-serving pod that also builds (through an override) is one process and counts
-once. A zero-replica deployment runs no process, and the count is still at
-least 1.
+providerReplicaCount omitted, null, "" or "auto": the serving replicas, or the
+most that the autoscaler may start, plus the builder replicas when that group
+is enabled (SCALE-2). A serving pod that also builds (through an override) is
+one process and counts once. The count is at least 1.
 A positive integer: that fixed number, even when it differs from replicas.
 Anything else fails the render rather than starting pods that refuse to boot.
-Every Server group renders the same value.
 */}}
 {{- define "munarium.providerReplicaCount" -}}
-{{- $v := .Values.providerReplicaCount -}}
-{{- if or (kindIs "invalid" $v) (and (kindIs "string" $v) (eq $v "")) -}}
-{{- else if and (kindIs "string" $v) (eq $v "auto") -}}
+{{- $v := "auto" -}}
+{{- if and (not (kindIs "invalid" .Values.providerReplicaCount)) (ne (toString .Values.providerReplicaCount) "") -}}
+{{- $v = toString .Values.providerReplicaCount -}}
+{{- end -}}
+{{- if and (include "munarium.autoscaling" .) (eq $v "1") -}}
+{{- fail "autoscaling cannot be used with providerReplicaCount=1, the count of a single Server process such as platform-v1" -}}
+{{- end -}}
+{{- if eq $v "auto" -}}
 {{- $builders := 0 -}}
 {{- if include "munarium.builderEnabled" . -}}
 {{- $builders = include "munarium.builderReplicas" . | int -}}
 {{- end -}}
-{{- max 1 (add (int .Values.replicas) $builders) -}}
-{{- else if regexMatch "^[1-9][0-9]*$" (toString $v) -}}
-{{- toString $v -}}
+{{- max 1 (add (include "munarium.maxReplicas" . | int) $builders) -}}
+{{- else if regexMatch "^[1-9][0-9]*$" $v -}}
+{{- $v -}}
 {{- else -}}
-{{- fail (printf "providerReplicaCount must be omitted, \"auto\" or a positive integer; got %v" $v) -}}
+{{- fail (printf "providerReplicaCount must be omitted, \"auto\" or a positive integer; got %s" $v) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "true" when the serving pods have an autoscaler (1.7.0), else "". */}}
+{{- define "munarium.autoscaling" -}}
+{{- if (.Values.autoscaling | default dict).enabled -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/* The most serving pods outside an update. */}}
+{{- define "munarium.maxReplicas" -}}
+{{- if include "munarium.autoscaling" . -}}
+{{- int (dig "maxReplicas" 6 .Values.autoscaling) -}}
+{{- else -}}
+{{- int .Values.replicas -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+How many pods an update adds to a group of `replicas`. Takes a list of the
+number and the strategy. Kubernetes uses 25% and rounds a percentage up.
+*/}}
+{{- define "munarium.surge" -}}
+{{- $strategy := index . 1 | default dict -}}
+{{- if eq (dig "type" "" $strategy) "Recreate" -}}
+0
+{{- else -}}
+{{- $surge := toString (dig "rollingUpdate" "maxSurge" "25%" $strategy) -}}
+{{- if hasSuffix "%" $surge -}}
+{{- div (add (mul (index . 0 | int) (trimSuffix "%" $surge | int)) 99) 100 -}}
+{{- else -}}
+{{- int $surge -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -275,13 +310,8 @@ compute settings, the builder group its role settings.
 {{- if (.Values.mcp | default dict).generationPolicy }}
 - { name: MUNARIUM_MCP_GENERATION_POLICY, value: /etc/munarium/mcp-generation/policy.json }
 {{- end }}
-{{- $replicaCount := include "munarium.providerReplicaCount" . }}
-{{- if $replicaCount }}
-# providerReplicaCount (SCALE-1): above 1 it arms the cluster
-# startup checks. Absent when the value is omitted, as in the v1.4
-# chart.
-- { name: MUNARIUM_REPLICA_COUNT, value: {{ $replicaCount | quote }} }
-{{- end }}
+# The most Server processes that may share the database.
+- { name: MUNARIUM_REPLICA_COUNT, value: {{ include "munarium.providerReplicaCount" . | quote }} }
 {{- if .Values.sourceStore.account }}
 - { name: MUNARIUM_SOURCE_STORE, value: az }
 - { name: MUNARIUM_AZURE_STORAGE_ACCOUNT, value: {{ .Values.sourceStore.account | quote }} }

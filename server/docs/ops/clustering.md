@@ -105,19 +105,19 @@ docker compose --profile cluster up
 # gateway on :8443 round-robins REST and gRPC across compose-a / compose-b
 ```
 
-**On Kubernetes** the Helm chart renders `MUNARIUM_REPLICA_COUNT` only when
-`providerReplicaCount` is set. The bare chart omits it, as v1.4 did, so two
-default pods run with the cluster checks off. The production profile
-(`values-production.yaml`) sets `auto`, which renders the replica count. See the
-[chart's replica-count section](../../deploy/helm/munarium/README.md#replica-count-and-provider-limits)
-for upgrade, migration, `platform-v1` and rollback.
+**On Kubernetes** the Helm chart renders `MUNARIUM_REPLICA_COUNT` as the most
+Server processes that may run: `replicas`, or the maximum of the autoscaler,
+plus the builders. It can also create an autoscaler, a disruption budget and a
+spread over nodes for the serving pods. See the chart's sections on the
+[replica count](../../deploy/helm/munarium/README.md#replica-count-and-provider-limits)
+and on [more serving pods](../../deploy/helm/munarium/README.md#more-serving-pods).
 
 **Separate builders (SCALE-2).** `builder.enabled: true` adds a
 `munarium-builder` Deployment with its own replicas, resources and drain
 bound. It runs the build-job worker (`MUNARIUM_DATASTORE_BUILDER=enabled`),
 reports plane `builder`, starts no direct gRPC listener and is selected by no
-Service or gateway route, so builds and queries scale independently. With
-`auto`, both groups render `replicas + builder.replicas`. Add a builder by
+Service or gateway route, so builds and queries scale independently. Both
+groups render `replicas + builder.replicas`. Add a builder by
 raising `builder.replicas`; drain one by lowering it. See the
 [chart's builder group](../../deploy/helm/munarium/README.md#builder-group).
 
@@ -312,9 +312,7 @@ the sweep's next run logs nothing.
 
 ## What clustering does NOT include yet (design-only, architecture.md)
 
-pgcat transaction pooling · watermark-routed replica reads · HPA/PDB
-profiles (the Helm chart had its first validated install 2026-08-18 on
-kind — its README carries the evidence — but no HPA/PDB objects exist in
-it) · database-per-tenant cells · runbook execution off the
+pgcat transaction pooling · watermark-routed replica reads ·
+database-per-tenant cells · runbook execution off the
 request path (tracked follow-up: today a long index build holds its HTTP
 request open on the executing instance).

@@ -109,6 +109,14 @@ for registry availability, digests and public signing instructions. The detailed
   stays off until its own containment check, its load test and the accuracy
   evaluation have passed. Limits and results of other tables do not change.
 
+- The Helm chart can give the serving pods resources, an autoscaler, a
+  disruption budget and a spread over nodes. All of it is optional. The
+  production profile sets resources, the budget and the spread, so check that
+  your nodes have room for them. The chart now always states the number of
+  Server processes in `MUNARIUM_REPLICA_COUNT`; before, it did so only with
+  `providerReplicaCount`. Remove an override of that variable and use the
+  value. See [more serving pods](deploy/helm/munarium/README.md#more-serving-pods).
+
 - All replicas now count the `rpm` and `tpm` limits of a provider configuration
   together in PostgreSQL. Each replica used to enforce its own share, or the
   whole limit when `MUNARIUM_REPLICA_COUNT` was not set, as with the plain Helm

@@ -67,7 +67,7 @@ collection or document count is established here.
   and a consistent `MUNARIUM_REPLICA_COUNT`. Keep
   `MUNARIUM_REGISTRY_TTL_SECS` positive. Budget all serving and builder
   pools, runbook lock connections and rollout surge against database capacity.
-  The chart's `providerReplicaCount: auto` includes its builder group; its
+  The chart's replica count includes its builder group; its
   bare default omits that setting. Follow the
   [replica-count rules](../../server/deploy/helm/munarium/README.md#replica-count-and-provider-limits).
 - **Size admission with the database.** Tune `MUNARIUM_DB_MAX_CONNS`,

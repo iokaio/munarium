@@ -74,9 +74,10 @@ kubectl -n munarium rollout status deployment/munarium-server
 ```
 
 For production, also pass `-f deploy/helm/munarium/values-production.yaml` on
-install and on every upgrade. It sets `providerReplicaCount: auto`, so each pod
-refuses per-process storage. Without it the chart renders no `MUNARIUM_REPLICA_COUNT`, as v1.4 did.
-Before adding the profile to an existing release, read the
+install and on every upgrade. It sets resources, a disruption budget and a
+spread over nodes for the serving pods. The chart states the number of Server
+processes in `MUNARIUM_REPLICA_COUNT`, and above 1 Server refuses per-process
+storage. Before upgrading a release from before 1.7.0, read the
 [chart's replica-count section](../../deploy/helm/munarium/README.md#replica-count-and-provider-limits).
 
 The private values file must set `staticTokens` to your comma-separated
@@ -139,8 +140,7 @@ kubectl -n munarium rollout status deployment/munarium-server
 
 or set `image.tag` back to the previous value and upgrade. Restore the prior
 values and any post-render or `kubectl set env` overrides with the chart
-revision: a rollback to a chart without `providerReplicaCount` removes the
-rendered `MUNARIUM_REPLICA_COUNT`. Before 1.7.0 each pod then uses the full
+revision: a rollback to a chart from before 1.7.0 can remove the rendered `MUNARIUM_REPLICA_COUNT`. Before 1.7.0 each pod then uses the full
 provider limit. Migrations are
 additive-only, but read the candidate release's compatibility and rollback
 instructions before reusing its database with an older binary. Server 1.1.1

@@ -7,6 +7,21 @@
 # It sets only what differs from the bare chart. Image, tokens, storage and
 # identity remain yours to supply.
 
-# Arm the cluster startup checks (shared ledger and source store required).
-# With the default two replicas each pod sees MUNARIUM_REPLICA_COUNT=2.
-providerReplicaCount: auto
+# What the scheduler keeps free for a serving pod, and the memory at which the
+# pod is stopped. Server uses up to half of that limit for large requests.
+# There is no processor limit, because it would only slow down short peaks.
+# Measure your own load and adjust both.
+resources:
+  requests: { cpu: "1", memory: 2Gi }
+  limits: { memory: 4Gi }
+
+# A node drain stops one serving pod at a time.
+podDisruptionBudget:
+  enabled: true
+
+# Prefer different nodes for the serving pods. They still start when there are
+# not enough nodes.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway

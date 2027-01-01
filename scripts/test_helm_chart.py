@@ -12,8 +12,8 @@ count across both groups, the drain bound and staging volumes. When the
 `v1.4.0` tag is reachable, legacy values must also render byte for byte as
 the v1.4.0 chart renders them, apart from the 1.6.0 transport change: with
 the explicit opt-out `tls.enabled=false`, the only differences are the
-`MUNARIUM_TLS=disabled` entry, the dropped capabilities, the temporary
-disk and the gateway's routes, whose own cases cover them. The Restricted
+`MUNARIUM_TLS=disabled` entry, dropped capabilities, temporary disk,
+replica count and gateway routes. Each has its own checks. The Restricted
 cases hold every pod of the chart against the Pod Security Standard of that
 name. The TLS cases cover the 1.6.0 default (the
 certificate Secret, the probes' scheme, the group-readable key, the gateway's
@@ -21,6 +21,9 @@ backend verification), values without a `tls` key, and the opt-out. The
 compute worker cases cover the disabled default, what the worker's pod gets
 and does not get, Server's four settings, and the smallest amounts. The
 temporary disk cases cover a writable /tmp in every Server pod and its budget.
+The scaling cases cover the serving pods' resources, autoscaler, disruption
+budget and spread. Two of them answer helm from a small local stand-in for the
+Kubernetes API, because helm renders notes and looks up objects only there.
 
 Limits: this proves what the chart renders, not what a cluster does with it.
 Startup guards, effective provider shares, surge, rollback, and adding and
@@ -39,6 +42,8 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 
@@ -130,25 +135,23 @@ class McpPolicyTests(unittest.TestCase):
 
 @unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
 class ProviderReplicaCountTests(unittest.TestCase):
-    def test_bare_chart_keeps_the_v14_omission(self):
+    def test_the_chart_always_states_the_number_of_processes(self):
         doc = deployment()
         self.assertIn("replicas: 2", doc)
-        self.assertEqual(replica_env(doc), [])
+        self.assertEqual(replica_env(doc), ["2"])
         self.assertNotIn("strategy:", doc)
+        self.assertEqual(replica_env(deployment("--set", "replicas=3")), ["3"])
+        self.assertEqual(replica_env(deployment("--set", "replicas=0")), ["1"])
+        self.assertEqual(replica_env(deployment("-f", str(PRODUCTION))), ["2"])
 
-    def test_keys_absent_under_reuse_values_render_as_omitted(self):
+    def test_keys_absent_under_reuse_values_read_as_auto(self):
         # `--reuse-values` from a v1.4 release carries the v1.4 chart's values,
         # which have neither key. Null deletes the new defaults the same way.
-        doc = deployment("--set", "providerReplicaCount=null", "--set", "strategy=null")
-        self.assertEqual(replica_env(doc), [])
-        self.assertNotIn("strategy:", doc)
-        doc = deployment("--set-string", "providerReplicaCount=")
-        self.assertEqual(replica_env(doc), [])
-
-    def test_production_profile_renders_the_serving_count(self):
-        self.assertEqual(replica_env(deployment("-f", str(PRODUCTION))), ["2"])
-        self.assertEqual(replica_env(deployment("-f", str(PRODUCTION), "--set", "replicas=3")), ["3"])
-        self.assertEqual(replica_env(deployment("-f", str(PRODUCTION), "--set", "replicas=0")), ["1"])
+        for count in (["--set", "providerReplicaCount=null"], ["--set-string", "providerReplicaCount="],
+                      ["--set", "providerReplicaCount=auto"]):
+            doc = deployment(*count, "--set", "strategy=null")
+            self.assertEqual(replica_env(doc), ["2"])
+            self.assertNotIn("strategy:", doc)
 
     def test_explicit_and_mismatched_integers_render_verbatim(self):
         self.assertEqual(replica_env(deployment("--set", "providerReplicaCount=2")), ["2"])
@@ -267,7 +270,9 @@ class BuilderGroupTests(unittest.TestCase):
             self.assertNotIn(line, serving)
 
     def test_enabling_the_builder_leaves_the_serving_group_unchanged(self):
-        for extra in ([], ["--set", "providerReplicaCount=4"], ["--set", "replicas=3"]):
+        # Only the number of processes that share the database grows.
+        for extra in (["--set", "providerReplicaCount=4"],
+                      ["--set", "providerReplicaCount=4", "--set", "replicas=3"]):
             before = named(documents(*extra), "Deployment", "munarium-server")
             after = named(documents(*BUILDER, *extra), "Deployment", "munarium-server")
             self.assertEqual(after, before, extra)
@@ -301,9 +306,9 @@ class BuilderGroupTests(unittest.TestCase):
                          (["1"], ["1"]))
         # A disabled group runs no process and is not counted.
         self.assertEqual(counts(*prod, "--set", "builder.replicas=5"), (["2"], None))
-        # A fixed integer is the same divisor on both groups; omission renders none.
+        # A fixed integer is the same on both groups; omission counts as auto.
         self.assertEqual(counts(*BUILDER, "--set", "providerReplicaCount=7"), (["7"], ["7"]))
-        self.assertEqual(counts(*BUILDER), ([], []))
+        self.assertEqual(counts(*BUILDER), (["3"], ["3"]))
 
     def test_drain_bound_and_counts_are_validated(self):
         for args, message in (
@@ -402,7 +407,7 @@ class LegacyUpgradeTests(unittest.TestCase):
             # 1.6.0 serves TLS by default, on Server and on the gateway; the
             # v1.4 render is reproduced only with both explicit opt-outs. The
             # only differences are Server's opt-out entry with its comment, the
-            # dropped capabilities, the temporary disk and the gateway's routes.
+            # dropped capabilities, temporary disk, stated count and gateway routes.
             pinned = ["--set", "image.tag=1.4.0"]
             for extra in (
                 pinned,
@@ -418,7 +423,7 @@ class LegacyUpgradeTests(unittest.TestCase):
                 self.assertEqual(before.returncode, 0, before.stderr)
                 self.assertEqual(after.returncode, 0, after.stderr)
                 expected = without_dropped_capabilities(without_tls_opt_out(after.stdout))
-                expected = without_temporary_disk(expected)
+                expected = without_replica_count(without_temporary_disk(expected))
                 expected = without_http2_name(expected)
                 self.assertEqual(without_routes(expected), without_routes(before.stdout), extra)
                 self.assertNotEqual(render(*extra).stdout, before.stdout, "TLS is the default")
@@ -449,6 +454,16 @@ def without_routes(rendered: str) -> str:
     """The render without the gateway's routes and the limit for silent streams."""
     kinds = re.compile(r"^kind: (HTTPRoute|GRPCRoute|BackendTrafficPolicy)$", re.M)
     return "---\n".join(d for d in rendered.split("---\n") if not kinds.search(d))
+
+
+def without_replica_count(rendered: str) -> str:
+    """The render without the number of Server processes."""
+    rendered, found = re.subn(
+        r" *# The most Server processes that may share the database\.\n"
+        r" *- \{ name: MUNARIUM_REPLICA_COUNT, value: \"\d+\" \}\n", "", rendered)
+    if found != 1:
+        raise AssertionError("expected one MUNARIUM_REPLICA_COUNT in the render")
+    return rendered
 
 
 def without_dropped_capabilities(rendered: str) -> str:
@@ -1114,6 +1129,184 @@ class ComposeGatewayTests(unittest.TestCase):
             clusters = re.findall(r"^\s+cluster: (\w+)\n\s+timeout: 0s$", text, re.M)
             self.assertEqual(clusters, ["munarium_grpc", "munarium_rest"], name)
             self.assertIn("stream_idle_timeout: 3600s", text, name)
+
+
+class Cluster(ThreadingHTTPServer):
+    """Answers what `helm install --dry-run` asks a cluster for. `running` is
+    the replica count of the Deployment that exists, or None."""
+
+    KINDS = {
+        "v1": {"services": "Service", "configmaps": "ConfigMap"},
+        "apps/v1": {"deployments": "Deployment"},
+        "policy/v1": {"poddisruptionbudgets": "PodDisruptionBudget"},
+        "autoscaling/v2": {"horizontalpodautoscalers": "HorizontalPodAutoscaler"},
+        "postgresql.cnpg.io/v1": {"clusters": "Cluster"},
+        "gateway.networking.k8s.io/v1": {
+            "gatewayclasses": "GatewayClass", "gateways": "Gateway",
+            "httproutes": "HTTPRoute", "grpcroutes": "GRPCRoute",
+        },
+        "gateway.networking.k8s.io/v1alpha3": {"backendtlspolicies": "BackendTLSPolicy"},
+    }
+
+    def __init__(self, running: int | None):
+        objects = {"/version": {"major": "1", "minor": "31", "gitVersion": "v1.31.0"}}
+        groups = []
+        for api, kinds in self.KINDS.items():
+            group = api.rpartition("/")[0]
+            if group:
+                version = {"groupVersion": api, "version": api.rpartition("/")[2]}
+                groups.append({"name": group, "versions": [version], "preferredVersion": version})
+            objects[f"/apis/{api}" if group else f"/api/{api}"] = {
+                "kind": "APIResourceList", "groupVersion": api,
+                "resources": [
+                    {"name": name, "kind": kind, "namespaced": name != "gatewayclasses", "verbs": ["get"]}
+                    for name, kind in kinds.items()
+                ],
+            }
+        objects["/api"] = {"kind": "APIVersions", "versions": ["v1"]}
+        objects["/apis"] = {"kind": "APIGroupList", "apiVersion": "v1", "groups": groups}
+        if running is not None:
+            path = "/apis/apps/v1/namespaces/munarium/deployments/munarium-server"
+            objects[path] = {
+                "apiVersion": "apps/v1", "kind": "Deployment",
+                "metadata": {
+                    "name": "munarium-server", "namespace": "munarium",
+                    "labels": {"app.kubernetes.io/managed-by": "Helm"},
+                    "annotations": {"meta.helm.sh/release-name": "munarium",
+                                    "meta.helm.sh/release-namespace": "munarium"},
+                },
+                "spec": {"replicas": running},
+            }
+
+        class Answer(BaseHTTPRequestHandler):
+            def do_GET(self):
+                found = objects.get(self.path.split("?")[0])
+                body = json.dumps(found or {"kind": "Status", "status": "Failure",
+                                            "reason": "NotFound", "code": 404}).encode()
+                self.send_response(200 if found else 404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        super().__init__(("127.0.0.1", 0), Answer)
+
+    def install(self, *args: str) -> str:
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+        try:
+            out = subprocess.run(
+                [HELM, "install", "munarium", str(CHART), "--namespace", "munarium",
+                 "--dry-run=server", "--disable-openapi-validation",
+                 "--kube-apiserver", f"http://127.0.0.1:{self.server_port}", *BASE, *args],
+                capture_output=True, text=True, encoding="utf-8", check=False,
+            )
+        finally:
+            self.shutdown()
+            self.server_close()
+        if out.returncode != 0:
+            raise AssertionError(out.stderr)
+        return out.stdout
+
+
+@unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
+class ScalingTests(unittest.TestCase):
+    AUTO = ("-f", str(PRODUCTION), "--set", "autoscaling.enabled=true")
+
+    def test_nothing_is_rendered_without_the_values(self):
+        names = ("resources", "autoscaling", "podDisruptionBudget", "topologySpreadConstraints")
+        absent = [part for name in names for part in ("--set", f"{name}=null")]
+        plain = render().stdout
+        self.assertEqual(plain, render(*absent).stdout)
+        for text in ("Autoscaler", "PodDisruptionBudget", "topologySpread", "resources:"):
+            self.assertNotIn(text, plain)
+
+    def test_the_production_profile_reserves_resources_and_spreads_the_pods(self):
+        docs = documents("-f", str(PRODUCTION))
+        pods = named(docs, "Deployment", "munarium-server")
+        self.assertIn("  replicas: 2\n", pods)
+        for text in ('cpu: "1"', "memory: 2Gi", "memory: 4Gi", "whenUnsatisfiable: ScheduleAnyway"):
+            self.assertIn(text, pods)
+        spread = pods.split("topologySpreadConstraints:")[1].split("containers:")[0]
+        self.assertIn("app: munarium-server", spread)
+        budget = named(docs, "PodDisruptionBudget", "munarium-server")
+        self.assertIn("maxUnavailable: 1", budget)
+        self.assertIn("matchLabels: { app: munarium-server }", budget)
+
+    def test_the_autoscaler_owns_the_number_of_serving_pods(self):
+        docs = documents(*self.AUTO, "--set", "builder.enabled=true")
+        pods = named(docs, "Deployment", "munarium-server")
+        self.assertNotIn("\n  replicas:", pods)
+        # It declares several processes, for the checks at the start.
+        self.assertEqual(replica_env(pods), ["7"])
+        self.assertIn("\n  replicas: 1\n", named(docs, "Deployment", "munarium-builder"))
+        scaler = named(docs, "HorizontalPodAutoscaler", "munarium-server")
+        self.assertIn("kind: Deployment, name: munarium-server", scaler)
+        self.assertIn("minReplicas: 2\n  maxReplicas: 6\n", scaler)
+        self.assertIn("name: cpu, target: { type: Utilization, averageUtilization: 70 }", scaler)
+        bare = deployment("--set", "autoscaling.enabled=true",
+                          "--set", "autoscaling.targetCPUUtilizationPercentage=0",
+                          "--set", "autoscaling.metrics[0].type=Pods")
+        self.assertEqual(replica_env(bare), ["6"])
+
+    def test_an_upgrade_keeps_the_number_that_the_autoscaler_chose(self):
+        for running in (2, 5):
+            out = Cluster(running).install(*self.AUTO)
+            pods = next(d for d in out.split("\n---\n") if "\nkind: Deployment\n" in d)
+            self.assertIn(f"\n  replicas: {running}\n", pods)
+        fixed = Cluster(5).install("-f", str(PRODUCTION))
+        self.assertIn("\n  replicas: 2\n", fixed)
+
+    def test_other_metrics_and_limits_render_verbatim(self):
+        docs = documents(
+            *self.AUTO, "--set", "autoscaling.targetCPUUtilizationPercentage=0",
+            "--set", "autoscaling.targetMemoryUtilizationPercentage=80",
+            "--set", "autoscaling.metrics[0].type=Pods",
+            "--set", "autoscaling.metrics[0].pods.metric.name=waiting_requests",
+            "--set", "autoscaling.behavior.scaleDown.stabilizationWindowSeconds=600",
+            "--set", "podDisruptionBudget.maxUnavailable=null",
+            "--set", "podDisruptionBudget.minAvailable=50%",
+        )
+        scaler = named(docs, "HorizontalPodAutoscaler", "munarium-server")
+        for text in ("name: memory, target:", "averageUtilization: 80", "name: waiting_requests",
+                     "stabilizationWindowSeconds: 600"):
+            self.assertIn(text, scaler)
+        self.assertNotIn("name: cpu", scaler)
+        budget = named(docs, "PodDisruptionBudget", "munarium-server")
+        self.assertIn("minAvailable: 50%", budget)
+        self.assertNotIn("maxUnavailable", budget)
+
+    def test_settings_that_cannot_work_fail_the_render(self):
+        for message, settings in (
+            ("platform-v1", ("strategy.type=Recreate",)),
+            ("platform-v1", ("providerReplicaCount=1",)),
+            ("resources.requests.cpu", ("resources=null",)),
+            ("resources.requests.memory", ("resources.requests.memory=null",
+                                           "autoscaling.targetMemoryUtilizationPercentage=80")),
+            ("must be at least 1", ("autoscaling.minReplicas=7",)),
+            ("must be at least 1", ("autoscaling.minReplicas=0",)),
+            ("needs a processor or memory target", ("autoscaling.targetCPUUtilizationPercentage=0",)),
+            ("exactly one of", ("podDisruptionBudget.minAvailable=1",)),
+        ):
+            with self.subTest(settings=settings):
+                out = render(*self.AUTO, *(p for s in settings for p in ("--set", s)))
+                self.assertNotEqual(out.returncode, 0)
+                self.assertIn(message, out.stderr)
+
+    def test_the_notes_add_up_the_database_connections(self):
+        def notes(*args: str) -> str:
+            return " ".join(Cluster(None).install(*args).split("\nNOTES:\n")[1].split())
+
+        self.assertIn("Up to 3 Server processes", notes())
+        self.assertIn("together 30, and", notes())
+        # Six serving pods and a quarter more in an update, one builder and one more.
+        full = notes(*self.AUTO, "--set", "builder.enabled=true")
+        self.assertIn("Up to 10 Server processes can run at the same time: 6 serving, 1 building and 3 more", full)
+        self.assertIn("together 100, and", full)
+        bounded = notes("--set", "strategy.rollingUpdate.maxSurge=0")
+        self.assertIn("Up to 2 Server processes", bounded)
 
 
 if __name__ == "__main__":
