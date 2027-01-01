@@ -3470,7 +3470,22 @@ mod tests {
 
     #[cfg(feature = "code-mode")]
     #[tokio::test]
+    async fn code_mode_credential_preview_without_worker_hides_compute() {
+        check_credential_preview(None).await;
+    }
+
+    #[cfg(feature = "code-mode")]
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires isolated PostgreSQL")]
     async fn code_mode_credential_preview_rechecks_switch_and_scopes() {
+        let (_db, url) = crate::quota_tests::isolated_database()
+            .await
+            .expect("MUNARIUM_TEST_DATABASE_URL must be set to run this test");
+        check_credential_preview(Some(url)).await;
+    }
+
+    #[cfg(feature = "code-mode")]
+    async fn check_credential_preview(url: Option<String>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sets.json");
         let write = |on: bool| {
@@ -3480,8 +3495,14 @@ mod tests {
         }).to_string()).unwrap()
         };
         write(true);
+        let mut config = test_config(static_auth());
+        let with_worker = url.is_some();
+        if with_worker {
+            config.store = StoreKind::Postgres;
+            config.database_url = url;
+        }
         let settings = crate::mcp::McpSettings {
-            compute: Some(crate::mcp_compute::test_config()),
+            compute: with_worker.then(crate::mcp_compute::test_config),
             ..crate::mcp::McpSettings::from_lookup(|k| match k {
                 "MUNARIUM_MCP" | "MUNARIUM_MCP_TOOL_SETS" => Some("enabled".into()),
                 "MUNARIUM_MCP_TOOL_SETS_FILE" => Some(path.to_string_lossy().into_owned()),
@@ -3489,9 +3510,7 @@ mod tests {
             })
             .unwrap()
         };
-        let state = AppState::new_with_mcp(test_config(static_auth()), settings)
-            .await
-            .unwrap();
+        let state = AppState::new_with_mcp(config, settings).await.unwrap();
         let csrf = csrf_for(&state, "m");
         for grant in [false, true] {
             let mut scopes = vec!["mcp".into(), "evidence_read".into()];
@@ -3528,7 +3547,7 @@ mod tests {
                     .find(|s| s.contains("<code>/mcp/evidence</code>"))
                     .unwrap();
                 assert!(row.contains("get_evidence"));
-                assert_eq!(row.contains("compute_evidence"), grant && on);
+                assert_eq!(row.contains("compute_evidence"), with_worker && grant && on);
             }
         }
         std::fs::write(&path, br#"{"version":1,"sets":[],"compute_evidence":[{"tenant":"t","enabled":true,"changed_by":"file-canary","decision_id":"dec"}]}"#).unwrap();

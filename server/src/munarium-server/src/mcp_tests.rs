@@ -2017,6 +2017,32 @@ async fn a6_a_memory_only_deployment_refuses_every_tool() {
 #[cfg(feature = "code-mode")]
 #[tokio::test]
 async fn code_mode_evidence_set_is_opt_in_and_scope_filtered() {
+    check_evidence_set(None).await;
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "requires isolated PostgreSQL")]
+async fn code_mode_evidence_set_with_queue_exposes_the_scoped_schema() {
+    check_evidence_set(Some(&required_database())).await;
+}
+
+// Run the same access checks with and without a configured worker. Only the
+// PostgreSQL fixture can start the queue and show the tool to a scoped caller.
+#[cfg(feature = "code-mode")]
+async fn file_set_state(url: Option<&str>, mut settings: McpSettings) -> Arc<AppState> {
+    let Some(url) = url else {
+        return mem_state(settings).await;
+    };
+    settings.compute = Some(crate::mcp_compute::test_config());
+    let instance = format!("file-{}", uuid::Uuid::new_v4().simple());
+    tool_sets_pg_app(url, "tenant-m", &instance, settings)
+        .await
+        .0
+}
+
+#[cfg(feature = "code-mode")]
+async fn check_evidence_set(url: Option<&str>) {
     use crate::mcp_tool_sets::{builtin, ToolSetsFile};
     let set = builtin("evidence").expect("compiled evidence set");
     assert_eq!(set.tools, ["get_evidence", "compute_evidence"]);
@@ -2045,12 +2071,14 @@ async fn code_mode_evidence_set_is_opt_in_and_scope_filtered() {
     let mut file = ToolSetsFile::parse(bytes).unwrap();
     file.path = Some(path_name);
     let router = crate::rest::router(
-        mem_state(McpSettings {
-            tool_sets_enabled: true,
-            tool_sets_file: Some(Arc::new(file)),
-            compute: Some(crate::mcp_compute::test_config()),
-            ..enabled()
-        })
+        file_set_state(
+            url,
+            McpSettings {
+                tool_sets_enabled: true,
+                tool_sets_file: Some(Arc::new(file)),
+                ..enabled()
+            },
+        )
         .await,
     );
     let args =
@@ -2109,6 +2137,10 @@ async fn code_mode_evidence_set_is_opt_in_and_scope_filtered() {
         -32602
     );
     let list = rpc_on(&router, path, &reader, "tools/list", json!({})).await;
+    if url.is_none() {
+        assert_eq!(tool_names(&list), ["get_evidence"]);
+        return;
+    }
     assert_eq!(tool_names(&list), ["get_evidence", "compute_evidence"]);
     let entry = &list.body["result"]["tools"][1];
     assert_eq!(
@@ -2247,6 +2279,18 @@ fn previous_catalog_omits_compute_from_saved_sets() {
 #[cfg(feature = "code-mode")]
 #[tokio::test]
 async fn code_mode_switch_requires_a_worker_and_an_operator_decision() {
+    check_file_switch(None).await;
+}
+
+#[cfg(feature = "code-mode")]
+#[tokio::test]
+#[cfg_attr(not(munarium_test_database), ignore = "requires isolated PostgreSQL")]
+async fn code_mode_switch_with_queue_rechecks_the_operator_decision() {
+    check_file_switch(Some(&required_database())).await;
+}
+
+#[cfg(feature = "code-mode")]
+async fn check_file_switch(url: Option<&str>) {
     let tenant = "tenant-m";
     let reader = token_with_sets(
         tenant,
@@ -2269,7 +2313,9 @@ async fn code_mode_switch_requires_a_worker_and_an_operator_decision() {
         {"tenant":tenant,"name":"lab","version":1,"enabled":true,"tools":["compute_evidence","get_evidence"]}]});
     let write = |doc: &Value| std::fs::write(&file, doc.to_string()).unwrap();
     write(&doc);
-    let router = crate::rest::router(mem_state(settings()).await);
+    let initial = mem_state(settings()).await;
+    assert!(!crate::mcp_compute_switch::enabled(&initial, tenant).await);
+    let router = crate::rest::router(initial);
     assert_eq!(
         tool_names(&rpc_on(&router, path, &reader, "tools/list", json!({})).await),
         ["get_evidence"]
@@ -2304,20 +2350,17 @@ async fn code_mode_switch_requires_a_worker_and_an_operator_decision() {
         }
     };
     check_off(without_worker).await;
-    let full = || McpSettings {
-        compute: Some(crate::mcp_compute::test_config()),
-        ..settings()
-    };
     let mcp_off = crate::rest::router(
         mem_state(McpSettings {
             enabled: false,
-            ..full()
+            compute: Some(crate::mcp_compute::test_config()),
+            ..settings()
         })
         .await,
     );
     doc["sets"][0]["enabled"] = json!(false);
     write(&doc);
-    let set_off = crate::rest::router(mem_state(full()).await);
+    let set_off = crate::rest::router(file_set_state(url, settings()).await);
     for method in ["tools/list", "tools/call"] {
         let params = if method == "tools/list" {
             json!({})
@@ -2335,11 +2378,7 @@ async fn code_mode_switch_requires_a_worker_and_an_operator_decision() {
     }
     doc["sets"][0]["enabled"] = json!(true);
     write(&doc);
-    let state = mem_state(McpSettings {
-        compute: Some(crate::mcp_compute::test_config()),
-        ..settings()
-    })
-    .await;
+    let state = file_set_state(url, settings()).await;
     let router = crate::rest::router(state.clone());
     let no_mcp = token_with_sets(
         tenant,
@@ -2360,7 +2399,11 @@ async fn code_mode_switch_requires_a_worker_and_an_operator_decision() {
     }
     for path in ["/mcp/evidence", "/mcp/lab"] {
         let list = rpc_on(&router, path, &reader, "tools/list", json!({})).await;
-        assert_eq!(tool_names(&list), ["get_evidence", "compute_evidence"]);
+        if url.is_some() {
+            assert_eq!(tool_names(&list), ["get_evidence", "compute_evidence"]);
+        } else {
+            assert_eq!(tool_names(&list), ["get_evidence"]);
+        }
         let mut headers = JSON_HEADERS.to_vec();
         headers.push(("mcp-protocol-version", LEGACY));
         let legacy = send_at(
@@ -2394,14 +2437,29 @@ async fn code_mode_switch_requires_a_worker_and_an_operator_decision() {
     assert!(crate::mcp_compute_switch::enabled(&state, tenant).await);
     doc["sets"][0]["enabled"] = json!(false);
     write(&doc);
+    assert!(crate::mcp_compute_switch::read(&state, tenant)
+        .await
+        .is_err());
     check_off(router.clone()).await;
     doc["sets"][0]["enabled"] = json!(true);
     doc.as_object_mut().unwrap().remove("compute_evidence");
     write(&doc);
+    assert!(
+        !crate::mcp_compute_switch::read(&state, tenant)
+            .await
+            .unwrap()
+            .enabled
+    );
     check_off(router.clone()).await;
     std::fs::write(&file, b"{").unwrap();
+    assert!(crate::mcp_compute_switch::read(&state, tenant)
+        .await
+        .is_err());
     check_off(router.clone()).await;
     std::fs::remove_file(file).unwrap();
+    assert!(crate::mcp_compute_switch::read(&state, tenant)
+        .await
+        .is_err());
     check_off(router).await;
     for changes in [
         json!([{"tenant":tenant,"enabled":true}]),
