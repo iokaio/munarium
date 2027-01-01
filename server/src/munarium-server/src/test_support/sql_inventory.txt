@@ -27,6 +27,7 @@ dashboard/settings/stored.rs 3
 datastore_builds.rs 3
 evidence_reads.rs 3
 governance_api.rs 5
+idempotency.rs 2
 inference.rs 12
 ingest_api.rs 17
 interactions.rs 1
@@ -51,7 +52,7 @@ runbooks_api.rs 24
 scale_diagnostics.rs 1
 sessions_api.rs 7
 source_retention_api.rs 2
-state.rs 10
+state.rs 8
 statement_support.rs 1
 storage_api.rs 6
 vocabulary_api.rs 15

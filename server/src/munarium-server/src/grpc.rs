@@ -110,9 +110,10 @@ where
         .await
         .map_err(|e| to_status(&e))?;
     let (guarded, replay) = match admission {
-        crate::command_recovery::Admission::Legacy => {
-            (false, state.idem_check(&tenant, &key, &req_hash).await)
-        }
+        crate::command_recovery::Admission::Legacy => (
+            false,
+            state.idempotency.check(&tenant, &key, &req_hash).await,
+        ),
         crate::command_recovery::Admission::Claimed => (true, Ok(None)),
         crate::command_recovery::Admission::Replay(body) => (true, Ok(Some(body))),
     };
@@ -141,7 +142,8 @@ where
         .map_err(|e| to_status(&e))?;
     } else {
         state
-            .idem_store(&tenant, &key, &req_hash, &hex::encode(msg.encode_to_vec()))
+            .idempotency
+            .store(&tenant, &key, &req_hash, &hex::encode(msg.encode_to_vec()))
             .await;
     }
     Ok(Response::new(msg))

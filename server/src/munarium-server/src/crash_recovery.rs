@@ -199,13 +199,15 @@ async fn command_child() {
     let original = std::fs::read_to_string(harness::dir().join("original-response")).unwrap();
     assert_eq!(
         state
-            .idem_check(&tenant, "p08-command", &hash)
+            .idempotency
+            .check(&tenant, "p08-command", &hash)
             .await
             .unwrap(),
         receipt_exists.then_some(original.clone())
     );
     assert!(state
-        .idem_check("unrelated-p08-tenant", "p08-command", &hash)
+        .idempotency
+        .check("unrelated-p08-tenant", "p08-command", &hash)
         .await
         .unwrap()
         .is_none());
@@ -232,7 +234,10 @@ async fn command_child() {
         "rest:other"
     };
     assert!(matches!(
-        state.idem_check(&tenant, "p08-command", other_hash).await,
+        state
+            .idempotency
+            .check(&tenant, "p08-command", other_hash)
+            .await,
         Err(munarium_core::KernelError::IdempotencyMismatch)
     ));
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_versions WHERE tenant_id=$1")

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! AppState: tenant-scoped store resolution + the idempotency record store.
+//! AppState: tenant-scoped store resolution.
 
 use crate::config::{
     AuthMode, BlobAuthConfig, Config, DocIntelAuthConfig, DocIntelConfig, ServerRole,
@@ -194,6 +194,7 @@ pub struct AppState {
     pub(crate) tokens: crate::capability_tokens::CapabilityTokens,
     /// Interaction capture: the bounded channel to the writer task.
     pub interactions_tx: crate::interactions::InteractionSender,
+    pub idempotency: crate::idempotency::Records,
     documents: Documents,
     pub(crate) evidence_tables: Arc<crate::evidence_tables::EvidenceTables>,
     pub(crate) extraction: Extraction,
@@ -255,11 +256,6 @@ pub struct AppState {
     /// concurrency bound and, in tests, admission fault injection. With
     /// `MUNARIUM_MCP` unset nothing reads it beyond the router's switch.
     pub mcp: crate::mcp::McpRuntime,
-}
-
-pub struct IdemRecord {
-    pub request_hash: String,
-    pub response_json: String,
 }
 
 pub(crate) struct Extraction {
@@ -646,10 +642,6 @@ struct Ledger {
     replicas: Option<Arc<munarium_store_pg::position::ReplicaReads>>,
     /// One more connection, for the heartbeat and the run leases.
     upkeep: Option<sqlx::PgPool>,
-    /// Idempotency records for the MEMORY store only — pg mode is
-    /// table-backed (idempotency_keys, shared across instances and removed
-    /// by `cleanup` after MUNARIUM_IDEMPOTENCY_TTL_SECS).
-    idem: Mutex<HashMap<(String, String), IdemRecord>>,
     /// Chronology rules assets in MEMORY-store mode only (dev/tests); pg
     /// mode persists to the chronology_rules table. (tenant, name) -> yaml.
     chrono_rules_mem: Mutex<HashMap<(String, String), String>>,
@@ -722,7 +714,6 @@ impl Ledger {
             stores,
             replicas,
             upkeep,
-            idem: Default::default(),
             chrono_rules_mem: Default::default(),
         })
     }
@@ -1226,6 +1217,7 @@ impl AppState {
         let admission = crate::admission::Admission::new(admission);
         let audit_memory =
             crate::memory_plan::audit_pool(memory.limit).map_err(KernelError::InvalidInput)?;
+        let idempotency = crate::idempotency::Records::new(ledger.pg_pool().cloned());
         let interactions_tx = crate::interactions::start(
             &workers,
             ledger.pg_pool().cloned(),
@@ -1353,6 +1345,7 @@ impl AppState {
             max_tokens,
             tokens,
             interactions_tx,
+            idempotency,
             documents,
             evidence_tables: crate::evidence_tables::EvidenceTables::new(
                 cache_sizes.evidence.bytes(),
@@ -1978,74 +1971,6 @@ impl AppState {
                 .map(drop);
         }
         self.tokens.check_recorded(access).await
-    }
-
-    /// Idempotency check-or-record. Returns Ok(Some(stored)) on replay,
-    /// Ok(None) when the caller should execute and then `idem_store`.
-    /// Hardening: pg mode is table-backed (idempotency_keys), so replay
-    /// protection survives restarts and is shared across replicas; the
-    /// in-memory map remains the memory-store/dev behavior.
-    pub async fn idem_check(
-        &self,
-        tenant: &str,
-        key: &str,
-        request_hash: &str,
-    ) -> Result<Option<String>> {
-        if let Some(pool) = self.pg_pool() {
-            let row: Option<(String, String)> = sqlx::query_as(
-                "SELECT request_hash, response_body FROM idempotency_keys
-                  WHERE tenant_id = $1 AND key = $2",
-            )
-            .bind(tenant)
-            .bind(key)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| KernelError::Storage(e.to_string()))?;
-            return match row {
-                Some((stored_hash, body)) if stored_hash == request_hash => Ok(Some(body)),
-                Some(_) => Err(KernelError::IdempotencyMismatch),
-                None => Ok(None),
-            };
-        }
-        let map = self.ledger.idem.lock().await;
-        match map.get(&(tenant.to_string(), key.to_string())) {
-            Some(rec) if rec.request_hash == request_hash => Ok(Some(rec.response_json.clone())),
-            Some(_) => Err(KernelError::IdempotencyMismatch),
-            None => Ok(None),
-        }
-    }
-
-    pub async fn idem_store(&self, tenant: &str, key: &str, request_hash: &str, response: &str) {
-        #[cfg(test)]
-        crate::crash_recovery::receipt_barrier(request_hash, response);
-        if let Some(pool) = self.pg_pool() {
-            // Recorded after the command completes (documented retry
-            // contract); a concurrent duplicate keeps the first record.
-            let result = sqlx::query(
-                "INSERT INTO idempotency_keys (tenant_id, key, request_hash, response_body, status_code)
-                 VALUES ($1, $2, $3, $4, 200)
-                 ON CONFLICT (tenant_id, key) DO NOTHING",
-            )
-            .bind(tenant)
-            .bind(key)
-            .bind(request_hash)
-            .bind(response)
-            .execute(pool)
-            .await;
-            if let Err(e) = result {
-                tracing::warn!(error = %e, "idempotency record insert failed");
-            }
-            #[cfg(test)]
-            crate::crash_recovery::barrier("receipt_persisted");
-            return;
-        }
-        self.ledger.idem.lock().await.insert(
-            (tenant.to_string(), key.to_string()),
-            IdemRecord {
-                request_hash: request_hash.to_string(),
-                response_json: response.to_string(),
-            },
-        );
     }
 }
 

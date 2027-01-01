@@ -837,11 +837,15 @@ async fn lifecycle_memory_restarts_with_fresh_readiness_and_registries() {
         let state = memory_state().await;
         assert_eq!(state.interactions_tx.max_capacity(), 1024);
         assert!(state
-            .idem_check("tenant", "key", "hash")
+            .idempotency
+            .check("tenant", "key", "hash")
             .await
             .unwrap()
             .is_none());
-        state.idem_store("tenant", "key", "hash", "stored").await;
+        state
+            .idempotency
+            .store("tenant", "key", "hash", "stored")
+            .await;
         for expected in [200, 503] {
             for app in [
                 crate::ops::router(state.clone()),

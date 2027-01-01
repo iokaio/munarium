@@ -298,7 +298,7 @@ impl<'a> Store<'a> {
         hash: &str,
     ) -> Result<Option<CurationRecord>> {
         let receipt = match self {
-            Self::Mem(_) => state.idem_check(tenant, key, hash).await?,
+            Self::Mem(_) => state.idempotency.check(tenant, key, hash).await?,
             Self::Pg(tx) => {
                 sqlx::query(
                     "SELECT pg_advisory_xact_lock(
@@ -377,7 +377,7 @@ impl<'a> Store<'a> {
         match self {
             Self::Mem(mut mem) => {
                 let t = mem.tenants.get_mut(tenant).ok_or_else(storage)?;
-                state.idem_store(tenant, key, hash, &id).await;
+                state.idempotency.store(tenant, key, hash, &id).await;
                 t.last_id = r.id;
                 t.records.insert(r.id, r.clone());
             }

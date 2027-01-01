@@ -331,7 +331,8 @@ async fn guarded_policy_authority_legacy_replay_scope_and_two_pool_race() {
     .unwrap();
     assert_eq!(
         second
-            .idem_check(&tenant, "race", &legacy_hash)
+            .idempotency
+            .check(&tenant, "race", &legacy_hash)
             .await
             .unwrap(),
         Some(legacy_body)

@@ -246,9 +246,10 @@ where
     let admission =
         crate::command_recovery::begin(state, tenant, &key, &operation, &body_hash).await?;
     let (guarded, replay) = match admission {
-        crate::command_recovery::Admission::Legacy => {
-            (false, state.idem_check(tenant, &key, &body_hash).await?)
-        }
+        crate::command_recovery::Admission::Legacy => (
+            false,
+            state.idempotency.check(tenant, &key, &body_hash).await?,
+        ),
         crate::command_recovery::Admission::Claimed => (true, None),
         crate::command_recovery::Admission::Replay(body) => (true, Some(body)),
     };
@@ -273,7 +274,8 @@ where
         .await?;
     } else {
         state
-            .idem_store(tenant, &key, &body_hash, &value.to_string())
+            .idempotency
+            .store(tenant, &key, &body_hash, &value.to_string())
             .await;
     }
     Ok(Json(value).into_response())

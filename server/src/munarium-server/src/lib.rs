@@ -98,6 +98,7 @@ mod grpc_api;
 mod grpc_body;
 mod grpc_data;
 mod grpc_platform;
+mod idempotency;
 mod inference;
 #[cfg(test)]
 mod inference_tests;
