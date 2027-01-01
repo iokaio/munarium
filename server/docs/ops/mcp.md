@@ -450,7 +450,7 @@ Use a new operation key when changing the filter.
 | `get_session` | `query` | Read one turn by `ordinal`, or up to 10 turns after `after_ordinal`, with native field values. |
 | `close_session` | `query` | Keyed. Closing a closed session reports its state. |
 | `get_evidence` | `evidence_read` | Pass `evidence_id` for the manifest. Include `rows: {}` for the first [CSV row page](../api/rest.md#evidence-row-pages), or set `rows.limit` (1–10,000, default 100). Pass the numeric `next_cursor` as `rows.cursor` for the next page. A null cursor marks the end. |
-| `compute_evidence` | `evidence_read`, `evidence_code` | Optional [Code Mode](code-mode.md). In `describe` mode supply `evidence_id` for declarations and a hash. In `run` mode also supply `artifact_hash` and `program`. The result is marked `derived`. |
+| `compute_evidence` | `evidence_read`, `evidence_code` | Optional [Code Mode](code-mode.md). In `describe` mode supply `evidence_id` for declarations and a hash. For each later page, send `next_column_offset` as `column_offset` together with the same `evidence_id` and `artifact_hash`. In `run` mode also supply `artifact_hash` and `program`. The result is marked `derived`. |
 
 `ask` accepts up to 32,000 UTF-8 bytes of question text and, for collection
 queries, up to 64 collections. The broker still limits the names in each

@@ -166,7 +166,7 @@ The first `describe` takes only `mode` and `evidence_id`. A later page takes tho
 
 The tool description is fixed and contains no tenant data:
 
-> Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash.
+> Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash. Work depends on the cells you read. Get column names once from the first row. Use `Object.values(r)` for whole rows. Copying rows with `{...r}`, `Object.entries` or `JSON.stringify` costs several times more.
 
 ### Describe
 
@@ -198,12 +198,14 @@ The agent sends `artifact_hash` back with `run`. This ties the program to the ex
 The `declarations` text for the example is:
 
 ```ts
-/** Sealed table. 4 rows. Read-only. Every value is text or null. */
 type Row = {
-  dome: string;
-  state: string;
+  readonly "dome": string; /* type="string" */
+  readonly "state": string | null; /* type="string" */
 };
-/** Read rows in order with for...of, or use these methods. */
+/** Numbers and dates arrive as text. Convert explicitly, for example Number(row.amount).
+ * Read only the cells you need. Get names once from the first row or use Object.values(r)
+ * for whole rows. Processing every cell of a wide table can exhaust the work budget.
+ * Manifest only. The worker verifies the bytes, header and row count at run time. */
 interface Rows extends Iterable<Row> {
   readonly length: number;
   at(index: number): Row | undefined;

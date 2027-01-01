@@ -143,6 +143,20 @@ async fn release_rechecks_authority_for_results_and_private_failure_text() {
             assert_eq!(problem_slug(&r), expected, "{action}");
             assert!(r["structuredContent"].get("result").is_none());
             assert!(has_completion(&f, "withheld").await);
+            if action == "revoke" {
+                let stored: Vec<u8> = sqlx::query_scalar(
+                    "SELECT p.program FROM mcp_compute_programs p
+                     JOIN mcp_compute_completions c USING (tenant_id, evidence_id, invocation_id)
+                     WHERE c.tenant_id=$1 AND c.evidence_id=$2
+                       AND c.outcome='withheld' AND c.result_sha256 IS NULL",
+                )
+                .bind(TENANT)
+                .bind(&f.id)
+                .fetch_one(f.pool())
+                .await
+                .unwrap();
+                assert_eq!(stored, PROGRAM.as_bytes());
+            }
         }
         f.pool().close().await;
     }

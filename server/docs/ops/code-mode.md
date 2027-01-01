@@ -16,7 +16,7 @@ with Code Mode off. This guide covers the standard profile.
 
 The catalog description is fixed across tenants.
 
-> Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash.
+> Compute over one sealed evidence table. Call with mode "describe" to get the table's hash, declarations and limits. Then call with mode "run" and a JavaScript arrow function `(rows) => result`. The function runs once, synchronously, with no imports, network, clock or randomness. Return a JSON value. Program errors include a line number when it is known. If describe returns next_column_offset, call describe again with column_offset set to that value and the same artifact_hash. Work depends on the cells you read. Get column names once from the first row. Use `Object.values(r)` for whole rows. Copying rows with `{...r}`, `Object.entries` or `JSON.stringify` costs several times more.
 
 For the first `describe`, send only `mode` and `evidence_id`.
 `total_columns` counts all columns. A wide table can return several pages
@@ -40,6 +40,15 @@ including its comments cannot fit on a page of its own, both modes return
 `evidence-not-computable` with reason `column_name_too_long` and limit
 `column_declaration_bytes`.
 
+Server includes every denied column name in `coverage`. With the default
+reply limit of 262,144 bytes, a table like the two-column worked example fits 485 denied
+names of 256 ASCII digits each. That leaves 873 bytes for the program's JSON
+output. With 486 names, every `describe` page and `run` returns
+`result-too-large` before contacting the worker. The error gives the name
+count and the required value of `MUNARIUM_MCP_RESULT_MAX_BYTES`. Longer
+declarations or names that require escaping can lower the count. Read
+`limits.output_bytes` in `describe` for the output limit on this table.
+
 ## What a result means
 
 A successful result is marked `derived: true`. It identifies the sealed
@@ -57,6 +66,12 @@ Check `coverage` for excluded rows, denied columns and masking. A null field
 means the manifest did not say. A truncated table is refused.
 
 ## Install the worker
+
+For Kubernetes, follow the [Helm instructions for the compute worker](../../deploy/helm/munarium/README.md#compute-worker).
+For local development, add the [Code Mode Compose file](../../docker-compose.code-mode.yml)
+to the base Compose file. If you generate the certificates yourself, use
+[`munarium-server tls-init --client`](../guides/transport-security.md#docker-desktop-without-compose)
+for the certificate Server presents to the worker.
 
 1. Upgrade **every** Server replica that accepts MCP requests. Apply the
    Server migrations on PostgreSQL. Keep the tenant switch off during the
@@ -90,6 +105,20 @@ defaults to `0.0.0.0:50052`. Restrict access to the private network.
 Keep the unauthenticated `COMPUTE_OPS` listener on loopback (default
 `127.0.0.1:9091`). Use `worker live` and `worker ready` to check it.
 A busy worker can still be ready.
+
+The worker keeps at most 64 unfinished handshakes, each for at most
+3 seconds. When all places are taken, a new connection replaces the oldest
+unfinished one once it is at least 50 milliseconds old. Up to 1,024 more
+connections wait in the listen queue. Once the worker accepts a certificate,
+it never closes that connection to make room. A caller that can reach the
+port can still fill the queue or saturate the network. The kernel can
+then drop new connections from Server too. Restrict access with a network
+policy or a private Docker network.
+
+If the connection closes or is refused during setup or the compatibility
+check, Server tries to reconnect. All attempts share a limit of two seconds
+or the remaining request time, whichever is shorter. Once Server starts
+`Run`, it never retries the program automatically.
 
 Replace each certificate and key together. Overlap the old and new trust
 roots during CA rotation. Server reads its files for each new connection.
@@ -209,7 +238,7 @@ on the next call to a replica that sees the updated file.
 | Input | One complete `canon@1` CSV table, 100,000 rows, 32 MiB |
 | Columns | Unique names, up to 65,536 columns, opening message up to 1 MiB |
 | Program | 8 KiB of UTF-8 |
-| Result | 32 KiB of canonical JSON, nesting depth up to 64, error text up to 1 KiB |
+| Result | Up to 32 KiB of canonical JSON. A long list of denied columns lowers `limits.output_bytes`. Nesting depth up to 64, error text up to 1 KiB. |
 | Memory | 128 MiB guest, 256 MiB per child for writable private data |
 | Time | 10 seconds for the child including startup. The request ends at the earlier of 15 seconds and `MUNARIUM_MCP_CALL_DEADLINE_SECS` |
 | Concurrency | Two slots per worker replica, one active run per token across Server replicas |
@@ -228,9 +257,22 @@ or table bytes, the worker checks the declared sizes.
 A `program-limit` error can therefore occur before execution. For these
 refusals the worker reports no fuel, memory or row count.
 
-The guest has an instruction budget based on table size. Even within the
-row and byte limits, scanning every cell can exhaust the budget. The work
-depends on the data, the columns read and the program.
+The guest has an instruction budget based on table size. A run pays for the
+cells the program reads. In the engine trials, grouping 100,000 rows by two
+columns used less than a quarter of the budget. Sorting by one column also
+stayed below a quarter when the program converted each value once before
+sorting. Converting both values on every comparison exhausted the budget.
+If you need the column names, take them once from the first row. For whole rows use
+`Object.values(r)`. Copying rows with `{...r}`, `Object.entries` or
+`JSON.stringify` costs several times more.
+
+Processing every cell or every column name on every row of a wide, long
+table can still return `program-limit` with limit `work`, especially when
+each step does more than a simple test. In a 32 MiB trial a loop over
+`Object.values(r)` counted nulls across 16.7 million one-character cells.
+A loop that enumerated the names on each row and read each value reached
+13.6 million. Empty cells and more work per cell can lower those counts.
+See the [engine trials](../../compute/engine/README.md#reading-every-cell).
 
 A fresh child process handles one run. It has no file access or network.
 It places the validated bytes and row offsets in guest memory before execution. Cells are
@@ -254,7 +296,11 @@ completion. Server withholds the result if it cannot commit completion.
 Only a released result has a result digest.
 
 If the program was sent and the evidence is still committed at completion,
-Server stores program text separately from audit metadata. The program
+Server stores the program separately from audit metadata as a record of
+what it sent to the worker. This includes failed and cancelled runs and
+runs whose result Server withheld, for example after token revocation.
+If the completion transaction fails or times out before it commits, the
+fallback records the outcome without saving the program. The program
 digest covers the exact UTF-8 source bytes received. Version 1.7.0 exposes
 no program viewer. Protect database backups as you protect the evidence.
 Purging evidence deletes the associated programs. A legal hold delays

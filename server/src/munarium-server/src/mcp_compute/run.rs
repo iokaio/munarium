@@ -180,8 +180,9 @@ impl Run {
             keep = artifact
                 .as_ref()
                 .is_some_and(|e| e.state == EvidenceState::Committed);
-            // Program diagnostics may contain cells. The same release gate
-            // covers them even though the worker did not return a result.
+            // Error text returned to the caller can contain cells, so it needs
+            // the same release check as a result. Storing the program depends
+            // on the evidence state above, independently of this check.
             // A failed SELECT aborts the current transaction. Roll the check
             // back to a savepoint so its storage problem is not replaced by
             // an unrelated completion error.
