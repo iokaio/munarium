@@ -162,8 +162,10 @@ impl ConnectionPlan {
         }
     }
 
-    fn plan_standby(&mut self, pool: u32) {
-        if !self.through_pooler && pool > 0 {
+    fn plan_standby(&mut self, pool: u32, url: &str, receiver: &str) {
+        if !self.through_pooler
+            && munarium_store_pg::position::ReplicaReads::valid_settings(url, receiver, pool)
+        {
             let total = |servers: u32| u64::from(servers) * u64::from(pool);
             self.standby = Some(StandbyPlan {
                 pool_connections: pool,
@@ -266,8 +268,12 @@ impl Sizing {
                     through_pooler,
                 });
                 config.db_max_conns = plan.pool_connections;
-                if set(crate::settings::REPLICA_URL) {
-                    plan.plan_standby(standby_limit(plan.pool_connections));
+                if let Ok(url) = std::env::var(crate::settings::REPLICA_URL.name) {
+                    plan.plan_standby(
+                        standby_limit(plan.pool_connections),
+                        &url,
+                        &crate::settings::REPLICA_RECEIVER.text(),
+                    );
                 }
                 Some(plan)
             }
@@ -395,7 +401,13 @@ mod tests {
     fn standby_connections_are_budgeted_separately() {
         let mut db = plan(|i| (i.servers, i.pool) = (4, Some(10)));
         assert_eq!(db.standby, None);
-        db.plan_standby(20);
+        let url = "postgres://localhost/example";
+        let receiver = "replica_ops.receiver";
+        for (address, function) in [("postgres://[", receiver), (url, "invalid"), (url, "")] {
+            db.plan_standby(20, address, function);
+            assert_eq!(db.standby, None);
+        }
+        db.plan_standby(20, url, receiver);
         assert_eq!(
             db.standby,
             Some(StandbyPlan {
@@ -409,7 +421,7 @@ mod tests {
             (48, 60, Some(true))
         );
         let mut pooled = plan(|i| i.through_pooler = true);
-        pooled.plan_standby(20);
+        pooled.plan_standby(20, url, receiver);
         assert_eq!(pooled.standby, None);
     }
 

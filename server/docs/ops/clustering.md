@@ -178,6 +178,9 @@ N_instances × (MUNARIUM_DB_MAX_CONNS + 2)
     < postgres max_connections (CNPG default 100)
 ```
 
+For reads from a physical standby, check the [standby connection budget](../guides/replica-reads.md)
+separately, including the overlap during a rolling update.
+
 Each instance keeps one connection outside the pool for its heartbeat.
 Each [audit export](audit-export.md) destination needs one more connection on
 every Server, plus one for all of them.

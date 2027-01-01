@@ -102,25 +102,36 @@ pub struct ReplicaReads {
 }
 
 impl ReplicaReads {
+    fn settings(
+        url: &str,
+        function: &str,
+        connections: u32,
+    ) -> Option<(sqlx::postgres::PgConnectOptions, String)> {
+        if connections == 0 || url.trim().is_empty() {
+            return None;
+        }
+        let proof = proof_sql(function)?;
+        let options = url.parse().ok()?;
+        Some((options, proof))
+    }
+
+    /// Whether these settings would create a lazy pool. No connection is opened.
+    pub fn valid_settings(url: &str, function: &str, connections: u32) -> bool {
+        Self::settings(url, function, connections).is_some()
+    }
+
     /// The URL is secret. Neither the URL nor a driver error is reported.
     pub fn new(url: &str, function: &str, connections: u32) -> Arc<Self> {
-        let backend = proof_sql(function).and_then(|proof| {
-            if connections == 0 || url.trim().is_empty() {
-                return None;
-            }
+        let backend = Self::settings(url, function, connections).map(|(options, proof)| {
             // A transaction pooler can reject startup parameters and hand
             // out a different backend for the next transaction. Set limits
             // locally after BEGIN, never on the borrowed session.
-            let options = url
-                .parse::<sqlx::postgres::PgConnectOptions>()
-                .ok()?
-                .extra_float_digits(None);
             let pool = PgPoolOptions::new()
                 .max_connections(connections)
                 .test_before_acquire(false)
                 .acquire_timeout(ATTEMPT)
-                .connect_lazy_with(options);
-            Some((pool, proof))
+                .connect_lazy_with(options.extra_float_digits(None));
+            (pool, proof)
         });
         let reads = Arc::new(Self {
             backend,
