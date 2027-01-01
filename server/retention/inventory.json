@@ -1654,6 +1654,59 @@
         "src/munarium-store-pg/migrations/0121_application_grants.sql"
       ]
     },
+    "interaction_admissions": {
+      "columns": {
+        "tenant_id": "text",
+        "id": "text",
+        "created_at": "timestamptz",
+        "uid": "text",
+        "request_id": "text",
+        "plane": "text",
+        "method": "text",
+        "instance_id": "text"
+      },
+      "content": "Pending request identity, caller, method, plane and Server instance. Removed on cancellation before dispatch or atomically with the result. An unresolved admission remains indefinitely with outcome unknown.",
+      "json_content": {},
+      "owner": "Database operator for the deployment and tenant data owners for tenant-scoped records.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0140_interaction_admissions.sql"
+      ]
+    },
+    "audit_writer_generations": {
+      "columns": {
+        "generation": "uuid",
+        "started_at": "timestamptz",
+        "flushed_at": "timestamptz",
+        "finished_at": "timestamptz",
+        "expired_at": "timestamptz",
+        "uncertain_from": "timestamptz",
+        "uncertain_until": "timestamptz"
+      },
+      "content": "Writer lifetime, latest flush, shutdown or expiry and any interval of potentially incomplete refusal counts. Kept indefinitely, including after the writer exits.",
+      "json_content": {},
+      "owner": "Database operator for the deployment and tenant data owners for tenant-scoped records.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0141_audit_refusals.sql"
+      ]
+    },
+    "audit_refusals": {
+      "columns": {
+        "generation": "uuid",
+        "tenant_id": "text",
+        "reason": "text",
+        "minute": "timestamptz",
+        "refused": "bigint"
+      },
+      "content": "Cumulative pre-dispatch refusal counts by writer generation, tenant, reason and minute. Kept indefinitely after flush. No individual request or body is stored here.",
+      "json_content": {},
+      "owner": "Database operator for the deployment and tenant data owners for tenant-scoped records.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0141_audit_refusals.sql"
+      ]
+    },
     "interactions": {
       "columns": {
         "tenant_id": "text",
