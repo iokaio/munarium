@@ -3,71 +3,15 @@
 mod common;
 
 use common::*;
-use munarium_compute_wire::v1::{Done, FailureKind, Open};
+use munarium_compute_wire::v1::{Done, FailureKind};
 use munarium_compute_wire::{
-    v1::{done::Outcome, Column, DescribeRequest},
+    v1::{done::Outcome, DescribeRequest},
     validate_done,
 };
 use sha2::{Digest, Sha256};
 
-// Exactly the UTF-8 bytes in docs/roadmap/codemode.md.
-const PROGRAM: &[u8] = br#"(rows) => {
-  const counts = {};
-  for (const r of rows) {
-    if (r.state === "queued" || r.state === "ready") {
-      counts[r.dome] = (counts[r.dome] ?? 0) + 1;
-    }
-  }
-  return counts;
-}"#;
-const TABLE: &[u8] = br#""dome","state"
-"west","queued"
-"east","queued"
-"west","ready"
-"west","done"
-"#;
-
-fn example(program: &[u8]) -> Open {
-    let mut o = open(program, TABLE);
-    o.expected_rows = Some(4);
-    o.columns = ["dome", "state"]
-        .into_iter()
-        .map(|name| Column {
-            name: name.into(),
-            nullable: false,
-        })
-        .collect();
-    o
-}
-
 async fn execute(client: &mut Client, program: &[u8]) -> Done {
     finish(submit(client, example(program), program, TABLE).await).await
-}
-
-/// `rows` records that fill exactly `bytes`, half in each dome.
-fn padded(program: &[u8], bytes: usize, rows: usize) -> (Open, Vec<u8>) {
-    let mut table = Vec::with_capacity(bytes);
-    table.extend_from_slice(b"dome,state,note\n");
-    let header = table.len();
-    for n in 1..=rows {
-        table.extend_from_slice(if n % 2 == 0 {
-            b"east,queued,"
-        } else {
-            b"west,queued,"
-        });
-        table.resize(header + n * (bytes - header) / rows - 1, b'x');
-        table.push(b'\n');
-    }
-    assert_eq!(table.len(), bytes);
-    let mut o = example(program);
-    o.columns.push(Column {
-        name: "note".into(),
-        nullable: false,
-    });
-    o.expected_rows = Some(rows as u64);
-    o.table_bytes = bytes as u64;
-    o.artifact_sha256 = Sha256::digest(&table).to_vec();
-    (o, table)
 }
 
 #[tokio::test]

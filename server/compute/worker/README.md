@@ -100,6 +100,42 @@ disabled. Linux must provide procfs, `close_range` and seccomp. The worker
 refuses to start when `/proc/thread-self/children` is missing, that is, on a
 kernel built without `CONFIG_PROC_CHILDREN`.
 
+## Container image
+
+`server/compute/Dockerfile` builds the worker for Linux on glibc. Build it from
+`server/`, because the worker shares the private protocol and the CSV reader
+with Server:
+
+```sh
+docker build -f compute/Dockerfile -t munarium-compute-worker .
+compute/worker/tests/image.sh munarium-compute-worker
+```
+
+The image holds `/worker` on a distroless base: no shell, no package manager,
+user 65532. It needs no writable path, so run it with a read-only root file
+system, without capabilities and without privilege escalation. It writes no
+file. Its licenses are in `/usr/share/licenses/munarium`.
+
+Give the container 1 GiB of memory and at least one processor. The memory
+covers two children at their limit of 256 MiB each, two tables of 32 MiB held
+by the parent, the parent itself and a margin. With less than one processor for
+two slots, a program within every other limit can reach the 10 second limit.
+
+The second command starts the image with these restrictions and amounts on a
+network without a way out. It runs the worked example, a program that reaches
+the work limit, one that reaches the memory limit and two tables of the largest
+size at the same time, while probes run in the container. It then stops the
+container and expects a clean exit.
+
+AMD64 is tested. ARM64 is not offered yet: the Dockerfile accepts it, but no
+ARM64 image has been built or run.
+
+With `--sbom` the software bill of materials lists every package of
+`compute/Cargo.lock` and of the base image. It does not list the C sources in
+the guest, QuickJS-ng and the WASI C library. They are named with their
+versions in [the guest notices](../guest/THIRD-PARTY-NOTICES.txt), which the
+image also contains.
+
 ## Local verification
 
 From `server/compute` on Linux run

@@ -4,6 +4,9 @@ scratch/
 .git
 docs/
 deploy/
+# The compute worker is an image of its own (compute/Dockerfile). Its lockfile
+# must not enter the Server image's SBOM.
+compute/
 # runbooks/ is NOT excluded: munarium-authoring embeds every experiment runbook
 # and shape with include_str! at COMPILE time (src/munarium-authoring/src/catalog.rs
 # `embeds!`), so excluding them from the build context breaks the image build

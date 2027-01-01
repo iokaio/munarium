@@ -1,0 +1,17 @@
+# The worker's build sees only these files of server/.
+**
+!LICENSE
+!NOTICE
+!Cargo.toml
+!contract/
+!src/munarium-compute-wire/
+!src/munarium-core/
+!src/munarium-limits/
+!compute/Cargo.lock
+!compute/Cargo.toml
+!compute/THIRD_PARTY_NOTICES.md
+!compute/engine/
+!compute/guest/
+!compute/worker/
+**/target/
+**/*.env

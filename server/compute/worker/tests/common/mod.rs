@@ -193,6 +193,66 @@ pub fn open(program: &[u8], table: &[u8]) -> Open {
         deadline_ms: 15000,
     }
 }
+// Exactly the UTF-8 bytes in docs/roadmap/codemode.md.
+#[cfg(not(feature = "test-engine"))]
+pub const PROGRAM: &[u8] = br#"(rows) => {
+  const counts = {};
+  for (const r of rows) {
+    if (r.state === "queued" || r.state === "ready") {
+      counts[r.dome] = (counts[r.dome] ?? 0) + 1;
+    }
+  }
+  return counts;
+}"#;
+#[cfg(not(feature = "test-engine"))]
+pub const TABLE: &[u8] = br#""dome","state"
+"west","queued"
+"east","queued"
+"west","ready"
+"west","done"
+"#;
+
+#[cfg(not(feature = "test-engine"))]
+pub fn example(program: &[u8]) -> Open {
+    let mut o = open(program, TABLE);
+    o.expected_rows = Some(4);
+    o.columns = ["dome", "state"]
+        .into_iter()
+        .map(|name| Column {
+            name: name.into(),
+            nullable: false,
+        })
+        .collect();
+    o
+}
+
+/// `rows` records that fill exactly `bytes`, half in each dome.
+#[cfg(not(feature = "test-engine"))]
+pub fn padded(program: &[u8], bytes: usize, rows: usize) -> (Open, Vec<u8>) {
+    let mut table = Vec::with_capacity(bytes);
+    table.extend_from_slice(b"dome,state,note\n");
+    let header = table.len();
+    for n in 1..=rows {
+        table.extend_from_slice(if n % 2 == 0 {
+            b"east,queued,"
+        } else {
+            b"west,queued,"
+        });
+        table.resize(header + n * (bytes - header) / rows - 1, b'x');
+        table.push(b'\n');
+    }
+    assert_eq!(table.len(), bytes);
+    let mut o = example(program);
+    o.columns.push(Column {
+        name: "note".into(),
+        nullable: false,
+    });
+    o.expected_rows = Some(rows as u64);
+    o.table_bytes = bytes as u64;
+    o.artifact_sha256 = Sha256::digest(&table).to_vec();
+    (o, table)
+}
+
 pub type Sender = mpsc::Sender<RunRequest>;
 pub async fn begin(client: &mut Client, o: Open) -> (Sender, Streaming<RunReply>, Reply) {
     let (tx, rx) = mpsc::channel(2);
