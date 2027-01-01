@@ -56,7 +56,7 @@ The command reads working files, including unstaged edits to tracked inputs.
 It builds in a temporary copy. An absolute `CARGO_TARGET_DIR` outside the
 checkout can cache dependencies between runs.
 
-The [inventory](../../tools/regenerate.py) lists all 47 tracked outputs.
+The [inventory](../../tools/regenerate.py) lists all 51 tracked outputs.
 Pass `--only NAME` to either command to run one row using the upstream files
 already on disk. For example, `--only api` reads the existing OpenAPI document
 and leaves both proto consumers to run. The command labels later steps that
@@ -66,15 +66,25 @@ depend on the selection and those that can run independently.
 |---|---|---|
 | `openapi` | Server route annotations, schemas and `openapi.rs` via the Server's `openapi` command | `server/docs/api/openapi.json` |
 | `api` | OpenAPI operations and version via [generate_server_api.py](../../../scripts/generate_server_api.py) | `server/proto/mmp/v1/server_api.proto`, `server/src/munarium-server/src/grpc_api_generated.rs`, `clients/server-api.json`, the blocking Rust client for `mmctl` and the Python, Rust, .NET and Java Server API methods |
+| `models` | OpenAPI schemas via [generate_client_models.py](../../../scripts/generate_client_models.py) | `clients/python/src/munarium_client/models_generated.py`, `clients/rust/munarium-client/src/models_generated.rs`, `clients/dotnet/src/Ioka.Munarium.Client/Models.Generated.cs`, `clients/java/src/main/java/io/ioka/munarium/client/model/OpenApiModels.java` |
 | `grpc` | The compiled descriptor and comments from all eleven Server protos via `gen-grpc-docs` | `server/docs/api/grpc-reference.md` |
 | `python` | The same eleven protos via [gen_protos.py](../../../clients/python/scripts/gen_protos.py) | Three package markers and eleven sets of `*_pb2.py`, `*_pb2.pyi` and `*_pb2_grpc.py` under `clients/python/src/munarium_client/_proto/` |
 | `settings` | The settings registry via the Server's `settings-reference` command | `server/docs/reference/settings.md` |
+
+The `models` step runs offline with the standard library. It generates typed
+views for object schemas, flattens `allOf` and exposes fields shared by every
+`oneOf` variant as required only when all variants require them. Other variant
+fields are optional. Enum labels stay open to new strings. These views do not
+enforce variant exclusivity or supply request defaults. The client facades
+keep their released types and request validation. The
+[client guides](../../../clients/README.md#development) explain how each
+client decodes new response labels.
 
 The Server needs its generated Rust bridge and proto to compile. The temporary
 build starts with those two files from `HEAD`, so a broken local output can
 still be checked. The full chain replaces both before generating the reference
 and Python stubs. Rust builds use `--locked`, including the vendored protoc.
-The command verifies Cargo, rustc, the Python stub compiler and both Python
+The command verifies Cargo, rustc, the Python stub compiler and the Python
 generator scripts before generation. Review the output inventory and update
 the script's LF SHA-256 pin when changing a generator.
 

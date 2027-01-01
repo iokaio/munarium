@@ -14,6 +14,18 @@ head-conflict write loop built in. See the
 [clients front door](../README.md) for the invariants, the transport-gap
 ledger, and guides.
 
+## OpenAPI models in this checkout
+
+`Ioka.Munarium.Client.Generated` contains separate OpenAPI records and
+the source-generated `OpenApiJsonContext`. For example, pass
+`OpenApiJsonContext.Default.ClaimDto` to `JsonSerializer.Deserialize` to
+keep new labels as strings and additional fields in `AdditionalFields`.
+The facade continues to use [the released types](models_kept.txt).
+
+Run `python tools/gate_catalog.py regenerate --only models` from `server/` to
+refresh the views. The [drift check](../../server/docs/guides/validation.md#regenerate-the-server-api-files)
+covers them.
+
 ## Install
 
 The registry example pins the published **1.6.0** client, which supports

@@ -251,3 +251,28 @@ fn wire_evidence_rows_preserve_null_and_empty_string_in_both_directions() {
     assert_eq!(parsed_one_col.rows[1]["text"], json!(""));
     assert_eq!(serde_json::to_value(&parsed_one_col).unwrap(), one_col);
 }
+
+#[test]
+fn openapi_models_preserve_future_labels_fields_and_exact_pins() {
+    use crate::models_generated::{ClaimDto, GateFindingDto};
+    let wire = json!({
+        "id":"c", "version_id":"v", "seq":u64::MAX,
+        "claim_type":"new_type", "subject":"s", "key":"k", "value":"v",
+        "normalized_text":"s.k=v", "status":"new_status", "provenance":"new_origin",
+        "extra":{"status":"unrelated"}
+    });
+    let claim: ClaimDto = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(claim.seq, u64::MAX);
+    assert_eq!(claim.status, "new_status");
+    assert_eq!(claim.claim_type, "new_type");
+    assert_eq!(claim.provenance, "new_origin");
+    assert_eq!(serde_json::to_value(claim).unwrap(), wire);
+    let finding = json!({"rule_id":"r","severity":"future","message":"m","extra":true});
+    let parsed: GateFindingDto = serde_json::from_value(finding.clone()).unwrap();
+    assert_eq!(parsed.severity, "future");
+    assert_eq!(serde_json::to_value(parsed).unwrap(), finding);
+    for value in ["-1", "1.0", "true", "18446744073709551616"] {
+        let body = format!(r#"{{"head_seq":{value}}}"#);
+        assert!(serde_json::from_str::<crate::models_generated::HeadResponse>(&body).is_err());
+    }
+}

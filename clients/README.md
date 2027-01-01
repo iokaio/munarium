@@ -539,8 +539,13 @@ ships a body the server would refuse.
 After changing a Server endpoint or proto, run
 `python server/tools/gate_catalog.py regenerate` from the repository root.
 The [generation order and check](../server/docs/guides/validation.md#regenerate-the-server-api-files)
-cover the four Server API clients, their shared catalog and the committed
-Python stubs. Review typed models and transport behavior separately.
+cover the four Server API clients, their shared catalog, the committed
+Python stubs and the OpenAPI models. See the guides for
+[Python](python/README.md#openapi-models-in-this-checkout),
+[Rust](rust/README.md#openapi-models-in-this-checkout),
+[.NET](dotnet/README.md#openapi-models-in-this-checkout) and
+[Java](java/README.md#openapi-models-in-this-checkout) for the types retained
+by each client and how they handle new fields and enum values.
 
 CI: [clients-ci.yml](../.github/workflows/clients-ci.yml) — lint/type/unit gates per
 language, then the full `{rust, python, dotnet, java} × {rest, grpc}` conformance matrix

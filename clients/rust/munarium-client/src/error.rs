@@ -312,10 +312,9 @@ pub(crate) struct ProblemExt {
 
 impl ProblemExt {
     fn from_json(body: &serde_json::Value) -> Self {
-        use serde::Deserialize;
         let gate_findings = body
             .get("gate_findings")
-            .and_then(|v| Vec::<GateFindingDto>::deserialize(v).ok())
+            .and_then(crate::response::problem_findings)
             .unwrap_or_default();
         Self {
             quota: body["quota"].as_str().map(String::from),
@@ -334,11 +333,11 @@ impl ProblemExt {
 
     #[cfg(feature = "grpc")]
     pub(crate) fn from_metadata(md: &std::collections::HashMap<String, String>) -> Self {
-        use serde::Deserialize;
         let gate_findings = md
             .get("gate_findings")
             .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
-            .and_then(|v| Vec::<GateFindingDto>::deserialize(&v).ok())
+            .as_ref()
+            .and_then(crate::response::problem_findings)
             .unwrap_or_default();
         Self {
             quota: md.get("quota").cloned(),
@@ -989,6 +988,38 @@ mod tests {
             } => {}
             other => panic!("expected HeadConflict from ErrorInfo, got {other:?}"),
         }
+    }
+
+    #[cfg(feature = "grpc")]
+    #[test]
+    fn grpc_future_severity_keeps_known_findings_and_truncation() {
+        use crate::dto::SeverityDto;
+        let mut metadata = std::collections::HashMap::from([
+            (
+                "gate_findings".to_owned(),
+                serde_json::json!([
+                    {"rule_id":"a", "severity":"warn", "message":"first"},
+                    {"rule_id":"b", "severity":"future", "message":"second", "extra":true}
+                ])
+                .to_string(),
+            ),
+            ("findings_total".to_owned(), "7".to_owned()),
+            ("findings_truncated".to_owned(), "true".to_owned()),
+        ]);
+        let problem = ProblemExt::from_metadata(&metadata);
+        assert_eq!(problem.findings_total, Some(7));
+        assert!(problem.findings_truncated);
+        assert_eq!(problem.gate_findings.len(), 2);
+        assert_eq!(problem.gate_findings[0].severity, SeverityDto::Warn);
+        assert_eq!(problem.gate_findings[1].severity, SeverityDto::Block);
+
+        metadata.insert(
+            "gate_findings".to_owned(),
+            r#"[{"rule_id":"b","severity":true,"message":"invalid"}]"#.to_owned(),
+        );
+        assert!(ProblemExt::from_metadata(&metadata)
+            .gate_findings
+            .is_empty());
     }
 
     #[cfg(feature = "grpc")]

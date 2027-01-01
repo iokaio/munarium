@@ -119,15 +119,21 @@ generated files depend on a fixed order.
 
 **Regeneration.** From `server/`, run `python tools/gate_catalog.py regenerate`
 to update the API documents, generated proto, Server bridge, client catalog,
-four SDK method layers and Python stubs. Add `--check` to list drift without
-writing. The [inventory and selection guide](../../server/docs/guides/validation.md#regenerate-the-server-api-files)
+four SDK method layers, OpenAPI models and Python stubs. Add `--check` to list
+drift without writing. The [inventory and selection guide](../../server/docs/guides/validation.md#regenerate-the-server-api-files)
 explains which changes still require manual review.
 
 **gRPC compatibility.** [`ServerApiService`](../../server/docs/api/grpc.md#services)
 is the canonical surface. The older typed services keep their methods and
 fields and receive corrections. New methods go on `ServerApiService`.
 
-**Remaining proposals.** Generate the SDKs' typed models from the OpenAPI schemas (M).
+**Typed models.** Regeneration produces OpenAPI models alongside the released
+facades in [Python](../../clients/python/README.md#openapi-models-in-this-checkout),
+[Rust](../../clients/rust/README.md#openapi-models-in-this-checkout),
+[.NET](../../clients/dotnet/README.md#openapi-models-in-this-checkout) and
+[Java](../../clients/java/README.md#openapi-models-in-this-checkout).
+The client guides list the retained types and explain how each handles new
+fields and enum labels.
 
 ### 5. Settings are strings read anywhere
 

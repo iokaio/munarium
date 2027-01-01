@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The released Python response models now accept unknown claim types,
+  statuses, provenance values and finding severities over REST. Previously
+  these raised validation errors. As in gRPC, unknown claim types become
+  `fact`, statuses become `disputed`, provenance becomes `emergent` and
+  severities become `block`. The new
+  [`models_generated` module](python/README.md#openapi-models-in-this-checkout)
+  keeps the original strings.
+- Rust typed ledger responses use the same fallbacks for unknown REST labels.
+  The new OpenAPI models in [Rust](rust/README.md#openapi-models-in-this-checkout),
+  [.NET](dotnet/README.md#openapi-models-in-this-checkout) and
+  [Java](java/README.md#openapi-models-in-this-checkout) keep the original
+  labels alongside the existing client types.
+
 - Use [`ServerApiService`](README.md#choosing-a-grpc-service) for new gRPC calls.
   Existing typed calls remain supported.
 

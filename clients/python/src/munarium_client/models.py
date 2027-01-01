@@ -5,9 +5,9 @@ additive server fields."""
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, TypeVar
+from typing import Annotated, Any, Literal, TypeVar, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Sequence, watermark, byte-size and counter DTOs use uint64 on both wires.
 # Reject float/string/bool coercion before an already-rounded number can become
@@ -36,12 +36,21 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+# Match _grpc_common on response labels added by newer servers. Request
+# models share these Literal aliases and keep their strict validation.
 class GateFinding(_Model):
     rule_id: str
     severity: Severity
     message: str
     scope_path: str | None = None
     detail: Any | None = None
+
+    @field_validator("severity", mode="before")
+    @classmethod
+    def _decode_severity(cls, value: object) -> object:
+        if isinstance(value, str) and value not in get_args(Severity):
+            return "block"
+        return value
 
 
 class ClaimOrigin(_Model):
@@ -75,6 +84,27 @@ class Claim(_Model):
     confidence: float | None = None
     shape_ref: str | None = None
     origin: ClaimOrigin | None = None
+
+    @field_validator("claim_type", mode="before")
+    @classmethod
+    def _decode_claim_type(cls, value: object) -> object:
+        if isinstance(value, str) and value not in get_args(ClaimType):
+            return "fact"
+        return value
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _decode_status(cls, value: object) -> object:
+        if isinstance(value, str) and value not in get_args(ClaimStatus):
+            return "disputed"
+        return value
+
+    @field_validator("provenance", mode="before")
+    @classmethod
+    def _decode_provenance(cls, value: object) -> object:
+        if isinstance(value, str) and value not in get_args(Provenance):
+            return "emergent"
+        return value
 
 
 class ClaimInput(_Model):

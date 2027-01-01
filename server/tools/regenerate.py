@@ -18,14 +18,19 @@ PROTO = "server/proto/mmp/v1/server_api.proto"
 BRIDGE = "server/src/munarium-server/src/grpc_api_generated.rs"
 STUBS = "clients/python/src/munarium_client/_proto"
 API_SCRIPT = "scripts/generate_server_api.py"
+MODEL_SCRIPT = "scripts/generate_client_models.py"
 STUB_SCRIPT = "clients/python/scripts/gen_protos.py"
 PYPROJECT = "clients/python/pyproject.toml"
 # These generators have no release numbers. Review their outputs and update the
-# corresponding LF SHA-256 when changing either script.
+# corresponding LF SHA-256 when changing a script.
 SCRIPTS = {
     "api": (
         API_SCRIPT,
         "018581353181a9ecd4c77378989cc4cfb8ec65f03606215e535e36e54e004bba",
+    ),
+    "models": (
+        MODEL_SCRIPT,
+        "50ccda2124b7a7680e87ef5bb6650f624254bfedc48d890d13bf48dc793e3561",
     ),
     "python": (
         STUB_SCRIPT,
@@ -45,6 +50,12 @@ OUTPUTS = {
         "clients/dotnet/src/Ioka.Munarium.Client/ServerApiClient.Generated.cs",
         "clients/java/src/main/java/io/ioka/munarium/client/ServerApiClient.java",
     ],
+    "models": [
+        "clients/python/src/munarium_client/models_generated.py",
+        "clients/rust/munarium-client/src/models_generated.rs",
+        "clients/dotnet/src/Ioka.Munarium.Client/Models.Generated.cs",
+        "clients/java/src/main/java/io/ioka/munarium/client/model/OpenApiModels.java",
+    ],
     "grpc": ["server/docs/api/grpc-reference.md"],
     "python": [f"{STUBS}/{package}__init__.py" for package in ("", "mmp/", "mmp/v1/")]
     + [
@@ -54,7 +65,10 @@ OUTPUTS = {
     ],
     "settings": ["server/docs/reference/settings.md"],
 }
-REMAINING = {"openapi": ("api", "grpc", "python"), "api": ("grpc", "python")}
+REMAINING = {
+    "openapi": ("api", "models", "grpc", "python"),
+    "api": ("grpc", "python"),
+}
 RUST = {"openapi", "grpc", "settings"}
 
 
@@ -145,7 +159,7 @@ def snapshot(root, work, steps):
         )
     elif "python" in steps:
         names.update(f"server/proto/mmp/v1/{name}.proto" for name in MESSAGES.split())
-    if "api" in steps and "openapi" not in steps:
+    if ("api" in steps or "models" in steps) and "openapi" not in steps:
         names.add(OPENAPI)
     names.update(SCRIPTS[s][0] for s in steps if s in SCRIPTS)
     # The Server cannot compile without its own generated bridge and proto.

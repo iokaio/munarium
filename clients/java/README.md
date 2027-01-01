@@ -40,6 +40,18 @@ problem-slug registry, and the head-conflict write loop built in.
   pb-typed is in the public API, so it never lands on a consumer's compile
   classpath.
 
+## OpenAPI models in this checkout
+
+The records nested in `io.ioka.munarium.client.model.OpenApiModels` work
+with `Json.MAPPER`. They accept new enum strings and ignore additional fields.
+They use `BigInteger` for unsigned 64-bit values and `Long` for unsigned
+32-bit values. The facade continues to use [the released types](models_kept.txt)
+and their existing numeric accessors.
+
+Run `python tools/gate_catalog.py regenerate --only models` from `server/` to
+refresh the views. The [drift check](../../server/docs/guides/validation.md#regenerate-the-server-api-files)
+covers them.
+
 ## Install
 
 The registry examples pin [**1.6.0** on Maven Central](https://central.sonatype.com/artifact/io.ioka.munarium/munarium-client/1.6.0),

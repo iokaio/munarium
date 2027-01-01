@@ -15,6 +15,31 @@ ledger, and guides.
 
 Python ≥ 3.11 · fully typed (`py.typed`, mypy --strict clean).
 
+## OpenAPI models in this checkout
+
+The facade continues to return [the released models](src/munarium_client/models.py).
+[The signature list](models_kept.txt) records their field types and defaults.
+If a newer Server sends an unknown claim status, the facade treats the claim as
+disputed. It uses the same conservative defaults as gRPC for unknown claim
+types, provenance and finding severity. Request validation stays strict.
+
+For the original wire labels, import `models_generated` from `munarium_client`.
+These separate OpenAPI views keep extra fields and use strings for open enums.
+
+```python
+from munarium_client import models_generated
+
+finding = models_generated.GateFindingDto.model_validate(
+    {"rule_id": "example", "severity": "future", "message": "sample"}
+)
+assert finding.model_dump(by_alias=True, exclude_unset=True)["severity"] == "future"
+```
+
+Use `python tools/gate_catalog.py regenerate --only models` in `server/` to
+refresh these views from the checked-in schema. The full command and
+[drift check](../../server/docs/guides/validation.md#regenerate-the-server-api-files)
+also cover them.
+
 ## Install
 
 The registry example below pins the published **1.6.0** client release, which

@@ -30,7 +30,9 @@
 //!    caller-overridable.
 
 pub mod error;
+pub mod models_generated;
 pub mod planes;
+mod response;
 #[cfg(any(feature = "rest", feature = "grpc"))]
 pub mod server_api;
 

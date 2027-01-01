@@ -3,6 +3,7 @@
 
 import contextlib
 import io
+import json
 import re
 import shutil
 import subprocess
@@ -27,6 +28,7 @@ class RegenerationTests(unittest.TestCase):
         self.root = Path(temp.name)
         for name in [
             gen.API_SCRIPT,
+            gen.MODEL_SCRIPT,
             gen.OPENAPI,
             gen.STUB_SCRIPT,
             gen.PYPROJECT,
@@ -49,7 +51,7 @@ class RegenerationTests(unittest.TestCase):
         ).splitlines()
         self.assertEqual(set(stubs), set(gen.OUTPUTS["python"]))
         self.assertEqual(36, len(stubs))
-        self.assertEqual(47, len({p for group in gen.OUTPUTS.values() for p in group}))
+        self.assertEqual(51, len({p for group in gen.OUTPUTS.values() for p in group}))
 
     def test_blocking_and_async_rust_operations_match(self):
         sdk = ROOT / "clients/rust/munarium-client/src/server_api_generated.rs"
@@ -104,11 +106,18 @@ class RegenerationTests(unittest.TestCase):
         expected = {
             "openapi": [
                 "api dependent",
+                "models dependent",
                 "grpc dependent",
                 "python dependent",
                 "settings independent",
             ],
-            "api": ["grpc dependent", "python dependent", "settings independent"],
+            "api": [
+                "models independent",
+                "grpc dependent",
+                "python dependent",
+                "settings independent",
+            ],
+            "models": ["grpc independent", "python independent", "settings independent"],
             "grpc": ["python independent", "settings independent"],
             "python": ["settings independent"],
             "settings": ["none"],
@@ -135,6 +144,31 @@ class RegenerationTests(unittest.TestCase):
                         ],
                         lines,
                     )
+
+    def test_models_are_pinned_and_regenerated_from_the_schema(self):
+        self.invoke("models")
+        self.invoke("models", check=True)
+        for name in gen.OUTPUTS["models"]:
+            data = (self.root / name).read_bytes()
+            self.assertNotIn(b"\r", data)
+            self.assertIn(b"ClaimDto", data)
+            (self.root / name).write_bytes(b"stale")
+            self.assertIn(name, self.invoke("models", check=True, expected=1))
+            self.invoke("models")
+            self.assertEqual(data, (self.root / name).read_bytes())
+        schema = self.root / gen.OPENAPI
+        document = json.loads(schema.read_text("utf-8"))
+        claim = document["components"]["schemas"]["ClaimDto"]
+        claim["properties"]["future_count"] = {"type": "integer", "minimum": 0, "format": "int32"}
+        schema.write_text(json.dumps(document), encoding="utf-8")
+        report = self.invoke("models", check=True, expected=1)
+        for name in gen.OUTPUTS["models"]:
+            self.assertIn(f"stale: {name}", report)
+        self.invoke("models")
+        for name in gen.OUTPUTS["models"]:
+            self.assertIn("future_count", (self.root / name).read_text("utf-8"))
+        (self.root / gen.MODEL_SCRIPT).write_text("raise SystemExit(0)")
+        self.assertIn(gen.MODEL_SCRIPT, self.invoke("models", expected=1))
 
     def test_crlf_only_does_not_rewrite(self):
         self.invoke()
@@ -226,7 +260,7 @@ class RegenerationTests(unittest.TestCase):
             self.invoke(None, expected=1)
             self.assertFalse(seen)
             report = self.invoke(None, check=True, expected=1)
-        self.assertEqual(seen, ["openapi", "api", "grpc", "settings"])
+        self.assertEqual(seen, ["openapi", "api", "models", "grpc", "settings"])
         self.assertIn("python: not checked", report)
         self.assertIn("stale: server/docs/api/openapi.json", report)
 
