@@ -1281,6 +1281,7 @@ impl<'a> Record<'a> {
         status: i32,
         session_id: Option<String>,
     ) -> crate::interactions::InteractionRecord {
+        let access = &self.caller.access;
         crate::interactions::InteractionRecord {
             tenant_id: self.caller.access.tenant_id.clone(),
             uid: self.caller.access.uid.clone(),
@@ -1291,7 +1292,8 @@ impl<'a> Record<'a> {
             route_template: None,
             runbook_ref: None,
             collection_ids: None,
-            token_jti: Some(self.caller.access.jti.clone()).filter(|j| !j.is_empty()),
+            token_jti: Some(access.jti.clone()).filter(|j| !j.is_empty()),
+            owner: crate::interactions::client::owner(Some(&access.jti), &access.uid),
             request: Some(
                 json!({"tool": self.tool, "action": self.action, "invocation_id": invocation_id}),
             ),

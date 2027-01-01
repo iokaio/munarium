@@ -51,6 +51,14 @@ pub fn body_json(body: &[u8], cap: usize) -> Option<serde_json::Value> {
     }))
 }
 
+/// The application that a token was issued to, and the subject of its grant.
+/// Without a grant the subject is the application itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owner {
+    pub application: String,
+    pub subject: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct InteractionRecord {
     pub tenant_id: String,
@@ -69,6 +77,9 @@ pub struct InteractionRecord {
     pub runbook_ref: Option<String>,
     pub collection_ids: Option<Vec<String>>,
     pub token_jti: Option<String>,
+    /// The application of `token_jti`, when the request has read it. Without
+    /// it the writer reads the issuance of an application token.
+    pub owner: Option<Owner>,
     pub request: Option<serde_json::Value>,
     pub response: Option<serde_json::Value>,
     pub status: Option<i32>,
@@ -225,7 +236,7 @@ const BATCH_BYTES: usize = 1024 * 1024;
 
 impl InteractionRecord {
     fn bind_bytes(&self, instance_id: &str) -> usize {
-        // Sixteen bind lengths, the generated id, status and latency. The
+        // Eighteen bind lengths, the generated id, status and latency. The
         // fixed allowance also covers placeholders and the text[] header.
         let mut size = 512
             + self.tenant_id.len()
@@ -241,6 +252,9 @@ impl InteractionRecord {
             &self.route_template,
         ] {
             size += field.as_ref().map_or(0, String::len);
+        }
+        if let Some(owner) = &self.owner {
+            size += owner.application.len() + owner.subject.len();
         }
         if let Some(ids) = &self.collection_ids {
             for id in ids {
@@ -411,15 +425,34 @@ async fn persist(
     }
 }
 
+/// Tenants whose records needed the issuance.
+#[cfg(test)]
+pub(crate) static LOOKED_UP: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
 async fn insert(
     pool: &sqlx::PgPool,
     instance_id: &str,
     rows: &[Pending],
 ) -> Result<(), sqlx::Error> {
+    // The check of an application token normally leaves its owner with the
+    // request. Only a record without it needs the issuance.
+    let lookup = rows.iter().any(|item| {
+        let token = item.row.token_jti.as_deref();
+        item.phase == Phase::Result
+            && item.row.owner.is_none()
+            && token.is_some_and(crate::applications::is_application_token)
+    });
+    #[cfg(test)]
+    if lookup {
+        let mut seen = LOOKED_UP.lock().unwrap_or_else(|e| e.into_inner());
+        seen.extend(rows.iter().map(|item| item.row.tenant_id.clone()));
+    }
     let mut query = sqlx::QueryBuilder::new(
         "WITH input(tenant_id,id,uid,session_id,request_id,plane,method,
             runbook_ref,collection_ids,token_jti,request,response,status,latency_ms,
-            instance_id,route_template,created_at,admission,admitted_as,cancelled) AS (",
+            instance_id,route_template,created_at,admission,admitted_as,cancelled,
+            application_id,grant_subject) AS (",
     );
     query.push_values(rows, |mut b, item| {
         let rec = &item.row;
@@ -442,7 +475,9 @@ async fn insert(
             .push_bind(item.stamp.at)
             .push_bind(item.phase == Phase::Admission)
             .push_bind(&item.stamp.admitted_as)
-            .push_bind(item.phase == Phase::Cancel);
+            .push_bind(item.phase == Phase::Cancel)
+            .push_bind(rec.owner.as_ref().map(|o| &o.application))
+            .push_bind(rec.owner.as_ref().map(|o| &o.subject));
     });
     query.push(
         "), opened AS (
@@ -460,12 +495,18 @@ async fn insert(
             application_id,grant_subject)
          SELECT r.tenant_id,r.id,r.uid,r.session_id,r.request_id,r.plane,r.method,r.runbook_ref,
                 r.collection_ids,r.token_jti,r.request::jsonb,r.response::jsonb,r.status,r.latency_ms,r.instance_id,
-                r.route_template,r.created_at,a.application_id,coalesce(a.grant_subject,a.application_id)
+                r.route_template,r.created_at,",
+    );
+    query.push(if lookup {
+        "coalesce(r.application_id,a.application_id),
+                coalesce(r.grant_subject,a.grant_subject,a.application_id)
          FROM input r LEFT JOIN access_tokens a
            ON a.tenant_id = r.tenant_id AND a.jti = r.token_jti AND a.uid = r.uid
-         WHERE NOT r.admission AND NOT r.cancelled
-         ON CONFLICT DO NOTHING",
-    );
+          AND r.application_id IS NULL"
+    } else {
+        "r.application_id,r.grant_subject FROM input r"
+    });
+    query.push(" WHERE NOT r.admission AND NOT r.cancelled ON CONFLICT DO NOTHING");
     query.build().execute(pool).await?;
     Ok(())
 }
@@ -491,6 +532,7 @@ async fn interaction_writer_batches_ready_rows_before_shutdown() {
         runbook_ref: None,
         collection_ids: None,
         token_jti: None,
+        owner: None,
         request: None,
         response: None,
         status: Some(200),

@@ -528,6 +528,7 @@ pub async fn capture(
             runbook_ref: None,
             collection_ids: None,
             token_jti: None,
+            owner: None,
             request: None,
             response: None,
             status: None,
@@ -569,6 +570,7 @@ pub async fn capture(
             response.unwrap_or_else(|| audit_failure(read))
         };
         let cap = state.config.interaction_body_max;
+        let owner = interactions::client::owner(token_jti.as_deref(), &uid);
 
         // SSE and verified originals are never buffered: a `to_bytes` here would
         // hold every event until the handler finished and hand the client the
@@ -599,6 +601,7 @@ pub async fn capture(
                 runbook_ref: None,
                 collection_ids: None,
                 token_jti,
+                owner,
                 request: interactions::body_json(&req_bytes, cap),
                 response: None, // filled at end of stream: streamed marker + byte count
                 status: Some(res_parts.status.as_u16() as i32),
@@ -661,14 +664,15 @@ pub async fn capture(
                 .unwrap_or(axum::http::HeaderValue::from_static("req-invalid")),
         );
 
-        let (tenant_id, uid, token_jti) =
+        let (tenant_id, uid, token_jti, owner) =
             match res_parts.extensions.get::<crate::applications::Issuance>() {
                 Some(issued) => (
                     issued.tenant.clone(),
                     issued.uid.clone(),
                     Some(issued.jti.clone()),
+                    Some(issued.owner.clone()),
                 ),
-                None => (tenant_id, uid, token_jti),
+                None => (tenant_id, uid, token_jti, owner),
             };
         let credentials = matches!(
             route.as_str(),
@@ -702,6 +706,7 @@ pub async fn capture(
                 runbook_ref: meta.runbook_ref,
                 collection_ids: meta.collection_ids,
                 token_jti,
+                owner,
                 request: if credentials {
                     None
                 } else if private {
@@ -1240,6 +1245,7 @@ where
                     runbook_ref: None,
                     collection_ids: None,
                     token_jti: None,
+                    owner: None,
                     request: None,
                     response: None,
                     status: None,
@@ -1294,6 +1300,7 @@ where
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.parse::<i32>().ok());
 
+                let owner = interactions::client::owner(token_jti.as_deref(), &uid);
                 let record = InteractionRecord {
                     tenant_id,
                     uid,
@@ -1305,6 +1312,7 @@ where
                     runbook_ref: meta.runbook_ref,
                     collection_ids: meta.collection_ids,
                     token_jti,
+                    owner,
                     request: meta
                         .filter
                         .map(|filter| serde_json::json!({"filter":filter})),

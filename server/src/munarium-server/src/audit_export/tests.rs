@@ -815,6 +815,7 @@ fn interaction(tenant: &str) -> crate::interactions::InteractionRecord {
         runbook_ref: None,
         collection_ids: None,
         token_jti: None,
+        owner: None,
         request: Some(json!("marker")),
         response: None,
         status: Some(200),

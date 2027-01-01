@@ -430,6 +430,12 @@ spec:
                 Some(subject)
             )
         );
+        // The issuance, the turn, the read and the trace each left a record.
+        // None of them needed the issuance to name its application.
+        assert!(!crate::interactions::LOOKED_UP
+            .lock()
+            .unwrap()
+            .contains(&f.tenant));
         let issued_for: Option<String> = sqlx::query_scalar(
             "SELECT grant_subject FROM application_audit
             WHERE tenant_id=$1 AND event='grant_issued' AND jti=$2 AND request_id IS NOT NULL",
@@ -490,6 +496,7 @@ async fn grant_flush_matches_each_row_to_its_own_issuance() {
                 runbook_ref: None,
                 collection_ids: None,
                 token_jti: token.map(str::to_owned),
+                owner: None,
                 request: None,
                 response: None,
                 status: Some(200),
@@ -513,6 +520,10 @@ async fn grant_flush_matches_each_row_to_its_own_issuance() {
             ("c".into(), None, None),
         ]
     );
+    assert!(crate::interactions::LOOKED_UP
+        .lock()
+        .unwrap()
+        .contains(&f.tenant));
 }
 
 #[tokio::test]

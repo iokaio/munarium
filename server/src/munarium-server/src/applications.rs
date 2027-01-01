@@ -241,6 +241,7 @@ pub(crate) struct Issuance {
     pub tenant: String,
     pub uid: String,
     pub jti: String,
+    pub owner: crate::interactions::Owner,
 }
 
 fn response(value: Value) -> Response {
@@ -1085,12 +1086,17 @@ pub async fn exchange_application_key(
     .await
     .map_err(storage("save_exchange_receipt"))?;
     tx.commit().await.map_err(storage("commit_exchange"))?;
+    let owner = crate::interactions::Owner {
+        subject: receipt["subject"].as_str().unwrap_or(app).to_owned(),
+        application: app.clone(),
+    };
     receipt["token"] = json!(token);
     let mut out = response(receipt);
     out.extensions_mut().insert(Issuance {
         tenant: tenant.clone(),
         uid: claims.sub,
         jti: claims.jti,
+        owner,
     });
     Ok(out)
 }
@@ -1160,6 +1166,21 @@ pub(crate) async fn check_live_on(
         )
         .map_err(|_| refused())?,
     };
+    if access.uid == row.get::<&str, _>("uid") {
+        let application: String = row
+            .try_get("application_id")
+            .map_err(storage("decode_live_grant"))?;
+        let subject = row
+            .try_get::<Option<String>, _>("grant_subject")
+            .map_err(storage("decode_live_grant"))?;
+        crate::interactions::client::checked(
+            access,
+            crate::interactions::Owner {
+                subject: subject.unwrap_or_else(|| application.clone()),
+                application,
+            },
+        );
+    }
     let delegated = jti.starts_with("grant-");
     if delegated != row.get::<Option<&str>, _>("grant_kind").is_some()
         || access.uid != row.get::<&str, _>("uid")

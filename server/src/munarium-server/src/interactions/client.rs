@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The transport owns the sender. Only reads and the Matrix wait race it.
 //! An operation with an effect keeps its task and the audit reservation.
+use super::Owner;
 use std::future::Future;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, OnceLock,
 };
 use tokio::sync::watch;
 
@@ -12,6 +13,13 @@ use tokio::sync::watch;
 pub(crate) struct Client {
     closed: watch::Receiver<()>,
     cancelled: Arc<AtomicBool>,
+    checked: Arc<OnceLock<Checked>>,
+}
+
+struct Checked {
+    jti: String,
+    uid: String,
+    owner: Owner,
 }
 
 tokio::task_local! { static CLIENT: Client; }
@@ -23,6 +31,7 @@ pub(crate) fn channel() -> (watch::Sender<()>, Client) {
         Client {
             closed,
             cancelled: Arc::default(),
+            checked: Arc::default(),
         },
     )
 }
@@ -66,6 +75,30 @@ pub(crate) async fn read<F: Future>(f: F) -> Option<F::Output> {
         }
         output=f=>Some(output),
     }
+}
+
+/// Keep what the check of the application token has read for the audit record
+/// of the same request. An issuance never changes its owner.
+pub(crate) fn checked(access: &munarium_access::AccessCtx, owner: Owner) {
+    let _ = CLIENT.try_with(|client| {
+        client.checked.get_or_init(|| Checked {
+            jti: access.jti.clone(),
+            uid: access.uid.clone(),
+            owner,
+        });
+    });
+}
+
+/// The owner of this token, if this request has checked it for this user.
+pub(crate) fn owner(jti: Option<&str>, uid: &str) -> Option<Owner> {
+    let jti = jti?;
+    CLIENT
+        .try_with(|client| {
+            let checked = client.checked.get()?;
+            (checked.jti == jti && checked.uid == uid).then(|| checked.owner.clone())
+        })
+        .ok()
+        .flatten()
 }
 
 pub(crate) fn cancelled() -> bool {

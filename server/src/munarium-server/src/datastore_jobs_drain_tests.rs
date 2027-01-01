@@ -880,6 +880,7 @@ fn interaction(tenant: &str, index: usize) -> crate::interactions::InteractionRe
         runbook_ref: None,
         collection_ids: None,
         token_jti: None,
+        owner: None,
         request: None,
         response: None,
         status: Some(200),
