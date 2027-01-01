@@ -56,7 +56,7 @@ The command reads working files, including unstaged edits to tracked inputs.
 It builds in a temporary copy. An absolute `CARGO_TARGET_DIR` outside the
 checkout can cache dependencies between runs.
 
-The [inventory](../../tools/regenerate.py) lists all 46 tracked outputs.
+The [inventory](../../tools/regenerate.py) lists all 47 tracked outputs.
 Pass `--only NAME` to either command to run one row using the upstream files
 already on disk. For example, `--only api` reads the existing OpenAPI document
 and leaves both proto consumers to run. The command labels later steps that
@@ -65,7 +65,7 @@ depend on the selection and those that can run independently.
 | Name | Input and generator | Files under the repository root |
 |---|---|---|
 | `openapi` | Server route annotations, schemas and `openapi.rs` via the Server's `openapi` command | `server/docs/api/openapi.json` |
-| `api` | OpenAPI operations and version via [generate_server_api.py](../../../scripts/generate_server_api.py) | `server/proto/mmp/v1/server_api.proto`, `server/src/munarium-server/src/grpc_api_generated.rs`, `clients/server-api.json` and the Python, Rust, .NET and Java Server API methods |
+| `api` | OpenAPI operations and version via [generate_server_api.py](../../../scripts/generate_server_api.py) | `server/proto/mmp/v1/server_api.proto`, `server/src/munarium-server/src/grpc_api_generated.rs`, `clients/server-api.json`, the blocking Rust client for `mmctl` and the Python, Rust, .NET and Java Server API methods |
 | `grpc` | The compiled descriptor and comments from all eleven Server protos via `gen-grpc-docs` | `server/docs/api/grpc-reference.md` |
 | `python` | The same eleven protos via [gen_protos.py](../../../clients/python/scripts/gen_protos.py) | Three package markers and eleven sets of `*_pb2.py`, `*_pb2.pyi` and `*_pb2_grpc.py` under `clients/python/src/munarium_client/_proto/` |
 | `settings` | The settings registry via the Server's `settings-reference` command | `server/docs/reference/settings.md` |

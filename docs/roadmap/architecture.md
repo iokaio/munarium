@@ -112,7 +112,8 @@ This is a prerequisite for item 1's crate split and for item 9.
 `openapi.json`, and 49 older typed gRPC methods in 8 proto files with their
 own idempotency handling. Each of the four SDKs has a generated layer plus
 hand-written typed models (Python `models.py` alone is 1,375 lines).
-`mmctl` builds 16 `/v1` paths by hand. The inference reporting commit
+`mmctl` uses the blocking Rust client generated from the same operations as
+the SDKs. The inference reporting commit
 `c3c945a5` touched 24 files: about 8 generated, the rest hand-edited. The
 generated files depend on a fixed order.
 
@@ -127,7 +128,6 @@ is the canonical surface. The older typed services keep their methods and
 fields and receive corrections. New methods go on `ServerApiService`.
 
 **Remaining proposals.** Generate the SDKs' typed models from the OpenAPI schemas (M).
-Point `mmctl` at the generated Rust client (S).
 
 ### 5. Settings are strings read anywhere
 

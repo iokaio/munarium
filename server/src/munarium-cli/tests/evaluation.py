@@ -179,6 +179,8 @@ class Server(BaseHTTPRequestHandler):
                 save(state.collision, {"existing": True})
             if mode == "during":
                 return disconnect()
+            if mode == "other_424":
+                return respond({"type": "https://example.org/other"}, 424)
             if mode == "refused":
                 return respond({"type": "https://example.org/statement-support-refused"}, 424)
             question = json.loads(body)["query"]
@@ -411,6 +413,17 @@ class Runner(Command):
                 self.assertFalse(report["rows"][0].get("turn", {}).get("completion", {}).get("text"))
             self.assertNotIn("private-error", str(report))
             self.assertNotIn("test-credential", str(report))
+
+    def test_424_distinguishes_statement_refusal_from_other_errors(self):
+        for mode, reason, status in (
+            ("refused", "statement-support-refused", "abstained"),
+            ("other_424", "HTTP 424", "failed"),
+        ):
+            with self.subTest(mode=mode):
+                self.server.mode = mode
+                self.args[2] = self.root / mode
+                row = self.run_eval(1)["rows"][0]
+                self.assertEqual((row["reason"], row["status"]), (reason, status))
 
     def test_missing_usage(self):
         for mode in ("unknown", "ambiguous"):

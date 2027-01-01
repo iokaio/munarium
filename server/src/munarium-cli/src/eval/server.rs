@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Session projection. No raw response body or error detail is written.
 use super::{array, grade, required, Result};
+use crate::server_api::{Operation, ServerApiClient as Api};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, io::Read};
@@ -24,7 +25,7 @@ fn logical_calls(info: &Value) -> u64 {
 
 impl Server {
     pub fn plan(&self, book: &str) -> Result<u64> {
-        let info = self.request(&["v1", "runbooks", book], None)?;
+        let info = self.request(Api::get_runbook_info(book), None)?;
         if info["runbook_ref"] != book || info["status"] == "removed" {
             return Err("runbook version changed".into());
         }
@@ -52,16 +53,14 @@ impl Server {
         Ok(Self { http, base })
     }
 
-    fn request(&self, path: &[&str], body: Option<Value>) -> Result<Value> {
-        let mut url = self.base.clone();
-        url.path_segments_mut()
-            .map_err(|_| "invalid Server URL")?
-            .pop_if_empty()
-            .extend(path);
+    fn request(&self, operation: Operation<'_>, body: Option<Value>) -> Result<Value> {
+        let url = operation
+            .url(self.base.clone())
+            .map_err(|_| "invalid Server URL")?;
+        let req = self.http.request(operation.method, url);
         let req = match body {
-            Some(v) if v.is_null() => self.http.post(url),
-            Some(v) => self.http.post(url).json(&v),
-            None => self.http.get(url),
+            Some(v) if !v.is_null() => req.json(&v),
+            _ => req,
         };
         let response = crate::auth(req).send().map_err(|_| "transport error")?;
         let status = response.status();
@@ -92,7 +91,7 @@ impl Server {
     }
 
     pub fn session(&self, book: &str) -> Result<Session> {
-        let v = self.request(&["v1", "runbooks", book, "sessions"], Some(Value::Null))?;
+        let v = self.request(Api::create_session(book), Some(Value::Null))?;
         if v["runbook_ref"] != book {
             return Err("runbook version changed".into());
         }
@@ -113,8 +112,8 @@ impl Server {
     }
 
     pub fn pins(&self, book: &str, session: &Session) -> Result<Value> {
-        let version = self.request(&["version"], None)?;
-        let info = self.request(&["v1", "runbooks", book], None)?;
+        let version = self.request(Api::version_info(), None)?;
+        let info = self.request(Api::get_runbook_info(book), None)?;
         if info["runbook_ref"] != book || info["status"] == "removed" {
             return Err("runbook version changed".into());
         }
@@ -152,7 +151,7 @@ impl Server {
 
     pub fn turn(&self, session: &Session, query: &str) -> Result<Value> {
         let result = self.request(
-            &["v1", "sessions", &session.id, "turns"],
+            Api::turn(&session.id),
             Some(json!({"query":query,"complete":true,"decline_certified":true})),
         );
         if result
@@ -163,7 +162,7 @@ impl Server {
         }
         if matches!(&result,Err(e) if e=="statement-support-refused") {
             // A refusal is persisted but the 424 response itself has no receipt.
-            let Ok(history) = self.request(&["v1", "sessions", &session.id], None) else {
+            let Ok(history) = self.request(Api::get_session(&session.id), None) else {
                 return result;
             };
             let Ok(turns) = array(&history["turns"]) else {

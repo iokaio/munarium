@@ -42,6 +42,9 @@
 
 mod eval;
 mod matrix;
+mod server_api;
+
+use server_api::ServerApiClient as Api;
 
 use std::time::Duration;
 
@@ -136,32 +139,26 @@ fn check(resp: reqwest::blocking::Response) -> serde_json::Value {
     body
 }
 
+fn encoded_request(
+    base: &str,
+    operation: server_api::Operation<'_>,
+) -> Result<(reqwest::Method, reqwest::Url), String> {
+    let base = reqwest::Url::parse(base).map_err(|_| "Invalid MUNARIUMCTL_URL")?;
+    let url = operation.url(base)?;
+    Ok((operation.method, url))
+}
+
 fn inference_request(
     base: &str,
     command: &str,
     endpoint: &str,
 ) -> Result<(reqwest::Method, reqwest::Url), String> {
-    let (method, route) = match command {
-        "status" => (reqwest::Method::GET, "inference-status"),
-        "probe" => (reqwest::Method::POST, "inference-probe"),
+    let operation = match command {
+        "status" => Api::inference_status(endpoint),
+        "probe" => Api::probe_provider(endpoint),
         _ => return Err("usage: mmctl inference status|probe <endpoint>".into()),
     };
-    let mut url = reqwest::Url::parse(base).map_err(|_| "Invalid MUNARIUMCTL_URL")?;
-    url.path_segments_mut()
-        .map_err(|_| "MUNARIUMCTL_URL must have an HTTP(S) base")?
-        .pop_if_empty()
-        .extend(["v1", "providers", endpoint, route]);
-    Ok((method, url))
-}
-
-fn collection_url(base: &str, id: &str, suffix: &[&str]) -> Result<reqwest::Url, &'static str> {
-    let mut url = reqwest::Url::parse(base).map_err(|_| "Invalid MUNARIUMCTL_URL")?;
-    url.path_segments_mut()
-        .map_err(|_| "MUNARIUMCTL_URL must have an HTTP(S) base")?
-        .pop_if_empty()
-        .extend(["v1", "collections", id])
-        .extend(suffix);
-    Ok(url)
+    encoded_request(base, operation)
 }
 
 fn request_file(path: &str) -> serde_json::Value {
@@ -278,24 +275,22 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("inference") if args.len() == 4 => {
             let id = &args[2];
-            let (method, url, payload) = match args[1].as_str() {
+            let (operation, payload) = match args[1].as_str() {
                 "bind" => (
-                    reqwest::Method::PUT,
-                    collection_url(&base(), id, &["inference"]),
+                    Api::put_inference(id),
                     request_file(&args[3]),
                 ),
                 operation @ ("enroll" | "rollback") => {
                     let revision: u64 = args[3].parse()
                         .unwrap_or_else(|_| die("expected revision must be an unsigned integer"));
                     (
-                        reqwest::Method::POST,
-                        collection_url(&base(), id, &["inference", operation]),
+                        if operation == "enroll" { Api::enroll_inference(id) } else { Api::rollback_inference(id) },
                         serde_json::json!({"expected_revision": revision}),
                     )
                 }
                 _ => die("usage: mmctl inference bind <collection> <binding.json> | enroll|rollback <collection> <expected-revision>"),
             };
-            let url = url.unwrap_or_else(|error| die(error));
+            let (method, url) = encoded_request(&base(), operation).unwrap_or_else(|error| die(&error));
             let response = auth(client().request(method, url))
                 .json(&payload)
                 .send()
@@ -319,18 +314,16 @@ fn main() {
             let yaml =
                 std::fs::read_to_string(path).unwrap_or_else(|e| die(&format!("read {path}: {e}")));
             let route = match yaml_kind(&yaml).as_str() {
-                "ChronologyRules" => "/v1/chronology-rules",
-                "Shape" => "/v1/shapes",
-                "ProviderConfig" => "/v1/providers",
-                "Runbook" => "/v1/runbooks",
+                "ChronologyRules" => Api::apply_rules(),
+                "Shape" => Api::apply_shape(),
+                "ProviderConfig" => Api::apply_provider(),
+                "Runbook" => Api::apply_runbook(),
                 _ => die(
                     "file must declare kind: Shape | ProviderConfig | Runbook | ChronologyRules",
                 ),
             };
             let body = check(
-                auth(client().post(format!("{}{route}", base())))
-                    .header("content-type", "text/yaml")
-                    .body(yaml)
+                route.yaml(yaml)
                     .send()
                     .unwrap_or_else(|e| die(&e.to_string())),
             );
@@ -347,7 +340,7 @@ fn main() {
                 .map(|v| format!("?version_id={v}"))
                 .unwrap_or_default();
             let body = check(
-                auth(client().post(format!("{}/v1/runbooks/{name}/runs{version}", base())))
+                Api::run_runbook(name).with_query(&version)
                     .send()
                     .unwrap_or_else(|e| die(&e.to_string())),
             );
@@ -357,7 +350,7 @@ fn main() {
                 loop {
                     std::thread::sleep(Duration::from_secs(2));
                     let run = check(
-                        auth(client().get(format!("{}/v1/runs/{run_id}", base())))
+                        Api::get_run(&run_id).request()
                             .send()
                             .unwrap_or_else(|e| die(&e.to_string())),
                     );
@@ -380,10 +373,7 @@ fn main() {
                 .get(2)
                 .unwrap_or_else(|| die("usage: mmctl approve <run-id> <step-ordinal>"));
             let body = check(
-                auth(client().post(format!(
-                    "{}/v1/runs/{run_id}/steps/{ordinal}/approve",
-                    base()
-                )))
+                Api::approve_step(run_id, ordinal).request()
                 .send()
                 .unwrap_or_else(|e| die(&e.to_string())),
             );
@@ -392,7 +382,7 @@ fn main() {
         Some("runbook") => match args.get(1).map(String::as_str) {
             Some("list") => {
                 let body = check(
-                    auth(client().get(format!("{}/v1/runbooks", base())))
+                    Api::list_runbooks().request()
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -403,7 +393,7 @@ fn main() {
                     .get(2)
                     .unwrap_or_else(|| die("usage: mmctl runbook info <name[@version]>"));
                 let body = check(
-                    auth(client().get(format!("{}/v1/runbooks/{name}", base())))
+                    Api::get_runbook_info(name).request()
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -421,9 +411,7 @@ fn main() {
                     .unwrap_or_else(|e| die(&format!("read {path}: {e}")));
                 let suggest = args.iter().any(|a| a == "--suggest");
                 let body = check(
-                    auth(
-                        client().post(format!("{}/v1/runbooks/validate?suggest={suggest}", base())),
-                    )
+                    Api::validate_runbook().with_query(&format!("?suggest={suggest}"))
                     .header("content-type", "text/yaml")
                     .body(yaml)
                     .send()
@@ -435,7 +423,7 @@ fn main() {
         },
         Some("token") if args.len() == 4 && args[1] == "issue" && args[2] == "--request" => {
             let body = check(
-                auth(client().post(format!("{}/v1/access-tokens", base())))
+                Api::issue_access_token().request()
                     .json(&request_file(&args[3]))
                     .send()
                     .unwrap_or_else(|e| die(&e.to_string())),
@@ -459,7 +447,7 @@ fn main() {
                 .map(|s| s.split(',').filter(|x| !x.is_empty()).collect())
                 .unwrap_or_default();
             let body = check(
-                auth(client().post(format!("{}/v1/access-tokens", base())))
+                Api::issue_access_token().request()
                     .json(&serde_json::json!({
                         "uid": uid, "access_level": level,
                         "scopes": scopes, "compartments": compartments,
@@ -472,7 +460,7 @@ fn main() {
         Some("author") => match args.get(1).map(String::as_str) {
             Some("patterns") => {
                 let body = check(
-                    auth(client().get(format!("{}/v1/authoring/patterns", base())))
+                    Api::list_patterns().request()
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -483,7 +471,7 @@ fn main() {
                     .get(2)
                     .unwrap_or_else(|| die("usage: mmctl author pattern <id>"));
                 let body = check(
-                    auth(client().get(format!("{}/v1/authoring/patterns/{id}", base())))
+                    Api::get_pattern(id).request()
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -501,7 +489,7 @@ fn main() {
                     req["seed_from_exemplar"] = serde_json::json!(true);
                 }
                 let body = check(
-                    auth(client().post(format!("{}/v1/authoring/drafts", base())))
+                    Api::create_draft().request()
                         .json(&req)
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
@@ -510,7 +498,7 @@ fn main() {
             }
             Some("list") => {
                 let body = check(
-                    auth(client().get(format!("{}/v1/authoring/drafts", base())))
+                    Api::list_drafts().request()
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -521,7 +509,7 @@ fn main() {
                     .get(2)
                     .unwrap_or_else(|| die("usage: mmctl author show <draft-id>"));
                 let body = check(
-                    auth(client().get(format!("{}/v1/authoring/drafts/{id}", base())))
+                    Api::get_draft(id).request()
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -543,7 +531,7 @@ fn main() {
                 // where re-materialization would replace those documents.
                 let materialize = !args.iter().any(|a| a == "--no-materialize");
                 let body = check(
-                    auth(client().put(format!("{}/v1/authoring/drafts/{id}/answers", base())))
+                    Api::update_answers(id).request()
                         .json(&serde_json::json!({ "answers": answers, "materialize": materialize }))
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
@@ -555,10 +543,7 @@ fn main() {
                     .get(2)
                     .unwrap_or_else(|| die("usage: mmctl author validate <draft-id>"));
                 let body = check(
-                    auth(client().post(format!(
-                        "{}/v1/authoring/drafts/{id}/validate",
-                        base()
-                    )))
+                    Api::validate_draft(id).request()
                     .send()
                     .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -581,7 +566,7 @@ fn main() {
                     }
                 }
                 let body = check(
-                    auth(client().post(format!("{}/v1/authoring/drafts/{id}/assist", base())))
+                    Api::assist_draft(id).request()
                         .json(&req)
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
@@ -595,7 +580,7 @@ fn main() {
                 let out = flag_value(&args, "--out")
                     .unwrap_or_else(|| die("usage: mmctl author export <draft-id> --out <dir>"));
                 let body = check(
-                    auth(client().post(format!("{}/v1/authoring/drafts/{id}/export", base())))
+                    Api::export_draft(id).request()
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -689,16 +674,14 @@ fn main() {
                     .get(p)
                     .unwrap_or_else(|| die(&format!("apply_order names unknown file '{p}'")));
                 let route = match yaml_kind(yaml).as_str() {
-                    "Shape" => "/v1/shapes",
-                    "Runbook" => "/v1/runbooks",
+                    "Shape" => Api::apply_shape(),
+                    "Runbook" => Api::apply_runbook(),
                     other => die(&format!(
                         "'{p}' declares kind '{other}' — a bundle holds only Shape and Runbook"
                     )),
                 };
                 let body = check(
-                    auth(client().post(format!("{}{route}", base())))
-                        .header("content-type", "text/yaml")
-                        .body(yaml.clone())
+                    route.yaml(yaml.clone())
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -776,10 +759,7 @@ fn main() {
                 let (bulk_id, needed): (String, Vec<String>) =
                     if let Some(resume) = flag_value(&args, "--resume") {
                         let body = check(
-                            auth(client().get(format!(
-                                "{}/v1/ingest/bulk/{resume}?include_needed=true",
-                                base()
-                            )))
+                            Api::bulk_status(resume).with_query("?include_needed=true")
                             .send()
                             .unwrap_or_else(|e| die(&e.to_string())),
                         );
@@ -804,7 +784,7 @@ fn main() {
                             req["label"] = serde_json::json!(label);
                         }
                         let body = check(
-                            auth(client().post(format!("{}/v1/ingest/bulk", base())))
+                            Api::bulk_open().request()
                                 .json(&req)
                                 .send()
                                 .unwrap_or_else(|e| die(&e.to_string())),
@@ -841,10 +821,7 @@ fn main() {
                     let mut attempt = 0;
                     loop {
                         attempt += 1;
-                        let resp = auth(client().post(format!(
-                            "{}/v1/ingest/bulk/{bulk_id}/chunk",
-                            base()
-                        )))
+                        let resp = Api::bulk_chunk(&bulk_id).request()
                         .json(&serde_json::json!({ "files": files }))
                         .send();
                         match resp {
@@ -906,10 +883,7 @@ fn main() {
 
                 // Finalize: the server re-verifies every manifest entry.
                 let body = check(
-                    auth(client().post(format!(
-                        "{}/v1/ingest/bulk/{bulk_id}/complete",
-                        base()
-                    )))
+                    Api::bulk_complete(&bulk_id).request()
                     .send()
                     .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -926,10 +900,7 @@ fn main() {
                     .unwrap_or_else(|| die("usage: mmctl bulk status <bulk-id> [--needed]"));
                 let needed = args.iter().any(|a| a == "--needed");
                 let body = check(
-                    auth(client().get(format!(
-                        "{}/v1/ingest/bulk/{id}?include_needed={needed}",
-                        base()
-                    )))
+                    Api::bulk_status(id).with_query(&format!("?include_needed={needed}"))
                     .send()
                     .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -940,7 +911,7 @@ fn main() {
                     .get(2)
                     .unwrap_or_else(|| die("usage: mmctl bulk complete <bulk-id>"));
                 let body = check(
-                    auth(client().post(format!("{}/v1/ingest/bulk/{id}/complete", base())))
+                    Api::bulk_complete(id).request()
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -953,7 +924,7 @@ fn main() {
                 .get(2)
                 .unwrap_or_else(|| die("usage: mmctl get run <run-id>"));
             let body = check(
-                auth(client().get(format!("{}/v1/runs/{run_id}", base())))
+                Api::get_run(run_id).request()
                     .send()
                     .unwrap_or_else(|e| die(&e.to_string())),
             );
@@ -964,11 +935,11 @@ fn main() {
         // and a mirror build never writes the `serving` binding.
         Some("datastore") => match args.get(1).map(String::as_str) {
             Some("activate") if args.len() == 5 => {
-                let url = collection_url(&base(), &args[2], &["activate-index"])
-                    .unwrap_or_else(|error| die(error));
+                let (method, url) = encoded_request(&base(), Api::activate_collection_index(&args[2]))
+                    .unwrap_or_else(|error| die(&error));
                 let expected = (args[4] != "--no-active").then_some(&args[4]);
                 let body = check(
-                    auth(client().post(url))
+                    auth(client().request(method, url))
                         .json(&serde_json::json!({
                             "index_version_id": args[3],
                             "expected_active": expected,
@@ -987,7 +958,7 @@ fn main() {
                     .get(2)
                     .unwrap_or_else(|| die("usage: mmctl datastore status <index-version-id>"));
                 let body = check(
-                    auth(client().get(format!("{}/v1/index-artifacts/{v}", base())))
+                    Api::artifact_status(v).request()
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -998,7 +969,7 @@ fn main() {
                     .get(2)
                     .unwrap_or_else(|| die("usage: mmctl datastore verify <index-version-id>"));
                 let body = check(
-                    auth(client().post(format!("{}/v1/index-artifacts/{v}/verify", base())))
+                    Api::verify_artifacts(v).request()
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -1019,7 +990,7 @@ fn main() {
                     .get(2)
                     .unwrap_or_else(|| die("usage: mmctl datastore rebuild <index-version-id>"));
                 let body = check(
-                    auth(client().post(format!("{}/v1/index-artifacts/{v}/rebuild", base())))
+                    Api::rebuild_artifact(v).request()
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
@@ -1030,7 +1001,7 @@ fn main() {
                     .get(2)
                     .unwrap_or_else(|| die("usage: mmctl datastore backfill <collection-id>"));
                 let body = check(
-                    auth(client().post(format!("{}/v1/index-artifacts/backfill", base())))
+                    Api::backfill().request()
                         .json(&serde_json::json!({ "collection_id": c }))
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
@@ -1076,7 +1047,7 @@ fn main() {
                     }
                 }
                 let body = check(
-                    auth(client().post(format!("{}/v1/index-artifacts/{v}/bind", base())))
+                    Api::bind_artifact(v).request()
                         .json(&body)
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
@@ -1122,7 +1093,7 @@ fn main() {
                     body["reason"] = serde_json::json!(r);
                 }
                 let body = check(
-                    auth(client().post(format!("{}/v1/index-artifacts/{v}/promote", base())))
+                    Api::promote_artifact(v).request()
                         .json(&body)
                         .send()
                         .unwrap_or_else(|e| die(&e.to_string())),
@@ -1138,10 +1109,7 @@ fn main() {
                         let kind = args.get(3).unwrap_or_else(|| die("rollout get <kind> <id>"));
                         let id = args.get(4).unwrap_or_else(|| die("rollout get <kind> <id>"));
                         let body = check(
-                            auth(client().get(format!(
-                                "{}/v1/retrieval-rollout/{kind}/{id}",
-                                base()
-                            )))
+                            Api::rollout_get(kind, id).request()
                             .send()
                             .unwrap_or_else(|e| die(&e.to_string())),
                         );
@@ -1186,7 +1154,7 @@ fn main() {
                             }
                         }
                         let body = check(
-                            auth(client().put(format!("{}/v1/retrieval-rollout", base())))
+                            Api::rollout_set().request()
                                 .json(&body)
                                 .send()
                                 .unwrap_or_else(|e| die(&e.to_string())),
@@ -1233,7 +1201,7 @@ fn main() {
                             }
                         }
                         let body = check(
-                            auth(client().post(format!("{}/v1/index-build-jobs", base())))
+                            Api::enqueue_job().request()
                                 .json(&body)
                                 .send()
                                 .unwrap_or_else(|e| die(&e.to_string())),
@@ -1243,7 +1211,7 @@ fn main() {
                     Some("get") => {
                         let id = args.get(3).unwrap_or_else(|| die("jobs get <job-id>"));
                         let body = check(
-                            auth(client().get(format!("{}/v1/index-build-jobs/{id}", base())))
+                            Api::get_job(id).request()
                                 .send()
                                 .unwrap_or_else(|e| die(&e.to_string())),
                         );
@@ -1258,7 +1226,7 @@ fn main() {
                     }
                     Some("list") => {
                         let body = check(
-                            auth(client().get(format!("{}/v1/index-build-jobs", base())))
+                            Api::list_jobs().request()
                                 .send()
                                 .unwrap_or_else(|e| die(&e.to_string())),
                         );
@@ -1267,8 +1235,7 @@ fn main() {
                     Some("cancel") => {
                         let id = args.get(3).unwrap_or_else(|| die("jobs cancel <job-id>"));
                         let body = check(
-                            auth(client()
-                                .post(format!("{}/v1/index-build-jobs/{id}/cancel", base())))
+                            Api::cancel_job(id).request()
                             .send()
                             .unwrap_or_else(|e| die(&e.to_string())),
                         );
@@ -1335,14 +1302,31 @@ mod tls_tests {
 
     #[test]
     fn collection_commands_encode_the_id_in_one_segment() {
-        for (suffix, path) in [
-            (&["activate-index"][..], "activate-index"),
-            (&["inference"][..], "inference"),
-            (&["inference", "enroll"][..], "inference/enroll"),
-            (&["inference", "rollback"][..], "inference/rollback"),
+        let id = "collection/a?#";
+        for (operation, path, method) in [
+            (
+                super::Api::activate_collection_index(id),
+                "activate-index",
+                reqwest::Method::POST,
+            ),
+            (
+                super::Api::put_inference(id),
+                "inference",
+                reqwest::Method::PUT,
+            ),
+            (
+                super::Api::enroll_inference(id),
+                "inference/enroll",
+                reqwest::Method::POST,
+            ),
+            (
+                super::Api::rollback_inference(id),
+                "inference/rollback",
+                reqwest::Method::POST,
+            ),
         ] {
-            let url =
-                super::collection_url("https://localhost/", "collection/a?#", suffix).unwrap();
+            let (actual, url) = super::encoded_request("https://localhost/", operation).unwrap();
+            assert_eq!(actual, method);
             assert_eq!(
                 url.path(),
                 format!("/v1/collections/collection%2Fa%3F%23/{path}")

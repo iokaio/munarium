@@ -49,7 +49,20 @@ class RegenerationTests(unittest.TestCase):
         ).splitlines()
         self.assertEqual(set(stubs), set(gen.OUTPUTS["python"]))
         self.assertEqual(36, len(stubs))
-        self.assertEqual(46, len({p for group in gen.OUTPUTS.values() for p in group}))
+        self.assertEqual(47, len({p for group in gen.OUTPUTS.values() for p in group}))
+
+    def test_blocking_and_async_rust_operations_match(self):
+        sdk = ROOT / "clients/rust/munarium-client/src/server_api_generated.rs"
+        cli = ROOT / "server/src/munarium-cli/src/server_api_generated.rs"
+        calls = re.findall(
+            r"pub async fn (\w+)\([^\n]+\n +self\.(?:call|stream)\((.+), request\)",
+            sdk.read_text("utf-8"),
+        )
+        blocking = re.findall(
+            r"operation!\((\w+)\([^)]*\), (.+)\);", cli.read_text("utf-8")
+        )
+        self.assertTrue(calls)
+        self.assertEqual(calls, blocking)
 
     def test_rust_snapshot_includes_literal_build_inputs(self):
         gen.snapshot(ROOT, self.root, ["openapi"])

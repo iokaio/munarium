@@ -25,7 +25,7 @@ PYPROJECT = "clients/python/pyproject.toml"
 SCRIPTS = {
     "api": (
         API_SCRIPT,
-        "c9fbd36961e1ebd1a8370597a233a433a436f65d720ac193d7838b75a71f1e37",
+        "018581353181a9ecd4c77378989cc4cfb8ec65f03606215e535e36e54e004bba",
     ),
     "python": (
         STUB_SCRIPT,
@@ -40,6 +40,7 @@ OUTPUTS = {
         BRIDGE,
         "clients/server-api.json",
         "clients/python/src/munarium_client/server_api.py",
+        "server/src/munarium-cli/src/server_api_generated.rs",
         "clients/rust/munarium-client/src/server_api_generated.rs",
         "clients/dotnet/src/Ioka.Munarium.Client/ServerApiClient.Generated.cs",
         "clients/java/src/main/java/io/ioka/munarium/client/ServerApiClient.java",
