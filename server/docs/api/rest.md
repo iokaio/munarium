@@ -163,6 +163,12 @@ If any required permission is missing, the entire read returns 403 without
 naming the collection. Restoring access makes the stored turns readable
 again. Static control and management credentials keep their existing access.
 
+`GET /v1/sessions/{id}` returns all turns. For a long session, read it in
+parts: `limit` is the largest number of turns to return, the earliest first,
+and `after_ordinal` leaves out all turns up to that number. A reply with fewer
+turns than `limit` is the last one. The check above then covers the turns that
+are returned.
+
 `POST /v1/sessions/{id}/close` checks the caller before closing, then checks
 whether the transcript may be returned. A 403 can mean that the session is
 closed and the turns were withheld. Repeating the close is safe.

@@ -80,6 +80,9 @@ for registry availability, digests and public signing instructions. The detailed
   number from the session in one statement. Before, a turn could end with a
   storage error after its answer was made, when several took the same number.
   Migration 0156 adds a column to `sessions`.
+- `GET /v1/sessions/{id}` and `ServerApiService.GetSession` accept `limit` and
+  `after_ordinal`, to read a long session in parts. Without them the reply has
+  all turns, as before.
 
 - A new version of a collection now builds only the documents that changed in
   the datastore. It keeps the artifacts of the active version for all others,

@@ -418,6 +418,7 @@ impl pb::session_service_server::SessionService for SessionSvc {
             &self.state,
             &tenant,
             &inner_id,
+            Default::default(),
             access.as_ref(),
         )
         .await

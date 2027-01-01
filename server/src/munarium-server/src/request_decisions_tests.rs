@@ -497,6 +497,8 @@ async fn the_record_of_an_application_decides_its_token() {
 async fn count_commands(client: tokio::net::TcpStream, host: String, commands: Arc<AtomicUsize>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let server = tokio::net::TcpStream::connect(host).await.unwrap();
+    client.set_nodelay(true).unwrap();
+    server.set_nodelay(true).unwrap();
     let (mut from_client, mut to_client) = client.into_split();
     let (mut from_server, mut to_server) = server.into_split();
     tokio::spawn(async move { tokio::io::copy(&mut from_server, &mut to_client).await });
@@ -666,6 +668,64 @@ async fn turns_at_once_get_one_number_each() {
     .await
     .unwrap();
     assert_eq!(kept, (9, true));
+}
+
+/// The pages of a session hold the same turns as the whole, over REST and gRPC.
+#[tokio::test]
+async fn a_session_is_read_in_pages() {
+    use munarium_proto::mmp::v1::{self as pb, server_api_service_server::ServerApiService};
+    let Some(url) = database() else { return };
+    let (state, tenant, token) = fixture(url).await;
+    collection(&state, &tenant, "open", 1).await;
+    let session = session(&state, &tenant, &token, "plain", &["open"]).await;
+    for _ in 0..3 {
+        assert_eq!(turn(&state, &token, &session, PHRASE).await.0, 200);
+    }
+    let path = format!("/v1/sessions/{session}");
+    let (status, whole) = fetch(&state, &path, &token).await;
+    assert_eq!((status, whole["turns"].as_array().unwrap().len()), (200, 3));
+    let service = crate::grpc_api::ServerApiSvc::new(state.clone());
+    for (after_ordinal, limit, numbers) in [
+        (None, Some(2), vec![1, 2]),
+        (Some(2), Some(2), vec![3]),
+        (Some(1), None, vec![2, 3]),
+        (Some(3), None, vec![]),
+    ] {
+        let given: Vec<(&str, u32)> = [("after_ordinal", after_ordinal), ("limit", limit)]
+            .into_iter()
+            .filter_map(|(name, value)| Some((name, value?)))
+            .collect();
+        let query: Vec<String> = given.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let (status, page) = fetch(&state, &format!("{path}?{}", query.join("&")), &token).await;
+        assert_eq!(status, 200, "{page}");
+        let mut expected = whole.clone();
+        expected["turns"] = numbers
+            .iter()
+            .map(|n: &usize| whole["turns"][n - 1].clone())
+            .collect();
+        assert_eq!(page, expected);
+        let mut request = tonic::Request::new(pb::ServerApiRequest {
+            path_parameters: [("id".to_owned(), session.clone())].into(),
+            query_parameters: given
+                .iter()
+                .map(|(name, value)| pb::ServerApiParameter {
+                    name: name.to_string(),
+                    value: value.to_string(),
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let bearer = format!("Bearer {token}").parse().unwrap();
+        request.metadata_mut().insert("authorization", bearer);
+        let reply = service.get_session(request).await.unwrap().into_inner();
+        assert_eq!(serde_json::from_slice::<Value>(&reply.body).unwrap(), page);
+    }
+    let refused = fetch(&state, &format!("{path}?limit=0"), &token).await;
+    assert_eq!(refusal(&refused).0, 400);
+    let listed = crate::sessions_api::op_sessions_page(&state, &tenant, None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(listed.rows[0].turns, 3);
 }
 
 /// A list shows of each collection what its own read shows, and a reference

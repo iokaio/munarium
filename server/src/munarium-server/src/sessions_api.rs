@@ -2459,14 +2459,28 @@ pub(crate) async fn authorize_close(state: &AppState, access: &AccessCtx, id: &s
     .map_err(|_| crate::multi_collection::denied())
 }
 
+/// Which turns of a session a read returns. Without either it returns all.
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct TurnPage {
+    /// Only turns after the one with this number.
+    #[param(required = false)]
+    pub after_ordinal: Option<u32>,
+    /// At most this many turns, the earliest first. At least 1. Fewer turns
+    /// than this mean that there are no more.
+    #[param(required = false, minimum = 1)]
+    pub limit: Option<u32>,
+}
+
 /// Only load history after the transport has verified the live grant.
 pub(crate) async fn authorized_history(
     state: &AppState,
     tenant: &str,
     id: &str,
+    page: TurnPage,
     access: Option<&AccessCtx>,
 ) -> Result<dto::SessionResponse> {
-    let response = op_get_session(state, tenant, id).await?;
+    let response = session_page(state, tenant, id, page).await?;
     if let Some(access) = access {
         crate::statement_support::check_history(state, access, &response).await?;
         if access.uid != response.uid {
@@ -2484,12 +2498,24 @@ pub(crate) async fn authorized_history(
     Ok(response)
 }
 
-#[allow(clippy::type_complexity)]
 pub async fn op_get_session(
     state: &AppState,
     tenant: &str,
     session_id: &str,
 ) -> Result<dto::SessionResponse> {
+    session_page(state, tenant, session_id, TurnPage::default()).await
+}
+
+#[allow(clippy::type_complexity)]
+async fn session_page(
+    state: &AppState,
+    tenant: &str,
+    session_id: &str,
+    page: TurnPage,
+) -> Result<dto::SessionResponse> {
+    if page.limit == Some(0) {
+        return Err(KernelError::InvalidInput("limit must be at least 1".into()));
+    }
     let row: Option<(String, String, i32, Vec<String>, String, String)> = sqlx::query_as(
         "SELECT uid, runbook_ref, access_level, compartments, state, created_at::text
            FROM sessions WHERE tenant_id = $1 AND id = $2",
@@ -2516,10 +2542,14 @@ pub async fn op_get_session(
     )> = sqlx::query_as(
         "SELECT ordinal, query, collections_searched, hits, envelope, completion, created_at::text,
                 skipped
-           FROM session_turns WHERE tenant_id = $1 AND session_id = $2 ORDER BY ordinal",
+           FROM session_turns
+          WHERE tenant_id = $1 AND session_id = $2 AND ordinal > $3
+          ORDER BY ordinal LIMIT $4",
     )
     .bind(tenant)
     .bind(session_id)
+    .bind(page.after_ordinal.map_or(-1, i64::from))
+    .bind(page.limit.map(i64::from))
     .fetch_all(crate::runbooks_api::pool(state)?)
     .await
     .map_err(|e| KernelError::Storage(e.to_string()))?;
@@ -2552,8 +2582,9 @@ pub async fn op_get_session(
 }
 
 /// One session row for the /admin sessions list (2026-08-27), most recent
-/// activity first. `turns` is the persisted turn count; the detail page
-/// reads the turns themselves through `op_get_session`.
+/// activity first. `turns` is the number of the last turn: turns are numbered
+/// from 1 without a gap. The detail page reads the turns themselves through
+/// `op_get_session`.
 pub struct SessionSummary {
     pub id: String,
     pub uid: String,
@@ -2595,7 +2626,7 @@ pub async fn op_sessions_page(
     )> = sqlx::query_as(&format!(
         "SELECT s.id, s.uid, s.runbook_ref, s.state, s.access_level, s.compartments,
                 s.created_at::text, s.last_turn_at::text,
-                (SELECT count(*) FROM session_turns t
+                (SELECT COALESCE(MAX(t.ordinal), 0)::bigint FROM session_turns t
                   WHERE t.tenant_id = s.tenant_id AND t.session_id = s.id),
                 to_char(COALESCE(s.last_turn_at, s.created_at) AT TIME ZONE 'UTC', {CURSOR_TS_SQL})
            FROM sessions s
@@ -2916,14 +2947,16 @@ pub async fn op_close_session(
 
 /// GET /v1/sessions/{id}
 #[utoipa::path(get, path = "/v1/sessions/{id}",
-    params(("id" = String, Path)),
+    params(("id" = String, Path), TurnPage),
     responses((status = 200, body = dto::SessionResponse),
+              (status = 400, description = "limit 0"),
               (status = 403, description = "not your session"),
               (status = 404, description = "unknown session")),
     tag = "sessions")]
 pub async fn get_session(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    axum::extract::Query(page): axum::extract::Query<TurnPage>,
     headers: HeaderMap,
     uid: Option<axum::Extension<crate::middleware::Uid>>,
 ) -> ApiResult<Json<dto::SessionResponse>> {
@@ -2940,7 +2973,7 @@ pub async fn get_session(
     } else {
         None
     };
-    let resp = authorized_history(&state, &tenant, &id, access.as_ref()).await?;
+    let resp = authorized_history(&state, &tenant, &id, page, access.as_ref()).await?;
     munarium_store_pg::source_retention::assert_session(
         crate::runbooks_api::pool(&state)?,
         &tenant,

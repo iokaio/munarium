@@ -7276,6 +7276,28 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after_ordinal",
+            "in": "query",
+            "description": "Only turns after the one with this number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many turns, the earliest first. At least 1. Fewer turns\nthan this mean that there are no more.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1
+            }
           }
         ],
         "responses": {
@@ -7288,6 +7310,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "limit 0"
           },
           "403": {
             "description": "not your session"
