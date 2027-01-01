@@ -16,6 +16,12 @@
   distinguishes startup and execution failures, specifies the 401 body and
   headers, and documents the optional deadline header. Lens behavior is unchanged.
 
+- Both images take newer security updates. The CPU image uses the Debian
+  snapshot `20261209T000000Z`; of its four runtime packages only libc6 changes,
+  to 2.36-9+deb12u15, which corrects CVE-2026-136270. The CUDA image uses the
+  Ubuntu snapshot `20261217T000000Z`, which corrects CVE-2026-136270 in libc6
+  and CVE-2026-150246 in `login` and `passwd`.
+
 ## 1.6.0 — 2026-12-08
 
 Upgrade with the [1.6 upgrade guide](docs/operations/upgrade-1.6.md).

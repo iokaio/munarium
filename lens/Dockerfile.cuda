@@ -3,7 +3,7 @@
 # Linux x86_64 CUDA image with verified FP16 and INT8 models.
 # Rust builder: sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
 # CUDA 13.1.1 cuDNN runtime: sha256:bcc2ddb358d2a64ee3379b184ea3bc46a0926f1b1ec63df136ba61cd4d85f30d
-# Ubuntu packages: snapshot.ubuntu.com at 20261205T000000Z.
+# Ubuntu packages: snapshot.ubuntu.com at 20261217T000000Z.
 FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS builder
 ENV RUSTUP_TOOLCHAIN=1.100.1
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -21,7 +21,7 @@ RUN test "$TARGETARCH" = amd64 \
 
 FROM nvidia/cuda:13.1.1-cudnn-runtime-ubuntu24.04@sha256:bcc2ddb358d2a64ee3379b184ea3bc46a0926f1b1ec63df136ba61cd4d85f30d
 RUN rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources \
- && printf '%s\n' 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261205T000000Z noble main restricted universe multiverse' 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261205T000000Z noble-updates main restricted universe multiverse' 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261205T000000Z noble-security main restricted universe multiverse' > /etc/apt/sources.list \
+ && printf '%s\n' 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261217T000000Z noble main restricted universe multiverse' 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261217T000000Z noble-updates main restricted universe multiverse' 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261217T000000Z noble-security main restricted universe multiverse' > /etc/apt/sources.list \
  && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/*
 ARG SOURCE_REVISION="unknown"
