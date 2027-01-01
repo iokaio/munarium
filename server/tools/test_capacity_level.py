@@ -37,6 +37,8 @@ class StandIn(ThreadingHTTPServer):
         pending_read=0,
         foreign_fact=0,
         wrong_session=0,
+        damaged_original=0,
+        partial_original=0,
     ):
         super().__init__(("127.0.0.1", 0), Handler)
         self.faults = {
@@ -46,11 +48,13 @@ class StandIn(ThreadingHTTPServer):
             "pending": pending_read,
             "fact": foreign_fact,
             "turn": wrong_session,
+            "original": damaged_original,
+            "partial": partial_original,
         }
         self.lock = threading.Lock()
         self.log = {}
         self.records = []
-        self.seen = {"search": 0, "append": 0, "read": 0, "turn": 0}
+        self.seen = {"search": 0, "append": 0, "read": 0, "turn": 0, "original": 0}
         self.refused = 0
         self.documents = {}
         self.facts = {}
@@ -75,12 +79,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, status, data, *, record=True, content="application/json"):
+    def reply(
+        self, status, data, *, record=True, content="application/json", digest=None
+    ):
         server = self.server
-        raw = json.dumps(data).encode()
+        raw = data if isinstance(data, bytes) else json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", content)
         self.send_header("Content-Length", str(len(raw)))
+        if digest:
+            self.send_header("x-content-sha256", digest)
         if record is not None and not self.path.startswith("/v1/reports/audit"):
             with server.lock:
                 request = f"r{len(server.log)}"
@@ -101,7 +109,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(status, body, record=record, content="application/problem+json")
 
     def passage(self, col):
-        number, source, digest, text = self.server.documents[col][0]
+        number, source, digest, text, _ = self.server.documents[col][0]
         hit = {
             "source_id": source,
             "source_path": f"{col}/{number}.txt",
@@ -141,6 +149,20 @@ class Handler(BaseHTTPRequestHandler):
                 "next_before": entries[-1]["created_at"] if more else None,
             }
             self.reply(200, page)
+        elif path.startswith("/v1.2/collections/"):
+            # An original is served only as cited: collection, source, digest
+            # and the index version of the citation.
+            _, _, _, col, _, source, digest = path.split("/")
+            n = server.number("original")
+            with server.lock:
+                found = [r for r in server.documents.get(col, []) if r[1] == source]
+            if not found or found[0][2] != digest or query != "index_version=one":
+                return self.problem(404, "not-found")
+            data = found[0][4]
+            if n == server.faults["original"]:
+                data = data[:-1] + b"!"
+            status = 206 if n == server.faults["partial"] else 200
+            self.reply(status, data, content="application/octet-stream", digest=digest)
         elif path.endswith("/facts"):
             n = server.number("read")
             facts = server.facts[path.split("/")[3]][-50:]
@@ -168,7 +190,8 @@ class Handler(BaseHTTPRequestHandler):
             col, name = body["filename"].split("/")
             number = int(name.split(".")[0])
             source = f"source-{number}"
-            row = (number, source, body["sha256"], data.split(b"\n\n")[0].decode())
+            text = data.split(b"\n\n")[0].decode()
+            row = (number, source, body["sha256"], text, data)
             with server.lock:
                 server.documents.setdefault(col, []).append(row)
             self.reply(
@@ -286,7 +309,7 @@ class Shelf:
         return {"claim": self.write(lineage, body["key"])}
 
 
-def small(seconds, peak_seconds, tenants=1):
+def small(seconds, peak_seconds, tenants=1, variant=None):
     """level-small with its rates kept and a fixture of a few rows."""
     doc = json.loads(cap.FILE.read_bytes())
     row = doc["levels"]["level-small"]
@@ -303,15 +326,20 @@ def small(seconds, peak_seconds, tenants=1):
         hot_tenant_percent=100 if tenants == 1 else 60,
     )
     return cap.load_level(
-        "level-small", json.dumps(doc), seconds=seconds, peak_seconds=peak_seconds
+        "level-small",
+        json.dumps(doc),
+        seconds=seconds,
+        peak_seconds=peak_seconds,
+        variant=variant,
     )
 
 
 class Run:
     """One short run of a level case against the stand-in, with its receipt."""
 
-    def __init__(self, case, **faults):
+    def __init__(self, case, settings=None, **faults):
         self.levels = []
+        self.settings = settings
         outer = self
 
         class Watched(cap.Level):
@@ -354,6 +382,8 @@ class Run:
                 self.server.public[cols[0]] = cols[:-1]
                 tenants.append(tenant)
             data["fixture"] = {"largest_collection": 10}
+            if self.settings is not None:
+                data["settings"] = self.settings
             cap.level_scenarios(case, tenants, None, fixture, data, client)
 
     def rows(self, **where):
@@ -450,6 +480,54 @@ class Cases(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cap.load_level("level-xl", divide=bad)
 
+    def test_a_variant_run_changes_one_thing_of_the_case(self):
+        base = cap.load_level("level-medium")
+        only = cap.load_level("level-medium", variant="only-search")
+        self.assertEqual(only["mix"], dict.fromkeys(cap.KINDS, 0) | {"search": 40000})
+        even = cap.load_level("level-medium", variant="even-tenants")
+        alone = cap.load_level("level-medium", variant="one-tenant")
+        self.assertEqual(
+            (base["hot_tenant_percent"], even["hot_tenant_percent"]), (60, None)
+        )
+        self.assertEqual(alone["hot_tenant_percent"], 100)
+        hot = cap.load_level("level-medium", variant="hot-lineage")
+        wide = cap.load_level("level-medium", variant="16-lineages")
+        self.assertEqual((hot["lineage_spread"], wide["lineage_spread"]), (1, 16))
+        # Every run leaves the rest of the case as it is.
+        for case, changed in (
+            (only, "mix"),
+            (even, "hot_tenant_percent"),
+            (alone, "hot_tenant_percent"),
+            (hot, "lineage_spread"),
+            (cap.load_level("level-medium", variant="quota-off"), None),
+            (cap.load_level("level-xl", variant="servers-16"), None),
+        ):
+            like = cap.load_level(case["name"])
+            rest = {k: v for k, v in case.items() if k not in ("variant", changed)}
+            self.assertEqual(rest, {k: v for k, v in like.items() if k != changed})
+        for name, run, divide in (
+            ("level-medium", "only-code_mode", 1),
+            ("level-medium", "servers-16", 1),
+            ("level-medium", "both", 1),
+            ("level-small", "even-tenants", 1),
+            ("level-small", "one-tenant", 1),
+            ("level-medium", "16-lineages", 100),
+            ("level-small", "only-document", 1000),
+        ):
+            with self.subTest(run=run, name=name), self.assertRaises(ValueError):
+                cap.load_level(name, divide=divide, variant=run)
+
+    def test_the_lineage_runs_send_to_the_first_or_to_the_first_sixteen(self):
+        def spread(case):
+            level = cap.Level(case, [None], None, None)
+            level.lineages[0] = list(range(40))
+            return {level.lineage(0, n) for n in range(200)}
+
+        case = small(3, 1)
+        self.assertEqual(spread(case), set(range(40)))
+        self.assertEqual(spread(dict(case, lineage_spread=1)), {0})
+        self.assertEqual(spread(dict(case, lineage_spread=16)), set(range(16)))
+
     def test_timetable_spaces_each_kind_at_its_own_rate(self):
         events = list(cap.timetable({"search": 4, "append": 1}, 2))
         self.assertEqual(
@@ -469,6 +547,59 @@ class Cases(unittest.TestCase):
         placed = [level.place(j) for j in range(100)]
         self.assertEqual([placed.count(i) for i in range(3)], [60, 20, 20])
         self.assertLess(max(placed[j : j + 10].count(0) for j in range(90)), 8)
+
+    def test_an_even_run_gives_every_tenant_the_same_number(self):
+        case = small(1, 1, tenants=3, variant="even-tenants")
+        level = cap.Level(case, [None] * 3, None, None)
+        placed = [level.place(j) for j in range(100)]
+        self.assertEqual(placed[:4], [0, 1, 2, 0])
+        self.assertEqual([placed.count(i) for i in range(3)], [34, 33, 33])
+
+    def test_a_servers_run_needs_that_many_configured_servers(self):
+        class Reached(Exception):
+            pass
+
+        def client(count):
+            def call(actor, path, *args, **more):
+                if path == "/v1/limits":
+                    return {"limits": [{"name": "requests", "value": 1}]}
+                if path == "/v1/reports/scale":
+                    pool = {"max_connections": 4}
+                    return {"db_pool": pool, "replica_count": count, "admission": []}
+                raise Reached
+
+            return types.SimpleNamespace(call=call)
+
+        pairs = [{"rw": "a", "mgmt": "b"}, {"rw": "c", "mgmt": "d"}]
+        fixture = types.SimpleNamespace(server_port=1)
+        for run, count, passes in (
+            (None, 1, True),
+            (None, 2, False),
+            ("servers-1", 1, True),
+            ("servers-2", 2, True),
+            ("servers-2", 1, False),
+            ("servers-2", 4, False),
+        ):
+            case = small(1, 1, variant=run)
+            self.assertEqual(cap.servers(case), 2 if run == "servers-2" else 1)
+            # Past the check of the settings the setup goes on to its next call.
+            error = Reached if passes else cap.Broken
+            with self.subTest(run=run, count=count), self.assertRaises(error):
+                cap.setup(case, pairs, client(count), fixture, {})
+
+    def test_a_variant_run_that_would_send_nothing_is_refused(self):
+        def load(run, **shape):
+            return cap.load_level("level-small", variant=run, **shape)
+
+        # A rate above zero that gives no whole request in either window.
+        with self.assertRaises(ValueError):
+            load("only-document", seconds=1, peak_seconds=1)
+        with self.assertRaises(ValueError):
+            load("quota-off", divide=10001)
+        # Requests in one window are enough.
+        case = load("only-document", seconds=10, peak_seconds=1)
+        counts = [cap.planned(case, p)[0]["document"] for p in ("sustained", "peak")]
+        self.assertEqual(counts, [1, 0])
 
     def test_late_requests_are_not_sent_and_are_counted(self):
         rows = []
@@ -694,6 +825,87 @@ class FactReads(unittest.TestCase):
             self.refused(0)
 
 
+class Citations(unittest.TestCase):
+    """A citation is kept for the originals only when its whole answer passed."""
+
+    def setUp(self):
+        self.replies = []
+        cols = ["c0", "c1", "c2"]
+        reader = ("token", "user", 0)
+        self.tenant = tenant = cap.Tenant(
+            lambda *args, **more: self.replies.pop(0),
+            ("rw", "writer", 0),
+            ("mgmt", "manager", 0),
+            cols,
+            [reader],
+            5,
+        )
+        self.hits = []
+        for n, col in enumerate(cols[:2]):
+            path = f"{col}/{n}.txt"
+            digest = cap.sha(cap.document(5, n))
+            tenant.sources[path] = (f"source-{n}", digest)
+            self.hits.append(
+                {
+                    "collection": col,
+                    "source_id": f"source-{n}",
+                    "source_path": path,
+                    "source_content_hash": digest,
+                    "chunk_id": f"chunk-{n}",
+                    "text": cap.document(5, n).split(b"\n\n")[0].decode(),
+                }
+            )
+
+    def envelope(self, *hits):
+        return {
+            "index_version": "one",
+            "event_watermark": 0,
+            "chunk_ids": [h["chunk_id"] for h in hits],
+            "source_ids": [h["source_id"] for h in hits],
+            "source_paths": [h["source_path"] for h in hits],
+            "source_content_hashes": [h["source_content_hash"] for h in hits],
+        }
+
+    def test_a_search_with_a_bad_last_hit_leaves_no_citation(self):
+        tenant, (first, _) = self.tenant, self.hits
+        second = dict(first, chunk_id="chunk-9")
+        bad = dict(second, text="another text")
+        for last, kept in ((bad, 0), (second, 2)):
+            self.replies = [
+                {"hits": [first, last], "envelope": self.envelope(first, last)}
+            ]
+            try:
+                tenant.search(tenant.readers[0], "c0")
+            except cap.Broken as e:
+                self.assertEqual((str(e), kept), ("provenance", 0))
+            self.assertEqual(len(tenant.cites), kept)
+
+    def test_a_turn_with_a_wrong_completion_leaves_no_citation(self):
+        tenant, hits = self.tenant, self.hits
+        level = types.SimpleNamespace(fixture=types.SimpleNamespace(answer="Cedar"))
+        slot = {"id": "s1", "actor": tenant.readers[0]}
+        for text, kept in (("Birch", 0), ("Cedar", 2)):
+            self.replies = [
+                {
+                    "session_id": "s1",
+                    "ordinal": 1,
+                    "collections_searched": ["c0", "c1"],
+                    "skipped": [],
+                    "envelopes": [
+                        {"collection": h["collection"], "envelope": self.envelope(h)}
+                        for h in hits
+                    ],
+                    "hits": hits,
+                    "completion": {"text": text, "model": "orchard"},
+                }
+            ]
+            try:
+                cap.Level.turn(level, tenant, slot, True)
+            except cap.Broken as e:
+                self.assertEqual((str(e), kept), ("answer", 0))
+            self.assertEqual(len(tenant.cites), kept)
+
+
 class ShortRuns(unittest.TestCase):
     def test_counts_equal_what_the_stand_in_answered(self):
         case = small(10, 3)
@@ -725,7 +937,9 @@ class ShortRuns(unittest.TestCase):
         self.assertEqual(len(made), len(set(made)))
         self.assertTrue(all(server.log[request][1] == 200 for request in made))
         self.assertEqual(
-            server.seen, {"search": 64, "append": 11, "read": 160, "turn": 10}
+            server.seen,
+            # One search more than the windows hold: it gives the first citation.
+            {"search": 65, "append": 11, "read": 160, "turn": 10, "original": 11},
         )
         # Records of one instant fall on two pages, and some are not ours.
         self.assertGreater(len(server.records), 400)
@@ -751,8 +965,18 @@ class ShortRuns(unittest.TestCase):
         # What was not reached is named, item by item.
         for kind in cap.UNSENT:
             self.assertEqual(len(run.named(what="kind", kind=kind)), 2)
+        # In the mix a kind is left out for its own reason: no request for
+        # it yet, or a rate that gives no whole request in the window.
         self.assertEqual(
-            [e["phase"] for e in run.named(what="kind", kind="document")], ["peak"]
+            [
+                (e["phase"], e["reason"])
+                for e in run.named(what="kind", kind="document")
+            ],
+            [("peak", "the rate gives less than one request in the window")],
+        )
+        self.assertEqual(
+            {e["reason"] for e in run.named(what="kind", kind="code_mode")},
+            set(cap.UNSENT.values()),
         )
         self.assertEqual(
             [e["variant"] for e in run.named(what="variant")], list(cap.VARIANTS)
@@ -761,7 +985,67 @@ class ShortRuns(unittest.TestCase):
         self.assertTrue(run.named(what="duration"))
         for what in ("rate", "not started", "unavailable", "size"):
             self.assertFalse(run.named(what=what), what)
-        self.assertEqual(receipt["unoffered"], 7 + 10 + 4 + 6)
+        self.assertEqual(receipt["unoffered"], 10 + 6)
+
+    def test_a_variant_run_is_named_and_is_not_the_level(self):
+        run = Run(small(3, 1, variant="only-search"))
+        receipt, server = run.receipt, run.server
+        self.assertEqual((run.exit, receipt["state"]), (0, "complete"))
+        self.assertEqual(receipt["level"]["variant"], "only-search")
+        self.assertFalse(receipt["level"]["shown"])
+        # Only searches were sent, at the rate of the level.
+        self.assertEqual({r["kind"] for r in receipt["raw"]}, {"search"})
+        self.assertEqual(len(receipt["raw"]), 12 + 8)
+        self.assertEqual(
+            server.seen,
+            {"search": 21, "append": 0, "read": 0, "turn": 0, "original": 0},
+        )
+        named = {e["variant"]: e for e in run.named(what="variant")}
+        self.assertEqual(list(named), list(cap.VARIANTS))
+        mine = named.pop("each kind alone")
+        self.assertEqual(
+            (mine["reason"], mine["run"]), ("one run of it", "only-search")
+        )
+        self.assertNotIn("setting", mine)
+        self.assertEqual({e["reason"] for e in named.values()}, {"not run"})
+        # In each window every other kind is outside the run, Code Mode too.
+        others = run.named(what="kind", reason="not part of this run")
+        self.assertEqual(len(run.named(what="kind")), len(others))
+        for phase in ("sustained", "peak"):
+            self.assertEqual(
+                {e["kind"] for e in others if e["phase"] == phase},
+                set(cap.KINDS) - {"search"},
+            )
+        self.assertTrue(run.named(what="run", reason="a variant run is not the level"))
+
+    def test_a_declared_run_says_that_the_runner_did_not_check_it(self):
+        run = Run(small(3, 1, variant="quota-off"))
+        receipt = run.receipt
+        self.assertEqual((run.exit, receipt["level"]["variant"]), (0, "quota-off"))
+        named = {e["variant"]: e for e in run.named(what="variant")}
+        mine = named["request quota on and off"]
+        self.assertEqual(
+            (mine["reason"], mine["run"], mine["setting"]),
+            ("one run of it", "quota-off", cap.DECLARED),
+        )
+        self.assertFalse(receipt["level"]["shown"])
+        # The mix is the level's own.
+        self.assertGreater(len({r["kind"] for r in receipt["raw"]}), 5)
+
+    def test_a_servers_run_claims_the_check_of_the_number_only_when_it_ran(self):
+        # This harness does not go through the setup, as a run that ended
+        # before it: the receipt must not say that the number was checked.
+        # Nor may it for a setup that found another number.
+        for settings, text in (
+            (None, cap.UNCHECKED),
+            ([{"replicas": 1}], cap.UNCHECKED),
+            ([{"replicas": 2}], cap.CONFIGURED),
+        ):
+            with self.subTest(settings=settings):
+                run = Run(small(2, 1, variant="servers-2"), settings=settings)
+                named = {e["variant"]: e for e in run.named(what="variant")}
+                mine = named["1, 2, 4 and 8 Servers"]
+                self.assertEqual((mine["run"], mine["setting"]), ("servers-2", text))
 
     def test_refusals_errors_and_a_missing_record_are_not_successes(self):
         case = small(4, 2, tenants=2)
@@ -824,6 +1108,32 @@ class ShortRuns(unittest.TestCase):
         self.assertEqual(
             windows["fact_read"]["succeeded"], windows["fact_read"]["planned"] - 1
         )
+
+    def test_an_original_with_other_bytes_than_the_cited_document_fails(self):
+        # The second has one other byte. The third has the right bytes and the
+        # right digest, its record is found, and its status is 206 for a whole
+        # original.
+        run = Run(small(3, 1), damaged_original=2, partial_original=3)
+        receipt = run.receipt
+        self.assertEqual((run.exit, receipt["failure"]), (1, "original"))
+        wrong = [r for r in run.rows(kind="original") if "rule" in r]
+        self.assertEqual(
+            [(r["rule"], r["outcome"], r["audited"]) for r in wrong],
+            [("original", "failed", True)] * 2,
+        )
+        self.assertIn(206, [status for _, status in run.server.log.values()])
+        windows = receipt["level"]["windows"]
+        self.assertEqual(
+            sum(windows[p]["original"]["succeeded"] for p in windows),
+            len(run.rows(kind="original")) - 2,
+        )
+        self.assertTrue(run.named(what="rate", kind="original"))
+
+    def test_an_original_without_a_citation_is_not_started(self):
+        level = cap.Level.__new__(cap.Level)
+        level.tenants = [type("T", (), {"cites": []})()]
+        with self.assertRaises(cap.Unstarted):
+            level.take("original", 0, 0, 0)
 
 
 if __name__ == "__main__":

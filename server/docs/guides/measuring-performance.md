@@ -1053,8 +1053,8 @@ The acceptance is the same for every level:
   in both windows. A request succeeds only when it completed and each of its
   audit records was found with its status. A quick refusal, an error and an
   answer without its record are not successes.
-- The 95th percentile stays within `light_p95_ms` for session requests, fact
-  reads and lists, within `search_p95_ms` for searches and turns and within
+- The 95th percentile stays within `light_p95_ms` for session requests,
+  originals, fact reads and lists, within `search_p95_ms` for searches and turns and within
   `write_p95_ms` for appends and documents. Turns use the local answer
   fixture, so their time holds no model time. Starting and closing a session
   and issuing a token write; the runner holds them to `light_p95_ms` all the
@@ -1072,7 +1072,9 @@ The acceptance is the same for every level:
   The answer reaches at least the newest fact acknowledged before the read
   began and leaves out no acknowledged fact between its first row and its
   last; an append that arrives during the read may be in it or not. The runner remembers at least the newest 1,000 facts of
-  each lineage that it wrote for this comparison.
+  each lineage that it wrote for this comparison. An original is answered
+  with 200, carries the digest of its citation in `x-content-sha256`, and its
+  bytes are the document that the runner ingested under that path.
 
 In the receipt, `level.windows` holds one row for each window and kind with
 `planned`, `offered`, `started`, `succeeded`, the refusals and errors, the
@@ -1084,7 +1086,7 @@ length and, as `drain_seconds`, how long the last answers took after it.
 `level.not_reached` names everything the run does not show, item by item: a
 kind the runner cannot send yet, a rate or a time that was missed, requests
 that did not start for either reason, divided sizes, a fixture that differs
-from its case, a shortened window, each variant that was not run and each
+from its case, a shortened window, each variant with what was run of it and each
 place where the fixture differs from the level.
 `level.shown` is true only when that list is empty and no objective was
 missed. `capacity_statement` and `capacity_number` stay as for every other
@@ -1092,16 +1094,51 @@ case.
 
 Limits of the present runner:
 
-- It sends eight of the ten kinds. Originals and Code Mode runs are named as
-  not reached.
+- It sends nine of the ten kinds. Code Mode runs are named as not reached.
+- An original is opened as a search or a turn of the same run cited it: by
+  collection, source, digest and index version. The runner keeps the newest
+  64 citations of a tenant and takes none from the collection that is
+  private to one user. It keeps a citation only when the whole answer that
+  carried it has passed its checks. An original with no citation yet does
+  not start.
 - It writes lineages and facts through the API, which is slow at full size.
 - One generator process offers the whole mix with at most 512 threads. That
   is a limit of threads, not a statement about load. A generator that falls
   behind shows as requests that did not start. Whether one process carries
   `level-medium` is shown by its first run at full size.
-- It runs the mix only. Each kind alone, a hot tenant, a hot lineage, request
-  quota on and off, sudden stops, several Servers and one tenant alone are
-  listed in the receipt as not run.
+- One run is the mix or one run of a variant. No receipt reaches a variant,
+  since a variant is several runs; see below.
+
+`--variant` selects one run of one of the seven variants of a level:
+
+| `--variant` | Variant | What the runner changes |
+|---|---|---|
+| `only-<kind>`, for example `only-search` | each kind alone | only that kind is sent, at its rate in the level |
+| `even-tenants` | hot tenant and even spread | the requests of each kind go to the tenants in turn, so in each window the numbers of the tenants differ by one at most; the mix without it is the hot run |
+| `hot-lineage`, `16-lineages` | hot lineage and spread over 16 | fact reads and appends go to the first lineage of each tenant, on the hot tenant the largest, or to its first 16 |
+| `quota-on`, `quota-off` | request quota on and off | nothing: you set the quota in the installation |
+| `audit-stop` | audit count and sudden stops | nothing: you stop and start the processes |
+| `servers-1`, `-2`, `-4`, `-8`, and `-16` for `level-xl` | the numbers of Servers | nothing in the mix: you run that many Servers. The setup requires that the scale report states that number of replicas |
+| `one-tenant` | one tenant alone | every request goes to the largest tenant |
+
+The runner refuses a run that would send no request in either window,
+`even-tenants` and
+`one-tenant` for a level with one tenant, and `16-lineages` when a tenant has
+fewer than 16 lineages after `--divide`. The receipt carries the run as
+`level.variant`. In `level.not_reached` the variant of the run reads
+`one run of it` with the run's name, and the other six read `not run`. For the
+runs that only the installation can set, the entry also says that the setting
+was declared by the operator and not checked by the runner: record the setting
+with the receipt. For a `servers-` run the setup checks the configured
+number of replicas and not which Servers took part, and the entry says so.
+If the setup did not confirm the number, because the run ended before the
+check or at it, the entry says that the number was not confirmed.
+Every Server of such a run must reach the answer fixture, which listens on
+the loopback address of the machine that runs the client; run them all on
+that machine and in its network namespace. Without `--variant` the setup
+requires one replica, as for every other case. The kinds outside an `only-`
+run read `not part of this run` in both windows. A variant run never sets
+`level.shown`.
 
 ### Read a receipt
 

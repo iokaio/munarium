@@ -80,7 +80,6 @@ LIMITS = {
 }
 # Kinds the driver cannot send yet. A receipt names each as not reached.
 UNSENT = {
-    "original": "the driver has no request for this kind",
     "code_mode": "the driver has no request for this kind",
 }
 VARIANTS = (
@@ -98,6 +97,58 @@ def variants(name):
     """The seven variants of a level. Extra large adds 16 Servers to the sixth."""
     more = {"1, 2, 4 and 8 Servers": "1, 2, 4, 8 and 16 Servers"}
     return tuple(more.get(v, v) if name == "level-xl" else v for v in VARIANTS)
+
+
+# The runs a variant consists of, by the value of --variant. The runner sets
+# what it can change by itself: the mix, the spread over tenants and over
+# lineages. What only the installation can change (the request quota, a sudden
+# stop, the number of Servers) is declared by the operator, and the receipt says
+# that the runner did not check it.
+DECLARED = "declared by the operator, not checked by the runner"
+CONFIGURED = "configured number checked by the runner, the Servers taking part not"
+UNCHECKED = "the configured number was not confirmed by the runner"
+VARIANT_RUNS = {
+    **{f"only-{k}": (VARIANTS[0], None) for k in KINDS},
+    "even-tenants": (VARIANTS[1], None),
+    "hot-lineage": (VARIANTS[2], None),
+    "16-lineages": (VARIANTS[2], None),
+    "quota-on": (VARIANTS[3], DECLARED),
+    "quota-off": (VARIANTS[3], DECLARED),
+    "audit-stop": (VARIANTS[4], DECLARED),
+    **{f"servers-{n}": (VARIANTS[5], CONFIGURED) for n in (1, 2, 4, 8, 16)},
+    "one-tenant": (VARIANTS[6], None),
+}
+
+
+def servers(case):
+    """How many Servers the installation must be configured with: one, or the
+    number that a servers-N run names."""
+    run = case.get("variant") or ""
+    return int(run.removeprefix("servers-")) if run.startswith("servers-") else 1
+
+
+def vary(case, run):
+    """One run of a variant: the level's case with that one thing changed."""
+    if run not in VARIANT_RUNS or run == "servers-16" and case["name"] != "level-xl":
+        raise ValueError("unknown variant run")
+    case = dict(case, variant=run)
+    tenants = case["tenants"]
+    if run.startswith("only-"):
+        kind = run.removeprefix("only-")
+        if kind in UNSENT or not case["mix"][kind]:
+            raise ValueError("the run would send nothing")
+        case["mix"] = {k: v if k == kind else 0 for k, v in case["mix"].items()}
+    elif run in ("even-tenants", "one-tenant"):
+        # With one tenant the level's own run is this run already.
+        if tenants == 1:
+            raise ValueError("the level has one tenant")
+        # No share means no hot tenant: the tenants take turns.
+        case["hot_tenant_percent"] = 100 if run == "one-tenant" else None
+    elif run in ("hot-lineage", "16-lineages"):
+        case["lineage_spread"] = 1 if run == "hot-lineage" else 16
+        if case["lineages"] // tenants < case["lineage_spread"]:
+            raise ValueError("too few lineages for this run")
+    return case
 
 
 # Where the fixture differs from the level it stands for.
@@ -242,11 +293,14 @@ def load(name, raw=None):
     )
 
 
-def load_level(name, raw=None, *, divide=1, seconds=None, peak_seconds=None):
+def load_level(
+    name, raw=None, *, divide=1, seconds=None, peak_seconds=None, variant=None
+):
     """A level with its sizes and rates as parameters.
 
     Dividing them or shortening a window gives a shape of the level: the ratios
-    stay and the receipt says that no level is shown.
+    stay and the receipt says that no level is shown. A variant run changes one
+    thing of the case and shows no level by itself either.
     """
     root = read(raw, levels=True)
     if name not in LEVELS or type(divide) is not int or divide < 1:
@@ -277,7 +331,7 @@ def load_level(name, raw=None, *, divide=1, seconds=None, peak_seconds=None):
             if type(value) is not int or value < 1:
                 raise ValueError("invalid duration")
             case[key] = value
-    return dict(
+    case = dict(
         case,
         name=name,
         seed=root["seed"],
@@ -285,6 +339,17 @@ def load_level(name, raw=None, *, divide=1, seconds=None, peak_seconds=None):
         divided_by=divide,
         full_seconds=[row["seconds"], row["peak_seconds"]],
     )
+    if variant is None:
+        return case
+    case = vary(case, variant)
+    if not any(
+        count
+        for phase in ("sustained", "peak")
+        for kind, count in planned(case, phase)[0].items()
+        if kind not in UNSENT
+    ):
+        raise ValueError("the run would send nothing")
+    return case
 
 
 def document(seed, n):
@@ -559,8 +624,12 @@ class Tenant:
         self.seed = seed
         self.sources = {}
         self.counts = Counter()
+        # The newest citations of hits in the collections every user may read.
+        self.cites = deque(maxlen=64)
 
-    def verify(self, hits, env, col):
+    def verify(self, hits, env, col, cites=None):
+        """The checks of one answer. Its citations go into `cites`, for the
+        caller to keep once everything else of the answer has passed as well."""
         require(
             hits
             and env
@@ -600,6 +669,8 @@ class Tenant:
                 and hit["text"].encode() in document(self.seed, n).split(b"\n\n"),
                 "provenance",
             )
+            if cites is not None and col != self.cols[-1]:
+                cites.append((col, env["index_version"], n, *self.sources[path]))
 
     def search(self, actor, col, pin=None, query=QUERY, *, timed=False):
         body = {"collection": col, "query": query, "top_k": 4}
@@ -610,7 +681,10 @@ class Tenant:
         elapsed = (clock() - start) * 1000
         env = result.get("envelope", {})
         hits = result.get("hits", [])
-        self.verify(hits, env, col)
+        # A citation is kept only when the whole answer has passed.
+        cites = []
+        self.verify(hits, env, col, cites)
+        self.cites.extend(cites)
         if timed:
             return elapsed
         return env["index_version"], [
@@ -829,10 +903,12 @@ class Tenant:
         )
         envs = {e["collection"]: e["envelope"] for e in result["envelopes"]}
         require(set(envs) == allowed and result["hits"], "provenance")
+        cites = []
         for hit in result["hits"]:
             col = hit["collection"]
             require(col in allowed, "user")
-            self.verify([hit], envs[col], col)
+            self.verify([hit], envs[col], col, cites)
+        return cites
 
     def answer(self, fixture):
         actor = self.readers[0]
@@ -1053,7 +1129,11 @@ class Client:
         for conn in self.connections:
             conn.close()
 
-    def call(self, actor, path, body=None, *, yaml=False, timeout=30, method=None):
+    def call(
+        self, actor, path, body=None, *, yaml=False, timeout=30, method=None, raw=False
+    ):
+        """One request. `raw` returns the status and the bytes of a good answer
+        and the digest that the Server states for them, in place of parsed JSON."""
         token, uid, idx = actor
         headers = {
             "Authorization": "Bearer " + token,
@@ -1080,7 +1160,8 @@ class Client:
             response = conn.getresponse()
             status = response.status
             record = response.getheader("x-munarium-request-id")
-            data = json.loads(response.read() or b"{}")
+            blob = response.read()
+            data = {} if raw and status < 300 else json.loads(blob or b"{}")
         except Exception:
             conn.close()
             raise
@@ -1107,6 +1188,8 @@ class Client:
             if path == SEARCH and (status, slug) == (429, "quota-exceeded"):
                 require(data.get("quota") == "requests_per_minute", "quota kind")
             raise Problem(status, slug, data.get("detail", ""))
+        if raw:
+            return status, blob, response.getheader("x-content-sha256")
         return data
 
     def drain(self, manager):
@@ -1148,6 +1231,8 @@ class Level:
     def place(self, j):
         """The hot tenant gets its share, spread evenly; the others take turns."""
         share = self.case["hot_tenant_percent"]
+        if share is None:
+            return j % len(self.tenants)
         others = len(self.tenants) - 1
         hot = (j + 1) * share // 100
         if not others or hot > j * share // 100:
@@ -1217,7 +1302,8 @@ class Level:
                 del book["order"][: -self.tail]
 
     def open(self):
-        """Fresh user tokens for the whole run, and the sessions the first closes need."""
+        """Fresh user tokens for the run, the sessions that the first closes need
+        and a first citation."""
         case = self.case
         life = 600 + 2 * (case["seconds"] + case["peak_seconds"])
         for i, t in enumerate(self.tenants):
@@ -1235,6 +1321,8 @@ class Level:
                 t.readers[n] = (grant["token"], uid, idx)
             for cycle in range(-self.lag, 0):
                 self.start(t, i, cycle)
+            # One search, so that the first original has a citation to open.
+            t.search(t.readers[0], t.cols[0])
             self.client.drain(t.manager)
 
     def close(self):
@@ -1297,6 +1385,8 @@ class Level:
                 slot = live[n % len(live)]
                 slot["users"] += 1
             return slot, True
+        if kind == "original" and not self.tenants[i].cites:
+            raise Unstarted("no original is cited")
         cycle, step = divmod(n, 3)
         if kind != "session" or not step:
             return None, False
@@ -1356,7 +1446,7 @@ class Level:
             and number > 0,
             "session",
         )
-        t.cited(result)
+        cites = t.cited(result)
         reply = result.get("completion")
         if complete:
             require(
@@ -1365,6 +1455,8 @@ class Level:
             )
         else:
             require(reply is None, "answer")
+        # Kept for the originals only now that the whole turn has passed.
+        t.cites.extend(cites)
         return elapsed
 
     def turn_answer(self, t, i, n, held):
@@ -1376,6 +1468,23 @@ class Level:
     def search(self, t, i, n, held):
         return t.search(
             t.readers[n % len(t.readers)], t.cols[n % (len(t.cols) - 1)], timed=True
+        )
+
+    def original(self, t, i, n, held):
+        """A user opens an original that a search or a turn of this run cited.
+
+        The bytes are the document that was ingested under that number, and
+        the digest that the Server states is the cited one. The whole original
+        was asked for, so the answer is 200 and no other success.
+        """
+        col, version, number, source, digest = t.cites[n % len(t.cites)]
+        path = f"/v1.2/collections/{col}/originals/{source}/{digest}?" + urlencode(
+            {"index_version": version}
+        )
+        status, blob, stated = t.call(t.readers[n % len(t.readers)], path, raw=True)
+        require(
+            status == 200 and stated == digest and blob == document(t.seed, number),
+            "original",
         )
 
     def fact_read(self, t, i, n, held):
@@ -1390,8 +1499,8 @@ class Level:
         may be in it or not. A fact older than the remembered tail cannot be
         compared and fails.
         """
-        count = len(self.lineages[i])
-        lineage, book = self.lineages[i][n % count], self.books[i][n % count]
+        at = self.lineage(i, n)
+        lineage, book = self.lineages[i][at], self.books[i][at]
         with self.lock:
             had, top = book["count"], book["top"]
         path = f"/v1/versions/{lineage}/facts?limit=50"
@@ -1420,8 +1529,16 @@ class Level:
             due = bisect.bisect_right(order, last) - bisect.bisect_left(order, first)
             require(last >= top and (found == due or not facts), "facts")
 
+    def lineage(self, i, n):
+        """Which lineage of a tenant the n-th fact read or append goes to.
+
+        All of them in turn; in the runs of the third variant only the first,
+        which on the hot tenant is the largest, or the first 16.
+        """
+        return n % min(len(self.lineages[i]), self.case.get("lineage_spread", 1 << 62))
+
     def append(self, t, i, n, held):
-        at = n % len(self.lineages[i])
+        at = self.lineage(i, n)
         self.fact(t, self.lineages[i][at], f"{self.phase}{n}", self.books[i][at])
 
     def document(self, t, i, n, held):
@@ -1532,6 +1649,8 @@ def level_grade(case, data):
     windows = {}
     times = {name: [] for name in ("light", "search", "write")}
     rates = []
+    run = case.get("variant") or ""
+    alone = run.removeprefix("only-") if run.startswith("only-") else None
     for phase in ("sustained", "peak"):
         counts, seconds = planned(case, phase)
         windows[phase] = {}
@@ -1550,11 +1669,14 @@ def level_grade(case, data):
             )
             windows[phase][kind] = stats
             where = {"phase": phase, "kind": kind}
-            if kind in UNSENT:
-                missing.append(dict(where, what="kind", reason=UNSENT[kind]))
-                continue
-            if not counts[kind]:
+            reason = None
+            if alone and kind != alone:
+                reason = "not part of this run"
+            elif kind in UNSENT:
+                reason = UNSENT[kind]
+            elif not counts[kind]:
                 reason = "the rate gives less than one request in the window"
+            if reason:
                 missing.append(dict(where, what="kind", reason=reason))
                 continue
             rates.append(1000 * done >= goals["success_per_mille"] * counts[kind])
@@ -1598,10 +1720,24 @@ def level_grade(case, data):
                     "built": built.get(key),
                 }
             )
-    missing += [
-        {"what": "variant", "variant": v, "reason": "not run"}
-        for v in variants(case["name"])
-    ]
+    # A variant is several runs. One receipt holds at most one of them, so no
+    # receipt reaches a variant; the run it holds is named with its variant.
+    run = case.get("variant")
+    mine, declared = VARIANT_RUNS.get(run, (None, None))
+    for plain, v in zip(VARIANTS, variants(case["name"])):
+        entry = {"what": "variant", "variant": v, "reason": "not run"}
+        if plain == mine:
+            entry.update(reason="one run of it", run=run)
+            seen = [row["replicas"] for row in data.get("settings", [])]
+            if declared is CONFIGURED and seen != [servers(case)] * case["tenants"]:
+                # The setup compares the number for each tenant. A run that
+                # ended before that, or at it, has not confirmed the number.
+                declared = UNCHECKED
+            if declared:
+                entry["setting"] = declared
+        missing.append(entry)
+    if run:
+        missing.append({"what": "run", "reason": "a variant run is not the level"})
     missing += [{"what": "fixture", "reason": reason} for reason in FIXTURE_LIMITS]
     broken = any("rule" in r for r in rows)
     if data.get("failure") == "audit" or data.get("answered_without_audit"):
@@ -1625,6 +1761,7 @@ def level_grade(case, data):
         missing.append({"what": "run", "reason": "the run did not complete"})
     data["level"] = {
         "name": case["name"],
+        "variant": run,
         "shown": complete and not missing and "missed" not in outcomes.values(),
         "windows": windows,
         "not_reached": missing,
@@ -1889,7 +2026,10 @@ def setup(case, credentials, client, fixture, data):
         tenant = Tenant(client.call, rw, manager, cols, [], case["seed"])
         limits = client.call(rw, "/v1/limits")["limits"]
         scale = client.call(manager, "/v1/reports/scale")
-        require(limits and scale["db_pool"] and scale["replica_count"] == 1, "settings")
+        require(
+            limits and scale["db_pool"] and scale["replica_count"] == servers(case),
+            "settings",
+        )
         data["settings"].append(
             {
                 "limits": {r["name"]: r["value"] for r in limits},
@@ -2110,6 +2250,11 @@ def main():
         default=1,
         help="level cases: divide sizes and rates; the run then shows a shape, no level",
     )
+    parser.add_argument(
+        "--variant",
+        choices=sorted(VARIANT_RUNS),
+        help="level cases: one run of one of the seven variants",
+    )
     parser.add_argument("--seconds", type=int, help="level cases: sustained window")
     parser.add_argument("--peak-seconds", type=int, help="level cases: peak window")
     parser.add_argument("--target", required=True)
@@ -2128,8 +2273,8 @@ def main():
         or min(args.cpus, args.memory_mib, args.postgres) < 1
     ):
         parser.error("invalid build or hardware identity")
-    shape = (args.divide, args.seconds, args.peak_seconds)
-    if args.name in NAMES and shape != (1, None, None):
+    shape = (args.divide, args.seconds, args.peak_seconds, args.variant)
+    if args.name in NAMES and shape != (1, None, None, None):
         parser.error("sizes and windows are parameters of the level cases only")
     try:
         if args.name in LEVELS:
@@ -2138,6 +2283,7 @@ def main():
                 divide=args.divide,
                 seconds=args.seconds,
                 peak_seconds=args.peak_seconds,
+                variant=args.variant,
             )
             return record(args.output, case, args, runner=level_execute)
         return record(args.output, load(args.name), args)
