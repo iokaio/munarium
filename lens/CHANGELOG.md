@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Lens can group compatible FP16 inputs within a request. Set
+  `LENS_MAX_CALL_TOKENS` to bound padded positions per model call. The new
+  [stage counters](docs/operations/serving.md#stage-metrics) report model
+  calls and padded positions. INT8 continues to run one row at a time.
+
 - Lens writes a request line to standard error with the request ID, trace
   ID, span ID and status. A slow reader can lose lines from the 1 MiB
   queue. The oldest waiting lines go first. The service reports the loss

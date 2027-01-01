@@ -3,7 +3,9 @@
 //! Stage backend interfaces. A backend value exists only after it has loaded;
 //! the server publishes it as ready only after its startup probe passes.
 
+use crate::metrics::Metrics;
 use serde::Serialize;
+use std::sync::Weak;
 
 /// Identity a loaded stage serves under. Readiness and model discovery
 /// report it so Server's enrollment probe can compare it with the binding.
@@ -43,6 +45,15 @@ pub(crate) trait EmbeddingBackend: Send + Sync {
     fn count_tokens(&self, input: &str) -> usize;
     /// Return one vector per input, in input order.
     fn embed(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>, BackendError>;
+    fn embed_request(
+        &self,
+        inputs: &[String],
+        _caller: &Weak<()>,
+        _metrics: &Metrics,
+        _limit: usize,
+    ) -> Result<Vec<Vec<f32>>, BackendError> {
+        self.embed(inputs)
+    }
 }
 
 pub(crate) trait RerankingBackend: Send + Sync {
@@ -53,6 +64,16 @@ pub(crate) trait RerankingBackend: Send + Sync {
     /// Return one relevance score per document, in input order. The server
     /// builds the permutation, so a backend cannot drop or repeat an index.
     fn score(&self, query: &str, documents: &[String]) -> Result<Vec<f32>, BackendError>;
+    fn score_request(
+        &self,
+        query: &str,
+        documents: &[String],
+        _caller: &Weak<()>,
+        _metrics: &Metrics,
+        _limit: usize,
+    ) -> Result<Vec<f32>, BackendError> {
+        self.score(query, documents)
+    }
 }
 
 #[derive(Serialize)]

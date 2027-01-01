@@ -19,12 +19,28 @@ pub(crate) struct Metrics {
     pub(crate) wait_ns: AtomicU64,
     pub(crate) expired: AtomicU64,
     batches: AtomicU64,
+    model_calls: AtomicU64,
+    padded_positions: AtomicU64,
     items: AtomicU64,
     tokens: AtomicU64,
     execution_ns: AtomicU64,
 }
 
 impl Metrics {
+    #[cfg(feature = "gte")]
+    pub(crate) fn model_call(&self, positions: usize) {
+        self.model_calls.fetch_add(1, Relaxed);
+        self.padded_positions.fetch_add(positions as u64, Relaxed);
+    }
+
+    #[cfg(all(test, feature = "gte"))]
+    pub(crate) fn model_counts(&self) -> (u64, u64) {
+        (
+            self.model_calls.load(Relaxed),
+            self.padded_positions.load(Relaxed),
+        )
+    }
+
     /// Measure inside the blocking task, including work that outlives its caller.
     pub(crate) fn execute<T>(&self, items: usize, tokens: usize, run: impl FnOnce() -> T) -> T {
         let start = Instant::now();
@@ -109,6 +125,16 @@ pub(crate) async fn scrape(State(loading): State<Loading>) -> impl IntoResponse 
             "execution_batches_total",
             "Backend batches that returned, including errors.",
             |m| &m.batches,
+        );
+        counter(
+            "model_calls_total",
+            "ONNX Runtime calls attempted for admitted requests.",
+            |m| &m.model_calls,
+        );
+        counter(
+            "padded_positions_total",
+            "Input positions submitted to ONNX Runtime, including padding.",
+            |m| &m.padded_positions,
         );
         counter(
             "execution_items_total",

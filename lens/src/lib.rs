@@ -23,7 +23,7 @@ use tokio::net::TcpListener;
 macro_rules! startup_line {
     ($($part:tt)*) => {{
         use std::io::Write;
-        let _ = writeln!(io::stderr().lock(), $($part)*);
+        let _ = writeln!(std::io::stderr().lock(), $($part)*);
     }};
 }
 
@@ -187,7 +187,7 @@ fn load_gte(config: &Config, embedding: bool, device: Device) -> Option<Arc<gte:
     let model = gte::Gte::load(
         &artifacts.directory,
         &artifacts.manifest_sha256,
-        config.limits.max_input_tokens,
+        &config.limits,
         embedding,
         device,
     )
@@ -505,9 +505,16 @@ async fn embed(
     let count = request.input.len();
     let metrics = Arc::clone(&admission.metrics);
     let worker = Arc::clone(backend);
+    let limit = state.limits.max_call_tokens;
+    // Only this handler owns the strong reference. A detached blocking
+    // task can finish its current model call and skip subsequent groups.
+    let live = Arc::new(());
+    let caller = Arc::downgrade(&live);
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        metrics.execute(count, total, || worker.embed(&request.input))
+        metrics.execute(count, total, || {
+            worker.embed_request(&request.input, &caller, &metrics, limit)
+        })
     })
     .await;
     let vectors = match finish(outcome) {
@@ -578,10 +585,15 @@ async fn rerank(
     let count = request.documents.len();
     let metrics = Arc::clone(&admission.metrics);
     let worker = Arc::clone(backend);
+    let limit = state.limits.max_call_tokens;
+    // Only this handler owns the strong reference. A detached blocking
+    // task can finish its current model call and skip subsequent groups.
+    let live = Arc::new(());
+    let caller = Arc::downgrade(&live);
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         metrics.execute(count, total, || {
-            worker.score(&request.query, &request.documents)
+            worker.score_request(&request.query, &request.documents, &caller, &metrics, limit)
         })
     })
     .await;

@@ -3,7 +3,11 @@
 //! Verified gte ModernBERT ONNX inference.
 use crate::backend::{BackendError, EmbeddingBackend, RerankingBackend, ServedIdentity};
 use crate::config::Device;
+use crate::metrics::Metrics;
+use std::sync::Weak;
+mod batch;
 use crate::manifest::{self, ArtifactError, Expected};
+use batch::Request;
 use ort::{environment::Environment, session::Session, value::Tensor};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -94,6 +98,7 @@ pub(crate) struct Gte {
     identity: ServedIdentity,
     tokenizer: Tokenizer,
     model: Mutex<Session>,
+    pad: Option<i64>,
 }
 
 fn validate_config(config: &[u8], max_tokens: usize) -> Result<(), ArtifactError> {
@@ -153,11 +158,54 @@ fn parse_tokenizer(bytes: &[u8]) -> Result<Tokenizer, ArtifactError> {
         .map_err(|_| ArtifactError::LoadFailed)?;
     Ok(tokenizer)
 }
+fn batch_pad<'a>(
+    device: Device,
+    embedding: bool,
+    inputs: impl Iterator<Item = &'a ort::value::ValueType>,
+    outputs: impl Iterator<Item = &'a ort::value::ValueType>,
+    config: &[u8],
+    tokenizer: &Tokenizer,
+) -> Result<i64, &'static str> {
+    use ort::value::{TensorElementType, ValueType};
+    if device != Device::Cuda {
+        return Err("INT8 profile");
+    }
+    let shape = |ty| {
+        move |v: &'a ValueType| match v {
+            ValueType::Tensor {
+                ty: element, shape, ..
+            } if *element == ty => Some(&shape[..]),
+            _ => None,
+        }
+    };
+    let input: &[i64] = &[-1, -1];
+    if !inputs
+        .map(shape(TensorElementType::Int64))
+        .eq([Some(input); 2])
+    {
+        return Err("expected two dynamic rank-two int64 inputs");
+    }
+    let expected: &[i64] = if embedding { &[-1, -1, 768] } else { &[-1, 1] };
+    if !outputs
+        .map(shape(TensorElementType::Float32))
+        .eq([Some(expected)])
+    {
+        return Err("expected one float32 output with the stage dimensions");
+    }
+    let value: serde_json::Value = serde_json::from_slice(config).map_err(|_| "invalid config")?;
+    value["pad_token_id"]
+        .as_u64()
+        .and_then(|id| u32::try_from(id).ok())
+        .filter(|id| tokenizer.id_to_token(*id).is_some())
+        .map(i64::from)
+        .ok_or("no configured pad ID in vocabulary")
+}
+
 impl Gte {
     pub(crate) fn load(
         directory: &Path,
         digest: &[u8; 32],
-        max_tokens: usize,
+        limits: &crate::Limits,
         embedding: bool,
         device: Device,
     ) -> Result<Self, ArtifactError> {
@@ -194,7 +242,8 @@ impl Gte {
         if verified.served_model != name {
             return Err(ArtifactError::ManifestProfileMismatch);
         }
-        validate_config(&verified.take("config.json")?, max_tokens)?;
+        let config = verified.take("config.json")?;
+        validate_config(&config, limits.max_input_tokens)?;
         if embedding {
             validate_pooling(
                 &verified.take("modules.json")?,
@@ -216,7 +265,33 @@ impl Gte {
         let model = builder
             .commit_from_memory(&data)
             .map_err(|_| ArtifactError::LoadFailed)?;
+        let pad = batch_pad(
+            device,
+            embedding,
+            model.inputs().iter().map(|v| v.dtype()),
+            model.outputs().iter().map(|v| v.dtype()),
+            &config,
+            &tokenizer,
+        );
+        let model = Mutex::new(model);
+        let pad = match pad.and_then(|id| {
+            batch::probe(&model, &tokenizer, embedding, id, limits)?;
+            Ok(id)
+        }) {
+            Ok(id) => {
+                startup_line!(
+                    "Lens {stage} batching enabled ({} positions per call)",
+                    limits.max_call_tokens
+                );
+                Some(id)
+            }
+            Err(reason) => {
+                startup_line!("Lens {stage} uses one row per model call ({reason})");
+                None
+            }
+        };
         Ok(Self {
+            pad,
             identity: ServedIdentity {
                 model: verified.served_model,
                 backend: "gte",
@@ -225,7 +300,7 @@ impl Gte {
                 manifest_sha256: Some(verified.manifest_sha256),
             },
             tokenizer,
-            model: Mutex::new(model),
+            model,
         })
     }
     fn encode(&self, query: &str, doc: Option<&str>) -> Result<Vec<i64>, BackendError> {
@@ -234,27 +309,11 @@ impl Gte {
             None => self.tokenizer.encode(query, true),
         }
         .map_err(|_| BackendError::Unavailable)?;
-        Ok(encoding.get_ids().iter().map(|&x| i64::from(x)).collect())
-    }
-    fn infer(&self, ids: &[i64]) -> Result<Vec<f32>, BackendError> {
-        if ids.is_empty() {
-            return Err(BackendError::Unavailable);
-        }
-        let input = Tensor::from_array(([1usize, ids.len()], ids.to_vec()))
+        let mut ids = Vec::new();
+        ids.try_reserve_exact(encoding.get_ids().len())
             .map_err(|_| BackendError::Unavailable)?;
-        let mask = Tensor::from_array(([1usize, ids.len()], vec![1_i64; ids.len()]))
-            .map_err(|_| BackendError::Unavailable)?;
-        let mut model = self.model.lock().map_err(|_| BackendError::Unavailable)?;
-        let output = model
-            .run(ort::inputs![input, mask])
-            .map_err(|_| BackendError::Unavailable)?;
-        if output.len() != 1 {
-            return Err(BackendError::Unavailable);
-        }
-        let (_, values) = output[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|_| BackendError::Unavailable)?;
-        Ok(values.to_vec())
+        ids.extend(encoding.get_ids().iter().map(|&x| i64::from(x)));
+        Ok(ids)
     }
 }
 impl EmbeddingBackend for Gte {
@@ -265,25 +324,23 @@ impl EmbeddingBackend for Gte {
         self.encode(input, None).map_or(usize::MAX, |v| v.len())
     }
     fn embed(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>, BackendError> {
-        inputs
-            .iter()
-            .map(|input| {
-                let ids = self.encode(input, None)?;
-                let values = self.infer(&ids)?;
-                if values.len() != ids.len() * 768 {
-                    return Err(BackendError::Unavailable);
-                }
-                let mut v = values[..768].to_vec();
-                let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-                if !norm.is_finite() || norm == 0.0 {
-                    return Err(BackendError::Unavailable);
-                }
-                for x in &mut v {
-                    *x /= norm;
-                }
-                Ok(v)
-            })
-            .collect()
+        self.vectors(inputs, None)
+    }
+    fn embed_request(
+        &self,
+        inputs: &[String],
+        caller: &Weak<()>,
+        metrics: &Metrics,
+        limit: usize,
+    ) -> Result<Vec<Vec<f32>>, BackendError> {
+        self.vectors(
+            inputs,
+            Some(Request {
+                caller,
+                metrics,
+                limit,
+            }),
+        )
     }
 }
 impl RerankingBackend for Gte {
@@ -294,16 +351,25 @@ impl RerankingBackend for Gte {
         self.encode(q, Some(d)).map_or(usize::MAX, |v| v.len())
     }
     fn score(&self, q: &str, docs: &[String]) -> Result<Vec<f32>, BackendError> {
-        docs.iter()
-            .map(|d| {
-                let ids = self.encode(q, Some(d))?;
-                let scores = self.infer(&ids)?;
-                if scores.len() != 1 {
-                    return Err(BackendError::Unavailable);
-                }
-                Ok(scores[0])
-            })
-            .collect()
+        self.scores(q, docs, None)
+    }
+    fn score_request(
+        &self,
+        q: &str,
+        docs: &[String],
+        caller: &Weak<()>,
+        metrics: &Metrics,
+        limit: usize,
+    ) -> Result<Vec<f32>, BackendError> {
+        self.scores(
+            q,
+            docs,
+            Some(Request {
+                caller,
+                metrics,
+                limit,
+            }),
+        )
     }
 }
 #[cfg(test)]
@@ -353,8 +419,48 @@ mod tests {
     }
 
     #[test]
+    fn batches_require_a_compatible_graph_and_vocabulary() {
+        use ort::value::{
+            TensorElementType::{Float32, Int64},
+            ValueType,
+        };
+        let tokenizer = parse_tokenizer(toy_tokenizer_json("null").as_bytes()).unwrap();
+        let tensor = |ty, shape: &[i64]| ValueType::Tensor {
+            ty,
+            shape: shape.into(),
+            dimension_symbols: (0..shape.len()).map(|_| String::new()).collect(),
+        };
+        let ids = tensor(Int64, &[-1, -1]);
+        let fixed = tensor(Int64, &[-1, 512]);
+        let out = tensor(Float32, &[-1, -1, 768]);
+        let config = br#"{"pad_token_id":0}"#;
+        let check = |device, second: &ValueType, outputs: &[&ValueType], cfg: &[u8]| {
+            batch_pad(
+                device,
+                true,
+                [&ids, second].into_iter(),
+                outputs.iter().copied(),
+                cfg,
+                &tokenizer,
+            )
+        };
+        assert_eq!(check(Device::Cuda, &ids, &[&out], config), Ok(0));
+        assert!(check(Device::Cpu, &ids, &[&out], config).is_err());
+        assert!(check(Device::Cuda, &fixed, &[&out], config).is_err());
+        assert!(check(Device::Cuda, &ids, &[&out, &out], config).is_err());
+        assert!(check(Device::Cuda, &ids, &[&ids], config).is_err());
+        assert!(check(Device::Cuda, &ids, &[&out], br#"{"pad_token_id":999}"#).is_err());
+    }
+
+    #[test]
     fn refuses_an_unpinned_manifest_before_loading() {
-        let result = Gte::load(Path::new("not-used"), &[0; 32], 512, true, Device::Cpu);
+        let result = Gte::load(
+            Path::new("not-used"),
+            &[0; 32],
+            &crate::Limits::default(),
+            true,
+            Device::Cpu,
+        );
         assert!(matches!(
             result,
             Err(ArtifactError::ManifestProfileMismatch)
@@ -397,8 +503,29 @@ mod tests {
                     manifest_sha256: None,
                 },
                 tokenizer,
+                pad: None,
                 model: Mutex::new(model),
             };
+            let config = std::fs::read(directory.join("config.json")).unwrap();
+            let session = gte.model.lock().unwrap();
+            let pad = batch_pad(
+                Device::Cuda,
+                embedding,
+                session.inputs().iter().map(|v| v.dtype()),
+                session.outputs().iter().map(|v| v.dtype()),
+                &config,
+                &gte.tokenizer,
+            )
+            .unwrap();
+            drop(session);
+            batch::probe(
+                &gte.model,
+                &gte.tokenizer,
+                embedding,
+                pad,
+                &crate::Limits::default(),
+            )
+            .unwrap();
             if embedding {
                 let vector = gte
                     .embed(&["A synthetic public search query.".into()])
@@ -438,7 +565,7 @@ mod tests {
         let model = Gte::load(
             &embedding,
             &manifest::sha256(&manifest),
-            512,
+            &crate::Limits::default(),
             true,
             Device::Cpu,
         )
@@ -459,7 +586,7 @@ mod tests {
         let model = Gte::load(
             &reranker,
             &manifest::sha256(&manifest),
-            512,
+            &crate::Limits::default(),
             false,
             Device::Cpu,
         )

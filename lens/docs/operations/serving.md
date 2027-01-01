@@ -30,6 +30,34 @@ For rotation, coordinate Lens replacement workers and the Server credential,
 then rerun Server's discovery and inference probe. Server continues to
 authorize the user, collection and tenant placement before dispatch.
 
+## Model calls within one request
+
+Lens keeps INT8 at one row per call to preserve the served profile. At startup
+the FP16 backend checks that both int64 inputs have dynamic batch and sequence
+axes, the model has one float32 output with shape `[batch, sequence, 768]`
+for embeddings or `[batch, 1]` for reranking, and the configured padding ID
+exists in the vocabulary. Lens also compares a padded pair with single-row
+calls (embedding cosine above 0.999 or logit difference below 0.02). It logs
+the call limit when batching is enabled. If the pair cannot fit, a result
+differs beyond tolerance or a check fails, Lens reports the reason and
+uses single rows. The normal startup probes still have to succeed.
+
+For a compatible model, Lens groups inputs of similar length within each
+request. It pads on the right and masks the added positions. Padding cannot
+exceed the count of real tokens in a group. Lens restores the input order
+before returning vectors or ranking scores. A model error fails the whole
+request. When the handler is dropped, the running call can finish and the
+worker skips any remaining groups.
+
+Let L be the smaller of `LENS_MAX_INPUT_TOKENS` and `LENS_MAX_BATCH_TOKENS`.
+Set `LENS_MAX_CALL_TOKENS` between L (the default) and `LENS_MAX_BATCH_TOKENS`,
+inclusive. A group of B rows of padded width W uses at most that many
+positions (B × W). Since W is at most L, B × W² is at most the call limit
+times L. Increasing the limit can increase attention memory and runtime
+workspace. Each embedding position also requires 16 bytes for the two
+inputs and 3,072 bytes for output. Check peak memory on the target hardware.
+The request limits and token usage count actual tokens before padding.
+
 ## Stage metrics
 
 Scrape `GET /metrics` on the service listener with the same TLS settings
@@ -56,15 +84,16 @@ Counters start at zero and reset on restart.
 | `munarium_lens_admission_waits_total` | Requests entering the bounded queue. Immediate admission and a full queue add no wait. |
 | `munarium_lens_admission_wait_seconds_total` | Total time in completed queue waits, including timeouts. Immediate admission contributes zero. |
 | `munarium_lens_admission_expired_total` | Queue timeouts. A full queue returns the same overload response without incrementing this counter. |
-| `munarium_lens_execution_batches_total` | Backend calls that returned, including errors. Each call receives one request batch. |
+| `munarium_lens_execution_batches_total` | Requests returned by a stage backend, including errors. A request can require several model calls. |
+| `munarium_lens_model_calls_total` | ONNX Runtime calls attempted for admitted requests, including calls that fail. |
+| `munarium_lens_padded_positions_total` | Total input positions submitted in those model calls, including padding. |
 | `munarium_lens_execution_items_total` | Actual inputs or query-document pairs submitted in those batches. |
 | `munarium_lens_execution_tokens_total` | Tokens in those inputs, counting the query once per pair as in request validation. |
 | `munarium_lens_execution_seconds_total` | Time inside those backend calls, including any backend tokenization and device waits. |
 
 Subtract two scrapes from the same process to measure an interval.
 Use the change in batch count as the denominator for mean batch size.
-The backend can run one inference per item. Batch counts describe backend
-calls and cannot establish the number of device operations. Execution
+The reference backend leaves both model counters at zero. Execution
 excludes admission, validation before dispatch, waiting for a blocking
 thread and response encoding. A disconnected caller can leave a backend
 call running. A cancelled queue wait has no completed duration. Startup
