@@ -147,6 +147,7 @@ Crate boundaries, from the kernel up:
 | `munarium-platform-identity` | only `serde`, `serde_json`, `sha2`, `base64`, `ed25519-dalek` | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest` |
 | `munarium-access` | only `serde`, `serde_json`, `jsonwebtoken`, `ring`, `base64`, `thiserror` | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
 | `munarium-datastore` | only `serde`, `serde_json`, `sha2`, `hex`, `thiserror`; optional `tantivy`, `rust-stemmers`, `tempfile` (lexical), `diskann`, `diskann-vector` (approximate vectors) | `munarium-*`, `sqlx*`, `axum`, `tonic`, `reqwest`, `utoipa` |
+| `munarium-compute-wire` | only `prost`, `tonic`, `serde`, `serde_json`, `ryu-js`, `sha2`; test worker adds `hyper-util`, `tokio`, `tokio-stream`, `tower` | `munarium-*`, `sqlx*`, `wasmtime*`, `reqwest` |
 | `munarium-proto` | only `prost`, `prost-types`, `tonic` | `munarium-*`, `sqlx*`, `utoipa` |
 | `munarium-api-types` | only `serde`, `serde_json`, `utoipa`; optional `munarium-proto` | `munarium-core`, `munarium-store-*`, `munarium-server`, `sqlx*`, `reqwest` |
 | `munarium-api-conv` | only `munarium-core`, `munarium-api-types` | `munarium-store-*`, `munarium-retrieval*`, `munarium-server`, `sqlx*`, `reqwest` |

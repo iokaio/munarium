@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "munarium-compute-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+test-worker = ["dep:hyper-util", "dep:tokio", "dep:tokio-stream", "dep:tower"]
+
+[dependencies]
+prost.workspace = true
+tonic.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+ryu-js = "=1.0.4"
+sha2.workspace = true
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+tokio = { workspace = true, optional = true }
+tokio-stream = { workspace = true, optional = true }
+tower = { workspace = true, features = ["util"], optional = true }
+
+[build-dependencies]
+tonic-build.workspace = true
+protoc-bin-vendored.workspace = true

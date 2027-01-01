@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: Apache-2.0
+use munarium_compute_wire::{
+    v1::{run_request::Frame, FailureKind::*, *},
+    *,
+};
+use prost::Message;
+use sha2::{Digest, Sha256};
+
+fn open() -> Open {
+    Open {
+        protocol_version: PROTOCOL_VERSION,
+        run_id: "run".into(),
+        profile: STANDARD.into(),
+        artifact_sha256: Sha256::digest(b"x\n").to_vec(),
+        program_sha256: Sha256::digest(b"f").to_vec(),
+        table_bytes: 2,
+        program_bytes: 1,
+        expected_rows: Some(0),
+        columns: vec![Column {
+            name: "x".into(),
+            nullable: false,
+        }],
+        output_bytes: 32768,
+        deadline_ms: 15000,
+    }
+}
+#[test]
+fn admission() {
+    let mut o = open();
+    o.deadline_ms = u64::MAX;
+    o.table_bytes = 33554432;
+    o.program_bytes = 8192;
+    o.expected_rows = Some(100000);
+    assert_eq!(validate_open(&o).unwrap().as_millis(), 15000);
+    for (bad, kind) in [
+        (
+            Open {
+                table_bytes: 33554433,
+                ..o.clone()
+            },
+            EvidenceNotComputable,
+        ),
+        (
+            Open {
+                expected_rows: Some(100001),
+                ..o.clone()
+            },
+            EvidenceNotComputable,
+        ),
+        (
+            Open {
+                program_bytes: 8193,
+                ..o.clone()
+            },
+            ProgramLimit,
+        ),
+        (
+            Open {
+                output_bytes: 32769,
+                ..o.clone()
+            },
+            ProgramLimit,
+        ),
+        (
+            Open {
+                deadline_ms: 0,
+                ..o.clone()
+            },
+            ComputeTimeout,
+        ),
+        (
+            Open {
+                artifact_sha256: vec![],
+                ..o.clone()
+            },
+            InvalidInput,
+        ),
+        (
+            Open {
+                profile: "large".into(),
+                ..o.clone()
+            },
+            ComputeUnavailable,
+        ),
+        (
+            Open {
+                columns: vec![o.columns[0].clone(); 2],
+                ..o.clone()
+            },
+            EvidenceNotComputable,
+        ),
+    ] {
+        assert_eq!(validate_open(&bad).unwrap_err().kind(), kind);
+    }
+    o.expected_rows = None;
+    validate_open(&o).unwrap();
+    o.columns = (0..65536)
+        .map(|i| Column {
+            name: i.to_string(),
+            nullable: false,
+        })
+        .collect();
+    validate_open(&o).unwrap();
+    o.columns.push(Column {
+        name: "more".into(),
+        nullable: false,
+    });
+    assert!(validate_open(&o).is_err());
+    let mut o = open();
+    o.columns[0].name = "x".repeat(MAX_OPEN_BYTES - 1000);
+    let pad = MAX_OPEN_BYTES - o.encoded_len();
+    o.columns[0].name.push_str(&"x".repeat(pad));
+    validate_open(&o).unwrap();
+    o.columns[0].name.push('x');
+    assert!(validate_open(&o).is_err());
+}
+
+#[test]
+fn chunks() {
+    let p = Frame::Program(vec![b'f']);
+    let t = Frame::Table(b"x\n".to_vec());
+    for bad in [
+        vec![t.clone()],
+        vec![p.clone(), p.clone()],
+        vec![p.clone(), Frame::Table(vec![])],
+        vec![p.clone(), Frame::Table(vec![0; MAX_CHUNK_BYTES + 1])],
+        vec![Frame::Open(open())],
+        vec![p.clone(), t.clone(), t.clone()],
+        vec![p.clone()],
+        vec![Frame::Program(vec![0]), t.clone()],
+        vec![p.clone(), Frame::Table(vec![1, 2])],
+    ] {
+        let mut input = Upload::new(open()).unwrap();
+        let res = bad
+            .into_iter()
+            .try_for_each(|f| input.push(RunRequest { frame: Some(f) }));
+        assert!(res.is_err() || input.finish().is_err());
+    }
+    let mut input = Upload::new(open()).unwrap();
+    for frame in [p, t] {
+        input.push(RunRequest { frame: Some(frame) }).unwrap()
+    }
+    assert_eq!(input.finish().unwrap().table, b"x\n");
+}
+
+#[test]
+fn output_and_diagnostics() {
+    let mut done = Done {
+        worker_sha256: vec![1; 32],
+        ..Default::default()
+    };
+    assert!(validate_done(&open(), &done).is_err());
+    for len in [32768, 32769] {
+        done.outcome = Some(done::Outcome::CanonicalJson(
+            format!("\"{}\"", "x".repeat(len - 2)).into_bytes(),
+        ));
+        assert_eq!(validate_done(&open(), &done).is_ok(), len == 32768);
+        assert!(validate_done(
+            &Open {
+                output_bytes: 1,
+                ..open()
+            },
+            &done
+        )
+        .is_err());
+    }
+    done.outcome = Some(done::Outcome::CanonicalJson(b" 1".to_vec()));
+    assert!(validate_done(&open(), &done).is_err());
+    for kind in [0, 999] {
+        done.outcome = Some(done::Outcome::Failure(Failure {
+            kind,
+            ..Default::default()
+        }));
+        assert!(validate_done(&open(), &done).is_err());
+    }
+    let marker = "sensitive-sample";
+    let failure = Failure::new(ProgramFailed, marker, &"€".repeat(500));
+    assert_eq!(failure.message.len(), 1023);
+    for text in [
+        format!("{failure:?}"),
+        format!("{:?}", Frame::Program(marker.into())),
+        format!("{:?}", Frame::Table(marker.into())),
+        format!(
+            "{:?}",
+            Column {
+                name: marker.into(),
+                nullable: true
+            }
+        ),
+        format!("{:?}", done::Outcome::CanonicalJson(marker.into())),
+    ] {
+        assert!(!text.contains(marker));
+        assert!(!text.contains("115, 101, 110"));
+    }
+}
+
+#[cfg(feature = "test-worker")]
+mod service {
+    use super::*;
+    use fake::FakeWorker;
+    use run_reply::Frame as Reply;
+    use tokio::{
+        sync::mpsc,
+        time::{timeout, Duration},
+    };
+    use tokio_stream::wrappers::ReceiverStream;
+    use v1::compute_client::ComputeClient;
+    async fn start(
+        fake: &FakeWorker,
+        o: Open,
+    ) -> (mpsc::Sender<RunRequest>, tonic::Streaming<RunReply>) {
+        let mut client = ComputeClient::new(fake.channel());
+        let (tx, rx) = mpsc::channel(2);
+        tx.send(RunRequest {
+            frame: Some(Frame::Open(o)),
+        })
+        .await
+        .unwrap();
+        let stream = timeout(Duration::from_secs(2), client.run(ReceiverStream::new(rx)))
+            .await
+            .unwrap()
+            .unwrap()
+            .into_inner();
+        (tx, stream)
+    }
+    async fn next(stream: &mut tonic::Streaming<RunReply>) -> Reply {
+        timeout(Duration::from_secs(2), stream.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .frame
+            .unwrap()
+    }
+    #[tokio::test]
+    async fn refusal_before_data_and_full_chunk() {
+        let fake = FakeWorker::default();
+        let mut client = ComputeClient::new(fake.channel());
+        assert_eq!(
+            client
+                .describe(DescribeRequest {})
+                .await
+                .unwrap()
+                .into_inner()
+                .slots,
+            2
+        );
+        let (_tx, mut response) = start(
+            &fake,
+            Open {
+                table_bytes: 33554433,
+                ..open()
+            },
+        )
+        .await;
+        let Reply::Refused(r) = next(&mut response).await else {
+            panic!()
+        };
+        assert_eq!(r.failure.unwrap().kind(), EvidenceNotComputable);
+        assert_eq!(fake.table_bytes(), 0);
+        let table = vec![1; MAX_CHUNK_BYTES];
+        let o = Open {
+            table_bytes: table.len() as u64,
+            artifact_sha256: Sha256::digest(&table).to_vec(),
+            ..open()
+        };
+        let (tx, mut response) = start(&fake, o.clone()).await;
+        assert!(matches!(next(&mut response).await, Reply::Admitted(_)));
+        for frame in [Frame::Program(b"f".to_vec()), Frame::Table(table)] {
+            tx.send(RunRequest { frame: Some(frame) }).await.unwrap()
+        }
+        drop(tx);
+        let Reply::Done(done) = next(&mut response).await else {
+            panic!()
+        };
+        validate_done(&o, &done).unwrap();
+        assert!(matches!(
+            done.outcome,
+            Some(done::Outcome::CanonicalJson(_))
+        ));
+        assert!(response.message().await.unwrap().is_none());
+        assert_eq!(fake.table_bytes(), MAX_CHUNK_BYTES as u64);
+    }
+    #[tokio::test]
+    async fn deterministic_pause() {
+        let mut fake = FakeWorker::default();
+        let pause = fake.pause_after_upload();
+        let (tx, mut response) = start(&fake, open()).await;
+        assert!(matches!(next(&mut response).await, Reply::Admitted(_)));
+        for frame in [Frame::Program(b"f".to_vec()), Frame::Table(b"x\n".to_vec())] {
+            tx.send(RunRequest { frame: Some(frame) }).await.unwrap()
+        }
+        drop(tx);
+        timeout(Duration::from_secs(2), pause.wait()).await.unwrap();
+        assert_eq!(fake.available_slots(), 1);
+        assert!(timeout(Duration::from_millis(20), response.message())
+            .await
+            .is_err());
+        pause.resume();
+        assert!(matches!(next(&mut response).await, Reply::Done(_)));
+    }
+    #[tokio::test]
+    async fn cancel_releases_slot() {
+        let mut fake = FakeWorker::default();
+        fake.delay = Duration::from_secs(10);
+        for stage in 0..3 {
+            let (tx, mut rx) = start(&fake, open()).await;
+            assert!(matches!(next(&mut rx).await, Reply::Admitted(_)));
+            if stage > 0 {
+                for frame in [
+                    Frame::Program(b"f".to_vec()),
+                    Frame::Table(b"x\n"[..stage].to_vec()),
+                ] {
+                    tx.send(RunRequest { frame: Some(frame) }).await.unwrap();
+                }
+
+                timeout(Duration::from_secs(2), async {
+                    while fake.table_bytes() != if stage == 1 { 1 } else { 3 } {
+                        tokio::task::yield_now().await
+                    }
+                })
+                .await
+                .unwrap();
+            }
+            if stage == 2 {
+                drop(tx);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                drop(rx)
+            } else {
+                drop((rx, tx))
+            }
+            timeout(Duration::from_secs(2), async {
+                while fake.cancelled() <= stage as u64 || fake.available_slots() != 2 {
+                    tokio::task::yield_now().await
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "stage {stage}, slots {}, cancelled {}",
+                    fake.available_slots(),
+                    fake.cancelled()
+                )
+            });
+        }
+    }
+}
+
+#[test]
+fn transfer_and_error_budgets() {
+    let o = Open {
+        output_bytes: 1,
+        ..open()
+    };
+    let done = Done {
+        worker_sha256: vec![1; 32],
+        outcome: Some(done::Outcome::Failure(Failure::limited(
+            ProgramLimit,
+            "output",
+        ))),
+        ..Default::default()
+    };
+    validate_done(&o, &done).unwrap();
+    let failure = Upload::new(o).unwrap().finish().err().unwrap();
+    assert_eq!(failure.kind(), ComputeUnavailable);
+    assert_eq!(failure.reason, "short_input");
+}

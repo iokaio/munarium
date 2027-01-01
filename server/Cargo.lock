@@ -2391,6 +2391,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "munarium-compute-wire"
+version = "1.6.0"
+dependencies = [
+ "hyper-util",
+ "prost",
+ "protoc-bin-vendored",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-build",
+ "tower 0.5.3",
+]
+
+[[package]]
 name = "munarium-core"
 version = "1.6.0"
 dependencies = [
@@ -4051,6 +4069,12 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "ryu-js"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
 
 [[package]]
 name = "same-file"

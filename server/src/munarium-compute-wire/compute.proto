@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+package munarium.compute.v1;
+
+// Private, version-matched transport. Not part of the public Server API.
+service Compute {
+  rpc Describe(DescribeRequest) returns (DescribeReply);
+  rpc Run(stream RunRequest) returns (stream RunReply);
+}
+
+message DescribeRequest {}
+message DescribeReply {
+  uint32 protocol_version = 1;
+  bytes worker_sha256 = 2; // All SHA-256 fields are 32 raw bytes.
+  repeated Limits profiles = 3;
+  uint32 slots = 4;
+  uint32 available_slots = 5;
+}
+
+message Limits {
+  string profile = 1;
+  uint64 rows = 2;
+  uint64 table_bytes = 3;
+  uint64 program_bytes = 4;
+  uint64 output_bytes = 5;
+  uint64 sandbox_bytes = 6;
+  uint64 process_bytes = 7;
+  uint32 run_millis = 8;
+  uint32 request_millis = 9;
+  uint32 slots = 10;
+  uint64 fuel_base = 11;
+  uint64 fuel_per_byte = 12;
+  uint64 error_bytes = 13;
+}
+
+message Column {
+  string name = 1;
+  bool nullable = 2;
+}
+message Open {
+  uint32 protocol_version = 1;
+  string run_id = 2;
+  string profile = 3;
+  bytes artifact_sha256 = 4;
+  bytes program_sha256 = 5;
+  uint64 table_bytes = 6;
+  uint64 program_bytes = 7;
+  optional uint64 expected_rows = 8;
+  repeated Column columns = 9;
+  uint64 output_bytes = 10;
+  uint64 deadline_ms = 11; // Remaining from call entry, capped at 15 s.
+}
+
+// Send Open alone. After Admitted, send nonempty program chunks, then table
+// chunks (at most 1 MiB each). Half-close to confirm the end of input.
+// Drop both sides to cancel. After half-close, drop the response stream.
+message RunRequest {
+  oneof frame {
+    Open open = 1;
+    bytes program = 2;
+    bytes table = 3;
+  }
+}
+
+message RunReply {
+  oneof frame {
+    Admitted admitted = 1;
+    Refused refused = 2;
+    Done done = 3;
+  }
+}
+
+message Admitted {
+  // Identifies this replica even during rolling replacement.
+  bytes worker_sha256 = 1;
+}
+message Refused { Failure failure = 1; }
+message Failure {
+  FailureKind kind = 1;
+  string limit = 2;
+  string message = 3; // At most 1024 UTF-8 bytes.
+  optional uint32 line = 4; // One-based, relative to the submitted function.
+  optional uint32 column = 5;
+  string reason = 6;
+}
+message Done {
+  oneof outcome {
+    bytes canonical_json = 1;
+    Failure failure = 2;
+  }
+  uint64 fuel_used = 3;
+  uint64 peak_memory_bytes = 4;
+  uint64 rows_read = 5; // All parsed records, excluding the CSV header.
+  uint64 run_micros = 6;
+  uint64 total_micros = 7;
+  bytes worker_sha256 = 8;
+}
+enum FailureKind {
+  FAILURE_KIND_UNSPECIFIED = 0;
+  INVALID_INPUT = 1;
+  OVERLOADED = 2;
+  COMPUTE_UNAVAILABLE = 3;
+  COMPUTE_TIMEOUT = 4;
+  EVIDENCE_NOT_COMPUTABLE = 5;
+  EVIDENCE_INCOMPLETE = 6;
+  EVIDENCE_HASH_MISMATCH = 7;
+  PROGRAM_INVALID = 8;
+  PROGRAM_FAILED = 9;
+  PROGRAM_LIMIT = 10;
+}
