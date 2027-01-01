@@ -12,11 +12,11 @@ use axum::{
     Json,
 };
 use munarium_core::{KernelError, Result};
-use munarium_store_pg::quota::Held;
+use munarium_store_pg::quota::{Held, Refill};
 use sqlx::PgConnection;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
-use tokio::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 #[derive(Debug)]
 pub(crate) enum Refusal {
@@ -69,12 +69,151 @@ impl Refusal {
     }
 }
 
-type Balances = HashMap<(String, String), Held>;
+#[derive(Default)]
+struct Balances {
+    /// By tenant and application.
+    held: HashMap<(String, String), Held>,
+    /// The refill of a tenant that runs or has others waiting for it.
+    refills: HashMap<String, Weak<tokio::sync::Mutex<()>>>,
+}
 
+/// The locks of the stripes are never held across a wait.
 #[derive(Default)]
 pub(super) struct Cache {
     hash: RandomState,
     stripes: [Mutex<Balances>; 32],
+}
+
+impl Cache {
+    fn of(&self, tenant: &str) -> MutexGuard<'_, Balances> {
+        let stripe = self.hash.hash_one(tenant) as usize % self.stripes.len();
+        self.stripes[stripe]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Uses one unit of each policy, or none if one of them has no unit left.
+    fn spend(&self, tenant: &str, policies: &[Policy]) -> bool {
+        let mut balances = self.of(tenant);
+        if policies
+            .iter()
+            .any(|p| p.unspent(&balances.held, tenant) == 0)
+        {
+            return false;
+        }
+        for policy in policies {
+            let subject = (tenant.to_owned(), policy.application_id.clone());
+            if let Some(held) = balances.held.get_mut(&subject) {
+                held.left -= 1;
+            }
+        }
+        true
+    }
+
+    /// A refill draws for the tenant too, so a tenant has one at a time.
+    fn refill(&self, tenant: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let refills = &mut self.of(tenant).refills;
+        if let Some(present) = refills.get(tenant).and_then(Weak::upgrade) {
+            return present;
+        }
+        refills.retain(|_, refill| refill.strong_count() > 0);
+        let refill = Arc::default();
+        refills.insert(tenant.to_owned(), Arc::downgrade(&refill));
+        refill
+    }
+
+    /// Takes one unit where there is one, before the refill. Otherwise other
+    /// requests could use the last one while the refill runs.
+    fn reserve<'a>(&'a self, tenant: &'a str, app: &str) -> Reserved<'a> {
+        let mut balances = self.of(tenant);
+        let mut units = Vec::new();
+        for subject in ["", app] {
+            if units.iter().any(|(taken, _)| taken == subject) {
+                continue;
+            }
+            let held = balances
+                .held
+                .get_mut(&(tenant.to_owned(), subject.to_owned()));
+            if let Some(held) = held.filter(|held| held.left > 0) {
+                held.left -= 1;
+                units.push((subject.to_owned(), Held { left: 1, ..*held }));
+            }
+        }
+        Reserved {
+            cache: self,
+            tenant,
+            units,
+        }
+    }
+}
+
+/// Units taken before a refill. They go back if it is refused, fails or its
+/// caller leaves.
+struct Reserved<'a> {
+    cache: &'a Cache,
+    tenant: &'a str,
+    units: Vec<(String, Held)>,
+}
+
+impl Reserved<'_> {
+    fn held(&self, app: &str) -> Option<Held> {
+        let unit = self.units.iter().find(|(subject, _)| subject == app);
+        unit.map(|(_, held)| *held)
+    }
+
+    /// Keeps what the refill granted, less one unit of each for this request.
+    fn spend(mut self, app: &str, refills: Vec<Refill>) -> Result<()> {
+        if refills
+            .iter()
+            .any(|r| r.granted == 0 && self.held(&r.application_id).is_none())
+        {
+            return Err(KernelError::Storage("quota balance unavailable".into()));
+        }
+        self.units.clear();
+        let mut balances = self.cache.of(self.tenant);
+        // Evict before inserting, while preserving both subjects of this call.
+        if balances.held.len() + refills.len() > 1024 {
+            balances
+                .held
+                .retain(|(t, a), _| t == self.tenant && (a.is_empty() || a == app));
+        }
+        for refill in refills.into_iter().filter(|r| r.granted > 0) {
+            let granted = Held {
+                minute: refill.minute,
+                revision: refill.revision,
+                left: refill.granted - 1,
+            };
+            balances
+                .held
+                .entry((self.tenant.to_owned(), refill.application_id))
+                .and_modify(|held| {
+                    let same = (held.minute, held.revision) == (granted.minute, granted.revision);
+                    let kept = if same { held.left } else { 0 };
+                    *held = Held {
+                        left: granted.left + kept,
+                        ..granted
+                    };
+                })
+                .or_insert(granted);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        if self.units.is_empty() {
+            return;
+        }
+        let mut balances = self.cache.of(self.tenant);
+        for (subject, unit) in self.units.drain(..) {
+            if let Some(held) = balances.held.get_mut(&(self.tenant.to_owned(), subject)) {
+                if (held.minute, held.revision) == (unit.minute, unit.revision) {
+                    held.left += 1;
+                }
+            }
+        }
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -85,9 +224,8 @@ struct Policy {
 }
 
 impl Policy {
-    fn unspent(&self, cache: &Balances, tenant: &str) -> i64 {
-        cache
-            .get(&(tenant.to_owned(), self.application_id.clone()))
+    fn unspent(&self, held: &HashMap<(String, String), Held>, tenant: &str) -> i64 {
+        held.get(&(tenant.to_owned(), self.application_id.clone()))
             .filter(|b| b.minute == self.minute && b.revision == self.revision)
             .map_or(0, |b| b.left)
     }
@@ -130,61 +268,37 @@ impl Quotas {
         if !self.enabled() && state.fleet.in_contact() {
             return Ok(());
         }
-        let stripe = self.cache.hash.hash_one(tenant) as usize % self.cache.stripes.len();
-        let mut cache = self.cache.stripes[stripe].lock().await;
         let pool = database(state)?;
-        let mut db = crate::waits::DATABASE
-            .checkout(pool)
-            .await
-            .map_err(storage)?;
-        let mut rows = policies(&mut db, tenant, app).await?;
-        if rows.is_empty() {
+        let connection = || async { crate::waits::DATABASE.checkout(pool).await.map_err(storage) };
+        // No lock is held while this waits. Requests with units left do not
+        // wait for each other or for a refill.
+        let policies = policies(&mut *connection().await?, tenant, app).await?;
+        if policies.is_empty() || self.cache.spend(tenant, &policies) {
             return Ok(());
         }
-        let mut new = Vec::new();
-        if rows.iter().any(|p| p.unspent(&cache, tenant) == 0) {
-            let held = |app: &str| cache.get(&(tenant.to_owned(), app.to_owned())).copied();
-            let refills =
-                munarium_store_pg::quota::refill(&mut db, tenant, app, held(""), held(app))
-                    .await
-                    .map_err(refill_error)?;
-            // A waiter can cross a minute boundary or a configuration change.
-            // These rows replace the policies read before the wait.
-            rows.clear();
-            for refill in refills {
-                if refill.refused {
-                    return Err(Refusal::Limit(MINUTE, (60 - refill.seconds % 60) as u64));
-                }
-                if refill.granted > 0 {
-                    new.push((
-                        refill.application_id.clone(),
-                        Held {
-                            minute: refill.minute,
-                            revision: refill.revision,
-                            left: refill.granted,
-                        },
-                    ));
-                }
-                rows.push(Policy {
-                    application_id: refill.application_id,
-                    revision: refill.revision,
-                    minute: refill.minute,
-                });
-            }
+        let refill = self.cache.refill(tenant);
+        let _turn = refill.lock().await;
+        // The refill of another request can have been enough for this one.
+        if self.cache.spend(tenant, &policies) {
+            return Ok(());
         }
-        // Evict before inserting, while preserving both subjects of this call.
-        if cache.len() + new.len() > 1024 {
-            cache.retain(|(t, a), _| t == tenant && (a.is_empty() || a == app));
+        let mut db = connection().await?;
+        let reserved = self.cache.reserve(tenant, app);
+        // The function reads the policies again, after the wait. They can have
+        // changed, or the minute has.
+        let refills = munarium_store_pg::quota::refill(
+            &mut db,
+            tenant,
+            app,
+            reserved.held(""),
+            reserved.held(app),
+        )
+        .await
+        .map_err(refill_error)?;
+        if let Some(refused) = refills.iter().find(|r| r.refused) {
+            return Err(Refusal::Limit(MINUTE, (60 - refused.seconds % 60) as u64));
         }
-        for (subject, held) in new {
-            cache.insert((tenant.to_owned(), subject), held);
-        }
-        for row in rows {
-            let b = cache
-                .get_mut(&(tenant.to_owned(), row.application_id))
-                .ok_or_else(|| KernelError::Storage("quota balance unavailable".into()))?;
-            b.left -= 1;
-        }
+        reserved.spend(app, refills)?;
         Ok(())
     }
 }

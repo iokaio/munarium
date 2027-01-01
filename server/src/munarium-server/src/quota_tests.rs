@@ -114,6 +114,13 @@ async fn minute_quota_refuses_the_request_above_the_value() {
 }
 
 async fn fixture(replicas: usize) -> Option<(impl Drop, String, Vec<Arc<AppState>>)> {
+    fixture_with(replicas, None).await
+}
+
+async fn fixture_with(
+    replicas: usize,
+    connections: Option<u32>,
+) -> Option<(impl Drop, String, Vec<Arc<AppState>>)> {
     let (db, url) = isolated_database().await?;
     let tenant = format!("quota-{}", uuid::Uuid::new_v4());
     let mut states = Vec::new();
@@ -126,6 +133,7 @@ async fn fixture(replicas: usize) -> Option<(impl Drop, String, Vec<Arc<AppState
         let mut config =
             crate::providers_api::usage_tests::test_config(Some(url.clone()), auth, false);
         config.replica_count = replicas as _;
+        config.db_max_conns = connections.unwrap_or(config.db_max_conns);
         config.source_store = crate::config::SourceStoreConfig::Pg;
         let state = AppState::new(config).await.unwrap();
         state
@@ -195,6 +203,73 @@ async fn quotas_never_overissue_between_replicas() {
         assert_eq!((issued, grants), (240, 30));
         assert_eq!(admitted, 240);
     }
+}
+
+/// Requests with units left do not wait for each other's database read, and
+/// the limit stays exact when many arrive together.
+#[tokio::test]
+async fn quota_reads_of_one_tenant_run_side_by_side() {
+    use std::time::{Duration, Instant};
+    let Some((_db, tenant, states)) = fixture_with(1, Some(16)).await else {
+        return;
+    };
+    let state = &states[0];
+    let pool = state.pg_pool().unwrap();
+    let router = crate::rest::router(state.clone());
+    fresh_window(state, 20).await;
+    assert_eq!(
+        request(&router, "PUT", "/v1/quotas", "operator", minute(128, 0))
+            .await
+            .0,
+        200
+    );
+    let charge = |n: usize| {
+        let mut jobs = tokio::task::JoinSet::new();
+        for _ in 0..n {
+            let (state, tenant) = (state.clone(), tenant.clone());
+            jobs.spawn(async move { state.quotas.charge(&state, &tenant, "").await.is_ok() });
+        }
+        async { jobs.join_all().await.into_iter().filter(|ok| *ok).count() }
+    };
+    // The first request draws a block of eight.
+    assert_eq!(charge(1).await, 1);
+    // Every read of the policies now takes half a second.
+    let pause = Duration::from_millis(500);
+    for statement in [
+        "ALTER TABLE quota_policies RENAME TO quota_policies_kept",
+        "CREATE VIEW quota_policies AS
+         SELECT p.* FROM quota_policies_kept p CROSS JOIN pg_sleep(0.5)",
+    ] {
+        sqlx::query(statement).execute(pool).await.unwrap();
+    }
+    // Connections are ready, so that only the reads count.
+    let n = 7;
+    let mut ready = Vec::new();
+    for _ in 0..n {
+        ready.push(pool.acquire().await.unwrap());
+    }
+    drop(ready);
+    let start = Instant::now();
+    assert_eq!(charge(n).await, n);
+    let elapsed = start.elapsed();
+    assert!(elapsed >= pause, "{elapsed:?}");
+    assert!(elapsed < 2 * pause, "one after the other: {elapsed:?}");
+
+    for statement in [
+        "DROP VIEW quota_policies",
+        "ALTER TABLE quota_policies_kept RENAME TO quota_policies",
+    ] {
+        sqlx::query(statement).execute(pool).await.unwrap();
+    }
+    assert_eq!(charge(200).await, 128 - 1 - n);
+    let issued: i64 = sqlx::query_scalar(
+        "SELECT issued FROM quota_policies WHERE tenant_id=$1 AND application_id=''",
+    )
+    .bind(&tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(issued, 128);
 }
 
 #[tokio::test]
