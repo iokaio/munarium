@@ -156,7 +156,8 @@ with JSON bodies. The first failed check determines the response.
 | 11 | 500 `inference_failed` or 503 `inference_unavailable` | During execution, an unavailable backend gives 503. A panic, wrong count, wrong dimension or non-finite value gives 500. No partial result is sent. |
 
 After the item count check, a request can wait up to the queue timeout for
-a tokenizer. If that wait expires, Lens returns 503 `overloaded` with
+a tokenizer. Lens refuses immediately when that queue is full. A full
+queue or an expired wait returns 503 `overloaded` with
 `Retry-After: 1` before it can check the token limits. Once tokenized,
 the execution queue has its own wait of up to the same duration.
 
@@ -178,7 +179,8 @@ body. On the four protected routes, a missing or invalid configured bearer
 takes precedence and returns 401 with `Allow`. `/healthz` keeps the 405.
 
 **Limits and admission.** Each stage has its own execution slots
-(`LENS_MAX_IN_FLIGHT`) and queue (`LENS_MAX_QUEUE`). The defaults above are
+(`LENS_MAX_IN_FLIGHT`) and separate preparation and execution queues
+(`LENS_MAX_QUEUE` waiting requests each). The defaults above are
 placeholders for local checks, not measured capacity. Limits apply per
 process; a pool's capacity is the sum of its ready workers.
 

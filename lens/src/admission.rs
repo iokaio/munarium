@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Per-stage admission: bounded active work and a bounded, timed queue.
+//! Per-stage admission: bounded work and timed queues for preparation and execution.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,7 +18,6 @@ pub(crate) struct Admission {
     pub(crate) metrics: Arc<Metrics>,
     active: Slots,
     preparing: Slots,
-    waiting: AtomicUsize,
     max_queue: usize,
     queue_timeout: Duration,
 }
@@ -26,6 +25,7 @@ pub(crate) struct Admission {
 struct Slots {
     shared: Arc<Semaphore>,
     reserved: Option<Arc<Semaphore>>,
+    waiting: AtomicUsize,
 }
 
 impl Slots {
@@ -33,8 +33,21 @@ impl Slots {
         Self {
             shared: Arc::new(Semaphore::new(total - usize::from(reserve))),
             reserved: reserve.then(|| Arc::new(Semaphore::new(1))),
+            waiting: AtomicUsize::new(0),
         }
     }
+    fn join_queue(&self, small: bool, limit: usize) -> Result<Waiting<'_>, Overloaded> {
+        // In the embedding stage builds cannot fill the last waiting place.
+        let reserve = usize::from(!small && self.reserved.is_some());
+        let capacity = limit.saturating_sub(reserve);
+        self.waiting
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < capacity).then_some(n + 1)
+            })
+            .map_err(|_| Overloaded)?;
+        Ok(Waiting(&self.waiting))
+    }
+
     fn try_take(&self, small: bool) -> Option<OwnedSemaphorePermit> {
         if small
             && let Some(permit) = self
@@ -90,7 +103,6 @@ impl Admission {
             metrics: Arc::default(),
             active: Slots::new(active, reserve),
             preparing: Slots::new(active, reserve),
-            waiting: AtomicUsize::new(0),
             max_queue: limits.max_queue,
             queue_timeout: limits.queue_timeout,
         }
@@ -102,15 +114,25 @@ impl Admission {
         count: usize,
         run: impl FnOnce() -> R + Send + 'static,
     ) -> Result<R, crate::Refusal> {
-        let permit = tokio::time::timeout(self.queue_timeout, self.preparing.take(count <= 2))
-            .await
-            .map_err(|_| {
-                self.metrics
-                    .preparation_expired
-                    .fetch_add(1, Ordering::Relaxed);
-                (crate::StatusCode::SERVICE_UNAVAILABLE, "overloaded")
-            })?
-            .map_err(|_| crate::INFERENCE_FAILED)?;
+        let small = count <= 2;
+        let permit = if let Some(permit) = self.preparing.try_take(small) {
+            permit
+        } else {
+            let full = (crate::StatusCode::SERVICE_UNAVAILABLE, "overloaded");
+            let _waiting = self
+                .preparing
+                .join_queue(small, self.max_queue)
+                .map_err(|_| full)?;
+            tokio::time::timeout(self.queue_timeout, self.preparing.take(small))
+                .await
+                .map_err(|_| {
+                    self.metrics
+                        .preparation_expired
+                        .fetch_add(1, Ordering::Relaxed);
+                    full
+                })?
+                .map_err(|_| crate::INFERENCE_FAILED)?
+        };
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             run()
@@ -133,13 +155,7 @@ impl Admission {
         if let Some(permit) = self.active.try_take(small) {
             return Ok(permit);
         }
-        let queued = self.waiting.fetch_add(1, Ordering::SeqCst);
-        let _waiting = Waiting(&self.waiting);
-        // One queue shared by both classes. Builds cannot fill its last place.
-        let reserve = usize::from(!small && self.active.reserved.is_some());
-        if queued >= self.max_queue.saturating_sub(reserve) {
-            return Err(Overloaded);
-        }
+        let _waiting = self.active.join_queue(small, self.max_queue)?;
         self.metrics.waits.fetch_add(1, Ordering::Relaxed);
         let start = Instant::now();
         let result = tokio::time::timeout(self.queue_timeout, self.active.take(small)).await;
@@ -186,6 +202,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn full_tokenizer_queue_refuses_immediately_and_cancellation_frees_a_place() {
+        let stage = Admission::new(1, 1, Duration::from_secs(5));
+        let held = stage.preparing.take(false).await.unwrap();
+        {
+            let mut waiting = std::pin::pin!(stage.prepare(1, || ()));
+            tokio::select! {biased;
+                _=&mut waiting=>panic!("first request should wait"),
+                _=std::future::ready(())=>{}
+            }
+            assert_eq!(stage.preparing.waiting.load(Ordering::SeqCst), 1);
+            tokio::select! {biased;
+                result=stage.prepare(1, || ())=>assert_eq!(
+                    result, Err((crate::StatusCode::SERVICE_UNAVAILABLE, "overloaded"))
+                ),
+                _=std::future::ready(())=>panic!("full queue must refuse without waiting"),
+            }
+        }
+        assert_eq!(stage.preparing.waiting.load(Ordering::SeqCst), 0);
+        assert_eq!(stage.metrics.preparation_expired.load(Ordering::Relaxed), 0);
+        drop(held);
+        assert_eq!(stage.prepare(1, || 42).await, Ok(42));
+    }
+
+    #[tokio::test]
     async fn preparation_waits_until_release_and_counts_expiry() {
         let stage = Admission::new(1, 1, Duration::from_secs(5));
         let held = stage.preparing.take(false).await.unwrap();
@@ -222,7 +262,7 @@ mod tests {
             ));
         }
         tokio::time::timeout(Duration::from_secs(1), async {
-            while stage.waiting.load(Ordering::SeqCst) < 3 {
+            while stage.active.waiting.load(Ordering::SeqCst) < 3 {
                 tokio::task::yield_now().await;
             }
         })
@@ -253,7 +293,7 @@ mod tests {
         let admission = Admission::new(1, 1, Duration::from_millis(20));
         let _held = admission.admit().await.unwrap();
         assert_eq!(admission.admit().await.unwrap_err(), Overloaded);
-        assert_eq!(admission.waiting.load(Ordering::SeqCst), 0);
+        assert_eq!(admission.active.waiting.load(Ordering::SeqCst), 0);
         let stats = &admission.metrics;
         assert_eq!(stats.expired.load(Ordering::Relaxed), 1);
         assert_eq!(stats.waits.load(Ordering::Relaxed), 1);
@@ -268,7 +308,7 @@ mod tests {
             let admission = Arc::clone(&admission);
             async move { admission.admit().await.map(drop) }
         });
-        while admission.waiting.load(Ordering::SeqCst) == 0 {
+        while admission.active.waiting.load(Ordering::SeqCst) == 0 {
             tokio::task::yield_now().await;
         }
         // A third caller finds the one queue place taken.

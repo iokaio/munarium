@@ -62,12 +62,14 @@ The request limits and token usage count actual tokens before padding.
 
 Lens tokenizes on blocking threads. A GTE request keeps the checked token IDs
 through admission and reuses them for inference. Each stage limits concurrent
-preparation to its execution slot count. A busy tokenizer has a FIFO wait
-bounded by the queue timeout. Execution admission follows token validation
-and has its own timeout. Preparation time falls outside the execution counters.
+preparation to its execution slot count. Preparation and execution each have
+a separate queue of up to `LENS_MAX_QUEUE` requests per stage. A request
+waiting for a tokenizer retains its body. A full queue refuses new waiters
+immediately with `overloaded`. Each wait has its own queue timeout.
+Execution admission follows token validation. Preparation time falls outside the execution counters.
 
 The GTE embedding stage with at least two execution slots reserves one for requests with
-one or two items. It also reserves one preparation slot and one queue place
+one or two items. It also reserves one preparation slot and one place in each queue
 when queueing is enabled. Small requests can use unreserved capacity too.
 Reranking shares all slots. The item count is local to Lens. A short tail of an index build receives
 the same treatment as a question. With one slot, requests run serially.

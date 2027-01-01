@@ -66,9 +66,9 @@ pub struct Limits {
     pub max_call_tokens: usize,
     /// Concurrent executions per stage.
     pub max_in_flight: usize,
-    /// Requests allowed to wait for an execution slot per stage.
+    /// Requests allowed to wait in each of the two queues per stage.
     pub max_queue: usize,
-    /// Longest a request waits for an execution slot.
+    /// Longest wait in each queue.
     pub queue_timeout: Duration,
 }
 
