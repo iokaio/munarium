@@ -74,6 +74,13 @@ and the bearer still authenticates the caller. A Server base URL is therefore
 `https://<host>:8787/v1`, and the host must be a name the certificate lists.
 See the [serving guide](../operations/serving.md#tls).
 
+**Operations endpoint outside wire-v1.** The service listener also exposes
+`GET /metrics` for [stage counters](../operations/serving.md#stage-metrics).
+Scrapers need the same bearer as readiness when configured. Older Lens
+versions return 404. This endpoint can answer while stages are loading.
+
+The wire-v1 routes are listed below.
+
 | Route | Result |
 |---|---|
 | `GET /healthz` | 204, no body. Process liveness only. |

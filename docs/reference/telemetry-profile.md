@@ -52,11 +52,11 @@ respectively. This profile and its tests are T1. They change no defaults.
 | `http.state` | T4 | T4 | T4 | Carry W3C `tracestate` alongside the parent. |
 | `http.trust` | T4 | T4 | T4 | Trust outside parents only when `MUNARIUM_TRACE_TRUST_INBOUND=true`. By default start a new trace and link to the caller's trace ID. |
 | `metrics.ops` | met | met | T2 | Serve Prometheus text at `GET /metrics` on a private ops listener. |
-| `metrics.names` | met | T5 | T2 | Use `munarium_<product>_<subsystem>_<what>_<unit>` with existing unqualified `munarium_` Server names retained. Matrix execution currently uses `matrix_`. |
-| `metrics.seconds` | met | T5 | T2 | Use seconds for durations and bytes for sizes. Matrix records execution milliseconds. |
-| `metrics.counters` | met | met | T2 | End counters with `_total`. |
+| `metrics.names` | met | T5 | met | Use `munarium_<product>_<subsystem>_<what>_<unit>` with existing unqualified `munarium_` Server names retained. Matrix execution currently uses `matrix_`. |
+| `metrics.seconds` | met | T5 | met | Use seconds for durations and bytes for sizes. Matrix records execution milliseconds. |
+| `metrics.counters` | met | met | met | End counters with `_total`. |
 | `metrics.buckets` | T5 | T5 | T2 | Use the shared duration boundaries below. Both current sets stop at 30 seconds. |
-| `metrics.labels` | met | met | T2 | Use bounded labels, including route templates instead of raw paths. No tenant, user, source or instance identifier, model input or parameter value. |
+| `metrics.labels` | met | met | met | Use bounded labels, including route templates instead of raw paths. No tenant, user, source or instance identifier, model input or parameter value. |
 | `metrics.build` | T5 | T5 | T2 | Expose `munarium_<product>_build_info{version,revision}`. Server has version alone and Matrix has version and role. |
 | `metrics.contract` | T5 | T5 | T2 | Count calls on both sides with the same outcome values. Matrix currently uses `result` on its execution families. |
 | `trace.export` | T6 | T6 | T6 | Enable OTLP export only on explicit configuration. No exporter exists yet. |
@@ -91,8 +91,9 @@ The current execution counter is `matrix_executions_total`. Update alerts
 and dashboards in T7 before removing old names.
 
 Keep ops off public ingress. Server and Matrix default to ports 9090
-and 9190. Lens should add an ops listener (proposed port 9290) and
-keep `/healthz` and `/readyz` on its API listener as well. T2 should
+and 9190. Lens serves [stage counters](../../lens/docs/operations/serving.md#stage-metrics)
+on the API listener, under the readiness bearer rule. A separate private
+ops listener (proposed port 9290) remains open. T2 should
 measure requests by route and outcome, request duration, stage slots,
 shed requests, input tokens, stage load state and ONNX execution time.
 Bound labels to route templates, gRPC methods, status classes, outcomes,

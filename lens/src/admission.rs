@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::metrics::Metrics;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -13,6 +15,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub(crate) struct Overloaded;
 
 pub(crate) struct Admission {
+    pub(crate) metrics: Arc<Metrics>,
     active: Arc<Semaphore>,
     waiting: AtomicUsize,
     max_queue: usize,
@@ -30,6 +33,7 @@ impl Drop for Waiting<'_> {
 impl Admission {
     pub(crate) fn new(max_in_flight: usize, max_queue: usize, queue_timeout: Duration) -> Self {
         Self {
+            metrics: Arc::default(),
             active: Arc::new(Semaphore::new(max_in_flight)),
             waiting: AtomicUsize::new(0),
             max_queue,
@@ -41,6 +45,7 @@ impl Admission {
     /// queue timeout. The returned permit is held until the work finishes,
     /// including blocking work that outlives a disconnected caller.
     pub(crate) async fn admit(&self) -> Result<OwnedSemaphorePermit, Overloaded> {
+        self.metrics.requests.fetch_add(1, Ordering::Relaxed);
         if let Ok(permit) = Arc::clone(&self.active).try_acquire_owned() {
             return Ok(permit);
         }
@@ -49,11 +54,21 @@ impl Admission {
         if queued >= self.max_queue {
             return Err(Overloaded);
         }
-        match tokio::time::timeout(self.queue_timeout, Arc::clone(&self.active).acquire_owned())
-            .await
-        {
+        self.metrics.waits.fetch_add(1, Ordering::Relaxed);
+        let start = Instant::now();
+        let result =
+            tokio::time::timeout(self.queue_timeout, Arc::clone(&self.active).acquire_owned())
+                .await;
+        self.metrics
+            .wait_ns
+            .fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        match result {
             Ok(Ok(permit)) => Ok(permit),
-            _ => Err(Overloaded),
+            Ok(Err(_)) => Err(Overloaded),
+            Err(_) => {
+                self.metrics.expired.fetch_add(1, Ordering::Relaxed);
+                Err(Overloaded)
+            }
         }
     }
 }
@@ -69,6 +84,11 @@ mod tests {
         assert_eq!(admission.admit().await.unwrap_err(), Overloaded);
         drop(held);
         assert!(admission.admit().await.is_ok());
+        let stats = &admission.metrics;
+        assert_eq!(stats.requests.load(Ordering::Relaxed), 3);
+        assert_eq!(stats.waits.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.wait_ns.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.expired.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
@@ -77,6 +97,10 @@ mod tests {
         let _held = admission.admit().await.unwrap();
         assert_eq!(admission.admit().await.unwrap_err(), Overloaded);
         assert_eq!(admission.waiting.load(Ordering::SeqCst), 0);
+        let stats = &admission.metrics;
+        assert_eq!(stats.expired.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.waits.load(Ordering::Relaxed), 1);
+        assert!(stats.wait_ns.load(Ordering::Relaxed) > 0);
     }
 
     #[tokio::test]
@@ -94,5 +118,10 @@ mod tests {
         assert_eq!(admission.admit().await.unwrap_err(), Overloaded);
         drop(held);
         assert_eq!(waiter.await.unwrap(), Ok(()));
+        let stats = &admission.metrics;
+        assert_eq!(stats.requests.load(Ordering::Relaxed), 3);
+        assert_eq!(stats.expired.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.waits.load(Ordering::Relaxed), 1);
+        assert!(stats.wait_ns.load(Ordering::Relaxed) > 0);
     }
 }

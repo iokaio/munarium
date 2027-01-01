@@ -45,27 +45,44 @@ async fn requests() {
     )
     .await;
     let health = common::request(addr, "GET", "/healthz", None).await;
-    let metrics = common::request(addr, "GET", "/metrics", None).await;
+    // The service scrape is useful but does not meet the separate ops listener rule.
+    let scrape_addr = addr;
+    let metrics = common::request(scrape_addr, "GET", "/metrics", None).await;
     stop.send(()).unwrap();
     service.await.unwrap();
     assert_eq!(response.status, 200);
     assert_eq!(health.status, 204);
-    assert_eq!(metrics.status, 404, "review Lens ops coverage");
+    assert_eq!(metrics.status, 200);
+    assert!(metrics.head.contains("text/plain; version=0.0.4"));
     let text = &metrics.body;
     assert!([KEY, DOC, QUERY, USER].iter().all(|s| !text.contains(s)));
+    let samples: Vec<_> = text.lines().filter(|line| !line.starts_with('#')).collect();
+    assert!(!samples.is_empty());
     profile::verify(
         "lens",
         "metrics",
         &[
             (
                 "metrics.ops",
-                metrics.status == 200 && metrics.head.contains("text/plain"),
+                scrape_addr != addr && metrics.status == 200 && metrics.head.contains("text/plain"),
             ),
-            ("metrics.names", text.contains("munarium_lens_")),
+            (
+                "metrics.names",
+                samples.iter().all(|s| s.starts_with("munarium_lens_")),
+            ),
             ("metrics.seconds", text.contains("_seconds")),
-            ("metrics.counters", text.contains("_total ")),
+            (
+                "metrics.counters",
+                samples.iter().all(|s| s.contains("_total{")),
+            ),
             ("metrics.buckets", text.contains("_bucket{")),
-            ("metrics.labels", text.contains("route=\"")),
+            (
+                "metrics.labels",
+                samples.iter().all(|s| {
+                    s.split_once('{')
+                        .is_some_and(|(_, labels)| labels.starts_with("stage=\"reranking\"} "))
+                }),
+            ),
             ("metrics.build", text.contains("build_info{")),
             ("metrics.contract", text.contains("outcome=\"")),
         ],

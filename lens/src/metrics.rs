@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Process-local counters for ready stages. No model or request data is retained.
+
+use std::fmt::Write;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::Instant;
+
+use axum::extract::State;
+use axum::http::header;
+use axum::response::IntoResponse;
+
+use crate::{Loading, StageState};
+
+#[derive(Default)]
+pub(crate) struct Metrics {
+    pub(crate) requests: AtomicU64,
+    pub(crate) waits: AtomicU64,
+    pub(crate) wait_ns: AtomicU64,
+    pub(crate) expired: AtomicU64,
+    batches: AtomicU64,
+    items: AtomicU64,
+    tokens: AtomicU64,
+    execution_ns: AtomicU64,
+}
+
+impl Metrics {
+    /// Measure inside the blocking task, including work that outlives its caller.
+    pub(crate) fn execute<T>(&self, items: usize, tokens: usize, run: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let output = run();
+        self.execution_ns
+            .fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+        self.items.fetch_add(items as u64, Relaxed);
+        self.tokens.fetch_add(tokens as u64, Relaxed);
+        self.batches.fetch_add(1, Relaxed);
+        output
+    }
+}
+
+fn ready_metrics<B: ?Sized>(stage: &StageState<B>) -> Option<&Metrics> {
+    match stage {
+        StageState::Ready { admission, .. } => Some(&admission.metrics),
+        _ => None,
+    }
+}
+
+pub(crate) async fn scrape(State(loading): State<Loading>) -> impl IntoResponse {
+    let mut text = String::new();
+    let state = loading.borrow().clone();
+    if let Some(state) = state {
+        let stages = [
+            ("embedding", ready_metrics(&state.embedding)),
+            ("reranking", ready_metrics(&state.reranking)),
+        ];
+        let mut counter = |name: &str, help: &str, field: fn(&Metrics) -> &AtomicU64| {
+            let mut first = true;
+            for (stage, metrics) in stages {
+                let Some(metrics) = metrics else { continue };
+                if first {
+                    writeln!(text, "# HELP munarium_lens_{name} {help}").unwrap();
+                    writeln!(text, "# TYPE munarium_lens_{name} counter").unwrap();
+                    first = false;
+                }
+                let value = field(metrics).load(Relaxed);
+                write!(text, "munarium_lens_{name}{{stage=\"{stage}\"}} ").unwrap();
+                if name.ends_with("_seconds_total") {
+                    writeln!(
+                        text,
+                        "{}.{:09}",
+                        value / 1_000_000_000,
+                        value % 1_000_000_000
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(text, "{value}").unwrap();
+                }
+            }
+        };
+        counter(
+            "admission_requests_total",
+            "Requests reaching stage admission.",
+            |m| &m.requests,
+        );
+        counter(
+            "admission_waits_total",
+            "Requests that entered the bounded queue.",
+            |m| &m.waits,
+        );
+        counter(
+            "admission_wait_seconds_total",
+            "Seconds spent waiting for a stage permit.",
+            |m| &m.wait_ns,
+        );
+        counter(
+            "admission_expired_total",
+            "Queued requests whose admission timeout expired.",
+            |m| &m.expired,
+        );
+        counter(
+            "execution_batches_total",
+            "Backend batches that returned, including errors.",
+            |m| &m.batches,
+        );
+        counter(
+            "execution_items_total",
+            "Items submitted in returned batches.",
+            |m| &m.items,
+        );
+        counter(
+            "execution_tokens_total",
+            "Tokens submitted in returned batches.",
+            |m| &m.tokens,
+        );
+        counter(
+            "execution_seconds_total",
+            "Seconds spent inside backend calls.",
+            |m| &m.execution_ns,
+        );
+    }
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        text,
+    )
+}

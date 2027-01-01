@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Lens now serves [stage metrics](docs/operations/serving.md#stage-metrics)
+  at `GET /metrics`. Scrapers need the service bearer when configured.
+  Older Lens versions return 404.
+
 - The candidate wire fixtures now include a plain-text readiness reply
   from a compatible endpoint. The [profile](docs/reference/endpoint-profile.md)
   distinguishes startup and execution failures, specifies the 401 body and

@@ -19,6 +19,7 @@ definition in this repository.
 |---|---|---|
 | `GET /healthz` | No | 204, no body. Process liveness only. |
 | `GET /readyz` | Yes | 200 with a stage report, or 503 `{"code":"backend_not_ready"}` |
+| `GET /metrics` | Yes | 200 with [stage counters](../operations/serving.md#stage-metrics). Scrapers need the service bearer when configured. Older Lens versions return 404. |
 | `GET /v1/models` | Yes | 200 OpenAI-style list of ready stages; empty `data` when none is ready |
 | `POST /v1/embeddings` | Yes | Embedding rows |
 | `POST /v1/rerank` | Yes | Scores for every document |

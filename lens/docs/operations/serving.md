@@ -20,7 +20,7 @@ LF or CRLF is accepted. Configure Server's inference provider
 itself, as described [below](#tls); the bearer remains the caller's
 authentication, because the certificate authenticates only the listener.
 
-`/v1/models`, `/readyz`, `/v1/embeddings` and `/v1/rerank` require that
+`/v1/models`, `/readyz`, `/metrics`, `/v1/embeddings` and `/v1/rerank` require that
 bearer when configured. `/healthz` returns only process liveness. Configure
 readiness probes to obtain the bearer from the secret. A missing or invalid
 credential returns HTTP 401 and a Bearer challenge. A bad secret file fails
@@ -29,6 +29,38 @@ startup, including when the unauthenticated development override is set.
 For rotation, coordinate Lens replacement workers and the Server credential,
 then rerun Server's discovery and inference probe. Server continues to
 authorize the user, collection and tenant placement before dispatch.
+
+## Stage metrics
+
+Scrape `GET /metrics` on the service listener with the same TLS settings
+and service bearer as `/readyz`. Without a bearer file, anyone who can
+reach the listener can scrape it. Keep the listener private. Older Lens
+versions return 404. A missing or invalid bearer returns 401.
+
+Lens serves Prometheus text 0.0.4 without acquiring an execution slot.
+A scrape during model loading can return 200 with no samples. Once probes
+finish, only ready stages appear. The sole label is `stage`, with values
+`embedding` and `reranking`. Counters start at zero and reset on restart.
+
+| Counter | What it measures |
+|---|---|
+| `munarium_lens_admission_requests_total` | Validated requests reaching admission, including immediate refusals. |
+| `munarium_lens_admission_waits_total` | Requests entering the bounded queue. Immediate admission and a full queue add no wait. |
+| `munarium_lens_admission_wait_seconds_total` | Total time in completed queue waits, including timeouts. Immediate admission contributes zero. |
+| `munarium_lens_admission_expired_total` | Queue timeouts. A full queue returns the same overload response without incrementing this counter. |
+| `munarium_lens_execution_batches_total` | Backend calls that returned, including errors. Each call receives one request batch. |
+| `munarium_lens_execution_items_total` | Actual inputs or query-document pairs submitted in those batches. |
+| `munarium_lens_execution_tokens_total` | Tokens in those inputs, counting the query once per pair as in request validation. |
+| `munarium_lens_execution_seconds_total` | Time inside those backend calls, including any backend tokenization and device waits. |
+
+Subtract two scrapes from the same process to measure an interval.
+Use the change in batch count as the denominator for mean batch size.
+The backend can run one inference per item. Batch counts describe backend
+calls and cannot establish the number of device operations. Execution
+excludes admission, validation before dispatch, waiting for a blocking
+thread and response encoding. A disconnected caller can leave a backend
+call running. A cancelled queue wait has no completed duration. Startup
+probes contribute nothing. Concurrent scrapes may see updates in progress.
 
 ## TLS
 

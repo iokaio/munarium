@@ -25,6 +25,7 @@ mod config;
 mod gte;
 #[cfg(feature = "gte")]
 mod manifest;
+mod metrics;
 mod reference;
 mod service_auth;
 mod tls;
@@ -310,7 +311,7 @@ struct Readiness<'a> {
     stages: Vec<StageReport<'a>>,
 }
 
-async fn ready(State(state): State<Arc<AppState>>) -> Response {
+async fn ready(Loaded(state): Loaded) -> Response {
     let failed = matches!(state.embedding, StageState::Failed)
         || matches!(state.reranking, StageState::Failed);
     let identities = state.identities();
@@ -361,7 +362,7 @@ struct ModelList<'a> {
     data: Vec<ModelCard<'a>>,
 }
 
-async fn models(State(state): State<Arc<AppState>>) -> Response {
+async fn models(Loaded(state): Loaded) -> Response {
     let data = state
         .identities()
         .into_iter()
@@ -454,7 +455,7 @@ fn finish<T>(
 }
 
 async fn embed(
-    State(state): State<Arc<AppState>>,
+    Loaded(state): Loaded,
     request: Result<Json<EmbedRequest>, JsonRejection>,
 ) -> Response {
     let stage = Stage::Embedding;
@@ -492,10 +493,11 @@ async fn embed(
         return overloaded(stage);
     };
     let count = request.input.len();
+    let metrics = Arc::clone(&admission.metrics);
     let worker = Arc::clone(backend);
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        worker.embed(&request.input)
+        metrics.execute(count, total, || worker.embed(&request.input))
     })
     .await;
     let vectors = match finish(outcome) {
@@ -526,7 +528,7 @@ async fn embed(
 }
 
 async fn rerank(
-    State(state): State<Arc<AppState>>,
+    Loaded(state): Loaded,
     request: Result<Json<RerankRequest>, JsonRejection>,
 ) -> Response {
     let stage = Stage::Reranking;
@@ -564,10 +566,13 @@ async fn rerank(
         return overloaded(stage);
     };
     let count = request.documents.len();
+    let metrics = Arc::clone(&admission.metrics);
     let worker = Arc::clone(backend);
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        worker.score(&request.query, &request.documents)
+        metrics.execute(count, total, || {
+            worker.score(&request.query, &request.documents)
+        })
     })
     .await;
     let scores = match finish(outcome) {
@@ -603,9 +608,41 @@ async fn require_service_bearer(
     response
 }
 
+type Loading = tokio::sync::watch::Receiver<Option<Arc<AppState>>>;
+
+/// Existing routes wait for the startup probes, as they did before serving
+/// during load. A scrape only observes the current state.
+struct Loaded(Arc<AppState>);
+
+impl axum::extract::FromRequestParts<Loading> for Loaded {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(
+        _: &mut axum::http::request::Parts,
+        loading: &Loading,
+    ) -> Result<Self, Self::Rejection> {
+        let mut rx = loading.clone();
+        let state = rx
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        Ok(Self(state.as_ref().expect("loaded state").clone()))
+    }
+}
+
+#[cfg(test)]
 fn router(state: Arc<AppState>, bearer: Option<service_auth::Bearer>) -> Router {
-    let body_limit = state.limits.max_body_bytes;
+    let limit = state.limits.max_body_bytes;
+    loading_router(tokio::sync::watch::channel(Some(state)).1, limit, bearer)
+}
+
+fn loading_router(
+    loading: Loading,
+    body_limit: usize,
+    bearer: Option<service_auth::Bearer>,
+) -> Router {
     let service = Router::new()
+        .route("/metrics", get(metrics::scrape))
         .route("/readyz", get(ready))
         .route("/v1/models", get(models))
         .route("/v1/embeddings", post(embed))
@@ -619,8 +656,11 @@ fn router(state: Arc<AppState>, bearer: Option<service_auth::Bearer>) -> Router 
         None => service,
     };
     service
-        .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
-        .with_state(state)
+        .route(
+            "/healthz",
+            get(|_: Loaded| async { StatusCode::NO_CONTENT }),
+        )
+        .with_state(loading)
 }
 
 /// Serve the scaffold configuration: loopback only, both stages disabled.
@@ -654,7 +694,7 @@ impl Transport {
     }
 }
 
-/// Load the transport and probe the configured stages, then serve until
+/// Load the transport and serve metrics while probing stages. Serve until
 /// `shutdown` completes. See [`serve_with_transport`].
 pub async fn serve_with(
     listener: TcpListener,
@@ -665,7 +705,7 @@ pub async fn serve_with(
     serve_with_transport(listener, config, transport, shutdown).await
 }
 
-/// Load and probe the configured stages, then serve on `transport` until
+/// Serve metrics while loading and probing the configured stages, then serve all routes until
 /// `shutdown` completes. Accepted requests finish before this returns. The
 /// listener must be on loopback unless a service bearer or the development
 /// override is configured. Its address takes precedence over `config.listen`.
@@ -699,38 +739,51 @@ pub async fn serve_with_transport(
         TransportKind::Tls(_) => eprintln!("Lens listening on {address} over TLS"),
     }
     let owned = config.clone();
-    let state = tokio::task::spawn_blocking(move || AppState::from_config(&owned))
-        .await
-        .map_err(io::Error::other)?;
-    let state = Arc::new(state);
-    for (stage, state) in [
-        ("embedding", state.embedding.label()),
-        ("reranking", state.reranking.label()),
-    ] {
-        eprintln!("Lens {stage} stage: {state}");
-    }
-    for (_, identity) in state.identities() {
-        if !identity.retrieval_model {
-            eprintln!(
-                "Lens serves {} from the {} backend, which is not a retrieval model",
-                identity.model, identity.backend
-            );
+    let (publish, loading) = tokio::sync::watch::channel(None);
+    let app = loading_router(loading, config.limits.max_body_bytes, bearer);
+    let load = async move {
+        let state = tokio::task::spawn_blocking(move || AppState::from_config(&owned))
+            .await
+            .map_err(io::Error::other)?;
+        let state = Arc::new(state);
+        for (stage, state) in [
+            ("embedding", state.embedding.label()),
+            ("reranking", state.reranking.label()),
+        ] {
+            eprintln!("Lens {stage} stage: {state}");
         }
-    }
-    let app = router(state, bearer);
-    match transport.0 {
-        TransportKind::Plain => {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown)
-                .await
+        for (_, identity) in state.identities() {
+            if !identity.retrieval_model {
+                eprintln!(
+                    "Lens serves {} from the {} backend, which is not a retrieval model",
+                    identity.model, identity.backend
+                );
+            }
         }
-        TransportKind::Tls(acceptor) => {
-            axum::serve(tls::TlsListener::new(listener, acceptor)?, app)
-                .with_graceful_shutdown(shutdown)
-                .await
+        publish.send_replace(Some(state));
+        Ok::<_, io::Error>(())
+    };
+    let serve = async move {
+        match transport.0 {
+            TransportKind::Plain => {
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(shutdown)
+                    .await
+            }
+            TransportKind::Tls(acceptor) => {
+                axum::serve(tls::TlsListener::new(listener, acceptor)?, app)
+                    .with_graceful_shutdown(shutdown)
+                    .await
+            }
         }
-    }
+    };
+    tokio::try_join!(load, serve)?;
+    Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_http;
 
 #[cfg(test)]
 mod tests {
@@ -807,6 +860,82 @@ mod tests {
         (status, retry, String::from_utf8(body.to_vec()).unwrap())
     }
 
+    #[tokio::test]
+    async fn scrape_does_not_wait_for_loading_or_a_free_slot() {
+        let (publish, loading) = tokio::sync::watch::channel(None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = loading_router(loading, 1024, None);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let scrape = || async {
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                crate::test_http::request(address, "GET", "/metrics", None),
+            )
+            .await
+            .unwrap()
+        };
+        let reply = scrape().await;
+        assert_eq!(reply.status, 200);
+        assert!(!reply.body.contains("stage="));
+        let mut state = faulty(2, 0.5, 1);
+        let StageState::Ready { admission, .. } = &mut Arc::get_mut(&mut state).unwrap().embedding
+        else {
+            unreachable!()
+        };
+        *admission = Admission::new(1, 1, Duration::from_millis(20));
+        let held = admission.admit().await.unwrap();
+        publish.send(Some(state)).unwrap();
+        let reply = scrape().await;
+        assert_eq!(reply.status, 200);
+        assert!(
+            reply
+                .body
+                .contains("munarium_lens_admission_requests_total{stage=\"embedding\"} 1\n")
+        );
+        let value = |body: &str, suffix: &str| -> f64 {
+            let key = format!("munarium_lens_{suffix}{{stage=\"embedding\"}} ");
+            body.lines()
+                .find_map(|line| line.strip_prefix(&key))
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        assert_eq!(value(&reply.body, "admission_wait_seconds_total"), 0.0);
+        let submit = || {
+            crate::test_http::request(
+                address,
+                "POST",
+                "/v1/embeddings",
+                Some(r#"{"model":"fixture-model","input":["first","second"]}"#),
+            )
+        };
+        let expired = submit().await;
+        assert_eq!(expired.status, 503);
+        assert!(expired.body.contains("overloaded"));
+        let after = scrape().await.body;
+        let wait = value(&after, "admission_wait_seconds_total");
+        assert!(wait > 0.0);
+        assert_eq!(value(&after, "admission_waits_total"), 1.0);
+        assert_eq!(value(&after, "admission_expired_total"), 1.0);
+        for counter in [
+            "execution_items_total",
+            "execution_tokens_total",
+            "execution_batches_total",
+            "execution_seconds_total",
+        ] {
+            assert_eq!(value(&after, counter), 0.0);
+        }
+        drop(held);
+        assert_eq!(submit().await.status, 200);
+        let free = scrape().await.body;
+        assert_eq!(value(&free, "admission_wait_seconds_total"), wait);
+        assert_eq!(value(&free, "admission_waits_total"), 1.0);
+        assert_eq!(value(&free, "admission_requests_total"), 3.0);
+        assert_eq!(value(&free, "execution_batches_total"), 1.0);
+        server.abort();
+    }
+
     fn embed_request() -> Result<Json<EmbedRequest>, JsonRejection> {
         Ok(Json(EmbedRequest {
             model: "fixture-model".to_owned(),
@@ -825,14 +954,16 @@ mod tests {
     #[tokio::test]
     async fn refuses_backend_output_with_wrong_count_or_nonfinite_values() {
         for state in [faulty(1, 0.5, 1), faulty(2, f32::NAN, 1)] {
-            let (status, _, body) = parts(embed(State(state.clone()), embed_request()).await).await;
+            let (status, _, body) =
+                parts(embed(Loaded(state.clone()), embed_request()).await).await;
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
             assert_eq!(body, r#"{"code":"inference_failed","stage":"embedding"}"#);
-            let (status, _, body) = parts(rerank(State(state), rerank_request()).await).await;
+            let (status, _, body) = parts(rerank(Loaded(state), rerank_request()).await).await;
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
             assert_eq!(body, r#"{"code":"inference_failed","stage":"reranking"}"#);
         }
-        let (status, _, body) = parts(embed(State(faulty(2, 0.5, 1)), embed_request()).await).await;
+        let (status, _, body) =
+            parts(embed(Loaded(faulty(2, 0.5, 1)), embed_request()).await).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains(r#""index":1"#));
     }
@@ -840,7 +971,7 @@ mod tests {
     #[tokio::test]
     async fn maps_backend_unavailability_to_a_typed_refusal() {
         let state = faulty(usize::MAX, 0.5, 1);
-        let (status, _, body) = parts(rerank(State(state), rerank_request()).await).await;
+        let (status, _, body) = parts(rerank(Loaded(state), rerank_request()).await).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             body,
@@ -855,21 +986,22 @@ mod tests {
             unreachable!();
         };
         let held = admission.admit().await.unwrap();
-        let (status, retry, body) = parts(embed(State(state.clone()), embed_request()).await).await;
+        let (status, retry, body) =
+            parts(embed(Loaded(state.clone()), embed_request()).await).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(retry.as_deref(), Some("1"));
         assert_eq!(body, r#"{"code":"overloaded","stage":"embedding"}"#);
         // The reranking stage has its own capacity.
-        let (status, _, _) = parts(rerank(State(state.clone()), rerank_request()).await).await;
+        let (status, _, _) = parts(rerank(Loaded(state.clone()), rerank_request()).await).await;
         assert_eq!(status, StatusCode::OK);
         drop(held);
-        let (status, _, _) = parts(embed(State(state), embed_request()).await).await;
+        let (status, _, _) = parts(embed(Loaded(state), embed_request()).await).await;
         assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test]
     async fn reports_a_manifest_digest_when_the_backend_has_one() {
-        let (status, _, body) = parts(ready(State(faulty(2, 0.5, 1))).await).await;
+        let (status, _, body) = parts(ready(Loaded(faulty(2, 0.5, 1))).await).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains(&format!(r#""manifest_sha256":"{}""#, "ab".repeat(32))));
     }
@@ -883,7 +1015,7 @@ mod tests {
         };
         let state = Arc::new(AppState::from_config(&config));
         assert!(matches!(state.embedding, StageState::Failed));
-        let (status, _, body) = parts(ready(State(state)).await).await;
+        let (status, _, body) = parts(ready(Loaded(state)).await).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(!body.contains("cuda"));
     }
@@ -899,7 +1031,7 @@ mod tests {
             };
             let state = Arc::new(AppState::from_config(&config));
             assert!(matches!(state.embedding, StageState::Failed));
-            let (status, _, _) = parts(ready(State(state)).await).await;
+            let (status, _, _) = parts(ready(Loaded(state)).await).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         }
     }
