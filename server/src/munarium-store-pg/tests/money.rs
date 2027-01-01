@@ -363,3 +363,44 @@ async fn money_upgrade_preserves_legacy_records_and_report_boundaries() {
         .await
         .unwrap();
 }
+
+/// Many calls of one tenant start at once. None of them waits for another or
+/// for a change of the price list, and a committed price applies to the next.
+#[tokio::test]
+async fn money_attempts_do_not_wait_for_each_other() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("unavailable: isolated PostgreSQL not configured");
+        return;
+    };
+    let tenant = format!("money-{}", uuid::Uuid::new_v4());
+    let pg = PgStore::connect(&url, &tenant).await.unwrap();
+    let store = MoneyStore(pg.pool().clone());
+    let route = "d".repeat(64);
+    let begin = || store.begin(&tenant, "invocation", "fictional", &route, "fixture", 1);
+
+    // The lock that a change of the price list holds until it commits.
+    let mut change = pg.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 14))")
+        .bind(&tenant)
+        .execute(&mut *change)
+        .await
+        .unwrap();
+    let waiting = std::time::Duration::from_secs(5);
+    let before = tokio::time::timeout(waiting, begin()).await;
+    let before = before.expect("an attempt waited").unwrap();
+    change.rollback().await.unwrap();
+
+    let usd = price("fictional-usd", &route, "USD");
+    store.add_price(&tenant, &usd).await.unwrap();
+    let after = begin().await.unwrap();
+    let pinned = |id: String| {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT price_id FROM monetary_attempts WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(&tenant)
+        .bind(id)
+        .fetch_one(pg.pool())
+    };
+    assert_eq!(pinned(before).await.unwrap(), None);
+    assert_eq!(pinned(after).await.unwrap(), Some(usd.id));
+}

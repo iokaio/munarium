@@ -122,6 +122,11 @@ impl MoneyStore {
 
     /// Commit the pin before submitting an HTTP attempt. A crash after this
     /// commit remains conservatively unresolved, including a pre-send crash.
+    ///
+    /// Attempts take no lock, so the calls of one tenant do not wait for each
+    /// other. `now()` is read before the statement's view of the catalog: every
+    /// price committed before the submission is in that view, and a price that
+    /// is committed later does not apply to this attempt.
     pub async fn begin(
         &self,
         tenant: &str,
@@ -132,33 +137,29 @@ impl MoneyStore {
         estimate: u64,
     ) -> Result<String> {
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let mut tx = self.0.begin().await.map_err(storage_err)?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 14))")
-            .bind(tenant)
-            .execute(&mut *tx)
-            .await
-            .map_err(storage_err)?;
-        let submitted: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage_err)?;
-        let prices: Vec<(Json<PriceSnapshot>,)> =
-            sqlx::query_as("SELECT snapshot FROM monetary_prices WHERE tenant_id = $1")
-                .bind(tenant)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(storage_err)?;
-        let price = prices.iter().map(|p| &p.0 .0).find(|p| {
-            p.provider == provider
-                && p.route == route
-                && p.model == model
-                && p.valid_from <= submitted
-                && submitted < p.valid_until
-        });
+        let rows: Vec<(DateTime<Utc>, Option<Json<PriceSnapshot>>)> = sqlx::query_as(
+            "SELECT s.at, p.snapshot FROM (SELECT now() AS at) s
+               LEFT JOIN monetary_prices p
+                 ON p.tenant_id = $1 AND p.snapshot->>'provider' = $2
+                AND p.snapshot->>'route' = $3 AND p.snapshot->>'model' = $4",
+        )
+        .bind(tenant)
+        .bind(provider)
+        .bind(route)
+        .bind(model)
+        .fetch_all(&self.0)
+        .await
+        .map_err(storage_err)?;
+        let Some(submitted) = rows.first().map(|r| r.0) else {
+            return Err(storage_err(sqlx::Error::RowNotFound));
+        };
+        let price = rows
+            .iter()
+            .filter_map(|r| r.1.as_ref())
+            .find(|p| p.valid_from <= submitted && submitted < p.valid_until);
         sqlx::query("INSERT INTO monetary_attempts (tenant_id,id,invocation_id,provider,route,model,submitted_at,accounted_units,price_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text::numeric,$9)")
             .bind(tenant).bind(&id).bind(invocation).bind(provider).bind(route).bind(model).bind(submitted).bind(estimate.to_string()).bind(price.map(|p| &p.id))
-            .execute(&mut *tx).await.map_err(storage_err)?;
-        tx.commit().await.map_err(storage_err)?;
+            .execute(&self.0).await.map_err(storage_err)?;
         Ok(id)
     }
 
