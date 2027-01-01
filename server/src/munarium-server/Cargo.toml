@@ -85,6 +85,7 @@ tracing-subscriber = { workspace = true }
 async-trait = { workspace = true }
 tokio-rustls = { workspace = true }
 rustls-pemfile = "=2.2.0"
+webpki-roots = "1"
 # `munarium-server tls-init` (1.6.0), the listener tests and the page
 # harness's per-run stub-service certificates (S-18): certificate
 # generation on the ring backend; the version and features (default

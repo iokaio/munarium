@@ -53,6 +53,7 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     ("munarium_request_memory_refusals_total", "counter", "Large buffer reservations refused since process start."),
     ("munarium_audit_export_delay_seconds", "gauge", "Age of the oldest event in the current audit export batch."),
     ("munarium_audit_export_last_success_seconds", "gauge", "Unix time of the last complete acknowledgment or zero."),
+    ("munarium_audit_export_last_write_seconds", "gauge", "Unix time of the last syslog batch written to the TLS connection or zero. Receipt is unknown."),
     ("munarium_audit_export_stored_batches", "gauge", "Pending durable audit batches per configured slot."),
     ("munarium_audit_export_failure", "gauge", "Current audit export failure by bounded class and slot."),
     ("munarium_vocabulary_truncations_total", "counter", "Questions with matching vocabulary terms omitted at the addition limit."),

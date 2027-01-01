@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+mod syslog;
 use crate::lifecycle::tests::listeners;
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
@@ -607,6 +608,28 @@ async fn lifecycle_unacknowledged_export_survives_stop_and_cleanup() {
     receiver.abort();
 }
 
+async fn delete_interactions(c: &mut PgConnection, t: &str) {
+    sqlx::query("DELETE FROM interactions WHERE tenant_id=$1")
+        .bind(t)
+        .execute(c)
+        .await
+        .unwrap();
+}
+
+async fn age_events(pool: &PgPool) {
+    sqlx::query("UPDATE audit_export_events SET indexed_at=now()-interval '31 days'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn age_registrations(pool: &PgPool) {
+    sqlx::query("UPDATE audit_export_registrations SET configured_at=now()-interval '31 days'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 async fn pending(pool: &PgPool) -> Vec<u8> {
     sqlx::query_scalar("SELECT pending FROM audit_export_destinations")
         .fetch_one(pool)
@@ -643,11 +666,7 @@ async fn durable_retry_one_sender_filters_losses_and_gaps() {
     assert!(!tick(&pool, slot, def, &cfg.client).await.unwrap());
     assert_eq!(pending(&pool).await, original);
     insert(&mut c, &t, 202).await;
-    sqlx::query("DELETE FROM interactions WHERE tenant_id=$1")
-        .bind(&t)
-        .execute(&mut *c)
-        .await
-        .unwrap();
+    delete_interactions(&mut c, &t).await;
     let monitor = Monitor::default();
     assert!(monitor.0.set(cfg.destinations.clone()).is_ok());
     monitor.loss("wrong-tenant", false);
@@ -976,10 +995,7 @@ async fn off_boundary_and_expiry_respect_filters_pending_and_active_pages() {
     insert(&mut c, "excluded", 203).await;
     eligible(&pool).await;
     assert!(prepare(&pool, other, &other.definition).await.unwrap());
-    sqlx::query("UPDATE audit_export_events SET indexed_at=now()-interval '31 days'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    age_events(&pool).await;
     // A delivery in progress must not block cleanup of later events.
     let mut sender = pool.begin().await.unwrap();
     sqlx::query("SELECT name FROM audit_export_destinations FOR UPDATE")
@@ -1017,10 +1033,7 @@ async fn off_boundary_and_expiry_respect_filters_pending_and_active_pages() {
     );
     assert!(tick(&pool, slot, def, &first.client).await.unwrap());
     insert(&mut c, &t, 204).await;
-    sqlx::query("UPDATE audit_export_registrations SET configured_at=now()-interval '31 days'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    age_registrations(&pool).await;
     insert(&mut c, &t, 205).await;
     assert_eq!(count().await, 1);
     assert_eq!(sweep(&pool).await.unwrap(), 1);

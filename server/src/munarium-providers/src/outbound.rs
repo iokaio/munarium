@@ -58,6 +58,7 @@ impl OutboundTls {
 pub struct OutboundPolicy {
     tls: OutboundTls,
     roots: Arc<[reqwest::Certificate]>,
+    extra_tls_roots: rustls::RootCertStore,
     bundle: Option<PathBuf>,
 }
 
@@ -111,6 +112,7 @@ impl OutboundPolicy {
         Self {
             tls: OutboundTls::Required,
             roots: Arc::from(Vec::new()),
+            extra_tls_roots: rustls::RootCertStore::empty(),
             bundle: None,
         }
     }
@@ -141,6 +143,12 @@ impl OutboundPolicy {
     /// How many extra trust anchors the bundle added.
     pub fn extra_root_count(&self) -> usize {
         self.roots.len()
+    }
+
+    /// The same extra anchors for non-HTTP TLS connections. The caller
+    /// adds its public roots. Do not reopen the bundle after startup.
+    pub fn extra_tls_roots(&self) -> rustls::RootCertStore {
+        self.extra_tls_roots.clone()
     }
 
     /// Read both settings from the process environment.
@@ -202,6 +210,12 @@ impl OutboundPolicy {
         probe
             .build()
             .map_err(|_| "contains a certificate that cannot be used as a trust anchor")?;
+        use rustls::pki_types::{pem::PemObject, CertificateDer};
+        for cert in CertificateDer::pem_slice_iter(pem) {
+            self.extra_tls_roots
+                .add(cert.map_err(|_| "invalid certificate")?)
+                .map_err(|_| "invalid trust anchor")?;
+        }
         let mut roots: Vec<reqwest::Certificate> = self.roots.iter().cloned().collect();
         roots.extend(certs);
         self.roots = Arc::from(roots);

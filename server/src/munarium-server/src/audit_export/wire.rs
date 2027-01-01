@@ -175,7 +175,7 @@ pub(super) fn encode(
 ) -> (Vec<u8>, String) {
     let build = |hash: &str| {
         let doc = match form {
-            Form::Https => {
+            Form::Https | Form::Syslog => {
                 json!({"version":1,"number":number,"previous":previous,"hash":hash,"records":records})
             }
             Form::Otlp => {
@@ -224,7 +224,10 @@ pub(super) async fn deliver(
     bytes: &[u8],
     wait: &mut Option<u64>,
 ) -> Result<i64, &'static str> {
-    let auth = dest.credential.read().await?;
+    if let Some(endpoint) = &dest.syslog {
+        return endpoint.send(dest, bytes).await;
+    }
+    let auth = dest.credential.as_ref().ok_or("credential")?.read().await?;
     let mut response = client
         .post(&dest.address)
         .header(reqwest::header::AUTHORIZATION, auth)

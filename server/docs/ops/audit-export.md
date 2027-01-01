@@ -31,7 +31,7 @@ This file sends one JSON document per batch to an HTTPS receiver.
 ```
 
 This file sends OTLP logs in JSON over HTTP with TLS. Use the full logs URL.
-For both forms in one deployment, put both objects in the same array.
+To combine forms, put their destination objects in the same array.
 
 ```json
 {
@@ -45,10 +45,41 @@ For both forms in one deployment, put both objects in the same array.
 }
 ```
 
+This file sends [syslog messages](https://www.rfc-editor.org/rfc/rfc5424#section-6)
+over [TLS](https://www.rfc-editor.org/rfc/rfc5425#section-4). Replace
+`32473`, reserved for examples, with your organization's
+[private enterprise number](https://www.rfc-editor.org/rfc/rfc9371#section-3)
+from 1 through 4294967294.
+
+```json
+{
+  "version": 1,
+  "destinations": [{
+    "name": "security-log",
+    "form": "syslog",
+    "address": "syslog://logs.example:6514",
+    "enterprise": 32473,
+    "client_certificate": "/run/secrets/log-client.crt",
+    "client_key": "/run/secrets/log-client.key"
+  }]
+}
+```
+
+For syslog, use a DNS name, IPv4 address or bracketed IPv6 address and
+an optional port (default 6514). Omit paths, user information, queries
+and fragments. TLS is mandatory even on loopback. Omit `credential`.
+For mutual TLS, set both PEM file paths as shown. Put the client leaf
+first in the chain and use its unencrypted private key. Limit each file
+to 64 KiB and restrict read access to the service. Server checks both
+at startup and reads them again before each attempt. Omit both for
+server authentication alone. Only syslog accepts these fields and
+`enterprise`. The enterprise number is part of the destination pin.
+Changing the client files does not start a new chain.
+
 Use 1 to 16 destinations. Names are unique, case sensitive and 1 to 64
 ASCII letters, digits, periods, underscores or hyphens. A tenant is 1 to
 256 UTF-8 bytes. Unknown members and invalid or missing credentials stop
-startup. Store a bearer value in the named environment variable or protected
+startup. For HTTPS and OTLP, store a bearer value in the named environment variable or protected
 file. Use printable ASCII without spaces, at most 8192 bytes including
 any final line ending. Server reads the value before each send. Replace
 the file atomically to rotate it, or restart to change the process
@@ -57,7 +88,7 @@ environment. Keep secrets out of destination names, URLs and the JSON file.
 Server verifies the certificate and host name, uses the configured
 `MUNARIUM_CA_BUNDLE_FILE` in addition to built-in roots, and follows
 neither redirects nor system proxies. Only a numeric loopback address
-with `MUNARIUM_OUTBOUND_TLS=optional` permits HTTP for local checks.
+with `MUNARIUM_OUTBOUND_TLS=optional` permits HTTP for local HTTPS and OTLP checks.
 Keep TLS required in deployment. Startup checks local configuration
 without contacting a receiver. To stop sending, unset the setting and
 restart every replica. Removing a file that is still configured fails
@@ -120,8 +151,8 @@ commit order. Rolled-back inserts add no events. A page scans up to 128
 positions, including filtered records. A batch holds at most 128 records
 and 256 KiB of JSON. Server commits its exact bytes and end position before
 sending, then locks the destination row during each attempt. No further
-page can pass an unacknowledged batch. A lost connection or a crash before
-acknowledgment can repeat those bytes. Deduplicate by destination, number
+page can pass a pending batch. A lost connection or a crash before
+the worker records completion can repeat those bytes. Deduplicate by destination, number
 and hash. A matching replica can resume after PostgreSQL releases the
 lock. An in-flight request can still arrive after a connection is lost.
 
@@ -170,6 +201,39 @@ A killed process can lose its entire in-memory queue.
 An uncertain commit of a count can repeat it. The chain cannot prove that
 every request made it into the database.
 
+## Receive syslog batches
+
+Server stores the plain JSON document before connecting. It sends one
+batch per TLS connection. Read the ASCII decimal byte count up to the
+space, then exactly that many bytes. There is no trailing newline. Each
+message is at most 2048 bytes, excluding this count and space.
+
+The header uses priority 134 (local0, informational), version 1, the
+first record's UTC time with six fractional digits or `-` when absent,
+host `-`, application `munarium`, process `-` and message ID `audit`.
+Structured data uses `munarium@<enterprise>`. The fields are `number`,
+`position` (starting at 1), `total`, `previous` and `hash`. The message
+body is standard base64 of one slice of the stored JSON, 1200 bytes
+before encoding except for the last slice. This keeps field text,
+including control characters, out of the header and framing.
+
+Group frames by destination and batch number. Check that the hashes
+and total agree, and that every position through the total appears.
+Accept identical repeats. Investigate conflicting copies or a missing
+position. Decode each slice separately and concatenate in position order.
+Compare the document's number and both hashes with the structured data.
+Use the reconstructed bytes unchanged for the chain check below.
+
+**Sent means written to the TLS connection.** Syslog has no receipt.
+After flushing the batch, Server sends TLS `close_notify` and allows
+250 ms for a transport error. A clean TLS close or silence after that
+interval completes the write. An error observed before completion or
+the six-second attempt timeout leaves the batch pending. The next
+connection starts at the **first byte of frame 1** of that batch, even
+on another replica. A receiver may still lose data after an apparently
+successful write. Compare the receiver's saved head with the sender's
+chain and reconcile missing records from the original audit report.
+
 ## Check the chain
 
 Save each raw document on one line, in receive order, for one destination.
@@ -181,7 +245,7 @@ python server/tools/check_audit_chain.py < batches.jsonl
 ```
 
 The first previous hash is 64 zeroes. Each lowercase SHA-256 digest covers
-the full request body with its own digest replaced by 64 ASCII zeroes.
+the full request body (for syslog, the reconstructed JSON) with its own digest replaced by 64 ASCII zeroes.
 The checker accepts consecutive identical retries, reports the first gap,
 change or broken link and exits 1 on error. A successful check prints the
 last number and hash. Save that head independently. Without a trusted
@@ -202,7 +266,8 @@ configuration only.
 | Metric | Interpretation |
 |---|---|
 | `munarium_audit_export_delay_seconds` | Age of the first stored event, or a waiting event behind the transaction horizon. |
-| `munarium_audit_export_last_success_seconds` | Unix seconds of the last full acknowledgment. Zero means none recorded. |
+| `munarium_audit_export_last_success_seconds` | Unix seconds of the last full acknowledgment. Zero means none recorded and is always shown for syslog. |
+| `munarium_audit_export_last_write_seconds` | Syslog only. Unix seconds of the last batch written to the TLS connection, or zero. Receipt is unknown. |
 | `munarium_audit_export_stored_batches` | Zero or one pending batch. |
 | `munarium_audit_export_failure` | One for the current failure class, zero for `none`. |
 
@@ -219,7 +284,7 @@ network, certificate and credential for
 `refused`, `network`, `timeout`, `tls` or `credential`. Correct a redirect
 or malformed response at the receiver. Investigate `database` locally.
 
-Server retries every whole-batch refusal in both forms, including HTTP
+Server retries every whole-batch refusal for HTTPS and OTLP, including HTTP
 400 and 401. This departs from the [OTLP retry rules](https://opentelemetry.io/docs/specs/otlp/).
 A refusal can be corrected at the receiver or by renewing a credential
 without restarting the sender. Keep the pending bytes, investigate a

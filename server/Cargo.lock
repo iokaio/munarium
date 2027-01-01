@@ -2627,6 +2627,7 @@ dependencies = [
  "unicode-normalization",
  "utoipa",
  "uuid",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
