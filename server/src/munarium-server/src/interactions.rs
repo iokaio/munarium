@@ -8,7 +8,7 @@
 
 mod durable;
 mod refusals;
-pub(crate) use durable::{writer_space, Ticket};
+pub(crate) use durable::{unavailable, writer_space, Ticket};
 use durable::{Phase, Write as Pending};
 pub(crate) use refusals::Refusals;
 use serde_json::json;

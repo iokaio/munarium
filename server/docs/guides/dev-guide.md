@@ -12148,6 +12148,9 @@ the captured request and response bodies as a flight recorder. Bodies are
 limited by `MUNARIUM_INTERACTION_BODY_MAX`, which defaults to 32 KiB. Larger or
 non-JSON bodies are stored as a `{sha256, bytes_len}` summary. The gRPC
 plane records envelopes only, so REST is the full-body audit surface.
+For original downloads, `bytes_selected` records the amount authorized
+and selected, timing ends at the first byte, and the record does not
+confirm delivery.
 
 For pages with bodies, `MUNARIUM_REPORT_AUDIT_BYTES` defaults to 8 MiB
 of JSON per page. A larger first entry is sent whole by itself. A 1.6

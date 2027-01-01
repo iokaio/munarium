@@ -513,9 +513,10 @@ pub async fn capture(
 
     // Only the outer transport owns admission. A request already handled
     // by the MCP dispatcher must not pay for a second interaction.
+    let read = matches!(http_method.as_str(), "GET" | "HEAD" | "OPTIONS");
     let ticket = if !mcp_inner && state.pg_pool().is_some() {
-        let effect = !matches!(http_method.as_str(), "GET" | "HEAD" | "OPTIONS")
-            || route == crate::original_api::ROUTE;
+        // Original downloads still require admission before the first byte.
+        let admission = !read || route == crate::original_api::ROUTE;
         let row = InteractionRecord {
             tenant_id: tenant_id.clone(),
             uid: uid.clone(),
@@ -532,7 +533,7 @@ pub async fn capture(
             status: None,
             latency_ms: 0,
         };
-        match interactions::Ticket::begin(&state, row, effect).await {
+        match interactions::Ticket::begin(&state, row, admission).await {
             Ok(t) => Some(t),
             Err(e) => {
                 if let Some(upload) = upload {
@@ -595,7 +596,7 @@ pub async fn capture(
                 status: Some(res_parts.status.as_u16() as i32),
                 latency_ms: 0, // measured at stream end by the wrapper
             });
-            let stream = StreamCapture {
+            let mut stream = StreamCapture {
                 media_type: res_parts
                     .headers
                     .get("content-type")
@@ -613,6 +614,25 @@ pub async fn capture(
                 _permit,
             };
             let wrapped = match ticket {
+                Some(ticket) if read => {
+                    // A status cannot be replaced once the head is sent.
+                    // Verified originals already know their selected length.
+                    // Keep the permit on the body until the transfer ends.
+                    let length = res_parts
+                        .headers
+                        .get("content-length")
+                        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
+                    let Some(mut row) = stream.finish() else {
+                        return audit_failure(read);
+                    };
+                    row.response = Some(serde_json::json!({
+                        "streamed": true, "content_type": stream.media_type, "bytes_selected": length,
+                    }));
+                    if !ticket.complete(row).await {
+                        return audit_failure(read);
+                    }
+                    Body::new(stream)
+                }
                 Some(ticket) => stream.durable(ticket),
                 None => Body::new(stream),
             };
@@ -710,7 +730,7 @@ pub async fn capture(
         );
         if let (Some(ticket), Some(row)) = (ticket, audit.record.take_if(|_| durable)) {
             if !ticket.complete(row).await {
-                return audit_failure();
+                return audit_failure(read);
             }
         }
         axum::response::Response::from_parts(res_parts, Body::from(res_bytes))
@@ -719,7 +739,7 @@ pub async fn capture(
         // The task owns admission and capture even after a client disconnect.
         tokio::spawn(dispatch_task(dispatch))
             .await
-            .unwrap_or_else(|_| audit_failure())
+            .unwrap_or_else(|_| audit_failure(read))
     } else {
         dispatch.await
     }
@@ -727,7 +747,10 @@ pub async fn capture(
 
 // Once dispatch has started, a failed commit does not imply that the
 // operation failed. Do not invite an automatic retry of a possible effect.
-fn audit_failure() -> axum::response::Response {
+fn audit_failure(read: bool) -> axum::response::Response {
+    if read {
+        return crate::body_budget::response(interactions::unavailable());
+    }
     ApiError::Mesh(munarium_core::KernelError::Storage(
         "audit outcome unknown".into(),
     ))
@@ -985,6 +1008,16 @@ fn grpc_read(path: &str) -> bool {
     )
 }
 
+fn grpc_audit_failure(read: bool) -> tonic::Status {
+    if read {
+        let mut error = interactions::unavailable();
+        error.code = tonic::Code::Unavailable;
+        error.to_status()
+    } else {
+        tonic::Status::internal("audit outcome unknown")
+    }
+}
+
 impl<S> tower::Service<axum::http::Request<tonic::body::BoxBody>> for GrpcCapture<S>
 where
     S: tower::Service<
@@ -1170,6 +1203,7 @@ where
             } else {
                 (req, None)
             };
+            let read = grpc_read(&path);
             let ticket = if state.pg_pool().is_some()
                 && method.is_some()
                 && path != "/mmp.v1.ProviderService/ProviderHealth"
@@ -1190,7 +1224,7 @@ where
                     status: None,
                     latency_ms: 0,
                 };
-                match interactions::Ticket::begin(&state, row, !grpc_read(&path)).await {
+                match interactions::Ticket::begin(&state, row, !read).await {
                     Ok(ticket) => Some(ticket),
                     Err(e) => {
                         if let Some(upload) = upload {
@@ -1261,7 +1295,7 @@ where
                     _hold: hold,
                 };
                 let body = match ticket {
-                    Some(ticket) => match capture.committed(ticket).await {
+                    Some(ticket) => match capture.committed(ticket, read).await {
                         Ok(body) => body,
                         Err(error) => return Ok(error.into_http()),
                     },
@@ -1272,9 +1306,7 @@ where
             if durable {
                 tokio::spawn(dispatch_task(dispatch))
                     .await
-                    .unwrap_or_else(|_| {
-                        Ok(tonic::Status::internal("audit outcome unknown").into_http())
-                    })
+                    .unwrap_or_else(|_| Ok(grpc_audit_failure(read).into_http()))
             } else {
                 dispatch.await
             }
@@ -1347,6 +1379,7 @@ impl GrpcStatusCapture {
     async fn committed(
         mut self,
         ticket: interactions::Ticket,
+        read: bool,
     ) -> Result<tonic::body::BoxBody, tonic::Status> {
         use http_body_util::BodyExt;
         let mut frames = Vec::new();
@@ -1362,7 +1395,7 @@ impl GrpcStatusCapture {
         }
         if let Some(row) = self.finish() {
             if !ticket.complete(row).await {
-                return Err(tonic::Status::internal("audit outcome unknown"));
+                return Err(grpc_audit_failure(read));
             }
         }
         if frames.is_empty() {
@@ -1585,6 +1618,36 @@ mod tests {
         assert_eq!(refusal.status(), 503);
         assert_eq!(refusal.headers()["retry-after"], "1");
         assert_eq!(calls.load(Ordering::Relaxed), 1);
+        drop(_full);
+
+        // Lose the writer after admission. Retrying could duplicate the effect.
+        let handler = state.clone();
+        let response = Router::new()
+            .route(
+                "/v1/audit-check",
+                axum::routing::post(move || async move {
+                    handler.interactions_tx.flush(&handler.metrics).await;
+                    "effect"
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(state.clone(), capture))
+            .oneshot(
+                axum::http::Request::post("/v1/audit-check")
+                    .header("x-munarium-uid", "audit-reader")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 500);
+        assert!(!response.headers().contains_key("retry-after"));
+        let unknown: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_interactions WHERE uid='audit-reader' AND status IS NULL",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(unknown, 1);
     }
 
     #[tokio::test]
@@ -1652,6 +1715,28 @@ mod tests {
             .unwrap();
         let refusal = invoke().await.unwrap();
         assert_eq!(refusal.headers()["grpc-status"], "8");
+        drop(_busy);
+        let handler = state.clone();
+        let read = tower::service_fn(move |_: axum::http::Request<tonic::body::BoxBody>| {
+            let state = handler.clone();
+            async move {
+                state.interactions_tx.flush(&state.metrics).await;
+                Ok::<_, std::convert::Infallible>(axum::http::Response::new(
+                    tonic::body::empty_body(),
+                ))
+            }
+        });
+        let response = tower::Layer::layer(&layer, read)
+            .oneshot(
+                axum::http::Request::post("/mmp.v1.QueryService/GetHead")
+                    .header("munarium-uid", "rpc-audit")
+                    .header("content-type", "application/grpc")
+                    .body(tonic::body::empty_body())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.headers()["grpc-status"], "14");
     }
 
     fn test_config() -> Config {

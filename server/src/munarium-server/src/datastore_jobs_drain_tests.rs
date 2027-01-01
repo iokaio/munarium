@@ -948,8 +948,11 @@ async fn interaction_flush_bounds_a_blocked_insert_and_counts_every_unconfirmed_
     let tenant = uuid::Uuid::new_v4().to_string();
     let count = state.interactions_tx.max_capacity();
     crate::interactions::record(&state, interaction(&tenant, count));
+    // Let the writer start. The in-flight row still occupies one place
+    // while it waits for a connection.
     tokio::time::timeout(Duration::from_secs(2), async {
-        while state.interactions_tx.capacity() != count {
+        tokio::task::yield_now().await;
+        while state.interactions_tx.capacity() != count - 1 {
             tokio::task::yield_now().await;
         }
     })
