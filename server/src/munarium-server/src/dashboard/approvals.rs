@@ -6,6 +6,7 @@ use crate::{
     charts::esc,
     console_oidc::Claims,
     error::CustomError,
+    sign_in_settings,
     state::{request_hash, AppState},
 };
 use axum::{
@@ -36,6 +37,7 @@ pub(crate) const ACTIONS: &[&str] = &[
     "application.set-state",
     "application.issue-key",
     "application.revoke-key",
+    sign_in_settings::KEY,
 ];
 
 pub(super) async fn observe(
@@ -63,7 +65,7 @@ pub(super) async fn observe(
     Ok(())
 }
 
-fn listed(state: &AppState, key: &str) -> bool {
+pub(crate) fn listed(state: &AppState, key: &str) -> bool {
     state
         .console
         .proxy
@@ -146,6 +148,8 @@ enum Command {
     },
     #[serde(rename = "application")]
     Application { request: ApplicationCommand },
+    #[serde(rename = "console.sign-in-settings")]
+    SignIn { settings: String },
 }
 
 impl Command {
@@ -173,6 +177,7 @@ impl Command {
             Self::Activate { .. } => "collection.index.activate",
             Self::ActivateShape { .. } => "shape.index.activate",
             Self::Application { request } => request.approval_action().ok_or(INVALID)?,
+            Self::SignIn { .. } => sign_in_settings::KEY,
         })
     }
 
@@ -245,6 +250,12 @@ impl Command {
                 }
                 App::Describe { .. } => return Err(INVALID),
             },
+            Self::SignIn { settings } => {
+                return sign_in_settings::proposal(state, tx, settings)
+                    .await
+                    .map_err(failure)?
+                    .ok_or(INVALID);
+            }
         };
         store::version(tx, tenant, target).await.map_err(failure)
     }
@@ -254,8 +265,9 @@ impl Command {
         state: &AppState,
         tx: &mut Tx<'_>,
         tenant: &str,
-        actor: &str,
+        by: &By,
     ) -> ResultPage<(Value, Option<String>)> {
+        let actor = by.actor.as_str();
         let mut receipt = json!({"action":self.key()?});
         let mut secret = None;
         let erase = matches!(self, Self::Erase { .. });
@@ -365,9 +377,27 @@ impl Command {
                 }
                 receipt["application"] = result;
             }
+            Self::SignIn { settings } => {
+                let (environment, revision, required) =
+                    sign_in_settings::approve(tx, tenant, by.id, &by.people, &by.reason, &settings)
+                        .await
+                        .map_err(failure)?;
+                receipt["settings"] = json!(settings);
+                receipt["environment"] = json!(environment);
+                receipt["revision"] = json!(revision);
+                receipt["in_force"] = json!(required);
+            }
         }
         Ok((receipt, secret))
     }
+}
+
+/// Who carries an approved command out, for the records of its target.
+struct By {
+    id: Uuid,
+    actor: String,
+    people: String,
+    reason: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -548,6 +578,13 @@ async fn queue(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Result
         ));
     }
     body.push_str("</ul>");
+    if listed(&state, sign_in_settings::KEY) && admin.custom_action_allowed(sign_in_settings::KEY) {
+        body.push_str(
+            &sign_in_settings::page(&state, pool, &admin.tenant.tenant_id)
+                .await
+                .map_err(failure)?,
+        );
+    }
     if !admin.read_only() && admin.custom_action_allowed("approval.file") {
         let actions = ACTIONS
             .iter()
@@ -584,8 +621,24 @@ async fn detail(
     }
     let command = serde_json::to_string_pretty(&proposal.command).map_err(|_| UNAVAILABLE)?;
     let expiry = chrono::DateTime::from_timestamp(proposal.expires, 0).ok_or(UNAVAILABLE)?;
+    // The change of sign-in settings is shown on its own lines below.
+    let mut versions = proposal.version.clone();
+    if let Some(fields) = versions.as_object_mut() {
+        fields.remove("change");
+    }
     let mut body=format!("<p>Requested by {} at issuer {}</p><p>Reason: {}</p><pre>{}</pre><p>Based on versions {}</p><p>Expires {}</p><p>Digest <code>{}</code></p>",
-        esc(&proposal.person.subject), esc(&proposal.person.issuer),esc(&proposal.reason),esc(&command),esc(&proposal.version.to_string()),expiry,esc(&row.digest));
+        esc(&proposal.person.subject), esc(&proposal.person.issuer),esc(&proposal.reason),esc(&command),esc(&versions.to_string()),expiry,esc(&row.digest));
+    if let Some(change) = proposal.version["change"].as_array() {
+        let lines = change
+            .iter()
+            .filter_map(Value::as_str)
+            .map(esc)
+            .collect::<Vec<_>>();
+        body.push_str(&format!(
+            "<h2>Change of the sign-in settings</h2><pre>{}</pre>",
+            lines.join("\n")
+        ));
+    }
     if !row.live {
         body.push_str("<p>Expired</p>");
     } else if !admin.read_only() {
@@ -640,8 +693,16 @@ async fn file(
     let version = command.version(&state, &mut tx, tenant).await?;
     let claims = person.claims(&state, &mut tx, tenant).await?;
     let map = &state.console.proxy.as_ref().ok_or(DENIED)?.mapping;
+    let approved = sign_in_settings::approved(&state, &mut *tx)
+        .await
+        .map_err(failure)?;
     if !map
-        .allows_approval(tenant, key, &[(&claims, "approval.file")])
+        .allows_approval(
+            tenant,
+            key,
+            &[(&claims, "approval.file")],
+            approved.as_deref(),
+        )
         .await
     {
         return Err(DENIED);
@@ -777,6 +838,9 @@ async fn decide(
         )
     };
     let map = &state.console.proxy.as_ref().ok_or(DENIED)?.mapping;
+    let approved = sign_in_settings::approved(&state, &mut *tx)
+        .await
+        .map_err(failure)?;
     if first.oid != proposal.person.oid
         || same_person(&first, &second)
         || !map
@@ -784,6 +848,7 @@ async fn decide(
                 tenant,
                 key,
                 &[(&first, "approval.file"), (&second, decision)],
+                approved.as_deref(),
             )
             .await
     {
@@ -797,9 +862,15 @@ async fn decide(
         } else {
             format!("approval/{id}")
         };
+        let by = By {
+            id,
+            actor,
+            people: format!("{} and {}", first.sub, second.sub),
+            reason: proposal.reason,
+        };
         proposal
             .command
-            .execute(&state, &mut tx, tenant, &actor)
+            .execute(&state, &mut tx, tenant, &by)
             .await?
     } else {
         (json!({"id":id}), None)

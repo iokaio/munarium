@@ -161,6 +161,7 @@ mod service;
 mod sessions_api;
 mod settings;
 mod shadow_plane;
+mod sign_in_settings;
 mod source_retention_api;
 mod state;
 mod statement_support;
@@ -250,11 +251,12 @@ where
 
 /// Subcommands that run once against the configuration and bind no
 /// listener: they read no certificate and need no plaintext opt-out.
-const ONE_SHOT_SUBCOMMANDS: [&str; 4] = [
+const ONE_SHOT_SUBCOMMANDS: [&str; 5] = [
     "artifact-damage",
     "console-fleet",
     "platform-enroll",
     "replicas",
+    "sign-in-settings",
 ];
 
 async fn serve() {
@@ -473,6 +475,11 @@ async fn run_command(config: &Config) -> bool {
         logging::output::exit(replica_fleet::operator::run(config, &args).await);
     }
 
+    if std::env::args().nth(1).as_deref() == Some("sign-in-settings") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        logging::output::exit(sign_in_settings::run(config, &args).await);
+    }
+
     if std::env::args().nth(1).as_deref() == Some("platform-enroll") {
         let settings = config.platform.as_ref().unwrap_or_else(|| {
             startup_failure("platform-enroll requires platform-v1 configuration")
@@ -587,6 +594,10 @@ impl Listeners {
             state
                 .console
                 .configure_deployment(transport.clone(), self.bootstrap)?;
+            // Before the first-run token is issued and before anything binds.
+            sign_in_settings::startup(state)
+                .await
+                .map_err(|e| e.to_string())?;
             if let Some(token) = console_bootstrap::initialize(state)
                 .await
                 .map_err(|e| e.to_string())?

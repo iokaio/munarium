@@ -34,7 +34,9 @@ pub(super) fn protect(mut response: Response) -> Response {
 pub(super) fn refuse(state: &AppState, reason: &'static str) -> Response {
     let id = uuid::Uuid::now_v7();
     let category = match reason {
-        "operator_not_mapped" | "operator_mapping_ambiguous" => SignInRefusal::UnmappedIdentity,
+        "operator_not_mapped" | "operator_mapping_ambiguous" | "operator_not_approved" => {
+            SignInRefusal::UnmappedIdentity
+        }
         "groups_overage" => SignInRefusal::GroupOverage,
         _ => SignInRefusal::UnverifiableIdentity,
     };
@@ -118,7 +120,9 @@ async fn complete(
         &binding,
     )
     .await?;
-    let (tenant, mut operator) = auth.mapping.resolve(&claims).await.map_err(|e| e.code())?;
+    let (tenant, mut operator) = crate::sign_in_settings::resolve(state, auth, &claims)
+        .await
+        .map_err(|e| e.code())?;
     operator.sign_in = SignInKind::Oidc;
     let id = sessions::new_session_id();
     let audit = console_audit::begin(

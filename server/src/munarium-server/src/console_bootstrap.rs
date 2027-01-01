@@ -30,14 +30,14 @@ pub(crate) fn enabled(
     }
 }
 
-fn configured_management(state: &AppState, tenant: Option<&str>) -> bool {
-    matches!(&state.config.auth, AuthMode::Static(tokens) if tokens.iter().any(
+pub(crate) fn configured_management(auth: &AuthMode, tenant: Option<&str>) -> bool {
+    matches!(auth, AuthMode::Static(tokens) if tokens.iter().any(
         |(_, id, role)| *role == StaticRole::Mgmt && tenant.is_none_or(|tenant| id == tenant)
     ))
 }
 
-fn replaced(state: &AppState) -> bool {
-    state.console.proxy.is_some() || configured_management(state, Some(DEFAULT_TENANT))
+pub(crate) fn replaced(state: &AppState) -> bool {
+    state.console.proxy.is_some() || configured_management(&state.config.auth, Some(DEFAULT_TENANT))
 }
 
 fn token_hash(token: &str) -> String {
@@ -67,7 +67,7 @@ pub(crate) async fn initialize(state: &AppState) -> Result<Option<String>> {
     }
     // TOKEN_SECRET only issues data-plane access tokens. Those cannot
     // authenticate as a static management principal.
-    if !state.console.bootstrap_enabled() || configured_management(state, None) {
+    if !state.console.bootstrap_enabled() || configured_management(&state.config.auth, None) {
         return Ok(None);
     }
     let token = format!("{TOKEN_PREFIX}{}", crate::console_sessions::random_hex64());

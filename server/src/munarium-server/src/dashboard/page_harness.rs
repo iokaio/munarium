@@ -821,7 +821,7 @@ pub(super) async fn run_case(case: &Case, pki: &RunPki) -> Result<Rendered, Stri
             let token = issuer.sign(&claims, "issuer-key");
             let proxy = state.console.proxy.as_ref().unwrap();
             let claims = proxy.verifier.verify(&token).await.unwrap();
-            let (tenant, operator) = proxy.mapping.resolve(&claims).await.unwrap();
+            let (tenant, operator) = proxy.mapping.resolve(&claims, None).await.unwrap();
             let id = console_sessions::new_session_id();
             let reentry = console_sessions::proxy_reentry(&state, &tenant, &operator)
                 .await

@@ -51,9 +51,7 @@ mod contact;
 #[cfg(test)]
 mod contact_tests;
 pub(crate) mod operator;
-#[cfg(test)]
-pub(crate) use contact::beat;
-pub(crate) use contact::{join, sign_off, spawn_heartbeat};
+pub(crate) use contact::{beat, join, sign_off, spawn_heartbeat};
 
 /// How often a replica renews its heartbeat.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
@@ -166,6 +164,7 @@ pub fn capabilities(state: &AppState) -> Vec<String> {
         crate::document_adoption::CAPABILITY.to_owned(),
     ];
     caps.extend(state.quotas.capability());
+    caps.extend(state.console.sign_in.capability());
     if state.fleet.misses_quota_setting() {
         caps.push(QUOTA_SETTING_MISSING.to_owned());
     }

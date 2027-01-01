@@ -6,6 +6,8 @@ use crate::console_oidc::Claims;
 use crate::dashboard::{ConsoleRole, Operator, SignInKind};
 use crate::state::TenantCtx;
 use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::SystemTime;
 use tokio::sync::Mutex;
@@ -64,7 +66,7 @@ struct RoleDefinition {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Mapping {
+pub(crate) struct Mapping {
     version: u32,
     #[serde(default)]
     roles: Vec<RoleDefinition>,
@@ -79,6 +81,10 @@ pub(crate) enum MappingRefusal {
     NotMapped,
     GroupsOverage,
     Ambiguous,
+    /// The present file grants access that two people have not approved.
+    NotApproved,
+    /// The approved content could not be read.
+    Unavailable,
 }
 
 impl MappingRefusal {
@@ -87,26 +93,65 @@ impl MappingRefusal {
             Self::NotMapped => "operator_not_mapped",
             Self::GroupsOverage => "groups_overage",
             Self::Ambiguous => "operator_mapping_ambiguous",
+            Self::NotApproved => "operator_not_approved",
+            Self::Unavailable => "sign_in_settings_unavailable",
         }
     }
 }
 
 impl Mapping {
     fn parse(bytes: &[u8]) -> Option<Self> {
-        let mut map: Self = serde_saphyr::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
+        serde_saphyr::from_str::<Self>(std::str::from_utf8(bytes).ok()?)
+            .ok()?
+            .checked()
+    }
+
+    /// What decides about sign-in, in one order and without notes, Matrix
+    /// grants and roles that no rule uses.
+    fn content(&self) -> Value {
+        let rules: Vec<_> = self
+            .operators
+            .iter()
+            .filter(|r| r.server.is_some())
+            .collect();
+        let mut operators: Vec<Value> = rules
+            .iter()
+            .map(|rule| {
+                let (kind, value) = rule.selector.parts();
+                json!({"match": {(kind): value.trim()}, "issuer": rule.issuer.as_deref().map(str::trim),
+                    "tenant": rule.tenant, "server": rule.server})
+            })
+            .collect();
+        operators.sort_by_cached_key(Value::to_string);
+        operators.dedup();
+        let roles: BTreeMap<_, _> = self
+            .roles
+            .iter()
+            .filter(|role| rules.iter().any(|r| r.server.as_ref() == Some(&role.name)))
+            .map(|role| (&role.name, role.permissions.iter().collect::<BTreeSet<_>>()))
+            .collect();
+        json!({"version": 1, "operators": operators,
+            "approvals": self.approvals.iter().collect::<BTreeSet<_>>(),
+            "roles": roles.iter().map(|(name, permissions)| json!({"name": name, "permissions": permissions}))
+                .collect::<Vec<_>>()})
+    }
+
+    pub(crate) fn from_content(content: &Value) -> Option<Self> {
+        Self::deserialize(content).ok()?.checked()
+    }
+
+    fn checked(self) -> Option<Self> {
+        let mut map = self;
         if map.version != 1 {
             return None;
         }
-        let mut names = std::collections::BTreeSet::new();
+        let mut names = BTreeSet::new();
         for key in &map.approvals {
             if !crate::dashboard::approvals::ACTIONS.contains(&key.as_str()) || !names.insert(key) {
                 return None;
             }
         }
-        let mut roles = std::collections::BTreeMap::from([
-            ("view", ConsoleRole::View),
-            ("mgmt", ConsoleRole::Mgmt),
-        ]);
+        let mut roles = BTreeMap::from([("view", ConsoleRole::View), ("mgmt", ConsoleRole::Mgmt)]);
         for definition in &map.roles {
             let name = definition.name.as_str();
             if name.is_empty()
@@ -135,24 +180,55 @@ impl Mapping {
         Some(map)
     }
 
+    fn grants<'a>(&'a self, claims: &'a Claims) -> impl Iterator<Item = (&'a str, ConsoleRole)> {
+        self.operators
+            .iter()
+            .filter(|rule| {
+                rule.issuer
+                    .as_deref()
+                    .is_none_or(|i| i.trim() == claims.iss)
+                    && rule.selector.matches(claims)
+            })
+            .filter_map(|rule| Some((rule.tenant.as_str(), rule.grant?)))
+    }
+
+    /// Whether a rule for this person names the permission. `mgmt` holds
+    /// every permission and names none.
+    fn names(&self, claims: &Claims, key: &str) -> bool {
+        self.grants(claims)
+            .any(|(_, role)| matches!(role, ConsoleRole::Custom(_)) && role.allows_action(key))
+    }
+
+    /// Both contents must place the person in the same tenant. The person
+    /// then has the permissions that both give.
+    pub(crate) fn resolve_with(
+        &self,
+        approved: Option<&Self>,
+        claims: &Claims,
+    ) -> Result<(TenantCtx, Operator), MappingRefusal> {
+        let (mut ctx, mut operator) = self.resolve(claims)?;
+        if let Some(approved) = approved {
+            let (tenant, before) = approved
+                .resolve(claims)
+                .map_err(|_| MappingRefusal::NotApproved)?;
+            if tenant.tenant_id != ctx.tenant_id {
+                return Err(MappingRefusal::NotApproved);
+            }
+            operator.role = operator.role.intersection(before.role);
+            ctx.role = operator.role.server_role();
+        }
+        Ok((ctx, operator))
+    }
+
     fn resolve(&self, claims: &Claims) -> Result<(TenantCtx, Operator), MappingRefusal> {
         let mut grant: Option<(&str, ConsoleRole)> = None;
-        for rule in &self.operators {
-            let Some(role) = rule.grant else { continue };
-            if rule
-                .issuer
-                .as_deref()
-                .is_some_and(|i| i.trim() != claims.iss)
-                || !rule.selector.matches(claims)
-            {
-                continue;
-            }
+        for (rule_tenant, role) in self.grants(claims) {
             grant = Some(match grant {
-                Some((tenant, _)) if tenant != rule.tenant => {
+                Some((tenant, _)) if tenant != rule_tenant => {
                     return Err(MappingRefusal::Ambiguous)
                 }
                 Some((tenant, current)) => (tenant, current.union(role)),
-                None => (rule.tenant.as_str(), role),
+                None => (rule_tenant, role),
             });
         }
         let (tenant, role) = grant.ok_or(if claims.groups_overage() {
@@ -263,8 +339,17 @@ impl IdentityMap {
     pub(crate) async fn resolve(
         &self,
         claims: &Claims,
+        approved: Option<&Mapping>,
     ) -> Result<(TenantCtx, Operator), MappingRefusal> {
-        self.refresh().await.map.resolve(claims)
+        self.refresh().await.map.resolve_with(approved, claims)
+    }
+
+    /// The part of the present file that decides about sign-in. The list of
+    /// approvals is the one this process started with.
+    pub(crate) async fn content(&self) -> Value {
+        let mut content = self.refresh().await.map.content();
+        content["approvals"] = json!(self.approvals.iter().collect::<BTreeSet<_>>());
+        content
     }
 
     pub(crate) async fn allows_approval(
@@ -272,15 +357,28 @@ impl IdentityMap {
         tenant: &str,
         action: &str,
         participants: &[(&Claims, &str)],
+        approved: Option<&Mapping>,
     ) -> bool {
         let loaded = self.refresh().await;
+        // These settings belong to the whole deployment, so the permission
+        // has to be given by name.
+        let by_name = |claims: &Claims| {
+            action != crate::sign_in_settings::KEY
+                || std::iter::once(&loaded.map)
+                    .chain(approved)
+                    .all(|map| map.names(claims, action))
+        };
         !loaded.reload_failed
             && participants.iter().all(|(claims, decision)| {
-                loaded.map.resolve(claims).is_ok_and(|(ctx, op)| {
-                    ctx.tenant_id == tenant
-                        && op.role.allows_action(action)
-                        && op.role.allows_action(decision)
-                })
+                by_name(claims)
+                    && loaded
+                        .map
+                        .resolve_with(approved, claims)
+                        .is_ok_and(|(ctx, op)| {
+                            ctx.tenant_id == tenant
+                                && op.role.allows_action(action)
+                                && op.role.allows_action(decision)
+                        })
             })
     }
 
@@ -291,8 +389,24 @@ impl IdentityMap {
     pub(crate) async fn summary(
         &self,
         tenant: &str,
+        approved: Option<&Mapping>,
     ) -> (Option<SystemTime>, bool, Vec<Vec<String>>) {
         let loaded = self.refresh().await;
+        let waits = |rule: &Rule| {
+            approved.is_some_and(|map| {
+                rule.server.is_some()
+                    && !map.operators.iter().any(|known| {
+                        known.selector.parts()
+                            == (rule.selector.parts().0, rule.selector.parts().1.trim())
+                            && known.issuer.as_deref() == rule.issuer.as_deref().map(str::trim)
+                            && known.tenant == rule.tenant
+                            && known
+                                .grant
+                                .zip(rule.grant)
+                                .is_some_and(|(a, b)| a.intersection(b) == b)
+                    })
+            })
+        };
         let rules = loaded
             .map
             .operators
@@ -303,7 +417,15 @@ impl IdentityMap {
                 vec![
                     format!("{key}: {value}"),
                     rule.issuer.clone().unwrap_or_default(),
-                    rule.server.clone().unwrap_or_default(),
+                    format!(
+                        "{}{}",
+                        rule.server.as_deref().unwrap_or_default(),
+                        if waits(rule) {
+                            " (not fully approved)"
+                        } else {
+                            ""
+                        }
+                    ),
                     rule.note.clone().unwrap_or_default(),
                 ]
             })
@@ -316,7 +438,6 @@ impl IdentityMap {
 mod tests {
     use super::*;
     use crate::config::ServerRole;
-    use serde_json::json;
 
     const MAP: &str = r#"
 version: 1
@@ -406,7 +527,7 @@ operators:",
         let fields = claims(
             json!({"sub":"local-a", "groups":["issuers"], "roles":["desk"], "oid":"stable"}),
         );
-        let (_, op) = map.resolve(&fields).await.unwrap();
+        let (_, op) = map.resolve(&fields, None).await.unwrap();
         let expected = ConsoleRole::named(
             &[
                 "audit.read",
@@ -420,16 +541,16 @@ operators:",
         .unwrap();
         assert_eq!(op.role, expected);
         std::fs::write(&path, extended.replace("audit.read", "unknown.read")).unwrap();
-        assert_eq!(map.resolve(&fields).await.unwrap().1.role, expected);
+        assert_eq!(map.resolve(&fields, None).await.unwrap().1.role, expected);
         assert!(map.reload_failed().await);
         let mut overage = claims(json!({"sub":"local-a", "groups":["issuers"], "hasgroups":true}));
         assert_eq!(
-            map.resolve(&overage).await.unwrap().1.role,
+            map.resolve(&overage, None).await.unwrap().1.role,
             ConsoleRole::named(&["audit.read".to_string()]).unwrap()
         );
         overage.sub = "unmapped".into();
         assert_eq!(
-            map.resolve(&overage).await.err(),
+            map.resolve(&overage, None).await.err(),
             Some(MappingRefusal::GroupsOverage)
         );
     }
@@ -473,7 +594,7 @@ operators:",
             (json!({"oid":"stable-b"}), "b", ConsoleRole::View),
             (json!({"groups":["owners"]}), "a", ConsoleRole::Mgmt),
         ] {
-            let (ctx, op) = map.resolve(&claims(fields)).await.unwrap();
+            let (ctx, op) = map.resolve(&claims(fields), None).await.unwrap();
             assert_eq!(ctx.tenant_id, tenant);
             assert_eq!(op.role, role);
         }
@@ -489,18 +610,18 @@ operators:",
                 MappingRefusal::GroupsOverage,
             ),
         ] {
-            assert_eq!(map.resolve(&claims(fields)).await.err(), Some(reason));
+            assert_eq!(map.resolve(&claims(fields), None).await.err(), Some(reason));
         }
         let operator = claims(json!({"sub":"local-a"}));
         std::fs::write(&path, "version: invalid").unwrap();
-        assert!(map.resolve(&operator).await.is_ok());
-        assert!(map.summary("a").await.1);
+        assert!(map.resolve(&operator, None).await.is_ok());
+        assert!(map.summary("a", None).await.1);
         std::fs::write(&path, "version: 1").unwrap();
         assert_eq!(
-            map.resolve(&operator).await.err(),
+            map.resolve(&operator, None).await.err(),
             Some(MappingRefusal::NotMapped)
         );
-        assert!(!map.summary("a").await.1);
+        assert!(!map.summary("a", None).await.1);
     }
 
     #[test]

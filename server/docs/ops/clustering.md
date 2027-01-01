@@ -214,8 +214,10 @@ same heartbeats gate the [console cutover](../design/console-sessions.md#cutover
 
 Some changes need every replica: a [quota](quotas.md), a large
 [vocabulary](../guides/collection-vocabularies.md), the larger
-[document defaults](../guides/document-intelligence.md#review-document-defaults)
-and [console sessions](../design/console-sessions.md#cutover). Server accepts
+[document defaults](../guides/document-intelligence.md#review-document-defaults),
+the first approval of
+[sign-in settings](../guides/console-proxy-sign-on.md#sign-in-settings) and
+[console sessions](../design/console-sessions.md#cutover). Server accepts
 them with any number of replicas, as long as each live one reports that it
 supports the change and none is unconfirmed.
 
@@ -241,6 +243,7 @@ A running replica can lose the database, or only its heartbeat. After 45 seconds
 without one it assumes that changes were made without it. It then reads the
 quotas of the tenant with each request and counts requests and uploads, even if
 quotas are not configured on it. If it cannot read them, it refuses the request.
+It does the same with approved sign-in settings when somebody signs in.
 When the heartbeat returns, it checks once whether anything in force is missing in
 its configuration. If so, it goes on counting, and the scale report
 (`quota_setting_missing`) and the Health page name it until you restart it with

@@ -28,6 +28,7 @@ const AREAS: &[Area] = &[
             "application.set-state",
             "application.issue-key",
             "application.revoke-key",
+            crate::sign_in_settings::KEY,
         ],
     },
     Area {
@@ -286,6 +287,26 @@ impl ConsoleRole {
         }
     }
 
+    /// The permissions that both roles give.
+    pub(crate) fn intersection(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Mgmt, role) | (role, Self::Mgmt) => role,
+            (Self::View, Self::View) => Self::View,
+            (Self::Custom(mut set), Self::View) | (Self::View, Self::Custom(mut set)) => {
+                let reads = AREAS
+                    .iter()
+                    .filter_map(|a| Permissions::bit(a.read))
+                    .fold(0, |bits, bit| bits | bit);
+                set.bits &= reads;
+                Self::Custom(set)
+            }
+            (Self::Custom(mut a), Self::Custom(b)) => {
+                a.bits &= b.bits;
+                Self::Custom(a)
+            }
+        }
+    }
+
     pub(crate) fn server_role(self) -> crate::config::ServerRole {
         match self {
             Self::Mgmt => crate::config::ServerRole::Mgmt,
@@ -301,7 +322,7 @@ impl ConsoleRole {
         }
     }
 
-    pub(super) fn can_read(self, path: &str) -> bool {
+    pub(crate) fn can_read(self, path: &str) -> bool {
         match self {
             Self::Custom(set) => area(path).is_some_and(|a| set.has(a.read)),
             Self::View | Self::Mgmt => true,
@@ -381,7 +402,7 @@ operators:
             "iss": "https://issuer.invalid", "sub": "observer", "iat": 1
         }))
         .unwrap();
-        let (_, operator) = map.resolve(&claims).await.unwrap();
+        let (_, operator) = map.resolve(&claims, None).await.unwrap();
         for path in AREAS.iter().flat_map(|area| area.routes) {
             assert!(!operator.role.can_read(path), "{path}");
         }

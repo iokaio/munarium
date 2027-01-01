@@ -190,6 +190,7 @@ the command's `action` unless the table describes a wrapper.
 | `token.issue` | `request` contains the access-token issue body. |
 | `token.revoke` | `jti` identifies the token. This also gates application management and application-grant revocation of the same token. |
 | `console-session.revoke` | `session_id` is the public ID for administrative revocation. Personal sign-out remains available. |
+| `console.sign-in-settings` | `settings` is the digest of the settings. See [Sign-in settings](#sign-in-settings). The name changes nothing until two people approve settings for the first time. |
 | `application.register`, `application.replace`, `application.set-state`, `application.issue-key`, `application.revoke-key` | Use `{"action":"application","request":{...}}` with the existing application management body. Its inner `action` is `register`, `replace`, `set_state`, `issue_key` or `revoke_key`. `bind_workload` needs `application.issue-key` and `unbind_workload` needs `application.revoke-key`. The inner `revoke_token` command uses `token.revoke`. |
 
 To change a shape index under `shape.index.activate`, first build it with
@@ -205,7 +206,8 @@ replica ignores it and activates the version.
 Holds, release of holds, runbook cutover, inference enrollment, application
 description, key exchange, listing and receipt lookup remain separate
 operations.
-Server has no console editor for sign-in configuration.
+Server has no console editor for sign-in configuration. Two people can
+approve the configuration with `console.sign-in-settings`.
 Static, management, shared and asserted identities cannot perform a listed
 change. The ordinary API and console actions return
 [`two-person-approval`](../api/errors.md#problem-two-person-approval)
@@ -242,6 +244,131 @@ request another. The queue retains commands, reasons and public receipts
 in PostgreSQL, so keep secrets out of reasons and command fields. Audit,
 trace and audit export correlate the filing and decision by opaque request
 ID. They exclude the command, reason and credential.
+
+## Sign-in settings
+
+Without this setting, whoever edits the operator file or the environment of
+Server decides alone who may sign in to the console. Add
+`console.sign-in-settings` to `approvals` to require two people. It needs
+PostgreSQL.
+
+What the requirement does once it is in force:
+
+- A person gets only what the approved settings **and** the present operator
+  file both give. A new rule or a wider role waits for approval. A removed
+  rule or a lost permission works at the next request.
+- Server does not start with settings that let more in than the approved
+  ones. It names the reason and stores the settings for a decision. Settings
+  that let less in start at once.
+- A name that you take out of `approvals` keeps its requirement on a running
+  replica, and the next start is refused. A name that you add counts from the
+  next start, without a decision.
+
+The approved settings contain the issuer, audience, key address, token header
+or redirect address, the reference to the client secret, extra trust anchors
+and plain HTTP for the issuer, the session times, the first-run token, disabled
+authentication, the `approvals` list, the operator rules with their roles, and
+the static `mgmt` tokens as long as token sign-in is on. Tokens are stored as
+fingerprints. They do not contain `ro` and `rw` tokens, the database address,
+the value of the client secret, notes or the sign-out address. You can change
+these alone.
+
+### Put it in force
+
+The settings belong to the whole deployment, and their requests show the rules
+of every tenant. So `mgmt` is not enough here: a role has to name the
+permission. Give it to at least three people of the tenant that runs the
+deployment, so that two remain when one leaves. Management operators of that
+tenant can read the requests.
+
+```yaml
+version: 1
+approvals: [console.sign-in-settings]
+roles:
+  - name: sign-in-author
+    permissions: [approvals.read, approval.file, console.sign-in-settings]
+  - name: sign-in-checker
+    permissions: [approvals.read, approval.approve, approval.decline, console.sign-in-settings]
+operators:
+  - {match: {group: platform-leads}, tenant: example, server: sign-in-author}
+  - {match: {group: platform-leads}, tenant: example, server: sign-in-checker}
+```
+
+1. Update every replica to a version that knows the name. A previous version
+   refuses an operator file that contains it, and a running one keeps its last
+   valid rules and raises a warning.
+2. Add the name and the roles to the file and restart every replica. Nothing
+   changes yet. The startup log and **Needs attention** say that the settings
+   are not in force.
+3. Open `/admin/approvals`. It lists the settings of the replicas with the
+   command to enter, for example
+   `{"action":"console.sign-in-settings","settings":"<digest>"}`. One person
+   files it and another approves it. Server answers `409` unless every live
+   replica reports these same settings and none is
+   [unconfirmed](../ops/clustering.md#replicas-that-stop-or-lose-contact). The
+   page names the replica that it waits for. A replica of a previous version
+   does not report settings, so it is found too. Later changes do not need
+   this.
+
+### Change the settings later
+
+- **Operator file.** Edit it. Within 15 seconds the approvals page offers the
+  new content. The request shows each added and removed line. After the
+  approval the new rules work on every replica without a restart.
+- **Environment.** Start a replica with the new settings. It stops, and the
+  approvals page of a replica that still runs offers them. After the approval
+  the next start succeeds. If you have only one replica, run
+  `munarium-server sign-in-settings propose` with the new settings first. It
+  prints the difference and whether a start would be refused. A rollout has to
+  keep at least one ready replica, otherwise no console is left for the
+  approval.
+- **Nobody may sign in through the identity provider any more.** Write
+  `operators: []`. It works at the next request and needs no approval. Another
+  issuer, audience, key address, token header, redirect address or secret
+  reference always waits, also if you remove the value, because Server then
+  uses discovery, the default header or a client without a secret.
+
+Stored settings that nobody approves can be removed after 30 days. Run
+`propose` or restart a replica to offer them again.
+
+An entry that you remove and put back exactly as it was works again without a
+new decision. Approve the shorter list to make a removal last. To end the
+requirement, approve settings without the name.
+
+Each `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID` has its own approved settings. While
+one environment of a database requires approval, a start in an environment
+without approved settings is refused. Two people approve its first settings in
+the environment that is in force. A copy of the database that has received its
+own installation ID with `recovery-epoch clone` also needs a new decision. End
+the requirement on the copy as described below and approve its settings again.
+
+### If nobody can approve
+
+If too few approvers are left or the issuer is gone, run this on the host with
+the database settings of Server:
+
+```console
+munarium-server sign-in-settings end --actor "on call" --reason "an approver left"
+```
+
+It ends the requirement, and the operator file alone counts again. Rules that
+waited for approval work at once, so read the file first. The change is
+recorded as made by one person. The approvals page, **Needs attention** and the
+startup log show this until two people approve settings again.
+`munarium-server sign-in-settings status` prints the last changes.
+
+### What it does not cover
+
+- A person who can write to the database, replace the program, or start a
+  previous version with a file that does not contain the name.
+- Membership of groups and directory roles and the keys of the issuer, which
+  its administrators control, and the proxy in front of Server.
+- `matrix` grants. Matrix reads the same file itself, and a new grant counts
+  there without approval.
+- The environment of a replica that is running. It counts until the restart. A
+  static token that you remove stops working when each replica has restarted.
+- A replica of another environment that was running before the requirement
+  began. It needs approved settings at its next start.
 
 ## Proxy and Server both serve HTTPS
 

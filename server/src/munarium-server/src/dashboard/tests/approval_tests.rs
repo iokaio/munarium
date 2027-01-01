@@ -2,6 +2,8 @@
 use super::*;
 use serde_json::{json, Value};
 
+mod sign_in;
+
 struct Fixture {
     _dir: tempfile::TempDir,
     path: std::path::PathBuf,
@@ -1403,7 +1405,7 @@ async fn two_person_proxy_and_direct_compare_the_verified_directory_object() {
         claims["oid"] = json!(oid);
         let claims: crate::console_oidc::Claims = serde_json::from_value(claims).unwrap();
         let auth = direct.console.proxy.as_ref().unwrap();
-        let (tenant, mut op) = auth.mapping.resolve(&claims).await.unwrap();
+        let (tenant, mut op) = auth.mapping.resolve(&claims, None).await.unwrap();
         op.sign_in = SignInKind::Oidc;
         let SessionCreation::Created(handle) = create_direct(
             &direct,

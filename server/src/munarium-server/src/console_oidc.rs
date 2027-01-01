@@ -24,6 +24,8 @@ pub(crate) const CALLBACK: &str = "/admin/oidc/callback";
 pub(crate) struct Direct {
     pub(crate) redirect_uri: String,
     pub(crate) secret: Option<crate::dashboard::Secret>,
+    /// The environment variable or `file:` path the secret was read from.
+    pub(crate) secret_ref: Option<String>,
 }
 
 pub(crate) fn loopback(url: &reqwest::Url) -> bool {
@@ -193,6 +195,15 @@ impl Verifier {
             cache: Mutex::default(),
             direct_discovery: None,
         })
+    }
+
+    /// The configured key-set address, without the one found by discovery.
+    pub(crate) fn configured_keys(&self) -> Option<&str> {
+        self.jwks_url.as_ref().map(reqwest::Url::as_str)
+    }
+
+    pub(crate) fn outbound(&self) -> &munarium_providers::outbound::OutboundPolicy {
+        &self.outbound
     }
 
     /// The override or the most recent discovery URL that supplied usable keys.

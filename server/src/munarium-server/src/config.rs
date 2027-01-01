@@ -419,6 +419,7 @@ pub(crate) fn console_proxy_from_lookup(
         Some(crate::console_oidc::Direct {
             redirect_uri: format!("{}{}", public.origin, crate::console_oidc::CALLBACK),
             secret,
+            secret_ref,
         })
     } else {
         None

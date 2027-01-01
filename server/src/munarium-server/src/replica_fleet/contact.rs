@@ -62,7 +62,7 @@ impl FleetIdentity {
 
     /// As if the last heartbeat had been sent `ago` earlier.
     #[cfg(test)]
-    pub(super) fn age_contact(&self, ago: Duration) {
+    pub(crate) fn age_contact(&self, ago: Duration) {
         let mut contact = self.contact();
         contact.last = contact.last.and_then(|at| at.checked_sub(ago));
     }
@@ -75,6 +75,14 @@ pub async fn beat(state: &AppState) -> Result<()> {
     let (Some(upkeep), Some(pool)) = (state.upkeep_pool(), state.pg_pool()) else {
         return Ok(());
     };
+    // The settings that this Server reports to the approval of sign-in
+    // settings. Reading them must not keep back the heartbeat.
+    let observe = crate::sign_in_settings::observe(state);
+    match tokio::time::timeout(READ_TIMEOUT, observe).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "sign-in settings could not be compared"),
+        Err(_) => tracing::warn!("sign-in settings could not be compared in time"),
+    }
     if write(state, upkeep).await? {
         let agreed = check(state, pool, CHECK_TIMEOUT).await?;
         if !agreed {
@@ -132,14 +140,16 @@ async fn check(state: &AppState, pool: &sqlx::PgPool, limit: Duration) -> Result
             .await
             .map_err(|e| KernelError::Storage(e.to_string()))?;
         fleet::lock_for_check(&mut tx, &state.fleet.environment()).await?;
-        munarium_store_pg::quota::outside(&mut tx, &state.quotas.tenants()).await
+        let quota = munarium_store_pg::quota::outside(&mut tx, &state.quotas.tenants()).await?;
+        let sign_in = crate::sign_in_settings::missing(state, &mut *tx).await?;
+        Ok::<_, KernelError>((quota, sign_in))
     };
-    let missing = tokio::time::timeout(limit, read)
+    let (missing, sign_in) = tokio::time::timeout(limit, read)
         .await
         .map_err(|_| KernelError::Storage("replica requirement check timed out".into()))??;
     let mut contact = state.fleet.contact();
     contact.misses_quota_setting = missing;
-    contact.agreed = !missing && contact.current();
+    contact.agreed = !missing && !sign_in && contact.current();
     Ok(!missing)
 }
 

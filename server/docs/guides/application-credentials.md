@@ -410,6 +410,14 @@ minutes. If a workload cannot wait or request a new token, raise
 identity token can use it that often within its age. All workloads of the
 issuer share the value.
 
+The uses of a token are one count for the whole database, not one for each
+tenant. With the default of one use, a token that obtained a credential in one
+tenant is used up in all of them. With a higher value, each tenant compares the
+common count with its own `uses_per_token`, so another tenant may use what is
+left. Only the holder of the token can use it up; a tenant cannot do it by
+binding the same identity. A workload that is bound in two tenants requests a
+token for each.
+
 ### What each platform can present
 
 | Platform | Use |

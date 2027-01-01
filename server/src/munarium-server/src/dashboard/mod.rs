@@ -904,14 +904,20 @@ async fn authenticate_console_request(
                 );
             }
         }
-        let (tenant, operator) = match proxy.mapping.resolve(&claims).await {
+        let (tenant, operator) = match crate::sign_in_settings::resolve(state, proxy, &claims).await
+        {
             Ok(grant) => grant,
+            Err(MappingRefusal::Unavailable) => {
+                return refuse(
+                    "session_unavailable",
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The console session could not be checked.",
+                );
+            }
             Err(reason) => {
                 let category = match reason {
                     MappingRefusal::GroupsOverage => SignInRefusal::GroupOverage,
-                    MappingRefusal::NotMapped | MappingRefusal::Ambiguous => {
-                        SignInRefusal::UnmappedIdentity
-                    }
+                    _ => SignInRefusal::UnmappedIdentity,
                 };
                 return refuse_unscoped(
                     category,
@@ -8162,7 +8168,7 @@ operators:
             .as_ref()
             .unwrap()
             .mapping
-            .resolve(&claims)
+            .resolve(&claims, None)
             .await
             .unwrap();
         let admin = ctx_with(Some(operator));

@@ -357,6 +357,7 @@ struct MemSession {
 pub struct ConsoleSessions {
     pub settings: ConsoleSessionSettings,
     pub(crate) proxy: Option<ProxySignIn>,
+    pub(crate) sign_in: crate::sign_in_settings::SignIn,
     deployment: std::sync::OnceLock<(crate::listener_tls::Transport, bool)>,
     mem: Mutex<MemSessions>,
     /// Seconds added to the process clock (memory store only). Always zero
@@ -1050,7 +1051,9 @@ pub(crate) async fn resolve_direct(
         return Err("wrong_registration");
     }
     let claims = serde_json::from_value(identity).map_err(|_| "session_unavailable")?;
-    let (tenant, mut operator) = auth.mapping.resolve(&claims).await.map_err(|e| e.code())?;
+    let (tenant, mut operator) = crate::sign_in_settings::resolve(state, auth, &claims)
+        .await
+        .map_err(|e| e.code())?;
     operator.sign_in = SignInKind::Oidc;
     let live = resolve_proxy(state, handle, using, &tenant, &operator)
         .await

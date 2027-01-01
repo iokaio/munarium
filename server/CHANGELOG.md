@@ -307,6 +307,14 @@ for registry availability, digests and public signing instructions. The detailed
   Migration 0133 adds the tables. An older Server does not start with a
   grant policy file that lists workload issuers.
 
+- Two people can be required to approve who may
+  [sign in to the console](docs/guides/console-proxy-sign-on.md#sign-in-settings).
+  List `console.sign-in-settings` in `approvals` and approve the settings that
+  every replica runs with. New operator rules then wait for approval, and a
+  start with settings that let more in is refused. Taking access away never
+  waits. Off by default. Migration 0134 adds the tables. An older Server
+  refuses an operator file that contains the name.
+
 - Inference and evidence reports take their default end from the PostgreSQL
   clock. A Server clock behind the database no longer hides the newest entries.
 

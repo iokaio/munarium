@@ -4216,6 +4216,80 @@
         "src/munarium-store-pg/migrations/0133_application_workloads.sql"
       ]
     },
+    "console_sign_in_settings": {
+      "columns": {
+        "environment_id": "text",
+        "revision": "bigint",
+        "required": "boolean",
+        "digest": "text",
+        "settings": "jsonb"
+      },
+      "content": "The console sign-in settings that two people approved last, for each deployment environment, and whether the requirement is in force. No credential.",
+      "json_content": {
+        "settings": "Installation and environment, ways to sign in to the console, issuer address and audience, operator rules with the claim values they match, tenants and role names. Claim values may be personal data. Static tokens are keyed fingerprints and a client secret is a reference."
+      },
+      "owner": "Deployment operators who may decide about sign-in settings, and the database operator.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0134_console_sign_in_settings.sql",
+        "src/munarium-store-pg/src/console_sign_in.rs"
+      ]
+    },
+    "console_sign_in_changes": {
+      "columns": {
+        "environment_id": "text",
+        "revision": "bigint",
+        "tenant_id": "text",
+        "change": "text",
+        "two_people": "boolean",
+        "decision_id": "uuid",
+        "digest": "text",
+        "actor": "text",
+        "reason": "text",
+        "recorded_at": "timestamptz"
+      },
+      "content": "Each approval of sign-in settings and each end of the requirement by one person with the offline command, with the subjects or the operator-supplied name and the reason. Names and reasons may be personal data.",
+      "json_content": {},
+      "owner": "Deployment operators who may decide about sign-in settings, and the database operator.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0134_console_sign_in_settings.sql",
+        "src/munarium-store-pg/src/console_sign_in.rs"
+      ]
+    },
+    "console_sign_in_candidates": {
+      "columns": {
+        "digest": "text",
+        "environment_id": "text",
+        "settings": "jsonb",
+        "offered_by": "text",
+        "offered_at": "timestamptz"
+      },
+      "content": "Sign-in settings that a replica or the offline command has seen and nobody has approved. They grant nothing. A later entry removes those older than 30 days.",
+      "json_content": {
+        "settings": "Installation and environment, ways to sign in to the console, issuer address and audience, operator rules with the claim values they match, tenants and role names. Claim values may be personal data. Static tokens are keyed fingerprints and a client secret is a reference."
+      },
+      "owner": "Deployment operators who may decide about sign-in settings, and the database operator.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0134_console_sign_in_settings.sql",
+        "src/munarium-store-pg/src/console_sign_in.rs"
+      ]
+    },
+    "console_sign_in_key": {
+      "columns": {
+        "singleton": "boolean",
+        "fingerprint_key": "text"
+      },
+      "content": "One random key for the fingerprints of static management tokens in the stored sign-in settings. It gives no access.",
+      "json_content": {},
+      "owner": "Deployment operators who may decide about sign-in settings, and the database operator.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0134_console_sign_in_settings.sql",
+        "src/munarium-store-pg/src/console_sign_in.rs"
+      ]
+    },
     "application_operations": {
       "columns": {
         "tenant_id": "text",

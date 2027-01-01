@@ -285,6 +285,14 @@ pub(super) async fn attention_checks(
             Ok(i64::from(proxy.mapping.reload_failed().await)),
         ));
     }
+    if let Some(undecided) = crate::sign_in_settings::undecided(state).await {
+        checks.push(Check::new(
+            "sign-in settings of this replica that two people have not approved",
+            "/admin/approvals",
+            Tone::Warn,
+            undecided.map_err(|e| err(&e)),
+        ));
+    }
     checks
 }
 
