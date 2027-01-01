@@ -10809,7 +10809,7 @@
         "properties": {
           "cache": {
             "type": "string",
-            "description": "`embedding`, `evidence` or `validation`, as in `munarium_cache_bytes`."
+            "description": "`embedding`, `evidence`, `validation` or `l0` (open Datastore indexes),\nas in `munarium_cache_bytes`."
           },
           "limit_bytes": {
             "type": "integer",

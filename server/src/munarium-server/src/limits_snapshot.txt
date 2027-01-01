@@ -40,6 +40,7 @@ vocabulary.sample_chars characters 0 200000 200000
 embedding.cache_bytes bytes 0 67108864 none
 evidence.cache_bytes bytes 0 301989888 none
 validation.cache_bytes bytes 0 8388608 none
+datastore.open_index_bytes bytes 0 268435456 none
 question.bytes bytes 0 32000 32000
 session.comparison_bytes bytes 0 262144 262144
 session.comparison_pairs pairs 0 32 32

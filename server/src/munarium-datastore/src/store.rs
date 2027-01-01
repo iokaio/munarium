@@ -36,6 +36,11 @@ pub struct ByteRange {
 pub trait ArtifactStore: Send + Sync {
     fn put_component(&self, path: &str, bytes: &[u8]) -> Result<(), Error>;
     fn get_component(&self, path: &str, range: Option<ByteRange>) -> Result<Vec<u8>, Error>;
+    /// A whole component for reading. A store whose files never change can map
+    /// the file instead of copying it to memory.
+    fn open_bytes(&self, path: &str) -> Result<ComponentBytes, Error> {
+        self.get_component(path, None).map(ComponentBytes::from)
+    }
     fn head_component(&self, path: &str) -> Result<u64, Error>;
     fn exists(&self, path: &str) -> Result<bool, Error>;
 
@@ -75,6 +80,64 @@ pub trait ArtifactStore: Send + Sync {
             bytes: self.get_component(path, None)?,
             generation: None,
         })
+    }
+}
+
+/// The bytes of one component, in memory or mapped from a file.
+#[derive(Debug)]
+pub struct ComponentBytes(Bytes);
+
+#[derive(Debug)]
+enum Bytes {
+    Held(Vec<u8>),
+    #[cfg(unix)]
+    Mapped(memmap2::Mmap),
+}
+
+impl From<Vec<u8>> for ComponentBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Bytes::Held(bytes))
+    }
+}
+
+impl Default for ComponentBytes {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+
+impl std::ops::Deref for ComponentBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match &self.0 {
+            Bytes::Held(bytes) => bytes,
+            #[cfg(unix)]
+            Bytes::Mapped(map) => map,
+        }
+    }
+}
+
+impl ComponentBytes {
+    /// The system reads a mapped file when it is used and can drop it again.
+    pub fn is_mapped(&self) -> bool {
+        !matches!(self.0, Bytes::Held(_))
+    }
+
+    pub(crate) fn resident_bytes(&self) -> usize {
+        match &self.0 {
+            Bytes::Held(bytes) => bytes.len(),
+            #[cfg(unix)]
+            Bytes::Mapped(_) => 0,
+        }
+    }
+
+    /// Advice only: read single pages, not long stretches.
+    pub(crate) fn expect_random_reads(&self) {
+        #[cfg(unix)]
+        if let Bytes::Mapped(map) = &self.0 {
+            let _ = map.advise(memmap2::Advice::Random);
+        }
     }
 }
 
@@ -128,6 +191,7 @@ pub fn storage_generation_token(version: Option<&str>, e_tag: Option<&str>) -> O
 #[derive(Debug, Clone)]
 pub struct LocalFileStore {
     root: PathBuf,
+    mapped: bool,
 }
 
 impl LocalFileStore {
@@ -135,7 +199,23 @@ impl LocalFileStore {
     pub fn new(root: impl Into<PathBuf>) -> Result<Self, Error> {
         let root = root.into();
         fs::create_dir_all(&root)?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            mapped: false,
+        })
+    }
+
+    /// The files of an artifact that nobody changes or shortens while it is
+    /// open, such as a directory of the L1 cache. Its passages and full
+    /// vectors stay in the files. Removing the files is allowed: the system
+    /// frees them when the artifact is closed.
+    ///
+    /// Windows cannot remove a mapped file, so there this is [`Self::new`].
+    pub fn mapped(root: impl Into<PathBuf>) -> Result<Self, Error> {
+        Ok(Self {
+            mapped: cfg!(unix),
+            ..Self::new(root)?
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -214,6 +294,18 @@ impl ArtifactStore for LocalFileStore {
                 Ok(buf)
             }
         }
+    }
+
+    fn open_bytes(&self, path: &str) -> Result<ComponentBytes, Error> {
+        #[cfg(unix)]
+        if self.mapped {
+            let file = fs::File::open(self.resolve(path)?)?;
+            // SAFETY: nobody changes or shortens the file while it is mapped.
+            // That is the condition of `LocalFileStore::mapped`.
+            let map = unsafe { memmap2::Mmap::map(&file)? };
+            return Ok(ComponentBytes(Bytes::Mapped(map)));
+        }
+        self.get_component(path, None).map(ComponentBytes::from)
     }
 
     fn head_component(&self, path: &str) -> Result<u64, Error> {

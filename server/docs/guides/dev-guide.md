@@ -5396,13 +5396,13 @@ asynchronous and bounded (`MUNARIUM_DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS`,
 The sharp edge this bought: an unactivated in-flight build once
 joined the required set, took a deployment's only replica out of ingress,
 and with it the API its own promotion needed (migration 0028
-`activated_at` closed it). `MUNARIUM_DATASTORE_L0_OPEN_SHARDS` is the other
-number to know — a deployment with a hundred-odd granular collections
-thrashes the default of 8, so size it to the collection count.
+`activated_at` closed it). `MUNARIUM_DATASTORE_L0_BYTES` is the other number
+to know: the memory for open indexes. If the indexes in use need more, Server
+closes and opens them in turn.
 
 ### The environment
 
-All 22 `MUNARIUM_DATASTORE_*` variables, `MUNARIUM_RETRIEVAL_MODE` and
+All `MUNARIUM_DATASTORE_*` variables, `MUNARIUM_RETRIEVAL_MODE` and
 `MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID` are in the
 [README's Configuration table](../../README.md#configuration-env-vars),
 per Appendix A's rule that the env contract lives in one place. The ones a

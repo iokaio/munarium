@@ -65,6 +65,7 @@ mod bytes;
 pub mod canonical;
 pub mod diagnostics;
 pub mod documents;
+mod file_vectors;
 pub mod fusion;
 pub mod hydrate;
 #[cfg(feature = "lexical-tantivy")]

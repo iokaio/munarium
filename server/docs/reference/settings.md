@@ -224,7 +224,8 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_DATASTORE_L1_LOW_WATERMARK` | bytes | 6442450944 | no | yes | Disk usage target for local artifact eviction. |
 | `MUNARIUM_DATASTORE_SHADOW_SAMPLE_RATE` | unsigned integer | 0 | no | yes | Samples one in this many requests for shadow retrieval. Zero disables sampling. |
 | `MUNARIUM_DATASTORE_SHADOW_MAX_CONCURRENT` | unsigned integer | 2 | no | yes | Maximum number of concurrent shadow queries. |
-| `MUNARIUM_DATASTORE_L0_OPEN_SHARDS` | unsigned integer | 8 | no | yes | Maximum number of open artifact shards held in memory. |
+| `MUNARIUM_DATASTORE_L0_OPEN_SHARDS` | unsigned integer | 1000 | no | yes | Maximum number of open Datastore indexes. MUNARIUM_DATASTORE_L0_BYTES usually closes one before. |
+| `MUNARIUM_DATASTORE_L0_BYTES` | bytes | one quarter of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 256 MiB | no | yes | Memory per process for open Datastore indexes. The index used longest ago is closed first. The last one used stays open, also if it is larger. |
 | `MUNARIUM_DATASTORE_ROLLOUT_REFRESH_MS` | milliseconds | 15000 | no | yes | Interval between checks for changed retrieval rollout selections. |
 | `MUNARIUM_DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS` | milliseconds | 120000 | no | yes | Time allowed for startup artifact hydration before readiness reports a problem. |
 | `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` | count or off | 4096 when compiled with approximate vector search | no | yes | Chunk threshold for approximate vector search in direct builds when compiled in. |
@@ -343,6 +344,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `embedding.cache_bytes` | bytes | 0 | 67108864 | none | capped | deployment operator | Embedding responses kept per process. By default one eighth of request memory |
 | `evidence.cache_bytes` | bytes | 0 | 301989888 | none | capped | deployment operator | Verified evidence tables kept per process. By default one quarter of request memory |
 | `validation.cache_bytes` | bytes | 0 | 8388608 | none | capped | deployment operator | Shape validation results kept per process. By default one sixty-fourth of request memory |
+| `datastore.open_index_bytes` | bytes | 0 | 268435456 | none | capped | deployment operator | Open Datastore indexes kept per process. By default one quarter of request memory |
 | `question.bytes` | bytes | 0 | 32000 | 32000 | refused | fixed in Server | Question or search text |
 | `session.comparison_bytes` | bytes | 0 | 262144 | 262144 | refused | fixed in Server | Model reply for an attributed answer |
 | `session.comparison_pairs` | pairs | 0 | 32 | 32 | capped | fixed in Server | Visible proposed conflicts examined per answer |

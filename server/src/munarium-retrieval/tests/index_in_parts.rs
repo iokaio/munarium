@@ -2,12 +2,12 @@
 //! A new version keeps the artifact of the active one for what did not change.
 use munarium_core::retrieval::SearchHit;
 use munarium_datastore::{
-    hydrate::{CacheBudget, L1Cache},
+    hydrate::{CacheBudget, L1Cache, Residency},
     verify::{Limits, ReaderCapabilities},
 };
 use munarium_retrieval::{
     backfill::backfill_one,
-    executor::{ArtifactExecutor, L0Cache},
+    executor::{open_index, ArtifactExecutor, ArtifactSource, L0Cache},
     mirror::{
         BuildPhase, LocalStoreFactory, MirrorContext, MirrorOutcome, MirrorTarget, VectorPolicy,
     },
@@ -229,6 +229,30 @@ async fn a_new_version_keeps_the_unchanged_part() {
         "{again:?}"
     );
     f.activate(&second).await;
+
+    // Open indexes share the part. With too little memory for both, the one
+    // that was used last stays open.
+    let (stores, isolation) = (f.ctx.stores.as_ref(), "t0000");
+    let budget = CacheBudget::new(512 * 1024 * 1024, 256 * 1024 * 1024).unwrap();
+    let disk = L1Cache::new(dir.path().join("other"), budget).unwrap();
+    let source = |row| ArtifactSource::new(row, stores, isolation).unwrap();
+    for (bytes, stay) in [(u64::MAX, 2), (1, 1)] {
+        let open = L0Cache::with_memory(usize::MAX, bytes);
+        for sources in [vec![source(&base)], vec![source(&head), source(&base)]] {
+            let (reader, limits) = (ReaderCapabilities::v1(), Limits::default());
+            let found = open_index(
+                &disk,
+                &open,
+                &sources,
+                &reader,
+                &limits,
+                Residency::Opportunistic,
+            );
+            assert!(found.is_ok());
+        }
+        assert_eq!(open.len(), stay);
+        assert!(open.get(&source(&head).key).is_some());
+    }
 
     // A session bound to the older version still finds what it held.
     let older = f.search(&first, "number3 number5").await.unwrap();

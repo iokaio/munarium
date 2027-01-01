@@ -161,7 +161,8 @@ the dependent checks are `not_run`, never inferred passes.
 |---|---|---|
 | `MUNARIUM_DATASTORE_L1_HIGH_WATERMARK` | `8589934592` (8 GiB) | L1 byte budget that triggers eviction; not a total-volume budget |
 | `MUNARIUM_DATASTORE_L1_LOW_WATERMARK` | `6442450944` (6 GiB) | Target after eviction; must be strictly below the high watermark |
-| `MUNARIUM_DATASTORE_L0_OPEN_SHARDS` | `8` | Maximum cached open indexes. An index in parts counts once, and versions that share a part open it once; size for concurrent collection/version use and process memory |
+| `MUNARIUM_DATASTORE_L0_OPEN_SHARDS` | `1000` | Maximum cached open indexes. An index in parts counts once, and versions that share a part open it once. Each artifact maps about ten files, and Linux lets a process map 65,530 |
+| `MUNARIUM_DATASTORE_L0_BYTES` | One quarter of `MUNARIUM_REQUEST_MEMORY_BYTES`, at least 256 MiB | Memory for the open indexes, see [memory of open indexes](#memory-of-open-indexes). The index used longest ago is closed first. One index that is larger alone stays open |
 | `MUNARIUM_DATASTORE_PIN_HORIZON` | Derived | Seconds a deactivated version remains serving-required; the derived minimum is `max(session_idle_ttl_secs, 1) + 21600` today |
 | `MUNARIUM_DATASTORE_ALLOW_SHORT_PIN_HORIZON` | `false` | Only case-insensitive `true` bypasses the minimum-horizon check; accepts the possibility that a supported session outlives artifact retention |
 | `MUNARIUM_DATASTORE_RETIRED_RETENTION` | Twice the **derived** horizon | Seconds; validation requires it to be at least the configured pin horizon. Raising an explicit horizon does not automatically raise this default |
@@ -390,7 +391,7 @@ services:
       MUNARIUM_DATASTORE_STAGING_ROOT: /datastore/staging
       MUNARIUM_DATASTORE_L1_HIGH_WATERMARK: "8589934592"
       MUNARIUM_DATASTORE_L1_LOW_WATERMARK: "6442450944"
-      MUNARIUM_DATASTORE_L0_OPEN_SHARDS: "16"
+      MUNARIUM_DATASTORE_L0_BYTES: "1073741824"
       MUNARIUM_SESSION_IDLE_TTL_SECS: "3600"
       MUNARIUM_DATASTORE_PIN_HORIZON: "43200"
       MUNARIUM_DATASTORE_ALLOW_SHORT_PIN_HORIZON: "false"
@@ -486,7 +487,7 @@ data:
   MUNARIUM_DATASTORE_STAGING_ROOT: /datastore/staging
   MUNARIUM_DATASTORE_L1_HIGH_WATERMARK: "34359738368"
   MUNARIUM_DATASTORE_L1_LOW_WATERMARK: "25769803776"
-  MUNARIUM_DATASTORE_L0_OPEN_SHARDS: "32"
+  MUNARIUM_DATASTORE_L0_BYTES: "4294967296"
   MUNARIUM_SESSION_IDLE_TTL_SECS: "28800"
   MUNARIUM_DATASTORE_PIN_HORIZON: "86400"
   MUNARIUM_DATASTORE_ALLOW_SHORT_PIN_HORIZON: "false"
@@ -1245,6 +1246,34 @@ open-shard capacity from the working set and memory/file-handle measurements;
 increasing it blindly can trade disk thrashing for memory pressure. Changing the
 approximate-vector threshold only affects eligible future builds. Validate
 recall and ranking on held-out queries before promoting their physical artifacts.
+
+### Memory of open indexes
+
+An open index keeps in memory what finds a passage: one byte for each number
+of its vector, the graph of an approximate index, and about 40 bytes of
+identifiers. A passage with 1,024 numbers takes about 1.3 KB, with 256 numbers
+about 0.5 KB. Text and full vectors stay in the files of the L1 cache. The
+system reads them when a search needs them and keeps them in free memory. An
+answer has the same distances as before, because the nearest passages are
+compared with their full vectors. An exact search finds the same passages as
+before.
+
+`MUNARIUM_DATASTORE_L0_BYTES` is the memory that a Server gives to open indexes.
+When they need more, the index used longest ago is closed, and its next search
+waits until it is open again. The index in use stays open, also if it is larger
+than the limit. By default the limit is one quarter of the request memory and
+at least 256 MiB, which is also the value without a container limit. For large
+collections, set it to what the indexes in regular use need, and leave room for
+the file cache. `GET /v1/reports/scale` shows the limit and the use as cache
+`l0` and counts them with the other memory of the process.
+
+Use fast local storage for
+`MUNARIUM_DATASTORE_LOCAL_ROOT`: a search of an index whose files are not in
+memory waits for single reads. If the disk cannot read such a file, the Server
+process ends, where before only the search failed. Do not change or shorten the
+files below this directory while Server runs. An artifact that L1 removed uses
+its disk space until its index is closed. On Windows, text and full vectors
+remain in memory.
 
 ### Indexes in parts
 

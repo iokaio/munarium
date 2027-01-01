@@ -282,7 +282,7 @@ async fn work() {
         .unwrap();
         assert_eq!(shard.records().len(), expected.len());
         for claim in expected {
-            let record = shard.record(&claim.chunk_id).unwrap();
+            let record = shard.record(&claim.chunk_id).unwrap().unwrap();
             assert_eq!(record.text, claim.text);
         }
     } else {
@@ -317,7 +317,7 @@ async fn old_pin(ctx: &MirrorContext, data: &Value) {
     .unwrap();
     assert_eq!(shard.records().len(), 1);
     assert_eq!(
-        shard.records()[0].text,
+        shard.records().next().unwrap().unwrap().text,
         "The fictional library opens at noon."
     );
 }

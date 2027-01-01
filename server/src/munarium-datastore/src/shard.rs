@@ -17,9 +17,9 @@ use crate::documents::{
 use crate::fusion::{fuse, FusedHit, FusionWeights};
 use crate::model::*;
 use crate::parts::{PartList, PartRef, FEATURE_BIT, PART_LIST};
-use crate::records::{read_records, write_records, ChunkRecord, RecordsBlob};
+use crate::records::{write_records, ChunkRecord, Records, RecordsBlob};
 use crate::store::ArtifactStore;
-use crate::vector::{Candidate, FlatVectorIndex, VectorIndex};
+use crate::vector::{Candidate, FileVectorIndex, FlatVectorIndex, VectorIndex};
 use crate::verify::{validate_manifest, verify_component, Limits, ReaderCapabilities};
 use crate::{Error, PreparedChunk};
 
@@ -1201,12 +1201,7 @@ impl SealedArtifact {
 pub struct OpenShard {
     pub artifact_id: String,
     pub manifest: ArtifactManifest,
-    records: Vec<ChunkRecord>,
-    /// `chunk_id` → position in `records`. `record` sits on the per-query
-    /// path (once per fused hit, and once per candidate when demotions are
-    /// on), and a linear scan over a 100k-chunk shard there was millions of
-    /// string compares per query per shard.
-    record_index: std::collections::HashMap<String, usize>,
+    records: Records,
     vectors: Option<Box<dyn VectorIndex + Send + Sync>>,
     /// Absent from older artifacts.
     documents: Option<DocumentTable>,
@@ -1214,6 +1209,7 @@ pub struct OpenShard {
     reading: Option<Reading>,
     #[cfg(feature = "lexical-tantivy")]
     lexical: Option<crate::lexical::TantivyLexicalIndex>,
+    resident_bytes: u64,
 }
 
 /// How a build read its text: the part of the build specification that every
@@ -1255,8 +1251,8 @@ impl OpenShard {
             .map_err(|e| Error::Invalid(format!("manifest does not parse: {e}")))?;
         validate_manifest(&manifest, reader, limits)?;
 
-        let mut records = Vec::new();
-        let mut vectors = None;
+        let mut records = Records::default();
+        let mut vectors: Option<Box<dyn VectorIndex + Send + Sync>> = None;
         let mut body = None;
         let mut index = None;
         let mut documents = None;
@@ -1278,7 +1274,7 @@ impl OpenShard {
                 }
                 continue;
             }
-            let got = store.get_component(&c.path, None)?;
+            let got = store.open_bytes(&c.path)?;
             verify_component(c, &got)?;
             match c.path.as_str() {
                 RECORDS_BODY => body = Some(got),
@@ -1294,17 +1290,19 @@ impl OpenShard {
                 PART_LIST => parts = Some(crate::parts::from_bytes(&got)?),
                 // Only an index in parts compares it.
                 BUILD_SPEC => reading = serde_json::from_slice(&got).ok(),
-                VECTOR_DATA => {
-                    vectors = Some(Box::new(FlatVectorIndex::from_bytes(&got)?)
-                        as Box<dyn VectorIndex + Send + Sync>)
+                VECTOR_DATA if got.is_mapped() => {
+                    vectors = Some(Box::new(FileVectorIndex::open(got)?))
                 }
+                VECTOR_DATA => vectors = Some(Box::new(FlatVectorIndex::from_bytes(&got)?)),
                 VECTOR_DISKANN_DATA => {
                     #[cfg(feature = "vector-diskann")]
                     {
-                        vectors = Some(Box::new(
-                            crate::vector_diskann::DiskAnnVectorIndex::from_bytes(&got)?,
-                        )
-                            as Box<dyn VectorIndex + Send + Sync>);
+                        use crate::vector_diskann::DiskAnnVectorIndex;
+                        vectors = Some(Box::new(if got.is_mapped() {
+                            DiskAnnVectorIndex::open(got)?
+                        } else {
+                            DiskAnnVectorIndex::from_bytes(&got)?
+                        }));
                     }
                     // Same rule as the lexical arm: refuse rather than serve
                     // the artifact vector-blind. In practice the envelope
@@ -1339,8 +1337,14 @@ impl OpenShard {
             }
         }
 
+        // The vector index must have the order of the records.
+        let mut same_order = true;
         if let (Some(b), Some(i)) = (body, index) {
-            records = read_records(&b, &i)?;
+            let vectors = vectors.as_deref();
+            records = Records::open(b, i, |row, record| {
+                let named = vectors.map(|ix| ix.chunk_id(row));
+                same_order &= named.is_none_or(|id| id == Some(record.chunk_id.as_str()));
+            })?;
         }
         if records.len() as u64 != manifest.counts.chunks {
             return Err(Error::Integrity(format!(
@@ -1362,8 +1366,7 @@ impl OpenShard {
         // and a leg holding fewer vectors than declared would answer vector
         // queries over a silently partial index.
         if let Some(ix) = vectors.as_ref() {
-            let same = |(i, r): (usize, &ChunkRecord)| ix.chunk_id(i) == Some(r.chunk_id.as_str());
-            if !records.iter().enumerate().all(same) {
+            if !same_order {
                 return Err(Error::Integrity(
                     "the vector index names other passages than the records".into(),
                 ));
@@ -1386,22 +1389,20 @@ impl OpenShard {
             }
         }
 
-        let record_index = records
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.chunk_id.clone(), i))
-            .collect();
+        let held = vectors.as_ref().map_or(0, |v| v.resident_bytes())
+            + documents.as_ref().map_or(0, |d| d.resident_bytes())
+            + records.resident_bytes();
         let shard = Self {
             artifact_id: expected_artifact_id.to_string(),
             manifest,
             records,
-            record_index,
             vectors,
             documents,
             parts,
             reading,
             #[cfg(feature = "lexical-tantivy")]
             lexical,
+            resident_bytes: held,
         };
         shard.run_probes()?;
         Ok(shard)
@@ -1414,7 +1415,7 @@ impl OpenShard {
             match probe.kind {
                 ProbeKind::Record if probe.id == EMPTY_RETENTION_PROBE => {
                     if !probe.expect.chunk_ids.is_empty()
-                        || !self.records.is_empty()
+                        || self.records.len() != 0
                         || self.vectors.is_some()
                     {
                         return Err(Error::Integrity(
@@ -1434,7 +1435,7 @@ impl OpenShard {
                 }
                 ProbeKind::Record => {
                     for want in &probe.expect.chunk_ids {
-                        if self.record(want).is_none() {
+                        if self.record(want)?.is_none() {
                             return Err(Error::Integrity(format!(
                                 "probe {:?} expects chunk {want:?}, which the artifact does not hold",
                                 probe.id
@@ -1502,13 +1503,7 @@ impl OpenShard {
 
     /// The rows of the documents with these ids.
     pub fn rows_of(&self, source_ids: &std::collections::HashSet<String>) -> RowSet {
-        let mut rows = RowSet::new(self.records.len());
-        for (row, record) in self.records.iter().enumerate() {
-            if source_ids.contains(&record.source_id) {
-                rows.insert(row);
-            }
-        }
-        rows
+        self.records.rows_of(source_ids)
     }
 
     /// Restrict the engine query to these rows before its candidate cut.
@@ -1522,9 +1517,7 @@ impl OpenShard {
         self.whole()?;
         let fetch = plan.pool(limit, allowed.map(|rows| rows.len()));
         let found = self.ranked(plan, fetch, allowed, None)?;
-        Ok(plan.finish(found, limit, fetch, &|id| {
-            self.record(id).map(|r| r.text.clone())
-        }))
+        plan.finish(found, limit, fetch, &|id| self.record(id))
     }
 
     /// The engine's best passages among `allowed`, without demotions.
@@ -1537,7 +1530,8 @@ impl OpenShard {
         allowed: Option<&std::sync::Arc<RowSet>>,
         statistics: Option<&crate::lexical::Statistics>,
     ) -> Result<Vec<Candidate>, Error> {
-        let allowed = allowed.map(|rows| (rows, self.records.as_slice()));
+        let chunk_id = |row| Ok(self.records.get(row)?.chunk_id);
+        let allowed = allowed.map(|rows| (rows, &chunk_id as &crate::lexical::ChunkIdOf));
         self.lexical_index()?
             .lexical_candidates_in(plan, limit, allowed, statistics)
     }
@@ -1576,13 +1570,13 @@ impl OpenShard {
         self.lexical_index()?.analyze(text)
     }
 
-    pub fn record(&self, chunk_id: &str) -> Option<&ChunkRecord> {
-        self.row(chunk_id).map(|(_, record)| record)
+    /// The passage with this id, read from the artifact.
+    pub fn record(&self, chunk_id: &str) -> Result<Option<ChunkRecord>, Error> {
+        Ok(self.row(chunk_id)?.map(|(_, record)| record))
     }
 
-    pub(crate) fn row(&self, chunk_id: &str) -> Option<(usize, &ChunkRecord)> {
-        let &row = self.record_index.get(chunk_id)?;
-        Some((row, self.records.get(row)?))
+    pub(crate) fn row(&self, chunk_id: &str) -> Result<Option<(usize, ChunkRecord)>, Error> {
+        self.records.find(chunk_id)
     }
 
     /// The other artifacts of the index that this one heads. If there are any,
@@ -1610,8 +1604,25 @@ impl OpenShard {
         }
     }
 
-    pub fn records(&self) -> &[ChunkRecord] {
+    /// Every passage in the order of the rows, read one at a time.
+    pub fn records(&self) -> impl ExactSizeIterator<Item = Result<ChunkRecord, Error>> + '_ {
+        (0..self.records.len()).map(|row| self.records.get(row))
+    }
+
+    /// The number of passages.
+    pub fn passages(&self) -> usize {
+        self.records.len()
+    }
+
+    pub(crate) fn table(&self) -> &Records {
         &self.records
+    }
+
+    /// About how much memory the open artifact uses. Mapped files are not
+    /// counted: the system can drop them and read them again. Measured once,
+    /// when the artifact was opened.
+    pub fn resident_bytes(&self) -> u64 {
+        self.resident_bytes
     }
 
     /// Vector candidates, or an empty list when the artifact has no vector leg.

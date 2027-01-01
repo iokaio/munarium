@@ -112,7 +112,7 @@ cases(
 )
 cases("vocabulary.additions", "expand vocabulary", reason="truncated expansion")
 cases(
-    "embedding.cache_bytes evidence.cache_bytes validation.cache_bytes",
+    "embedding.cache_bytes evidence.cache_bytes validation.cache_bytes datastore.open_index_bytes",
     "fill the cache",
     reason="eviction, no independent compiled maximum",
 )

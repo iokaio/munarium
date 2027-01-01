@@ -54,21 +54,19 @@ use crate::shadow::PhaseLatency;
 /// hashes), so holding it costs memory and nothing else: there is no
 /// staleness to manage, only capacity.
 ///
-/// Bounded by SHARD COUNT rather than bytes, deliberately: the dominant
-/// memory is the records and vectors, which are proportional to the artifact,
-/// and the operator sizing L1 in bytes has already bounded what can be
-/// resident; the count cap only stops a pathological many-artifact tenant mix
-/// from holding every shard open at once. Eviction is
-/// least-recently-inserted, which is enough at this cap.
+/// Bounded by the number of open indexes, by the memory that they use, or by
+/// both. The index that was used longest ago is closed first.
 pub struct L0Cache {
     max_open: usize,
+    max_bytes: u64,
     state: std::sync::Mutex<L0State>,
 }
 
 #[derive(Default)]
 struct L0State {
     open: std::collections::HashMap<ArtifactCacheKey, OpenIndex>,
-    order: std::collections::VecDeque<ArtifactCacheKey>,
+    /// Counts every use, to tell which index was used longest ago.
+    uses: u64,
     /// Artifacts that an open index still holds. Two versions of a collection
     /// have most parts in common, and each part is in memory once.
     shards: std::collections::HashMap<ArtifactCacheKey, std::sync::Weak<OpenShard>>,
@@ -78,12 +76,35 @@ struct OpenIndex {
     index: Arc<OpenParts>,
     /// Every artifact of it, the first one included.
     artifacts: Vec<ArtifactCacheKey>,
+    last_use: u64,
+}
+
+impl L0State {
+    /// The memory of all open indexes. A part that several have counts once.
+    fn bytes(&self) -> u64 {
+        let listed = self.open.values().flat_map(|open| &open.artifacts);
+        let distinct: std::collections::HashSet<_> = listed.collect();
+        let shards = distinct.into_iter().filter_map(|key| self.shards.get(key));
+        let parts: u64 = shards
+            .filter_map(std::sync::Weak::upgrade)
+            .map(|shard| shard.resident_bytes())
+            .sum();
+        let indexes = self.open.values().map(|open| open.index.resident_bytes());
+        parts + indexes.sum::<u64>()
+    }
 }
 
 impl L0Cache {
     pub fn new(max_open: usize) -> Self {
+        Self::with_memory(max_open, u64::MAX)
+    }
+
+    /// Close indexes while all together use more than `max_bytes`. The one in
+    /// use stays open, also if it is larger.
+    pub fn with_memory(max_open: usize, max_bytes: u64) -> Self {
         Self {
             max_open: max_open.max(1),
+            max_bytes,
             state: std::sync::Mutex::new(L0State::default()),
         }
     }
@@ -94,6 +115,7 @@ impl L0Cache {
         let shards = self.state().shards.clone();
         Self {
             max_open: 1,
+            max_bytes: u64::MAX,
             state: std::sync::Mutex::new(L0State {
                 shards,
                 ..L0State::default()
@@ -102,20 +124,32 @@ impl L0Cache {
     }
 
     /// The cache state. It is poisoned only if a thread panicked while
-    /// holding it, and no critical section here can unwind part-way (map and
-    /// deque operations only fail by aborting on allocation), so the guard is
-    /// recovered instead of turning every later query into a panic. At worst
-    /// a key would be missing from `order` and so outlive the count cap
-    /// (P15/R32).
+    /// holding it, and no critical section here can unwind part-way (map
+    /// operations only fail by aborting on allocation), so the guard is
+    /// recovered instead of turning every later query into a panic (P15/R32).
     fn state(&self) -> std::sync::MutexGuard<'_, L0State> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Without a limit nothing is added up.
+    fn too_large(&self, st: &L0State) -> bool {
+        self.max_bytes < u64::MAX && st.bytes() > self.max_bytes
+    }
+
+    /// About how much memory the open indexes use.
+    pub fn resident_bytes(&self) -> u64 {
+        self.state().bytes()
+    }
+
     /// The open index whose first artifact is `key`.
     pub fn get(&self, key: &ArtifactCacheKey) -> Option<Arc<OpenParts>> {
-        self.state().open.get(key).map(|o| Arc::clone(&o.index))
+        let st = &mut *self.state();
+        let open = st.open.get_mut(key)?;
+        st.uses += 1;
+        open.last_use = st.uses;
+        Some(Arc::clone(&open.index))
     }
 
     fn shard(&self, key: &ArtifactCacheKey) -> Option<Arc<OpenShard>> {
@@ -127,31 +161,38 @@ impl L0Cache {
         let Some(key) = artifacts.first().cloned() else {
             return;
         };
+        // Closed after the lock is released: that removes files.
+        let mut closed = Vec::new();
         let mut st = self.state();
         if st.open.contains_key(&key) {
             return;
         }
-        while st.open.len() >= self.max_open {
-            let Some(evict) = st.order.pop_front() else {
-                break;
-            };
-            st.open.remove(&evict);
-        }
-        st.shards.retain(|_, shard| shard.strong_count() > 0);
         for (key, shard) in &shards {
             st.shards.insert(key.clone(), Arc::downgrade(shard));
         }
-        st.order.push_back(key.clone());
-        st.open.insert(key, OpenIndex { index, artifacts });
+        st.uses += 1;
+        let last_use = st.uses;
+        let open = OpenIndex {
+            index,
+            artifacts,
+            last_use,
+        };
+        st.open.insert(key, open);
+        while st.open.len() > 1 && (st.open.len() > self.max_open || self.too_large(&st)) {
+            let oldest = st.open.iter().min_by_key(|(_, open)| open.last_use);
+            let Some(key) = oldest.map(|(key, _)| key.clone()) else {
+                break;
+            };
+            closed.extend(st.open.remove(&key));
+        }
+        st.shards.retain(|_, shard| shard.strong_count() > 0);
     }
 
     /// Drop every index that holds an artifact whose bytes were found bad —
     /// quarantine reaches L0 too.
     pub fn remove(&self, key: &ArtifactCacheKey) {
-        let mut guard = self.state();
-        let st = &mut *guard;
+        let mut st = self.state();
         st.open.retain(|_, open| !open.artifacts.contains(key));
-        st.order.retain(|k| st.open.contains_key(k));
         st.shards.remove(key);
     }
 
@@ -542,7 +583,7 @@ pub fn open_index(
         let shard = match l0.shard(&source.key) {
             Some(shard) => shard,
             None => {
-                let opened = LocalFileStore::new(path)
+                let opened = LocalFileStore::mapped(path)
                     .and_then(|local| OpenShard::open(&local, &source.artifact_id, reader, limits));
                 Arc::new(opened.map_err(failed(at, FailureSite::Open))?)
             }
@@ -720,7 +761,11 @@ fn run_blocking(
     };
     let mut hits = Vec::new();
     for f in fused.into_iter().take(top_k) {
-        let Some(record) = shard.record(&f.chunk_id) else {
+        let record = match shard.record(&f.chunk_id) {
+            Ok(record) => record,
+            Err(e) => return refuse_or_fail(e),
+        };
+        let Some(record) = record else {
             // A fused id the records do not hold is an artifact contradicting
             // itself — §6.4 says reject the hit, and a shadow rejects the run.
             return ExecutionOutcome::Failed(format!(
@@ -728,29 +773,28 @@ fn run_blocking(
                 f.chunk_id
             ));
         };
+        let metadata = record.metadata;
         hits.push(SearchHit {
-            chunk_id: record.chunk_id.clone(),
-            source_id: record.source_id.clone(),
-            source_path: record.source_path.clone(),
+            chunk_id: record.chunk_id,
+            source_id: record.source_id,
+            source_path: record.source_path,
             source_content_hash: match payload {
-                TextPayload::Identity => record.text_sha256.clone(),
-                TextPayload::Served => record
-                    .metadata
+                TextPayload::Identity => record.text_sha256,
+                TextPayload::Served => metadata
                     .get("source_content_hash")
                     .cloned()
                     .unwrap_or_default(),
             },
             text: match payload {
                 TextPayload::Identity => String::new(),
-                TextPayload::Served => record.text.clone(),
+                TextPayload::Served => record.text,
             },
             score: f.score,
             lexical_rank: f.lexical_rank,
             vector_rank: f.vector_rank,
             lexical_score: f.lexical_score.map(f64::from),
             vector_distance: f.vector_score.map(f64::from),
-            metadata: record
-                .metadata
+            metadata: metadata
                 .get("provenance")
                 .and_then(|raw| serde_json::from_str(raw).ok()),
         });

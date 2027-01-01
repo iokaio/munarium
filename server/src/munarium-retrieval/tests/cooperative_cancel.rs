@@ -891,6 +891,7 @@ async fn bounded_direct_seal_publishes_verified_records_without_activation() {
     .await
     .unwrap();
     for record in shard.records() {
+        let record = record.unwrap();
         let row = pg_records.remove(&record.chunk_id).unwrap();
         assert_eq!(record.text, row.text);
         assert_eq!(record.source_id, row.source_id);

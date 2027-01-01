@@ -16,11 +16,13 @@
 //!   on are pinned by `tests/diskann_contract.rs`, so an upstream shape change
 //!   fails at dependency-update review rather than during a release (§6.2).
 //!
-//! - **Full precision throughout, no quantization in v1.** Vectors are stored
-//!   as given (the same rule as `FlatVectorIndex`), distances during traversal
-//!   are true `1 - cosine` — the same number the exact oracle computes — so
-//!   the ONLY approximation is which nodes the beam visits. `quantization` and
-//!   `rescore_depth` in the plan stay `None` and mean it.
+//! - **Full precision in the artifact and in every answer.** Vectors are stored
+//!   as given (the same rule as `FlatVectorIndex`), and each candidate has the
+//!   true `1 - cosine` — the same number the exact oracle computes — so the
+//!   ONLY approximation is which nodes the beam visits. `quantization` and
+//!   `rescore_depth` in the plan stay `None` and mean it. An index in a mapped
+//!   file chooses these nodes by the short vectors of `file_vectors` and then
+//!   compares the full ones.
 //!
 //! - **The graph is built once and frozen.** Chunks are known in full before
 //!   seal, insertion is single-threaded in chunk ordinal order, and the sealed
@@ -57,6 +59,8 @@ use diskann_vector::distance::Metric;
 use diskann_vector::PreprocessedDistanceFunction;
 
 use crate::documents::RowSet;
+use crate::file_vectors::{id_at, FileVectors, Query};
+use crate::store::ComponentBytes;
 use crate::vector::{Candidate, VectorIndex};
 use crate::Error;
 
@@ -221,8 +225,9 @@ impl From<ProviderError> for ANNError {
 struct Store {
     dims: usize,
     count: usize,
-    /// `count * dims`, ordinal-major.
+    /// `count * dims`, ordinal-major. Empty if `file` has the vectors.
     data: Vec<f32>,
+    file: Option<FileVectors>,
     /// The centroid start point (id == count).
     start: Vec<f32>,
     /// `count + 1` entries; the last is the start point's list.
@@ -249,7 +254,8 @@ impl Store {
     fn vector_of(&self, id: u32) -> Result<&[f32], ProviderError> {
         let i = id as usize;
         if i < self.count {
-            Ok(&self.data[i * self.dims..(i + 1) * self.dims])
+            let held = self.data.get(i * self.dims..(i + 1) * self.dims);
+            held.ok_or(ProviderError::OutOfRange(id))
         } else if i == self.count {
             Ok(&self.start)
         } else {
@@ -359,6 +365,7 @@ impl provider::NeighborAccessorMut for Neighbors<'_> {
 struct SearchAccessor<'a> {
     store: &'a Store,
     distance: <f32 as VectorRepr>::QueryDistance,
+    short: Option<Query>,
     scratch: AdjacencyList<u32>,
 }
 
@@ -370,18 +377,42 @@ impl<'a> SearchAccessor<'a> {
         Ok(Self {
             store,
             distance: f32::query_distance(query, Metric::Cosine),
+            short: store.file.as_ref().map(|file| file.query(query)),
             scratch: AdjacencyList::new(),
         })
     }
 
+    /// An estimate if the vectors are in a file.
     fn distance_to(&self, id: u32) -> Result<f32, ProviderError> {
-        let v = self.store.vector_of(id)?;
+        match (&self.store.file, &self.short) {
+            (Some(file), Some(query)) if (id as usize) < self.store.count => {
+                Ok(file.estimate(query, id as usize))
+            }
+            _ => Ok(self.exact(self.store.vector_of(id)?)),
+        }
+    }
+
+    fn exact(&self, v: &[f32]) -> f32 {
         let d = self.distance.evaluate_similarity(v);
         // `1 - cosine` is NaN against a zero-norm vector. The exact oracle
         // maps that case to distance 1.0 ("no direction, no similarity to
         // anything"); the graph must agree, and a NaN inside the beam would
         // poison every comparison after it.
-        Ok(if d.is_finite() { d } else { 1.0 })
+        if d.is_finite() {
+            d
+        } else {
+            1.0
+        }
+    }
+
+    /// Replace estimates by distances and leave out what cannot be among the
+    /// `k` nearest. Returns the number of full vectors compared.
+    fn settle(&self, found: &mut Vec<(u32, f32)>, k: usize) -> usize {
+        let (Some(file), Some(query)) = (&self.store.file, &self.short) else {
+            return 0;
+        };
+        file.settle(query, found, k, |v| self.exact(v));
+        found.len()
     }
 }
 
@@ -538,7 +569,8 @@ pub struct DiskAnnVectorIndex {
     strategy: Strategy,
     context: DefaultContext,
     params: GraphParams,
-    /// Ordinal-indexed; the id space of the graph.
+    /// Ordinal-indexed; the id space of the graph. Empty if the store has the
+    /// vectors, and with them the ids, in a file.
     chunk_ids: Vec<String>,
     dims: usize,
 }
@@ -547,7 +579,7 @@ impl std::fmt::Debug for DiskAnnVectorIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DiskAnnVectorIndex")
             .field("dims", &self.dims)
-            .field("len", &self.chunk_ids.len())
+            .field("len", &self.len())
             .field("params", &self.params)
             .finish()
     }
@@ -644,6 +676,7 @@ impl DiskAnnVectorIndex {
             dims,
             count,
             data,
+            file: None,
             start,
             adjacency: (0..=count)
                 .map(|_| RwLock::new(AdjacencyList::new()))
@@ -711,7 +744,58 @@ impl DiskAnnVectorIndex {
     /// and every neighbor id is checked against the id space, because a
     /// corrupted edge would otherwise become an out-of-range panic mid-query.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        let bad = |what: &str| Error::Integrity(format!("diskann index: {what}"));
+        let mut parsed = Parsed::read(bytes)?;
+        let id = |&at| id_at(bytes, at).map(str::to_string);
+        let chunk_ids = parsed.ids.iter().map(id).collect::<Option<_>>();
+        let chunk_ids = chunk_ids.ok_or_else(|| bad("an id changed while it was read"))?;
+        let end = parsed.vectors + parsed.store.count * parsed.store.dims * 4;
+        let (quads, _) = bytes[parsed.vectors..end].as_chunks::<4>();
+        parsed.store.data = quads.iter().map(|c| f32::from_le_bytes(*c)).collect();
+        Self::over(parsed.store, parsed.params, chunk_ids)
+    }
+
+    /// The same index with its vectors and ids left in the file.
+    pub(crate) fn open(file: ComponentBytes) -> Result<Self, Error> {
+        let mut parsed = Parsed::read(&file)?;
+        let vectors = FileVectors::new(file, parsed.store.dims, parsed.ids, parsed.vectors);
+        parsed.store.file = Some(vectors);
+        Self::over(parsed.store, parsed.params, Vec::new())
+    }
+
+    fn over(store: Store, params: GraphParams, chunk_ids: Vec<String>) -> Result<Self, Error> {
+        let dims = store.dims;
+        Ok(Self {
+            index: DiskANNIndex::new(config_for(params)?, store, NonZeroUsize::new(1)),
+            strategy: Strategy,
+            context: DefaultContext,
+            params,
+            chunk_ids,
+            dims,
+        })
+    }
+
+    fn id(&self, i: usize) -> Option<&str> {
+        match &self.index.provider().file {
+            Some(file) => file.id(i),
+            None => self.chunk_ids.get(i).map(String::as_str),
+        }
+    }
+}
+
+fn bad(what: &str) -> Error {
+    Error::Integrity(format!("diskann index: {what}"))
+}
+
+/// A checked file: the store without its vectors, and where these are.
+struct Parsed {
+    store: Store,
+    params: GraphParams,
+    ids: Vec<u64>,
+    vectors: usize,
+}
+
+impl Parsed {
+    fn read(bytes: &[u8]) -> Result<Self, Error> {
         let mut pos = 0usize;
         // Every read goes through the bounds-checked readers in `bytes`, so a
         // declared length that does not fit — including one whose end would
@@ -759,25 +843,23 @@ impl DiskAnnVectorIndex {
             return Err(bad("a graph parameter is zero"));
         }
 
-        let mut chunk_ids = Vec::with_capacity(count.min(4096));
+        let mut ids = Vec::with_capacity(count.min(4096));
         for i in 0..count {
+            ids.push(pos as u64);
             let len = u32_at(&mut pos, "id table")? as usize;
-            let b = take(&mut pos, len, "id table")?;
-            chunk_ids.push(
-                String::from_utf8(b.to_vec()).map_err(|_| bad(&format!("id {i} is not UTF-8")))?,
-            );
+            if std::str::from_utf8(take(&mut pos, len, "id table")?).is_err() {
+                return Err(bad(&format!("id {i} is not UTF-8")));
+            }
         }
 
         let vec_bytes = count
             .checked_mul(dims)
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| bad("declared size overflows"))?;
-        // Take the bytes FIRST and size the vectors from what is actually
-        // there: reserving `count * dims` floats before the bounds check let a
-        // lying header request an impossible allocation.
-        let (quads, rest) = take(&mut pos, vec_bytes, "vectors")?.as_chunks::<4>();
-        debug_assert!(rest.is_empty());
-        let data: Vec<f32> = quads.iter().map(|c| f32::from_le_bytes(*c)).collect();
+        // The bounds check comes before anything is sized by it: a lying
+        // header could otherwise request an impossible allocation.
+        let vectors = pos;
+        take(&mut pos, vec_bytes, "vectors")?;
         // `dims * 4 <= vec_bytes` (count >= 1), which the checked product fit.
         let (quads, rest) = take(&mut pos, dims * 4, "start point")?.as_chunks::<4>();
         debug_assert!(rest.is_empty());
@@ -807,28 +889,26 @@ impl DiskAnnVectorIndex {
             )));
         }
 
-        let store = Store {
-            dims,
-            count,
-            data,
-            start,
-            adjacency,
-        };
-        let index = DiskANNIndex::new(config_for(params)?, store, NonZeroUsize::new(1));
         Ok(Self {
-            index,
-            strategy: Strategy,
-            context: DefaultContext,
+            store: Store {
+                dims,
+                count,
+                data: Vec::new(),
+                file: None,
+                start,
+                adjacency,
+            },
             params,
-            chunk_ids,
-            dims,
+            ids,
+            vectors,
         })
     }
 }
 
 impl DiskAnnVectorIndex {
-    /// The `k` nearest chunk ordinals that a graph search with a search list
-    /// of `l` finds, and the number of distances it computed.
+    /// The chunk ordinals that a graph search with a search list of `l` finds,
+    /// at least the `k` nearest of them, and the number of distances it
+    /// computed.
     fn nearest(
         &self,
         embedding: &[f32],
@@ -837,8 +917,14 @@ impl DiskAnnVectorIndex {
     ) -> Result<(Vec<(u32, f32)>, usize), Error> {
         let knn =
             Knn::new(l, None).map_err(|e| Error::Invalid(format!("diskann search params: {e}")))?;
-        let mut ids = vec![0u32; k];
-        let mut distances = vec![0f32; k];
+        // The order of estimates is not the order of the full vectors.
+        let fetch = if self.index.provider().file.is_some() {
+            l
+        } else {
+            k
+        };
+        let mut ids = vec![0u32; fetch];
+        let mut distances = vec![0f32; fetch];
         let mut output = IdDistance::new(&mut ids, &mut distances);
         let stats =
             block_on(
@@ -856,6 +942,10 @@ impl DiskAnnVectorIndex {
         Ok((found, stats.cmps as usize))
     }
 
+    fn accessor<'a>(&'a self, embedding: &[f32]) -> Result<SearchAccessor<'a>, Error> {
+        SearchAccessor::new(self.index.provider(), embedding).map_err(|e| ann(e.into()))
+    }
+
     /// The best `k` in the same deterministic order as the exact index:
     /// distance ascending, then chunk id — so two equally close chunks come
     /// back in the same order from either engine.
@@ -863,7 +953,7 @@ impl DiskAnnVectorIndex {
         let order = |a: &(u32, f32), b: &(u32, f32)| {
             a.1.partial_cmp(&b.1)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| self.chunk_ids[a.0 as usize].cmp(&self.chunk_ids[b.0 as usize]))
+                .then_with(|| self.id(a.0 as usize).cmp(&self.id(b.0 as usize)))
         };
         if k < found.len() {
             found.select_nth_unstable_by(k, order);
@@ -872,9 +962,9 @@ impl DiskAnnVectorIndex {
         found.sort_by(order);
         found
             .into_iter()
-            .map(|(id, score)| Candidate {
-                chunk_id: self.chunk_ids[id as usize].clone(),
-                score,
+            .filter_map(|(id, score)| {
+                let chunk_id = self.id(id as usize)?.to_string();
+                Some(Candidate { chunk_id, score })
             })
             .collect()
     }
@@ -914,21 +1004,21 @@ impl VectorIndex for DiskAnnVectorIndex {
         // oracle's 1.0 and any traversal is arbitrary. Answer exactly what the
         // exact index answers: ids ascending at distance 1.0.
         if embedding.iter().all(|v| *v == 0.0) {
-            let mut ids: Vec<&String> = self.chunk_ids.iter().collect();
-            ids.sort();
+            let mut ids: Vec<&str> = (0..self.len()).filter_map(|i| self.id(i)).collect();
+            ids.sort_unstable();
             let candidates: Vec<_> = ids
                 .into_iter()
                 .take(limit)
                 .map(|id| Candidate {
-                    chunk_id: id.clone(),
+                    chunk_id: id.to_string(),
                     score: 1.0,
                 })
                 .collect();
             let mut diagnostics =
                 CandidateDiagnostics::returned(limit, candidates.len(), candidates.len());
-            diagnostics.visited = Some(self.chunk_ids.len());
+            diagnostics.visited = Some(self.len());
             diagnostics.distance_computations = Some(0);
-            diagnostics.work_limit = Some(self.chunk_ids.len());
+            diagnostics.work_limit = Some(self.len());
             diagnostics.exhausted = Some(true);
             return Ok(CandidateBatch {
                 candidates,
@@ -936,9 +1026,15 @@ impl VectorIndex for DiskAnnVectorIndex {
             });
         }
 
-        let k = limit.min(self.chunk_ids.len());
-        let l = (self.params.l_search as usize).max(k);
-        let (found, computed) = self.nearest(embedding, k, l)?;
+        let k = limit.min(self.len());
+        // Estimates can rank a near passage a little too far down.
+        let wide = match self.index.provider().file {
+            Some(_) => k.saturating_mul(2).min(self.len()),
+            None => k,
+        };
+        let l = (self.params.l_search as usize).max(wide);
+        let (mut found, mut computed) = self.nearest(embedding, k, l)?;
+        computed += self.accessor(embedding)?.settle(&mut found, k);
         let candidates = self.ranked(found, k);
         let mut diagnostics =
             CandidateDiagnostics::returned(limit, candidates.len(), candidates.len());
@@ -970,7 +1066,7 @@ impl VectorIndex for DiskAnnVectorIndex {
                 self.dims
             )));
         }
-        let count = self.chunk_ids.len();
+        let count = self.len();
         let k = limit.min(allowed.len());
         let mut computed = 0;
         if k > 0 && embedding.iter().any(|v| *v != 0.0) {
@@ -985,6 +1081,7 @@ impl VectorIndex for DiskAnnVectorIndex {
                 let fetched = found.len();
                 found.retain(|(id, _)| allowed.contains(*id as usize));
                 if found.len() >= k {
+                    computed += self.accessor(embedding)?.settle(&mut found, k);
                     let candidates = self.ranked(found, k);
                     let mut diagnostics =
                         CandidateDiagnostics::returned(limit, fetched, candidates.len());
@@ -1000,15 +1097,14 @@ impl VectorIndex for DiskAnnVectorIndex {
         }
         let mut compared = Vec::new();
         if k > 0 {
-            let accessor =
-                SearchAccessor::new(self.index.provider(), embedding).map_err(|e| ann(e.into()))?;
+            let accessor = self.accessor(embedding)?;
             for id in allowed.iter() {
                 let id = id as u32;
                 let distance = accessor.distance_to(id).map_err(|e| ann(e.into()))?;
                 compared.push((id, distance));
             }
+            computed += compared.len() + accessor.settle(&mut compared, k);
         }
-        computed += compared.len();
         let candidates = self.ranked(compared, k);
         let mut diagnostics =
             CandidateDiagnostics::returned(limit, candidates.len(), candidates.len());
@@ -1021,7 +1117,7 @@ impl VectorIndex for DiskAnnVectorIndex {
     }
 
     fn chunk_id(&self, position: usize) -> Option<&str> {
-        self.chunk_ids.get(position).map(String::as_str)
+        self.id(position)
     }
 
     fn dimensions(&self) -> usize {
@@ -1029,7 +1125,19 @@ impl VectorIndex for DiskAnnVectorIndex {
     }
 
     fn len(&self) -> usize {
-        self.chunk_ids.len()
+        self.index.provider().count
+    }
+
+    fn resident_bytes(&self) -> u64 {
+        let store = self.index.provider();
+        let graph: usize = (store.adjacency.iter())
+            .map(|node| read_list(node).len() * 4 + std::mem::size_of_val(node))
+            .sum();
+        let vectors = match &store.file {
+            Some(file) => file.resident_bytes(),
+            None => (self.len() * self.dims * 4) as u64,
+        };
+        vectors + graph as u64
     }
 }
 
@@ -1046,6 +1154,7 @@ mod tests {
             dims: 1,
             count: 1,
             data: vec![0.0],
+            file: None,
             start: vec![0.0],
             adjacency: vec![RwLock::new(neighbors), RwLock::new(AdjacencyList::new())],
         };

@@ -243,6 +243,10 @@ fn proof(limit: Limit) -> Proof {
             "server/src/validation_cache.rs",
             "validation_results_stay_within_the_cache_bytes",
         ),
+        IndexMemory => Test(
+            "retrieval/tests/index_in_parts.rs",
+            "a_new_version_keeps_the_unchanged_part",
+        ),
         QuestionBytes => Send(|n| {
             send(
                 "POST",
@@ -722,6 +726,14 @@ async fn cache_sizes_are_in_the_limits_and_in_the_scale_report() {
         let shown = plan.caches.iter().find(|c| c.cache == cache).unwrap();
         assert_eq!((shown.limit_bytes, shown.used_bytes), (size.limit, 0));
     }
+    // Open indexes take memory only on a Server that reads artifacts.
+    let name = "datastore.open_index_bytes";
+    let row = report.limits.iter().find(|row| row.name == name).unwrap();
+    assert_eq!((row.value, row.source.as_str()), (None, "inactive"));
+    let open = munarium_retrieval::executor::L0Cache::new(1);
+    let with = crate::memory_plan::MemoryPlan::with_indexes(&state, Some(&open));
+    let indexes = state.cache_sizes.indexes.limit;
+    assert_eq!(with.planned_bytes, plan.planned_bytes + indexes);
 }
 
 /// A list that Server cuts says so, and the same list at its length does not.

@@ -26,7 +26,7 @@ use munarium_datastore::shard::{ShardWriter, MANIFEST};
 use munarium_datastore::store::LocalFileStore;
 use munarium_datastore::{ArtifactCacheKey, PreparedChunk};
 use munarium_retrieval::damage::{DamageGuard, DamageMode, FailureSite};
-use munarium_retrieval::executor::{ArtifactSource, ExecutionOutcome, TextPayload};
+use munarium_retrieval::executor::{ArtifactSource, ExecutionOutcome, L0Cache, TextPayload};
 use munarium_retrieval::mirror::{ArtifactStoreFactory, LocalStoreFactory};
 use munarium_store_pg::artifact_damage::{ArtifactDamageLedger, Decision, ReleaseDecision};
 use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot, NewArtifact};
@@ -318,7 +318,12 @@ impl Fleet {
         )
         .unwrap();
         Replica {
-            parts: DatastoreParts::from_parts(Arc::new(cache), stores, 8, Arc::new(guard)),
+            parts: DatastoreParts::from_parts(
+                Arc::new(cache),
+                stores,
+                L0Cache::new(8),
+                Arc::new(guard),
+            ),
             _l1: l1,
         }
     }

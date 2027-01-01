@@ -17,7 +17,7 @@ use munarium_datastore::hydrate::{CacheBudget, L1Cache, Residency};
 use munarium_datastore::verify::{Limits, ReaderCapabilities};
 use munarium_datastore::ArtifactCacheKey;
 use munarium_retrieval::damage::{DamageContext, DamageGuard, DamageMode, FailureSite};
-use munarium_retrieval::executor::{open_index, ArtifactExecutor, OpenFailure};
+use munarium_retrieval::executor::{open_index, ArtifactExecutor, L0Cache, OpenFailure};
 use munarium_retrieval::mirror::ArtifactStoreFactory;
 use munarium_retrieval::serving::ServingPlane;
 use munarium_retrieval::RequiredVersionsPolicy;
@@ -43,7 +43,7 @@ pub struct DatastoreParts {
     /// The process-wide open-shard tier (L0). One per process, like the L1
     /// cache: per-request opens are the cost it exists to remove, and a
     /// per-tenant L0 would re-pay that cost once per tenant.
-    pub l0: Arc<munarium_retrieval::executor::L0Cache>,
+    pub l0: Arc<L0Cache>,
     pub stores: Arc<dyn ArtifactStoreFactory>,
     pub reader: ReaderCapabilities,
     pub limits: Limits,
@@ -58,11 +58,22 @@ impl std::fmt::Debug for DatastoreParts {
     }
 }
 
+/// Without a number from the deployer, memory is the limit. The number only
+/// keeps the files of very many small indexes within what Linux lets a process
+/// map (65,530), at about ten for each artifact.
+fn open_indexes(count: Option<String>, bytes: u64) -> L0Cache {
+    let count = count.and_then(|v| v.parse().ok()).unwrap_or(1000);
+    L0Cache::with_memory(count, bytes)
+}
+
 impl DatastoreParts {
     /// Build the parts, or say exactly why there are none. Shared by shadow
     /// and serving arming; the mode gate is the CALLER's, because which modes
     /// need parts is the caller's contract.
-    pub fn build(config: &crate::config::Config) -> std::result::Result<Arc<Self>, String> {
+    pub fn build(
+        config: &crate::config::Config,
+        index_memory: u64,
+    ) -> std::result::Result<Arc<Self>, String> {
         let local_root = std::env::var("MUNARIUM_DATASTORE_LOCAL_ROOT")
             .map_err(|_| "MUNARIUM_DATASTORE_LOCAL_ROOT is unset".to_string())?;
         let high = std::env::var("MUNARIUM_DATASTORE_L1_HIGH_WATERMARK")
@@ -130,10 +141,10 @@ impl DatastoreParts {
         Ok(Self::from_parts(
             Arc::new(cache),
             stores,
-            std::env::var("MUNARIUM_DATASTORE_L0_OPEN_SHARDS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(8),
+            open_indexes(
+                std::env::var("MUNARIUM_DATASTORE_L0_OPEN_SHARDS").ok(),
+                index_memory,
+            ),
             Arc::new({
                 let guard = DamageGuard::new(mode, verifier);
                 let guard = match signing_key {
@@ -156,12 +167,12 @@ impl DatastoreParts {
     pub fn from_parts(
         cache: Arc<L1Cache>,
         stores: Arc<dyn ArtifactStoreFactory>,
-        l0_open_shards: usize,
+        l0: L0Cache,
         damage: Arc<DamageGuard>,
     ) -> Arc<Self> {
         Arc::new(Self {
             cache,
-            l0: Arc::new(munarium_retrieval::executor::L0Cache::new(l0_open_shards)),
+            l0: Arc::new(l0),
             stores,
             reader: ReaderCapabilities::v1(),
             limits: Limits::default(),

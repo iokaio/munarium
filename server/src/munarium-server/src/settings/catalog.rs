@@ -199,7 +199,8 @@ settings! {
         DATASTORE_L1_LOW_WATERMARK: Bytes, "6442450944", Value, "Disk usage target for local artifact eviction.";
         DATASTORE_SHADOW_SAMPLE_RATE: UnsignedInteger, "0", Value, "Samples one in this many requests for shadow retrieval. Zero disables sampling.";
         DATASTORE_SHADOW_MAX_CONCURRENT: UnsignedInteger, "2", Value, "Maximum number of concurrent shadow queries.";
-        DATASTORE_L0_OPEN_SHARDS: UnsignedInteger, "8", Value, "Maximum number of open artifact shards held in memory.";
+        DATASTORE_L0_OPEN_SHARDS: UnsignedInteger, "1000", Value, "Maximum number of open Datastore indexes. MUNARIUM_DATASTORE_L0_BYTES usually closes one before.";
+        DATASTORE_L0_BYTES: Bytes, "one quarter of MUNARIUM_REQUEST_MEMORY_BYTES, minimum 256 MiB", Value, "Memory per process for open Datastore indexes. The index used longest ago is closed first. The last one used stays open, also if it is larger.";
         DATASTORE_ROLLOUT_REFRESH_MS: Milliseconds, "15000", Value, "Interval between checks for changed retrieval rollout selections.";
         DATASTORE_STARTUP_HYDRATE_TIMEOUT_MS: Milliseconds, "120000", Value, "Time allowed for startup artifact hydration before readiness reports a problem.";
         DATASTORE_VECTOR_APPROX_THRESHOLD: CountOrOff, "4096 when compiled with approximate vector search", Value, "Chunk threshold for approximate vector search in direct builds when compiled in.", console = UNSET;

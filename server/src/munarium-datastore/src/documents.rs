@@ -95,6 +95,10 @@ impl RowSet {
         self.len == 0
     }
 
+    pub(crate) fn resident_bytes(&self) -> usize {
+        self.words.len() * 8
+    }
+
     /// The rows that are in both sets.
     pub fn intersection(&self, other: &Self) -> Self {
         let words: Vec<u64> = self
@@ -205,15 +209,22 @@ impl DocumentTable {
 
     /// Every row of the table is the passage of the same document in the
     /// records.
-    pub(crate) fn agrees_with(&self, records: &[crate::records::ChunkRecord]) -> bool {
+    pub(crate) fn agrees_with(&self, records: &crate::records::Records) -> bool {
         self.rows == records.len()
             && self.documents.iter().all(|(document, ranges)| {
                 ranges.iter().all(|&(start, count)| {
-                    records[start as usize..start as usize + count as usize]
-                        .iter()
-                        .all(|r| r.source_id == document.source_id)
+                    (start as usize..start as usize + count as usize)
+                        .all(|row| records.source(row) == Some(document.source_id.as_str()))
                 })
             })
+    }
+
+    pub(crate) fn resident_bytes(&self) -> u64 {
+        let documents = self.documents.iter().map(|(d, ranges)| {
+            let text = d.source_id.len() + d.source_path.len() + d.media_type.len();
+            std::mem::size_of_val(d) + text + d.content_sha256.len() + 10 + ranges.len() * 8 + 24
+        });
+        documents.sum::<usize>() as u64
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {

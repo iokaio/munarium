@@ -183,22 +183,22 @@ mod open {
                     remaining: None,
                 });
             }
-            let excluded: HashSet<String> = excluded.iter().cloned().collect();
+            let excluded = shard.rows_of(&excluded.iter().cloned().collect());
             let mut remaining = Remaining {
                 rows: Arc::new(RowSet::new(0)),
                 excluded_tokens: 0,
                 excluded_doc_freq: HashMap::new(),
             };
-            let mut rows = RowSet::new(shard.records().len());
+            let mut rows = RowSet::new(shard.passages());
             // The engine's own figures include the excluded passages. The same
             // analyzer over the same text gives exactly their share.
             let mut analyze = shard.analyzer()?;
-            for (row, record) in shard.records().iter().enumerate() {
-                if !excluded.contains(&record.source_id) {
+            for row in 0..shard.passages() {
+                if !excluded.contains(row) {
                     rows.insert(row);
                     continue;
                 }
-                let tokens = analyze(&record.text);
+                let tokens = analyze(&shard.table().get(row)?.text);
                 remaining.excluded_tokens += tokens.len() as u64;
                 for token in tokens.into_iter().collect::<HashSet<_>>() {
                     *remaining.excluded_doc_freq.entry(token).or_default() += 1;
@@ -243,6 +243,7 @@ mod open {
         parts: Vec<Part>,
         passages: u64,
         tokens: u64,
+        resident_bytes: u64,
     }
 
     impl OpenParts {
@@ -263,7 +264,7 @@ mod open {
             let mut parts = vec![Part::open(Arc::clone(&head), &[])?];
             for (named, shard) in listed.iter().zip(others) {
                 if named.artifact_id != shard.artifact_id
-                    || named.passages != shard.records().len() as u64
+                    || named.passages != shard.passages() as u64
                 {
                     return Err(Error::Invalid(format!(
                         "part {} was listed, {} was opened",
@@ -290,7 +291,7 @@ mod open {
             let (mut passages, mut tokens) = (0, 0);
             for part in &parts {
                 let excluded = part.remaining.as_ref();
-                passages += excluded.map_or(part.shard.records().len(), |r| r.rows.len()) as u64;
+                passages += excluded.map_or(part.shard.passages(), |r| r.rows.len()) as u64;
                 if shape.1 {
                     let excluded = excluded.map_or(0, |r| r.excluded_tokens);
                     tokens += less(part.shard.lexical_tokens()?, excluded)?;
@@ -303,10 +304,17 @@ mod open {
                     "the index has {expected} passages, its parts have {passages}"
                 )));
             }
+            let remaining = parts.iter().filter_map(|part| part.remaining.as_ref());
+            let held = remaining.map(|r| {
+                let words: usize = r.excluded_doc_freq.keys().map(|w| w.len() + 40).sum();
+                words + r.rows.resident_bytes()
+            });
+            let resident_bytes = held.sum::<usize>() as u64;
             Ok(Self {
                 parts,
                 passages,
                 tokens,
+                resident_bytes,
             })
         }
 
@@ -346,13 +354,21 @@ mod open {
         }
 
         /// The searchable passage with this id.
-        pub fn record(&self, chunk_id: &str) -> Option<&ChunkRecord> {
-            self.parts.iter().find_map(|part| {
-                let (row, record) = part.shard.row(chunk_id)?;
-                part.rows()
-                    .is_none_or(|rows| rows.contains(row))
-                    .then_some(record)
-            })
+        pub fn record(&self, chunk_id: &str) -> Result<Option<ChunkRecord>, Error> {
+            for part in &self.parts {
+                if let Some((row, record)) = part.shard.row(chunk_id)? {
+                    if part.rows().is_none_or(|rows| rows.contains(row)) {
+                        return Ok(Some(record));
+                    }
+                }
+            }
+            Ok(None)
+        }
+
+        /// The memory that the excluded documents of the parts need, beside
+        /// [`OpenShard::resident_bytes`] of each part.
+        pub fn resident_bytes(&self) -> u64 {
+            self.resident_bytes
         }
 
         /// As [`OpenShard::lexical_candidates_in`]. A passage gets the score it
@@ -375,9 +391,7 @@ mod open {
             }
             candidates.sort_by(|a, b| order(b.score, a.score, a, b));
             candidates.truncate(fetch);
-            Ok(plan.finish(candidates, limit, fetch, &|id| {
-                self.record(id).map(|r| r.text.clone())
-            }))
+            plan.finish(candidates, limit, fetch, &|id| self.record(id))
         }
 
         fn statistics(&self, plan: &LexicalPlan) -> Result<Statistics, Error> {
@@ -453,13 +467,8 @@ mod open {
     fn only_once(parts: &[Part]) -> Result<(), Error> {
         let mut seen: HashSet<&str> = HashSet::new();
         for part in parts {
-            let mut own: HashSet<&str> = HashSet::new();
-            for (row, record) in part.shard.records().iter().enumerate() {
-                if part.rows().is_none_or(|rows| rows.contains(row)) {
-                    own.insert(&record.source_id);
-                }
-            }
-            if let Some(twice) = own.iter().find(|id| seen.contains(**id)) {
+            let own = part.shard.table().sources_in(part.rows().map(Arc::as_ref));
+            if let Some(twice) = own.iter().find(|id| seen.contains(*id)) {
                 return Err(Error::Integrity(format!(
                     "document {twice:?} counts in two parts"
                 )));

@@ -7,6 +7,7 @@ use crate::body_budget::Budget;
 use crate::settings::Spec;
 use crate::state::AppState;
 use munarium_limits::Limit;
+use munarium_retrieval::executor::L0Cache;
 use serde::Serialize;
 use std::sync::Arc;
 use utoipa::ToSchema;
@@ -77,6 +78,7 @@ pub(crate) struct CacheSizes {
     pub embeddings: CacheSize,
     pub validations: CacheSize,
     pub evidence: CacheSize,
+    pub indexes: CacheSize,
 }
 
 impl CacheSizes {
@@ -108,6 +110,7 @@ impl CacheSizes {
                 crate::settings::EVIDENCE_CACHE_BYTES,
                 4,
             )?,
+            indexes: size(Limit::IndexMemory, crate::settings::DATASTORE_L0_BYTES, 4)?,
         })
     }
 }
@@ -115,7 +118,8 @@ impl CacheSizes {
 /// One cache of this process.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct CacheUse {
-    /// `embedding`, `evidence` or `validation`, as in `munarium_cache_bytes`.
+    /// `embedding`, `evidence`, `validation` or `l0` (open Datastore indexes),
+    /// as in `munarium_cache_bytes`.
     pub cache: String,
     /// The most bytes this cache keeps.
     pub limit_bytes: u64,
@@ -165,32 +169,43 @@ impl MemoryPlan {
     }
 
     pub(crate) fn of(state: &AppState) -> Self {
+        Self::with_indexes(state, state.datastore_parts().map(|parts| &*parts.l0))
+    }
+
+    /// Open indexes count only where this process can open any.
+    pub(crate) fn with_indexes(state: &AppState, open: Option<&L0Cache>) -> Self {
         let cache = |cache: &str, limit, used: usize| CacheUse {
             cache: cache.into(),
             limit_bytes: limit,
             used_bytes: used as u64,
         };
+        let mut caches = vec![
+            cache(
+                "embedding",
+                state.cache_sizes.embeddings.limit,
+                state.providers.cached_embeddings().1,
+            ),
+            cache(
+                "evidence",
+                state.cache_sizes.evidence.limit,
+                state.evidence_tables.occupancy().1,
+            ),
+            cache(
+                "validation",
+                state.cache_sizes.validations.limit,
+                state.shapes.cached().1,
+            ),
+        ];
+        caches.extend(open.map(|open| CacheUse {
+            cache: "l0".into(),
+            limit_bytes: state.cache_sizes.indexes.limit,
+            used_bytes: open.resident_bytes(),
+        }));
         Self::new(
             state.memory.container,
             state.memory.limit,
             state.audit_memory.limit,
-            vec![
-                cache(
-                    "embedding",
-                    state.cache_sizes.embeddings.limit,
-                    state.providers.cached_embeddings().1,
-                ),
-                cache(
-                    "evidence",
-                    state.cache_sizes.evidence.limit,
-                    state.evidence_tables.occupancy().1,
-                ),
-                cache(
-                    "validation",
-                    state.cache_sizes.validations.limit,
-                    state.shapes.cached().1,
-                ),
-            ],
+            caches,
         )
     }
 
@@ -224,11 +239,13 @@ mod tests {
         assert_eq!(small.validations.limit, 8 * MIB);
         // The largest artifact, and room for smaller ones beside it.
         assert_eq!(small.evidence.limit, 288 * MIB);
+        assert_eq!(small.indexes.limit, 256 * MIB);
         assert_eq!(small.embeddings.source, "default");
         let large = sizes(8192 * MIB, &[]).unwrap();
         assert_eq!(large.embeddings.limit, 1024 * MIB);
         assert_eq!(large.validations.limit, 128 * MIB);
         assert_eq!(large.evidence.limit, 2048 * MIB);
+        assert_eq!(large.indexes.limit, 2048 * MIB);
         assert_eq!(large.validations.source, "request_memory");
         let set = sizes(
             8192 * MIB,

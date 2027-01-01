@@ -2817,7 +2817,7 @@ async fn datastore_mode_searches_semantic_collections_on_both_engines() {
     let parts = crate::datastore_serving::DatastoreParts::from_parts(
         Arc::new(L1Cache::new(dir.path().join("l1"), budget).unwrap()),
         Arc::new(LocalStoreFactory::new(dir.path())),
-        1,
+        munarium_retrieval::executor::L0Cache::new(1),
         Arc::new(DamageGuard::new(DamageMode::Off, "test")),
     );
     let pg = h.state.retrieval_for(&h.tenant).unwrap();

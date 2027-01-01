@@ -243,6 +243,7 @@ async fn a_mirror_build_publishes_an_artifact_that_matches_the_postgres_rows() {
     for want in &expected {
         let got = shard
             .record(&want.chunk_id)
+            .unwrap()
             .unwrap_or_else(|| panic!("artifact is missing chunk {}", want.chunk_id));
         assert_eq!(got.text, want.text, "text drifted for {}", want.chunk_id);
         assert_eq!(

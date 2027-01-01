@@ -83,7 +83,7 @@ Audit records have a pool of their own, `MUNARIUM_AUDIT_MEMORY_BYTES`. The
 default is one eighth of the request memory and at least 128 MiB, which is
 also the value without a container limit. The smallest value is 16 MiB.
 
-Three caches keep results in memory outside these pools. Each has its own limit
+Four caches keep results in memory outside these pools. Each has its own limit
 in bytes and drops the entry that was unused for longest:
 
 | Cache | Setting | Default |
@@ -91,8 +91,9 @@ in bytes and drops the entry that was unused for longest:
 | Embedding responses, so that an unchanged text is not sent again | `MUNARIUM_EMBEDDING_CACHE_BYTES` | One eighth of the request memory, at least 64 MiB |
 | Results of shape validation | `MUNARIUM_VALIDATION_CACHE_BYTES` | One sixty-fourth of the request memory, at least 8 MiB |
 | Verified evidence tables, for further pages of the same table | `MUNARIUM_EVIDENCE_CACHE_BYTES` | One quarter of the request memory, at least 288 MiB |
+| [Open Datastore indexes](../guides/datastore.md#memory-of-open-indexes), only where Server reads them | `MUNARIUM_DATASTORE_L0_BYTES` | One quarter of the request memory, at least 256 MiB |
 
-Zero turns a cache off. Every replica has its own caches, and
+Zero turns a cache off, except that the index used last stays open. Every replica has its own caches, and
 a smaller cache only repeats work. `GET /v1/reports/scale` and the Health page
 show what each cache keeps, its limit, and whether request memory, audit
 records and full caches together fit into the container. If they do not, Server also warns in

@@ -674,7 +674,7 @@ SERIES = {
         },
         **{
             f'munarium_cache_bytes{{cache="{cache}"}}': f"{cache} cache payload bytes"
-            for cache in ("l1", "evidence")
+            for cache in ("l0", "l1", "evidence")
         },
     },
     "lens": {

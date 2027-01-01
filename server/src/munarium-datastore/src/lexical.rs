@@ -216,20 +216,30 @@ impl LexicalPlan {
         mut pool: Vec<Candidate>,
         limit: usize,
         fetch: usize,
-        text_of: &dyn Fn(&str) -> Option<String>,
-    ) -> crate::diagnostics::CandidateBatch {
+        record: &dyn Fn(&str) -> Result<Option<ChunkRecord>, Error>,
+    ) -> Result<crate::diagnostics::CandidateBatch, Error> {
         // Sorts by the changed scores in the engine's order: score descending,
         // then chunk id.
-        apply_demotions(&mut pool, self, text_of);
+        let failed = std::cell::RefCell::new(None);
+        apply_demotions(&mut pool, self, &|id| match record(id) {
+            Ok(record) => record.map(|r| r.text),
+            Err(e) => {
+                failed.replace(Some(e));
+                None
+            }
+        });
+        if let Some(e) = failed.into_inner() {
+            return Err(e);
+        }
         let fetched = pool.len();
         pool.truncate(limit);
         let mut diagnostics =
             crate::diagnostics::CandidateDiagnostics::returned(limit, fetched, pool.len());
         diagnostics.candidate_limit = fetch;
-        crate::diagnostics::CandidateBatch {
+        Ok(crate::diagnostics::CandidateBatch {
             candidates: pool,
             diagnostics,
-        }
+        })
     }
 }
 
@@ -640,12 +650,15 @@ impl LexicalIndex for TantivyLexicalIndex {
     }
 }
 
+/// The chunk id of a row.
+pub(crate) type ChunkIdOf<'a> = dyn Fn(usize) -> Result<String, Error> + 'a;
+
 impl TantivyLexicalIndex {
     pub(crate) fn lexical_candidates_in(
         &self,
         plan: &LexicalPlan,
         limit: usize,
-        allowed: Option<(&Arc<RowSet>, &[ChunkRecord])>,
+        allowed: Option<(&Arc<RowSet>, &ChunkIdOf<'_>)>,
         statistics: Option<&Statistics>,
     ) -> Result<Vec<Candidate>, Error> {
         if plan.terms.is_empty() && plan.phrases.is_empty() {
@@ -711,12 +724,11 @@ impl TantivyLexicalIndex {
             return Ok(Vec::new());
         }
         let by_row = allowed.filter(|_| self.has_rows);
-        if let (Some((rows, records)), None) = (allowed, by_row) {
+        if let (Some((rows, chunk_id)), None) = (allowed, by_row) {
             // An older index knows its passages by id only. The constraint is
             // mandatory but contributes no BM25 score.
-            let terms = rows
-                .iter()
-                .map(|row| Term::from_field_text(self.f_chunk, &records[row].chunk_id));
+            let term = |row| Ok(Term::from_field_text(self.f_chunk, &chunk_id(row)?));
+            let terms: Vec<Term> = rows.iter().map(term).collect::<Result<_, Error>>()?;
             let selected = tantivy::query::TermSetQuery::new(terms);
             let filter = tantivy::query::ConstScoreQuery::new(Box::new(selected), 0.0);
             query = BooleanQuery::new(vec![
@@ -911,12 +923,13 @@ mod tests {
         rows.insert(1);
         rows.insert(2);
         let rows = Arc::new(rows);
+        let chunk_id = |row: usize| Ok(records[row].chunk_id.clone());
         for index in [old, open()] {
             let all = index.lexical_candidates(&plan, 10).unwrap();
             assert_eq!(all.len(), 2);
             let want: Vec<_> = all.into_iter().filter(|c| c.chunk_id == "b").collect();
             let got = index
-                .lexical_candidates_in(&plan, 1, Some((&rows, &records)), None)
+                .lexical_candidates_in(&plan, 1, Some((&rows, &chunk_id)), None)
                 .unwrap();
             assert_eq!(got, want);
         }

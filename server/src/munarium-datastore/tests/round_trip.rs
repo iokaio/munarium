@@ -354,11 +354,11 @@ fn an_index_in_parts_answers_as_one_artifact() {
         assert!(!expected.is_empty());
         assert_eq!(found, expected);
     }
-    let text = |index: &OpenParts, id| index.record(id).map(|r| r.text.clone());
+    let text = |index: &OpenParts, id| index.record(id).unwrap().map(|r| r.text);
     assert_eq!(text(&parts, "d01#0"), text(&whole, "d01#0"));
     assert_ne!(
         text(&parts, "d01#0"),
-        first.record("d01#0").map(|r| r.text.clone())
+        first.record("d01#0").unwrap().map(|r| r.text)
     );
     assert_eq!(text(&parts, "d03#0"), None);
 
@@ -573,7 +573,7 @@ fn build_seal_reopen_verify_and_query_with_no_server() {
     assert_eq!(shard.manifest.counts.dimensions, Some(3));
 
     // Records answer a citation without any source metadata.
-    let r = shard.record("s1#1").expect("record present");
+    let r = shard.record("s1#1").unwrap().expect("record present");
     assert_eq!(r.source_path, "corpus/s1.md");
     assert!(r.text.contains("washington"));
 
@@ -645,7 +645,7 @@ fn assert_json_artifact(root: &std::path::Path) {
     let store = LocalFileStore::new(root).unwrap();
     let shard =
         OpenShard::open(&store, &id, &ReaderCapabilities::v1(), &Limits::default()).unwrap();
-    let record = shard.record("s1#1").unwrap();
+    let record = shard.record("s1#1").unwrap().unwrap();
     assert_eq!(record.source_id, "s1");
     assert_eq!(record.source_path, "corpus/s1.md");
     assert!(record.text.contains("washington"));
@@ -1005,6 +1005,99 @@ fn diskann_plan() -> ArtifactBuildPlan {
     p
 }
 
+/// Text and full vectors stay in the files, and every answer is the one that
+/// the same artifact gives from memory. The approximate engine may visit other
+/// passages. What it returns has the exact distance.
+#[cfg(feature = "lexical-tantivy")]
+#[test]
+fn an_artifact_in_mapped_files_answers_as_one_in_memory() {
+    use munarium_datastore::lexical::{Demotion, LexicalPlan, PlanTerm};
+    use std::collections::HashMap;
+
+    const COUNT: usize = 1_200;
+    let vector = |n: usize| {
+        let (a, b) = (n as f32 * 2.399, (n % 97) as f32 / 97.0);
+        vec![a.cos() * (1.0 + b), a.sin(), b - 0.5]
+    };
+    let plans = [
+        plan(),
+        #[cfg(feature = "vector-diskann")]
+        diskann_plan(),
+    ];
+    for plan in plans {
+        let exact = plan.vector.as_ref().unwrap().kind == VectorKind::Exact;
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalFileStore::new(dir.path().join("a")).unwrap();
+        let mut writer = ShardWriter::new(Some(3));
+        for n in 0..COUNT {
+            let source = format!("d{:03}", n / 4);
+            let place = ["harbor", "granite", "signal"][n % 3];
+            let text = format!("passage {n} names the {place} of {}", n % 41);
+            let id = format!("{source}#{}", n % 4);
+            writer
+                .add(chunk(&id, &source, (n % 4) as u32, &text, Some(vector(n))))
+                .unwrap();
+        }
+        let sealed = writer.seal(&spec(), &plan, &store).unwrap();
+        sealed.publish_manifest(&store).unwrap();
+        let open = |store: &LocalFileStore| {
+            let (reader, limits) = (ReaderCapabilities::v1(), Limits::default());
+            OpenShard::open(store, &sealed.artifact_id, &reader, &limits).unwrap()
+        };
+        let held = open(&store);
+        let mapped = open(&LocalFileStore::mapped(store.root()).unwrap());
+        if cfg!(unix) {
+            // The cache may remove the files of an artifact that is open.
+            std::fs::remove_dir_all(store.root()).unwrap();
+            assert!(mapped.resident_bytes() < held.resident_bytes() * 2 / 3);
+        }
+
+        let few = held.rows_of(&["d010", "d150", "d299"].map(String::from).into());
+        let (mut same, mut all) = (0, 0);
+        for n in (0..COUNT).step_by(61) {
+            let mut query = vector(n);
+            query[2] += 0.05;
+            let of = |shard: &OpenShard, rows| {
+                let batch = shard.vector_candidates_in(&query, 10, rows);
+                batch.unwrap().candidates
+            };
+            assert_eq!(of(&mapped, Some(&few)), of(&held, Some(&few)));
+            let (found, expected) = (of(&mapped, None), of(&held, None));
+            assert_eq!(found.len(), 10);
+            if exact {
+                assert_eq!(found, expected);
+            }
+            let expected: HashMap<_, _> = expected
+                .into_iter()
+                .map(|c| (c.chunk_id, c.score))
+                .collect();
+            for c in found {
+                all += 1;
+                same += usize::from(expected.get(&c.chunk_id) == Some(&c.score));
+            }
+        }
+        assert!(same * 100 >= all * 95, "{same} of {all}");
+
+        let plan = LexicalPlan {
+            terms: ["harbor", "17"].map(PlanTerm::user).to_vec(),
+            demotions: vec![Demotion {
+                contains: "of 17".into(),
+                multiplier: 0.2,
+            }],
+            ..Default::default()
+        };
+        let words = |shard: &OpenShard| shard.lexical_candidates(&plan, 20).unwrap();
+        assert_eq!(words(&mapped), words(&held));
+        assert_eq!(
+            mapped.record("d150#2").unwrap(),
+            held.record("d150#2").unwrap()
+        );
+        assert!(mapped.record("d300#0").unwrap().is_none());
+        let read = mapped.records().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(read.len(), COUNT);
+    }
+}
+
 #[cfg(feature = "lexical-tantivy")]
 #[cfg(feature = "vector-diskann")]
 #[test]
@@ -1274,8 +1367,8 @@ fn concurrent_generation_build_does_not_change_an_open_pin() {
     )
     .unwrap();
     assert_ne!(old.artifact_id, new.artifact_id);
-    assert!(new.record("s1#0").is_none());
-    assert!(old.record("s1#0").is_some());
+    assert!(new.record("s1#0").unwrap().is_none());
+    assert!(old.record("s1#0").unwrap().is_some());
     thread.join().unwrap();
 }
 

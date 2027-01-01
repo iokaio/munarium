@@ -322,7 +322,8 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_DATASTORE_ARTIFACT_ROOT` | `<LOCAL_ROOT>/l2` | artifact root for the `file` store |
 | `MUNARIUM_DATASTORE_STAGING_ROOT` | `<LOCAL_ROOT>/staging` | where a build assembles an artifact before sealing it (a failed build cleans its own directory) |
 | `MUNARIUM_DATASTORE_L1_HIGH_WATERMARK` / `_LOW_WATERMARK` | 8 GiB / 6 GiB (bytes) | L1 eviction thresholds; a freshly hydrated artifact is never evicted by its own hydration |
-| `MUNARIUM_DATASTORE_L0_OPEN_SHARDS` | `8` | how many shards stay open in memory; raise it when many small collections thrash the default |
+| `MUNARIUM_DATASTORE_L0_OPEN_SHARDS` | `1000` | how many indexes may be open at once; the memory below usually closes one before |
+| `MUNARIUM_DATASTORE_L0_BYTES` | one quarter of `MUNARIUM_REQUEST_MEMORY_BYTES`, at least 256 MiB | memory for open indexes; the one used longest ago is closed first, see [memory of open indexes](docs/guides/datastore.md#memory-of-open-indexes) |
 | `MUNARIUM_DATASTORE_PIN_HORIZON` | derived | seconds a retired index version stays serving-required so a live session's pin still resolves; unset DERIVES it from the session/runbook TTLs plus the recovery margin. With `MUNARIUM_SESSION_IDLE_TTL_SECS=0` (immortal sessions) nothing derivable covers a pin, and the server says so at boot |
 | `MUNARIUM_DATASTORE_ALLOW_SHORT_PIN_HORIZON` | `false` | `true` accepts a horizon below the TTLs in force; otherwise that configuration is refused |
 | `MUNARIUM_DATASTORE_RETIRED_RETENTION` | 2× the derived pin horizon (seconds) | retention policy validated against the configured pin horizon; a lower value is refused. An explicit longer pin horizon does not increase this default, so set retention explicitly as needed |

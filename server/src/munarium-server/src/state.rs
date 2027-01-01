@@ -418,6 +418,7 @@ impl Retrieval {
         config: &Config,
         workers: &crate::lifecycle::Workers,
         metrics: &Arc<crate::metrics::Metrics>,
+        index_memory: u64,
     ) -> Self {
         use munarium_retrieval::RetrievalMode;
         if capabilities.effective_mode != RetrievalMode::Postgres {
@@ -437,7 +438,7 @@ impl Retrieval {
         let parts = match capabilities.effective_mode {
             munarium_retrieval::RetrievalMode::Shadow
             | munarium_retrieval::RetrievalMode::Datastore => {
-                match crate::datastore_serving::DatastoreParts::build(config) {
+                match crate::datastore_serving::DatastoreParts::build(config, index_memory) {
                     Ok(p) => Some(p),
                     Err(why) => {
                         tracing::error!(%why, "datastore infrastructure unavailable");
@@ -1296,8 +1297,14 @@ impl AppState {
                 uuid::Uuid::new_v4().simple()
             ),
         };
-        let retrieval =
-            Retrieval::initialize(datastore_capabilities, stores, &config, &workers, &metrics);
+        let retrieval = Retrieval::initialize(
+            datastore_capabilities,
+            stores,
+            &config,
+            &workers,
+            &metrics,
+            cache_sizes.indexes.limit,
+        );
         if let Some(spool) = retrieval.builder.and_then(|builder| builder.direct_spool) {
             memory
                 .validate_build(spool.bounds().1 as u64)

@@ -860,6 +860,10 @@ fn render_waits_and_caches(
     ] {
         out.push_str(&format!("{size}{{cache=\"{cache}\"}} {bytes}\n"));
     }
+    if let Some(parts) = parts {
+        let open = parts.l0.resident_bytes();
+        out.push_str(&format!("{size}{{cache=\"l0\"}} {open}\n"));
+    }
     if let Some((_, value)) = l1 {
         out.push_str(&format!("{size}{{cache=\"l1\"}} {value}\n"));
     }

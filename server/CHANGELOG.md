@@ -24,6 +24,19 @@ for registry availability, digests and public signing instructions. The detailed
   0145 briefly holds ledger writes. During a rolling update, older instances
   still number in the old way until they stop.
 
+- Open datastore indexes now use much less memory. Text and full
+  vectors stay in the local files, and a short copy of the vectors in memory
+  finds the passages to compare. Scores do not change, and artifacts need no
+  rebuild. A limit for
+  [their memory](docs/guides/datastore.md#memory-of-open-indexes) replaces the
+  limit of eight open indexes. It is one quarter of the request memory, and
+  256 MiB without a container limit, which is too little for large indexes.
+  `MUNARIUM_DATASTORE_L0_BYTES` changes it. `GET /v1/reports/scale` shows it
+  and counts it with the other memory.
+  In the embedded library, `OpenShard::record` and `OpenShard::records` now
+  read from the artifact and return results, and `LocalFileStore::mapped`
+  opens an artifact in this way.
+
 - A runbook run now continues on [another Server](docs/ops/clustering.md#diagnosing-a-crash-orphaned-run)
   if its own stops, loses the database or the caller disconnects. Previously
   the run stayed `running` for good. An interrupted step that needed approval
