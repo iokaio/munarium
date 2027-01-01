@@ -640,44 +640,13 @@ async fn complete_guarded(
     entry.admit(state, tenant, estimated_units).await?;
     // Daily token cap (spending caps, 2026-09-01): reserve BEFORE the
     // provider call at the same estimate the rpm/tpm bucket consumes, settle
-    // to the provider's actual counts after. Keyed per tier — an
-    // explicit-model request names no tier and passes uncapped (this surface
-    // is bearer-authenticated; the demo always sends a tier). The reserve
-    // runs after the rpm/tpm check so a rate-limit refusal never burns cap.
-    let mut cap_reservation = None;
-    if let Some(t) = tier {
-        let limit = entry.doc.spec.budgets.daily_tokens.for_tier(t);
-        match state
-            .budgets()
-            .reserve_estimated(
-                tenant,
-                &entry.doc.metadata.name,
-                t.as_str(),
-                munarium_core::budget::BudgetEstimate {
-                    units: estimated_units,
-                    revision: Some(munarium_core::provider::CompletionEstimate::REVISION),
-                },
-                limit,
-            )
-            .await?
-        {
-            munarium_core::budget::BudgetOutcome::Unlimited => {}
-            munarium_core::budget::BudgetOutcome::Granted(r) => cap_reservation = Some(r),
-            munarium_core::budget::BudgetOutcome::Exhausted {
-                requested,
-                remaining,
-                limit,
-            } => {
-                return Err(KernelError::RateLimited(format!(
-                    "{}provider config '{}' tier '{}' has {remaining} of {limit} daily tokens \
-                     left and this call needs {requested}; the window resets at midnight UTC",
-                    crate::error::DAILY_CAP_PREFIX,
-                    entry.doc.metadata.name,
-                    t.as_str(),
-                )));
-            }
-        }
-    }
+    // to the provider's actual counts after (`crate::daily_spend`). The
+    // reserve runs after the rpm/tpm check so a rate-limit refusal never
+    // burns cap.
+    let reserved = state
+        .daily_spend()
+        .reserve(tenant, &entry.doc, tier, estimate)
+        .await?;
     // ClearView A8/A9: under an MCP tool dispatch, every physical attempt of
     // this completion is reserved against the MCP allowances by the attempt
     // observer, sized by this bound. Native traffic computes nothing here.
@@ -710,36 +679,10 @@ async fn complete_guarded(
         },
     )
     .await;
-    if !admitted {
-        if let Some(r) = cap_reservation.take() {
-            if state.budgets().release(&r).await.is_err() {
-                tracing::warn!("pre-dispatch tier release failed; estimate retained");
-            }
-        }
-    }
-    // Settle complete observed counts; incomplete/unverified usage retains at
-    // least the estimate and its available subtotal. Failure retains the estimate
-    // (the provider may have been reached — spent, never free). A settle
-    // failure must not fail a completion that already happened; the stale
-    // sweep stamps the row later, in the same spent direction.
-    if let Some(r) = &cap_reservation {
-        let accounted = match result.as_ref() {
-            Ok(out) => match estimate.account(out.usage) {
-                Ok(units) => Some(units),
-                Err(e) => {
-                    tracing::warn!(error = %e, "invalid usage total; retaining budget estimate");
-                    None
-                }
-            },
-            Err(_) => None,
-        };
-        if let Err(e) = state
-            .budgets()
-            .settle_with_evidence(r, accounted, result.as_ref().ok().map(|out| out.usage))
-            .await
-        {
-            tracing::warn!(error = %e, "budget settle failed; reservation stands at its estimate");
-        }
+    if admitted {
+        reserved.settle(&result).await;
+    } else {
+        reserved.release().await;
     }
     let family = entry.doc.spec.provider.as_str();
     state.metrics.inc(

@@ -66,6 +66,7 @@ mod console_sessions;
 #[cfg(test)]
 mod crash_recovery;
 mod curation;
+mod daily_spend;
 mod dashboard;
 mod datastore_builds;
 mod datastore_jobs;

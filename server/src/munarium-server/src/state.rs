@@ -504,7 +504,7 @@ struct Documents {
     /// like evidence does: a memory-ledger deployment gets the memory ledger
     /// (single replica by validation, so its mutex is the whole story), a
     /// Postgres deployment shares one table across every replica.
-    budgets: Arc<dyn munarium_core::budget::BudgetStore>,
+    spend: crate::daily_spend::DailySpend,
 }
 
 impl Documents {
@@ -548,7 +548,7 @@ impl Documents {
         Ok(Self {
             sources,
             evidence,
-            budgets,
+            spend: crate::daily_spend::DailySpend::new(budgets),
         })
     }
 
@@ -1252,7 +1252,7 @@ impl AppState {
             inference_settings,
             config.outbound.clone(),
             ledger.pg_pool().cloned(),
-            documents.budgets.clone(),
+            documents.spend.store().clone(),
         ));
         // The outbound rule (1.6.0, S-22), installed at composition. The
         // governed clients take it explicitly; the provider kinds outside the
@@ -1449,7 +1449,12 @@ impl AppState {
 
     /// The daily token budget ledger (spending caps).
     pub fn budgets(&self) -> &Arc<dyn munarium_core::budget::BudgetStore> {
-        &self.documents.budgets
+        self.documents.spend.store()
+    }
+
+    /// The daily token budget around a completion.
+    pub(crate) fn daily_spend(&self) -> &crate::daily_spend::DailySpend {
+        &self.documents.spend
     }
 
     #[cfg(test)]
