@@ -74,9 +74,18 @@ pub(crate) fn turn_top_k(requested: Option<u32>) {
     }
 }
 
-/// Run one request and return the notices it raised. The gRPC bridge enters
-/// the REST router on the same task, so the outer scope keeps them and the
-/// plane that the caller used sends them.
+/// Share the enclosing transport's notices with the dispatch task.
+pub(crate) fn inherit<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    let notices = CURRENT.try_with(Clone::clone).ok();
+    async move {
+        match notices {
+            Some(values) => CURRENT.scope(values, future).await,
+            None => future.await,
+        }
+    }
+}
+
+/// The outermost transport sends all notices, including bridged calls.
 pub(crate) async fn scope<F: Future>(future: F) -> (F::Output, Vec<HeaderValue>) {
     if CURRENT.try_with(|_| ()).is_ok() {
         return (future.await, Vec::new());

@@ -708,7 +708,7 @@ pub async fn capture(
     };
     if durable {
         // The task owns admission and capture even after a client disconnect.
-        tokio::spawn(munarium_providers::request_context::inherit(dispatch))
+        tokio::spawn(dispatch_task(dispatch))
             .await
             .unwrap_or_else(|_| audit_failure())
     } else {
@@ -934,6 +934,48 @@ fn grpc_reject(custom: CustomError) -> axum::http::Response<tonic::body::BoxBody
     custom.to_status().into_http()
 }
 
+// Detached dispatch must see the caller's limit notices and any ticket
+// held by a gRPC upload crossing the REST bridge.
+fn dispatch_task<F: std::future::Future>(
+    future: F,
+) -> impl std::future::Future<Output = F::Output> {
+    use munarium_store_pg::quota;
+    let upload = quota::current();
+    let run = async move {
+        match upload {
+            Some(id) => quota::UPLOAD.scope(id, future).await,
+            None => future.await,
+        }
+    };
+    munarium_providers::request_context::inherit(crate::limit_notice::inherit(run))
+}
+
+// ServerApi bridges through REST, including both response streams.
+// These are the native read RPCs. Budgeted provider calls, runbook steps
+// and new operations take the admission path by default.
+fn grpc_read(path: &str) -> bool {
+    matches!(
+        path,
+        "/mmp.v1.AdminService/ListAccessTokens"
+            | "/mmp.v1.QueryService/GetHead"
+            | "/mmp.v1.QueryService/GetClaim"
+            | "/mmp.v1.QueryService/SliceFacts"
+            | "/mmp.v1.QueryService/GetLineage"
+            | "/mmp.v1.QueryService/ListAnchors"
+            | "/mmp.v1.QueryService/ListPromises"
+            | "/mmp.v1.QueryService/ComposeContext"
+            | "/mmp.v1.QueryService/CounterTotals"
+            | "/mmp.v1.QueryService/ListDigests"
+            | "/mmp.v1.RetrievalService/GetIndexVersion"
+            | "/mmp.v1.RetrievalService/ListCollections"
+            | "/mmp.v1.RetrievalService/GetCollection"
+            | "/mmp.v1.RunbookService/GetRun"
+            | "/mmp.v1.RunbookService/ListRunbooks"
+            | "/mmp.v1.RunbookService/GetRunbookInfo"
+            | "/mmp.v1.SessionService/GetSession"
+    )
+}
+
 impl<S> tower::Service<axum::http::Request<tonic::body::BoxBody>> for GrpcCapture<S>
 where
     S: tower::Service<
@@ -943,7 +985,7 @@ where
         + Send
         + 'static,
     S::Future: Send + 'static,
-    S::Error: Send,
+    S::Error: Send + 'static,
 {
     type Response = S::Response;
     type Error = S::Error;
@@ -1110,58 +1152,96 @@ where
                 "/mmp.v1.IngestService/PutSource" => Some(Payload::Source),
                 _ => None,
             };
-            let response = if let Some(mode) = mode.filter(|_| count) {
-                let (req, upload) = match wrap(&state, req, mode).await {
-                    Ok(pair) => pair,
+            let (req, upload) = if let Some(mode) = mode.filter(|_| count) {
+                match wrap(&state, req, mode).await {
+                    Ok((req, upload)) => (req, Some(upload)),
                     Err(e) => return Ok(e.into_http()),
-                };
-                upload.run(inner.call(req).instrument(span)).await?
+                }
             } else {
-                inner.call(req).instrument(span).await?
+                (req, None)
             };
-
-            // Session/runbook attribution rides the response extensions —
-            // the same channel the REST handlers use (the gRPC session
-            // twins insert an InteractionMeta; everything else defaults).
-            let meta = response
-                .extensions()
-                .get::<InteractionMeta>()
-                .cloned()
-                .unwrap_or_default();
-
-            // Trailers-only errors surface grpc-status in the response
-            // HEADERS; a successful unary call carries status 0 in the
-            // TRAILERS, which only arrive at end-of-stream. Since
-            // 2026-08-18 the body wrapper below awaits them, so the
-            // interaction row records the REAL final status (through
-            // v0.1.2 this layer recorded NULL for every completed stream —
-            // the documented caveat, now retired).
-            let header_status = response
-                .headers()
-                .get("grpc-status")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<i32>().ok());
-
-            let record = InteractionRecord {
-                tenant_id,
-                uid,
-                session_id: meta.session_id,
-                request_id,
-                plane: "grpc",
-                method: path.clone(),
-                route_template: None,
-                runbook_ref: meta.runbook_ref,
-                collection_ids: meta.collection_ids,
-                token_jti,
-                request: meta
-                    .filter
-                    .map(|filter| serde_json::json!({"filter":filter})),
-                response: None,
-                status: header_status,
-                latency_ms: 0, // measured at stream end by the wrapper
+            let ticket = if state.pg_pool().is_some()
+                && method.is_some()
+                && path != "/mmp.v1.ProviderService/ProviderHealth"
+            {
+                let row = InteractionRecord {
+                    tenant_id: tenant_id.clone(),
+                    uid: uid.clone(),
+                    request_id: request_id.clone(),
+                    plane: "grpc",
+                    method: path.clone(),
+                    session_id: None,
+                    route_template: None,
+                    runbook_ref: None,
+                    collection_ids: None,
+                    token_jti: None,
+                    request: None,
+                    response: None,
+                    status: None,
+                    latency_ms: 0,
+                };
+                match interactions::Ticket::begin(&state, row, !grpc_read(&path)).await {
+                    Ok(ticket) => Some(ticket),
+                    Err(e) => {
+                        if let Some(upload) = upload {
+                            upload.finish().await;
+                        }
+                        return Ok(grpc_reject(e));
+                    }
+                }
+            } else {
+                None
             };
-            Ok(response.map(|inner| {
-                tonic::body::BoxBody::new(GrpcStatusCapture {
+            let durable = ticket.is_some();
+            let dispatch = async move {
+                let _admission = _permit;
+                let call = inner.call(req).instrument(span);
+                let response = match upload {
+                    Some(upload) => upload.run(call).await?,
+                    None => call.await?,
+                };
+                // Session/runbook attribution rides the response extensions —
+                // the same channel the REST handlers use (the gRPC session
+                // twins insert an InteractionMeta; everything else defaults).
+                let meta = response
+                    .extensions()
+                    .get::<InteractionMeta>()
+                    .cloned()
+                    .unwrap_or_default();
+
+                // Trailers-only errors surface grpc-status in the response
+                // HEADERS; a successful unary call carries status 0 in the
+                // TRAILERS, which only arrive at end-of-stream. Since
+                // 2026-08-18 the body wrapper below awaits them, so the
+                // interaction row records the REAL final status (through
+                // v0.1.2 this layer recorded NULL for every completed stream —
+                // the documented caveat, now retired).
+                let header_status = response
+                    .headers()
+                    .get("grpc-status")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<i32>().ok());
+
+                let record = InteractionRecord {
+                    tenant_id,
+                    uid,
+                    session_id: meta.session_id,
+                    request_id,
+                    plane: "grpc",
+                    method: path.clone(),
+                    route_template: None,
+                    runbook_ref: meta.runbook_ref,
+                    collection_ids: meta.collection_ids,
+                    token_jti,
+                    request: meta
+                        .filter
+                        .map(|filter| serde_json::json!({"filter":filter})),
+                    response: None,
+                    status: header_status,
+                    latency_ms: 0, // measured at stream end by the wrapper
+                };
+                let (parts, inner) = response.into_parts();
+                let capture = GrpcStatusCapture {
                     inner,
                     state,
                     record: Some(record),
@@ -1169,8 +1249,25 @@ where
                     started,
                     trailer_status: None,
                     _hold: hold,
-                })
-            }))
+                };
+                let body = match ticket {
+                    Some(ticket) => match capture.committed(ticket).await {
+                        Ok(body) => body,
+                        Err(error) => return Ok(error.into_http()),
+                    },
+                    None => tonic::body::BoxBody::new(capture),
+                };
+                Ok(axum::http::Response::from_parts(parts, body))
+            };
+            if durable {
+                tokio::spawn(dispatch_task(dispatch))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Ok(tonic::Status::internal("audit outcome unknown").into_http())
+                    })
+            } else {
+                dispatch.await
+            }
         })
     }
 }
@@ -1178,9 +1275,8 @@ where
 /// Awaits the response stream to its end so the interaction row and the RED
 /// metrics carry the REAL final gRPC status: trailers-only errors already
 /// sat in the headers, but a success's `grpc-status: 0` rides the trailers.
-/// Completion fires from `Drop`, which covers every exit — normal
-/// end-of-stream, transport error, and a peer that vanishes mid-stream
-/// (recorded with whatever status was seen by then).
+/// Durable capture drains the unary body before delivery. Drop covers
+/// legacy calls, including clients that leave before the trailers.
 struct GrpcStatusCapture {
     _hold: crate::grpc_body::Hold,
     inner: tonic::body::BoxBody,
@@ -1235,11 +1331,40 @@ impl http_body::Body for GrpcStatusCapture {
     }
 }
 
-impl Drop for GrpcStatusCapture {
-    fn drop(&mut self) {
-        let Some(mut record) = self.record.take() else {
-            return;
-        };
+impl GrpcStatusCapture {
+    // Native methods have unary responses, including client-streaming
+    // uploads. Keep the charged frames and trailers until the commit.
+    async fn committed(
+        mut self,
+        ticket: interactions::Ticket,
+    ) -> Result<tonic::body::BoxBody, tonic::Status> {
+        use http_body_util::BodyExt;
+        let mut frames = Vec::new();
+        while let Some(frame) = self.frame().await {
+            match frame {
+                Ok(frame) => frames.push(Ok(frame)),
+                Err(status) => {
+                    self.trailer_status = Some(status.code() as i32);
+                    frames.push(Err(status));
+                    break;
+                }
+            }
+        }
+        if let Some(row) = self.finish() {
+            if !ticket.complete(row).await {
+                return Err(tonic::Status::internal("audit outcome unknown"));
+            }
+        }
+        if frames.is_empty() {
+            return Ok(tonic::body::empty_body());
+        }
+        Ok(tonic::body::BoxBody::new(http_body_util::StreamBody::new(
+            tokio_stream::iter(frames),
+        )))
+    }
+
+    fn finish(&mut self) -> Option<InteractionRecord> {
+        let mut record = self.record.take()?;
         record.latency_ms = self.started.elapsed().as_millis().min(i32::MAX as u128) as i32;
         // Trailer status wins (it is the final word); header status covers
         // trailers-only rejections; a stream dropped before its trailers
@@ -1276,8 +1401,14 @@ impl Drop for GrpcStatusCapture {
             crate::metrics::labels(&[("plane", "grpc"), ("route", route)]),
             record.latency_ms as f64 / 1e3,
         );
-        if !unmatched {
-            interactions::record(&self.state, record);
+        (!unmatched || crate::audit_export::known_grpc(&self.route)).then_some(record)
+    }
+}
+
+impl Drop for GrpcStatusCapture {
+    fn drop(&mut self) {
+        if let Some(row) = self.finish() {
+            interactions::record(&self.state, row)
         }
     }
 }
@@ -1444,6 +1575,73 @@ mod tests {
         assert_eq!(refusal.status(), 503);
         assert_eq!(refusal.headers()["retry-after"], "1");
         assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn grpc_audit_commits_before_unary_delivery() {
+        use http_body_util::BodyExt;
+        let (_db, cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        let state = AppState::new(cfg).await.unwrap();
+        let pool = state.pg_pool().unwrap();
+        let db = pool.clone();
+        let svc = tower::service_fn(move |_: axum::http::Request<tonic::body::BoxBody>| {
+            let db = db.clone();
+            async move {
+                let n: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM interaction_admissions
+                    WHERE uid='rpc-audit' AND plane='grpc'",
+                )
+                .fetch_one(&db)
+                .await
+                .unwrap();
+                assert_eq!(n, 1);
+                crate::limit_notice::search_top_k(Some(0));
+                let mut trailers = axum::http::HeaderMap::new();
+                trailers.insert("grpc-status", "0".parse().unwrap());
+                let frames = tokio_stream::iter([
+                    Ok(http_body::Frame::data(bytes::Bytes::from_static(b"answer"))),
+                    Ok(http_body::Frame::trailers(trailers)),
+                ]);
+                let body = tonic::body::BoxBody::new(http_body_util::StreamBody::new(frames));
+                Ok::<_, std::convert::Infallible>(axum::http::Response::new(body))
+            }
+        });
+        let layer = GrpcCaptureLayer {
+            state: state.clone(),
+        };
+        let invoke = || {
+            tower::Layer::layer(&layer, svc.clone()).oneshot(
+                axum::http::Request::post("/mmp.v1.CommandService/CreateVersion")
+                    .header("munarium-uid", "rpc-audit")
+                    .header("content-type", "application/grpc")
+                    .body(tonic::body::empty_body())
+                    .unwrap(),
+            )
+        };
+        let response = invoke().await.unwrap();
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM interactions WHERE plane='grpc'
+            AND uid='rpc-audit' AND status=0",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 1);
+        assert!(response.headers().contains_key(crate::limit_notice::HEADER));
+        let data = response.into_body().collect().await.unwrap();
+        assert_eq!(data.trailers().unwrap()["grpc-status"], "0");
+        assert_eq!(&data.to_bytes()[..], b"answer");
+        let budget = &state.audit_memory;
+        let _busy = budget
+            .reserve_exact(
+                (budget.limit - budget.current.load(std::sync::atomic::Ordering::Relaxed)) as usize,
+            )
+            .unwrap();
+        let refusal = invoke().await.unwrap();
+        assert_eq!(refusal.headers()["grpc-status"], "8");
     }
 
     fn test_config() -> Config {
