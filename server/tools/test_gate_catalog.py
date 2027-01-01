@@ -26,6 +26,7 @@ from gate_catalog import (
     check_crate_table,
     crate_table,
     dependency_names,
+    destructive_ddl,
     execute,
     load,
 )
@@ -705,6 +706,65 @@ class CatalogTests(unittest.TestCase):
             "    ADD CONSTRAINT example_kind CHECK (kind IN ('a', 'b'));"
         )
         boundaries("migrations", self.root)
+
+    def test_migration_allows_multiple_check_replacements_in_one_alter(self):
+        sql = """
+            ALTER TABLE example
+                DROP CONSTRAINT size_check,
+                ADD CONSTRAINT size_check CHECK (octet_length(payload) <= 134217728),
+                DROP CONSTRAINT kind_check,
+                ADD CONSTRAINT kind_check CHECK (kind IN ('a', 'b'));
+        """
+        self.assertFalse(destructive_ddl(sql))
+        self.assertFalse(destructive_ddl("DO $$ BEGIN " + sql + " END $$;"))
+
+    def test_migration_checks_each_drop_and_its_replacement(self):
+        drop = "ALTER TABLE t DROP CONSTRAINT c"
+        check = "ADD CONSTRAINT c CHECK (a IN (1, 2))"
+        for sql in (
+            "ALTER TABLE t ADD COLUMN a TEXT, DROP COLUMN b;",
+            "ALTER TABLE t ADD COLUMN a TEXT, DROP b;",
+            "ALTER TABLE t ADD COLUMN a TEXT, ALTER COLUMN b DROP NOT NULL;",
+            f"{drop}; SELECT 1 AS \"; ALTER TABLE t {check};\";",
+            f"{drop}; /* outer /* inner */ ALTER TABLE t {check}; */",
+            f"{drop}, ADD CONSTRAINT other CHECK (true);",
+            f"{drop}, ADD CONSTRAINT c UNIQUE (a);",
+            f"{drop}, ADD CONSTRAINT c PRIMARY KEY (a);",
+            f"{drop}, ADD CONSTRAINT c FOREIGN KEY (a) REFERENCES t (a);",
+            f"{drop}, ADD CONSTRAINT c EXCLUDE (a WITH =);",
+            f"ALTER TABLE t DROP CONSTRAINT IF EXISTS c, {check};",
+            f"{drop}, DROP CONSTRAINT d, {check}, ADD CONSTRAINT d CHECK (true);",
+            f"{drop}, ADD COLUMN b TEXT, {check};",
+            f"{drop}, {check} NOT VALID;",
+            'ALTER TABLE t DROP CONSTRAINT "c", ADD CONSTRAINT "c" CHECK (true);',
+            f"{drop}, {check}; ALTER TABLE other DROP CONSTRAINT c;",
+            f"{drop}, {check}; DROP TABLE other;",
+            "ALTER TABLE t ADD COLUMN a TEXT, DROP CONSTRAINT c;",
+            f"{drop}; ALTER TABLE other {check};",
+            f"{drop}; ALTER TABLE t ADD CONSTRAINT other CHECK (true);",
+            f"{drop}; ALTER TABLE t ADD CONSTRAINT c UNIQUE (a);",
+            f"{drop}; -- ALTER TABLE t {check};",
+            f"{drop}; /* ALTER TABLE t {check}; */",
+            f"{drop}; SELECT 'ALTER TABLE t {check};';",
+            f"{drop}; SELECT $tag$ALTER TABLE t {check};$tag$;",
+            f"{drop}, {check}, DROP COLUMN b;",
+            f"{drop}, DROP CONSTRAINT d, {check};",
+            f"{drop}; ALTER TABLE t DROP CONSTRAINT d; ALTER TABLE t {check};",
+            "DO LANGUAGE plpgsql $$ BEGIN ALTER TABLE t DROP COLUMN a; END $$;",
+            "DO /* c */ $$ BEGIN ALTER TABLE t DROP COLUMN a; END $$;",
+            "DO 'BEGIN ALTER TABLE t DROP COLUMN a; END';",
+            "DO $$ BEGIN EXECUTE 'ALTER TABLE t DROP COLUMN a'; END $$;",
+            "DO $$ BEGIN EXECUTE format('ALTER TABLE %I DROP COLUMN a', x); END $$;",
+            "CREATE FUNCTION f() RETURNS void AS $$ BEGIN ALTER TABLE t DROP COLUMN a; "
+            "END $$ LANGUAGE plpgsql; SELECT f();",
+            r"SELECT E'it\'s'; ALTER TABLE t DROP COLUMN a; SELECT 'x';",
+            "SELECT $q$DROP TABLE t$q$;",
+            "SELECT 'ALTER TABLE t DROP a';",
+            r"SELECT E'it\'s';",
+            f"DO $$ BEGIN {drop}; END $$;",
+        ):
+            with self.subTest(sql=sql):
+                self.assertTrue(destructive_ddl(sql))
 
     def test_missing_source_is_not_success(self):
         for kind in ("retrieval", "migrations"):

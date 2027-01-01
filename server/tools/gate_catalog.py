@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from check_retention_inventory import split_fields
+
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = Path(__file__).with_name("gate-catalog.json")
 CRATE_TABLE = "server/docs/concepts/architecture.md"
@@ -241,27 +243,75 @@ def boundaries(kind, root=ROOT, run=subprocess.run):
                 raise ValueError(f"destructive DDL: {path.relative_to(root)}")
 
 
-ALTER_TABLE = r"alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?"
+ALTER_TABLE = r"\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?"
+SQL_LITERAL = re.compile(
+    r"""--[^\n]*|/\*.*?\*/|"(?:[^"]|"")*"|'(?:''|[^'])*'|"""
+    r"(?P<do>\bdo\s+)?(?P<tag>\$\w*\$)(?P<body>.*?)(?P=tag)",
+    re.I | re.S,
+)
+DROP_CONSTRAINT = re.compile(r"drop\s+constraint\s+(?P<optional>if\s+exists\s+)?(\w+)", re.I)
+ADD_CHECK = re.compile(r"add\s+constraint\s+(\w+)\s+check\s*\(.+\)", re.I | re.S)
 
 
 def destructive_ddl(sql):
-    """Whether a migration drops a table, a column or an unreplaced constraint.
+    """Check static migration DDL, including the executable DO blocks in 0082.
 
-    Dropping a CHECK or other constraint is allowed only when the same migration
-    adds a constraint to the same table, which is how PostgreSQL widens a
-    constraint. Every other `ALTER TABLE ... DROP` counts as destructive.
+    Within a multi-action ALTER, each drop needs an adjacent same-name CHECK.
+    Standalone constraint drops can be replaced later in the same migration.
     """
-    flags = re.IGNORECASE | re.MULTILINE
-    if re.search(r"^\s*drop\s+(table|column)\b", sql, flags):
+    blocks = []
+    unsupported = False
+
+    def mask(match):
+        nonlocal unsupported
+        text = match[0]
+        if text.startswith(("/*", "--")):
+            # Nested block comments are outside the migration dialect.
+            if text.startswith("/*") and "/*" in text[2:]:
+                unsupported = True
+        elif match["do"]:
+            blocks.append(match["body"])
+        elif "\\'" in text or re.search(
+            r"\bdrop\s+(table|column)\b|\balter\s+table\b[^;]*\bdrop\b", text, re.I
+        ):
+            # Never lose a potential drop in opaque code (functions, EXECUTE)
+            # or trust the token boundaries of a backslash-escaped quote.
+            unsupported = True
+        return '""' if text.startswith('"') else " "
+
+    code = SQL_LITERAL.sub(mask, sql)
+    if unsupported or any(destructive_ddl(block) for block in blocks):
         return True
-    for match in re.finditer(ALTER_TABLE + r"(\S+)\s+drop\s+(\w+)", sql, flags):
-        table, kind = match.group(1), match.group(2).lower()
-        if kind != "constraint":
-            return True
-        replacement = ALTER_TABLE + re.escape(table) + r"\s+add\s+constraint\b"
-        if not re.search(replacement, sql, flags):
-            return True
-    return False
+    if re.search(r"\bdrop\s+(table|column)\b", code, re.I):
+        return True
+
+    pending = set()
+    for statement in code.split(";"):
+        alter = re.search(ALTER_TABLE + r"(\S+)\s+(.+)", statement, re.I | re.S)
+        if not alter:
+            continue
+        table = alter[1].lower()
+        actions = split_fields(alter[2])
+        for index, action in enumerate(actions):
+            add = ADD_CHECK.fullmatch(action)
+            if add:
+                pending.discard((table, add[1].lower()))
+            if not re.search(r"\bdrop\b", action, re.I):
+                continue
+            drop = DROP_CONSTRAINT.fullmatch(action)
+            if not drop or '"' in table:
+                return True
+            key = (table, drop[2].lower())
+            if key in pending:
+                return True
+            if len(actions) > 1:
+                if drop["optional"] or index + 1 == len(actions):
+                    return True
+                replacement = ADD_CHECK.fullmatch(actions[index + 1])
+                if not replacement or replacement[1].lower() != key[1]:
+                    return True
+            pending.add(key)
+    return bool(pending)
 
 
 def main():
