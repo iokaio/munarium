@@ -94,17 +94,39 @@ public interface IQueryPlane
 /// the transport can retry a transient failure with a fresh sequence.</summary>
 public delegate IAsyncEnumerable<ReadOnlyMemory<byte>> ChunkSource();
 
+/// <summary>Everything an upload states about its path. Each upload replaces
+/// all of it.</summary>
+public sealed record SourceMeta
+{
+    /// <summary>Hex sha-256, verified before commit. Empty = not declared.</summary>
+    public string DeclaredSha256 { get; init; } = "";
+    public string? MediaType { get; init; }
+    /// <summary>Identity and storage path. The Server requires it.</summary>
+    public string? Filename { get; init; }
+    public string? ShapeRef { get; init; }
+    /// <summary>Calendar date of the document, YYYY-MM-DD. An upload without
+    /// one removes a date that an earlier upload of this path stated.</summary>
+    public string? DocumentDate { get; init; }
+}
+
 /// <summary>Content-addressed source intake.</summary>
 public interface IIngestPlane
 {
     /// <summary>Upload source bytes. The source is a FACTORY, not a sequence:
     /// uploads are idempotent by content address, so a transient failure is
     /// safe to retry — and retrying needs a fresh sequence. Re-uploading known
-    /// bytes returns AlreadyExisted = true.</summary>
+    /// bytes with the same document date returns AlreadyExisted = true.</summary>
     Task<PutSourceResult> PutSourceAsync(
         ChunkSource chunks, string declaredSha256 = "",
         string? mediaType = null, string? filename = null, string? shapeRef = null,
         CancellationToken ct = default);
+
+    /// <summary>The same upload with a document date.</summary>
+    Task<PutSourceResult> PutSourceAsync(
+        ChunkSource chunks, SourceMeta meta, CancellationToken ct = default) =>
+        meta.DocumentDate is null
+            ? PutSourceAsync(chunks, meta.DeclaredSha256, meta.MediaType, meta.Filename, meta.ShapeRef, ct)
+            : throw new UnsupportedTransportException("this ingest plane does not carry a document date");
 
     Task<RecordIngestResult> RecordIngestAsync(
         string versionId, string contentHash, string? shapeRef = null,

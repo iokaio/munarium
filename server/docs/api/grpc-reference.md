@@ -687,6 +687,7 @@ Use ServerApiService for new operations.
 | 2 | media_type | string |  |
 | 3 | filename | string |  |
 | 4 | shape_ref | string |  |
+| 5 | document_date | string | Calendar date of the document, YYYY-MM-DD. Empty = none was stated. Every upload states all metadata, so an empty value removes an earlier date. |
 
 ### message PutSourceResponse
 
@@ -694,8 +695,10 @@ Use ServerApiService for new operations.
 |---|---|---|---|
 | 1 | content_hash | string | integrity of the stored bytes |
 | 2 | bytes_len | uint64 |  |
-| 3 | already_existed | bool | True only when this path already held these exact bytes; re-putting a path with new content is an update and reports false. |
+| 3 | already_existed | bool | True only when this path already held these exact bytes with the same document date; new content or another date is an update, reported as false. |
 | 4 | source_id | string | stable identity, derived from the logical path |
+| 5 | document_date | string | the date stored with the source; empty = none |
+| 6 | document_date_removed | bool | True when the path had a document date and this upload stated none. |
 
 ### message RecordIngestRequest
 
@@ -722,6 +725,7 @@ Use ServerApiService for new operations.
 | 3 | content | bytes |  |
 | 4 | sha256 | string | optional declared hash, verified before commit |
 | 5 | collections | repeated string | Explicit collection names to bind into; empty = auto-bind via the declarative sources: matchers of every reachable active runbook. |
+| 6 | document_date | string | Calendar date of the document, YYYY-MM-DD. Empty = none was stated, which removes a date that an earlier upload of this path stated. |
 
 ### message IngestFilesRequest
 
@@ -739,6 +743,8 @@ Use ServerApiService for new operations.
 | 4 | existed | bool | true only on a genuine idempotent replay |
 | 5 | bound_to | repeated string |  |
 | 6 | error | string | empty = success |
+| 7 | document_date | string | the date stored with the source; empty = none |
+| 8 | document_date_removed | bool | True when the path had a document date and this upload stated none. |
 
 ### message IngestFilesResponse
 
@@ -1714,7 +1720,7 @@ Authentication, uid and idempotency-key use normal gRPC metadata, never here.
 | 2 | query_parameters | repeated ServerApiParameter |  |
 | 3 | body | bytes |  |
 | 4 | content_type | string | Empty chooses the operation's declared request media type. |
-| 5 | source_headers | repeated ServerApiRequest.SourceHeadersEntry | Only x-filename, x-content-sha256 and x-shape-ref are accepted. |
+| 5 | source_headers | repeated ServerApiRequest.SourceHeadersEntry | Only x-filename, x-content-sha256, x-shape-ref and x-document-date are accepted. |
 
 ### message ServerApiParameter
 

@@ -764,6 +764,9 @@ impl IngestPlane for RestTransport {
             if let Some(s) = &meta.shape_ref {
                 req = req.header("x-shape-ref", s);
             }
+            if let Some(date) = &meta.document_date {
+                req = req.header("x-document-date", date);
+            }
             let outcome = match req.body(body).send().await {
                 Ok(resp) => Self::decode_attempt(resp).await,
                 Err(e) => Err(Self::transport_err(e).into()),

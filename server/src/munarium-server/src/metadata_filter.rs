@@ -2,7 +2,7 @@
 //! Request validation shared by search, turns and governed collection questions.
 use crate::settings::values;
 use munarium_core::{KernelError::InvalidInput, Result};
-use munarium_retrieval::inference::DocumentFilter;
+use munarium_retrieval::{inference::DocumentFilter, DocumentDates};
 use serde_json::Value;
 
 #[derive(Clone, Default)]
@@ -73,10 +73,9 @@ fn parse_bounded(value: &Value, scope: Scope, count: usize, bytes: usize) -> Res
                         .into(),
                 ))
             }
-            "document_date" | "document_dates" => {
-                return Err(InvalidInput(format!(
-                    "filter.{key} cannot be applied: document dates are not stored in the index"
-                )))
+            "document_date" => {
+                documents.dates = Some(dates(value)?);
+                continue;
             }
             _ => return Err(InvalidInput(format!("unknown filter member {key}"))),
         }
@@ -118,6 +117,41 @@ fn parse_bounded(value: &Value, scope: Scope, count: usize, bytes: usize) -> Res
     Ok(result)
 }
 
+/// An inclusive range of document dates, open at one end at most.
+fn dates(value: &Value) -> Result<DocumentDates> {
+    let range = value.as_object().filter(|o| !o.is_empty()).ok_or_else(|| {
+        InvalidInput("filter.document_date requires an object with from, to or both".into())
+    })?;
+    let mut dates = DocumentDates::default();
+    for (key, value) in range {
+        let bound = match key.as_str() {
+            "from" => &mut dates.from,
+            "to" => &mut dates.to,
+            _ => {
+                return Err(InvalidInput(format!(
+                    "unknown filter.document_date member {key}"
+                )))
+            }
+        };
+        let text = value
+            .as_str()
+            .filter(|text| munarium_core::sources::is_calendar_date(text))
+            .ok_or_else(|| {
+                InvalidInput(format!(
+                    "filter.document_date.{key} must be a calendar date written YYYY-MM-DD"
+                ))
+            })?;
+        *bound = Some(text.to_owned());
+    }
+    // Text order is date order in this fixed form.
+    if matches!((&dates.from, &dates.to), (Some(from), Some(to)) if from > to) {
+        return Err(InvalidInput(
+            "filter.document_date.from must not be after filter.document_date.to".into(),
+        ));
+    }
+    Ok(dates)
+}
+
 pub(crate) fn wire(text: &str) -> Result<Option<Value>> {
     if text.is_empty() {
         return Ok(None);
@@ -144,6 +178,10 @@ mod tests {
             json!({"publication_ids":["p"]}),
             json!({"unknown":["x"]}),
             json!({"document_date":{"from":"2026-01-01","until":"2025-01-01"}}),
+            json!({"document_date":{"from":"2026-01-02","to":"2026-01-01"}}),
+            json!({"document_date":{"to":"2025-02-29"}}),
+            json!({"document_date":{}}),
+            json!({"document_dates":{"from":"2026-01-01"}}),
         ] {
             assert!(
                 parse_bounded(&value, Scope::Documents, 1, 3).is_err(),

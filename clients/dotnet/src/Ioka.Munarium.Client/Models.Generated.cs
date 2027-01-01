@@ -413,6 +413,7 @@ public sealed record BulkFileErrorDto
 public sealed record BulkManifestEntry
 {
     [JsonPropertyName("bytes_len")] public required ulong BytesLen { get; init; }
+    [JsonPropertyName("document_date")] public string? DocumentDate { get; init; }
     [JsonPropertyName("filename")] public required string Filename { get; init; }
     [JsonPropertyName("media_type")] public required string MediaType { get; init; }
     [JsonPropertyName("sha256")] public required string Sha256 { get; init; }
@@ -1631,6 +1632,7 @@ public sealed record IngestFileRequest
 {
     [JsonPropertyName("collections")] public List<string>? Collections { get; init; }
     [JsonPropertyName("content_base64")] public required string ContentBase64 { get; init; }
+    [JsonPropertyName("document_date")] public string? DocumentDate { get; init; }
     [JsonPropertyName("filename")] public required string Filename { get; init; }
     [JsonPropertyName("media_type")] public required string MediaType { get; init; }
     [JsonPropertyName("sha256")] public string? Sha256 { get; init; }
@@ -1640,6 +1642,8 @@ public sealed record IngestFileRequest
 public sealed record IngestResultDto
 {
     [JsonPropertyName("bound_to")] public required List<string> BoundTo { get; init; }
+    [JsonPropertyName("document_date")] public string? DocumentDate { get; init; }
+    [JsonPropertyName("document_date_removed")] public bool? DocumentDateRemoved { get; init; }
     [JsonPropertyName("error")] public string? Error { get; init; }
     [JsonPropertyName("existed")] public required bool Existed { get; init; }
     [JsonPropertyName("filename")] public required string Filename { get; init; }
@@ -2174,6 +2178,8 @@ public sealed record PutSourceResponse
     [JsonPropertyName("already_existed")] public required bool AlreadyExisted { get; init; }
     [JsonPropertyName("bytes_len")] public required ulong BytesLen { get; init; }
     [JsonPropertyName("content_hash")] public required string ContentHash { get; init; }
+    [JsonPropertyName("document_date")] public string? DocumentDate { get; init; }
+    [JsonPropertyName("document_date_removed")] public bool? DocumentDateRemoved { get; init; }
     [JsonPropertyName("source_id")] public required string SourceId { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
@@ -2687,6 +2693,7 @@ public sealed record SourceInfoDto
     [JsonPropertyName("bytes_len")] public required ulong BytesLen { get; init; }
     [JsonPropertyName("content_hash")] public required string ContentHash { get; init; }
     [JsonPropertyName("created_at")] public required string CreatedAt { get; init; }
+    [JsonPropertyName("document_date")] public string? DocumentDate { get; init; }
     [JsonPropertyName("extraction_method")] public string? ExtractionMethod { get; init; }
     [JsonPropertyName("extraction_status")] public string? ExtractionStatus { get; init; }
     [JsonPropertyName("filename")] public required string Filename { get; init; }

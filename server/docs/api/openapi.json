@@ -4354,7 +4354,7 @@
         "tags": [
           "ingest"
         ],
-        "summary": "POST /v1/ingest/bulk/{bulk_id}/complete — finalize: verifies every\nmanifest entry is present in `sources` with its declared hash.",
+        "summary": "POST /v1/ingest/bulk/{bulk_id}/complete — finalize: verifies every\nmanifest entry is present in `sources` with its declared hash and date.",
         "operationId": "bulk_complete",
         "parameters": [
           {
@@ -7604,7 +7604,7 @@
         "tags": [
           "ingest"
         ],
-        "summary": "Upload current source bytes by tenant and logical path. The server verifies\nX-Content-Sha256 (when present) before commit; re-upload replaces the bytes.",
+        "summary": "Upload current source bytes by tenant and logical path. The server verifies\nX-Content-Sha256 (when present) before commit; re-upload replaces the bytes\nand all metadata. An upload without X-Document-Date removes an earlier date.",
         "operationId": "put_source",
         "parameters": [
           {
@@ -7635,6 +7635,18 @@
             "name": "X-Shape-Ref",
             "in": "header",
             "description": "shape binding for later chunking",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "X-Document-Date",
+            "in": "header",
+            "description": "calendar date of the document, YYYY-MM-DD; omit it when none is known",
             "required": false,
             "schema": {
               "type": [
@@ -10449,7 +10461,7 @@
       },
       "BulkManifestEntry": {
         "type": "object",
-        "description": "One manifest entry: what the client intends to upload. `sha256` is the\ndeclared content hash (hex) verified against every received chunk file;\nthe diff against already-stored sources also compares it, so an identical\nre-run needs no bytes at all.",
+        "description": "One manifest entry: what the client intends to upload. `sha256` is the\ndeclared content hash (hex) verified against every received chunk file;\nthe diff against already-stored sources also compares it, so an identical\nre-run needs no bytes at all. An entry with another document date, or with\nnone where the source has one, owes its file again.",
         "required": [
           "filename",
           "sha256",
@@ -10461,6 +10473,13 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "document_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Calendar date of the document, `YYYY-MM-DD`. The chunk file must state\nthe same date."
           },
           "filename": {
             "type": "string"
@@ -11613,7 +11632,7 @@
               "object",
               "null"
             ],
-            "description": "Optional publication_ids, source_path_prefixes and media_types. Match any value in each list and all supplied keys."
+            "description": "Optional publication_ids, source_path_prefixes, media_types and an inclusive document_date range. Match any value in each list and all supplied keys."
           },
           "question": {
             "type": "string"
@@ -14784,6 +14803,13 @@
           "content_base64": {
             "type": "string"
           },
+          "document_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Calendar date of the document, `YYYY-MM-DD`, as the caller knows it.\nNothing else supplies it. Every upload states all metadata of its path:\nwithout this field an earlier date is removed, and the result says so."
+          },
           "filename": {
             "type": "string"
           },
@@ -14813,6 +14839,17 @@
             },
             "description": "Collections this file is now bound to (from this call)."
           },
+          "document_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The calendar date stored with the source. Absent = none was stated."
+          },
+          "document_date_removed": {
+            "type": "boolean",
+            "description": "`true` when the path had a document date and this upload stated none,\nso that the date is gone. Absent otherwise."
+          },
           "error": {
             "type": [
               "string",
@@ -14821,7 +14858,7 @@
           },
           "existed": {
             "type": "boolean",
-            "description": "True only when this path already held these exact bytes — a genuine\nidempotent replay. Re-uploading a path with NEW content reports false,\nbecause a rebuild is now owed."
+            "description": "True only when this path already held these exact bytes with the same\ndocument date — a genuine idempotent replay. Re-uploading a path with\nNEW content or another date reports false, because a rebuild is now owed."
           },
           "filename": {
             "type": "string"
@@ -16759,7 +16796,7 @@
         "properties": {
           "already_existed": {
             "type": "boolean",
-            "description": "True only when this path already held these exact bytes. Re-uploading\na path with NEW content is an update, and reports false."
+            "description": "True only when this path already held these exact bytes with the same\ndocument date. Re-uploading a path with NEW content or another date is\nan update, and reports false."
           },
           "bytes_len": {
             "type": "integer",
@@ -16769,6 +16806,17 @@
           "content_hash": {
             "type": "string",
             "description": "hex sha-256 — integrity of the stored bytes."
+          },
+          "document_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The calendar date stored with the source. Absent = none was stated."
+          },
+          "document_date_removed": {
+            "type": "boolean",
+            "description": "`true` when the path had a document date and this upload stated none,\nso that the date is gone. Absent otherwise."
           },
           "source_id": {
             "type": "string",
@@ -18189,7 +18237,7 @@
               "object",
               "null"
             ],
-            "description": "`{\"collections\": [\"<name-or-id>\"]}` routes the search to that\ncollection's partitioned index (exactly one). Optional source_path_prefixes\nand media_types restrict both search legs before ranking."
+            "description": "`{\"collections\": [\"<name-or-id>\"]}` routes the search to that\ncollection's partitioned index (exactly one). Optional source_path_prefixes\nand media_types and an inclusive document_date range restrict both\nsearch legs before ranking."
           },
           "index_version": {
             "type": [
@@ -18563,6 +18611,13 @@
           },
           "created_at": {
             "type": "string"
+          },
+          "document_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The calendar date stated at upload. Absent = none was stated."
           },
           "extraction_method": {
             "type": [
@@ -19869,7 +19924,7 @@
               "object",
               "null"
             ],
-            "description": "Optional source_path_prefixes and media_types, with OR inside lists and AND across fields."
+            "description": "Optional source_path_prefixes and media_types, with OR inside lists, an inclusive document_date range, and AND across fields."
           },
           "model_override": {
             "oneOf": [
@@ -20453,7 +20508,7 @@
               "object",
               "null"
             ],
-            "description": "Optional source_path_prefixes and media_types, with OR inside lists and AND across fields."
+            "description": "Optional source_path_prefixes and media_types, with OR inside lists, an inclusive document_date range, and AND across fields."
           },
           "index_version": {
             "type": [

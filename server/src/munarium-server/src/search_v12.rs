@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VocabularySearchRequest {
-    /// Optional source_path_prefixes and media_types, with OR inside lists and AND across fields.
+    /// Optional source_path_prefixes and media_types, with OR inside lists, an inclusive document_date range, and AND across fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type=Option<Object>)]
     pub filter: Option<serde_json::Value>,

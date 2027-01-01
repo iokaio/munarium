@@ -98,7 +98,14 @@ impl ServerApiSvc {
             }
         }
         for (name, value) in &input.source_headers {
-            if !["x-filename", "x-content-sha256", "x-shape-ref"].contains(&name.as_str()) {
+            if ![
+                "x-filename",
+                "x-content-sha256",
+                "x-shape-ref",
+                "x-document-date",
+            ]
+            .contains(&name.as_str())
+            {
                 return Err(Status::invalid_argument("unsupported source header"));
             }
             request = request.header(name, value);

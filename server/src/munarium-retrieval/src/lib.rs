@@ -95,6 +95,9 @@ pub use munarium_retrieval_pg::{
 /// PostgreSQL backend.
 pub use munarium_retrieval_pg::required::{RequiredReason, RequiredVersionsPolicy};
 
+/// Dates stated for documents: a range to search and the result of an upload.
+pub use munarium_retrieval_pg::{DocumentDates, StoredSource};
+
 /// Prepare a query with the built-in embedder. Pure: no SQL and no provider
 /// call. Exposed so Server, which names only this retrieval crate, can build a
 /// prepared query (for example in tests) without reaching into the PostgreSQL
@@ -1063,6 +1066,27 @@ impl Retrieval {
     ) -> Result<(String, String, bool)> {
         self.pg
             .put_source(declared_sha256, media_type, filename, shape_ref, bytes)
+            .await
+    }
+
+    pub async fn put_dated_source(
+        &self,
+        declared_sha256: &str,
+        media_type: &str,
+        filename: &str,
+        shape_ref: Option<&str>,
+        document_date: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<StoredSource> {
+        self.pg
+            .put_dated_source(
+                declared_sha256,
+                media_type,
+                filename,
+                shape_ref,
+                document_date,
+                bytes,
+            )
             .await
     }
 

@@ -857,6 +857,7 @@ fn ingest_file_pb(f: dto::IngestFileRequest) -> std::result::Result<pb::IngestFi
         media_type: f.media_type,
         content,
         sha256: f.sha256.unwrap_or_default(),
+        document_date: f.document_date.unwrap_or_default(),
         collections: f.collections.unwrap_or_default(),
     })
 }
@@ -882,6 +883,8 @@ impl GrpcTransport {
                         source_id: None,
                         sha256: None,
                         existed: false,
+                        document_date: None,
+                        document_date_removed: false,
                         bound_to: Vec::new(),
                         error: Some(error),
                     })
@@ -915,6 +918,8 @@ impl GrpcTransport {
                     source_id: opt(r.source_id),
                     sha256: opt(r.sha256),
                     existed: r.existed,
+                    document_date: opt(r.document_date),
+                    document_date_removed: r.document_date_removed,
                     bound_to: r.bound_to,
                     error: opt(r.error),
                 })
@@ -958,6 +963,7 @@ impl GrpcTransport {
                 media_type: meta.media_type.unwrap_or_default(),
                 filename: meta.filename.unwrap_or_default(),
                 shape_ref: meta.shape_ref.unwrap_or_default(),
+                document_date: meta.document_date.unwrap_or_default(),
             })),
         };
         // Feed a CONCRETE stream type (ReceiverStream) into tonic — a boxed
@@ -991,6 +997,8 @@ impl GrpcTransport {
             content_hash: resp.content_hash,
             bytes_len: resp.bytes_len,
             already_existed: resp.already_existed,
+            document_date: opt(resp.document_date),
+            document_date_removed: resp.document_date_removed,
         })
     }
 }
@@ -2296,6 +2304,7 @@ mod ingest_tests {
             media_type: "text/plain".into(),
             content_base64: "aGVs\nbG8=\n".into(),
             sha256: None,
+            document_date: None,
             collections: None,
         };
         assert_eq!(ingest_file_pb(f).unwrap().content, b"hello");
@@ -2304,6 +2313,7 @@ mod ingest_tests {
             media_type: "text/plain".into(),
             content_base64: "not*base64".into(),
             sha256: None,
+            document_date: None,
             collections: None,
         };
         assert!(ingest_file_pb(bad).is_err());
@@ -2312,6 +2322,7 @@ mod ingest_tests {
             media_type: "text/plain".into(),
             content_base64: "aGVsbG8=".into(),
             sha256: None,
+            document_date: None,
             collections: Some(vec![]),
         };
         assert!(

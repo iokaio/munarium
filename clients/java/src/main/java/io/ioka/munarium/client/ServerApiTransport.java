@@ -158,7 +158,7 @@ public class ServerApiTransport implements AutoCloseable {
         if (options.uid() != null) request.header("x-munarium-uid", options.uid());
         if (input.idempotencyKey != null || !method.equals("GET")) request.header("idempotency-key", input.idempotencyKey == null ? UUID.randomUUID().toString() : input.idempotencyKey);
         for (var entry : input.sourceHeaders.entrySet()) {
-            if (!List.of("x-filename", "x-content-sha256", "x-shape-ref").contains(entry.getKey())) throw new InvalidInputException("unsupported source header");
+            if (!List.of("x-filename", "x-content-sha256", "x-shape-ref", "x-document-date").contains(entry.getKey())) throw new InvalidInputException("unsupported source header");
             request.header(entry.getKey(), entry.getValue());
         }
         if (method.equals("GET")) request.timeout(options.requestTimeout());

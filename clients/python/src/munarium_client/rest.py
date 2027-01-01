@@ -192,6 +192,7 @@ def _source_headers(
     media_type: str | None,
     filename: str | None,
     shape_ref: str | None,
+    document_date: str | None,
 ) -> dict[str, str]:
     headers = {"content-type": media_type or "application/octet-stream"}
     if declared_sha256:
@@ -200,6 +201,8 @@ def _source_headers(
         headers["x-filename"] = filename
     if shape_ref:
         headers["x-shape-ref"] = shape_ref
+    if document_date is not None:
+        headers["x-document-date"] = document_date
     return headers
 
 
@@ -324,10 +327,11 @@ class SyncRestTransport:
         media_type: str | None,
         filename: str | None,
         shape_ref: str | None,
+        document_date: str | None = None,
     ) -> Any:
         # Uploads are idempotent by content address, so transient failures
         # retry — the chunk SOURCE is rebuilt per attempt.
-        headers = _source_headers(declared_sha256, media_type, filename, shape_ref)
+        headers = _source_headers(declared_sha256, media_type, filename, shape_ref, document_date)
         attempt = 0
         while True:
             attempt += 1
@@ -459,8 +463,9 @@ class AsyncRestTransport:
         media_type: str | None,
         filename: str | None,
         shape_ref: str | None,
+        document_date: str | None = None,
     ) -> Any:
-        headers = _source_headers(declared_sha256, media_type, filename, shape_ref)
+        headers = _source_headers(declared_sha256, media_type, filename, shape_ref, document_date)
         attempt = 0
         while True:
             attempt += 1

@@ -53,6 +53,8 @@ pub struct PreparedSource {
     pub filename: String,
     pub content_hash: String,
     pub media_type: String,
+    /// The calendar date stated at upload, as `YYYY-MM-DD`.
+    pub document_date: Option<String>,
 }
 
 /// One extracted-and-embedded chunk, engine-neutral.
@@ -862,6 +864,7 @@ impl PgRetrieval {
                     filename: r.get("filename"),
                     content_hash: r.get("content_hash"),
                     media_type: r.get("media_type"),
+                    document_date: r.get("document_date"),
                 },
             })
             .collect();
@@ -1322,12 +1325,13 @@ impl PgRetrieval {
             .sources
             .iter()
             .map(|s| {
-                [
-                    s.source_id.as_str(),
-                    s.filename.as_str(),
-                    s.media_type.as_str(),
-                    s.content_hash.as_str(),
-                ]
+                crate::filter_sources::filter_source(
+                    &s.source_id,
+                    &s.filename,
+                    &s.media_type,
+                    &s.content_hash,
+                    s.document_date.as_deref(),
+                )
             })
             .collect();
         if !build.exclusions.is_empty() {
@@ -1354,7 +1358,7 @@ impl PgRetrieval {
         .await
         .map_err(storage_err)?
         .rows_affected();
-        // The direct spec already includes both path and media type. A
+        // The direct spec already includes path, media type and date. A
         // different snapshot under this same spec ID cannot be a replay.
         if !self
             .record_filter_sources(&mut tx, collection_id, index_id, &snapshot)

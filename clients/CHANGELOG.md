@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- State a [document date](docs/guides/ingest.md#document-dates) on every typed
+  upload: `document_date` on `put_source` and on files and manifest entries in
+  Python, `SourceMeta`, files and entries in Rust, `SourceMeta` and
+  `DocumentDate` in .NET, `withDocumentDate` in Java. Results carry the stored
+  date and say when an upload removed one. The complete Server API accepts the
+  `x-document-date` source header. Upgrade loaders before you state dates: an
+  upload by an earlier client removes the date of its path without mentioning it.
+  Rust struct literals of `SourceMeta`, `IngestFileRequest` and
+  `BulkManifestEntry` need the new field or `..Default::default()`. Literals of
+  the results `PutSourceResponse` and `IngestResultDto` need both new fields.
+
 - The released Python response models now accept unknown claim types,
   statuses, provenance values and finding severities over REST. Previously
   these raised validation errors. As in gRPC, unknown claim types become

@@ -159,7 +159,7 @@ class _Base:
     def _headers(self, request: ApiRequest, media: str) -> dict[str, str]:
         headers = {"content-type": request.content_type or media}
         for name, value in request.source_headers.items():
-            if name not in {"x-filename", "x-content-sha256", "x-shape-ref"}:
+            if name not in {"x-filename", "x-content-sha256", "x-shape-ref", "x-document-date"}:
                 raise InvalidInputError("unsupported source header")
             headers[name] = value
         if self.options.token:

@@ -11,8 +11,23 @@ import java.util.List;
 public final class Ingesting {
     private Ingesting() {}
 
+    /**
+     * {@code documentDate} is the calendar date stored with the source, or null.
+     * {@code documentDateRemoved} is true when the path had a document date and
+     * this upload stated none.
+     */
     public record PutSourceResult(
-            String sourceId, String contentHash, long bytesLen, boolean alreadyExisted) {}
+            String sourceId,
+            String contentHash,
+            long bytesLen,
+            boolean alreadyExisted,
+            String documentDate,
+            boolean documentDateRemoved) {
+        public PutSourceResult(
+                String sourceId, String contentHash, long bytesLen, boolean alreadyExisted) {
+            this(sourceId, contentHash, bytesLen, alreadyExisted, null, false);
+        }
+    }
 
     public record RecordIngestResult(String eventId, long seq) {}
 
@@ -26,7 +41,16 @@ public final class Ingesting {
             String mediaType,
             String contentBase64,
             String sha256,
-            List<String> collections) {
+            List<String> collections,
+            String documentDate) {
+        public IngestFile(
+                String filename,
+                String mediaType,
+                String contentBase64,
+                String sha256,
+                List<String> collections) {
+            this(filename, mediaType, contentBase64, sha256, collections, null);
+        }
 
         public static IngestFile of(String filename, String mediaType, byte[] content) {
             return new IngestFile(
@@ -39,24 +63,53 @@ public final class Ingesting {
 
         /** Explicit collection targets (absent = matcher auto-binding). */
         public IngestFile withCollections(List<String> names) {
-            return new IngestFile(filename, mediaType, contentBase64, sha256, List.copyOf(names));
+            return new IngestFile(
+                    filename, mediaType, contentBase64, sha256, List.copyOf(names), documentDate);
+        }
+
+        /**
+         * Calendar date of the document, {@code YYYY-MM-DD}. An upload without
+         * one removes a date that an earlier upload of this path stated.
+         */
+        public IngestFile withDocumentDate(String date) {
+            return new IngestFile(filename, mediaType, contentBase64, sha256, collections, date);
         }
     }
 
-    /** Per-file outcome — one failed file never fails the batch. */
+    /**
+     * Per-file outcome — one failed file never fails the batch. The dates have
+     * the same meaning as in {@link PutSourceResult}.
+     */
     public record IngestResult(
             String filename,
             String sourceId,
             String sha256,
             boolean existed,
             List<String> boundTo,
-            String error) {}
+            String error,
+            String documentDate,
+            boolean documentDateRemoved) {
+        public IngestResult(
+                String filename,
+                String sourceId,
+                String sha256,
+                boolean existed,
+                List<String> boundTo,
+                String error) {
+            this(filename, sourceId, sha256, existed, boundTo, error, null, false);
+        }
+    }
 
     public record IngestBatchResult(List<IngestResult> results) {}
 
     /** One bulk-manifest entry: what the client intends to upload. */
     public record BulkManifestEntry(
-            String filename, String sha256, long bytesLen, String mediaType) {}
+            String filename, String sha256, long bytesLen, String mediaType, String documentDate) {
+        public BulkManifestEntry(
+                String filename, String sha256, long bytesLen, String mediaType) {
+            this(filename, sha256, bytesLen, mediaType, null);
+        }
+    }
 
     public record BulkOpenResult(
             String bulkId, long total, long alreadyPresent, List<String> needed) {}
@@ -108,5 +161,21 @@ public final class Ingesting {
             String blobUri,
             String extractionStatus,
             String extractionMethod,
-            String createdAt) {}
+            String createdAt,
+            String documentDate) {
+        public SourceInfo(
+                String sourceId,
+                String filename,
+                String mediaType,
+                String contentHash,
+                long bytesLen,
+                String storageBackend,
+                String blobUri,
+                String extractionStatus,
+                String extractionMethod,
+                String createdAt) {
+            this(sourceId, filename, mediaType, contentHash, bytesLen, storageBackend, blobUri,
+                    extractionStatus, extractionMethod, createdAt, null);
+        }
+    }
 }

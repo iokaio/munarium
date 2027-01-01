@@ -11,7 +11,9 @@
 //!   mmctl runbook list|info <name>|validate -f <file.yaml> [--suggest]
 //!   mmctl author patterns|pattern <id>|new|list|show|answer|validate|assist|export
 //!   mmctl bundle apply -f <bundle.json> [--dir <dir>]   (hash-verified prod deploy)
-//!   mmctl bulk upload --dir <dir> [--prefix <p/>] [--label L] [--resume <bulk-id>]
+//!   mmctl bulk upload --dir <dir> [--prefix <p/>] [--label L] [--document-dates <file.json>] [--resume <bulk-id>]
+//!     The file maps a path below --dir to its date: {"notes/a.md": "2026-03-31"}.
+//!     An upload states all metadata. A file sent without a date loses an earlier one.
 //!   mmctl bulk status <bulk-id> [--needed] | bulk complete <bulk-id>
 //!   mmctl token issue <uid> <level> <scopes,csv> [compartments,csv]   (mgmt token)
 //!   mmctl datastore status|verify|rebuild <index-version-id> | backfill <collection-id> | bind <v> <slot> <artifact>
@@ -696,7 +698,7 @@ fn main() {
             // only what the server still reports as needed.
             Some("upload") => {
                 let dir = flag_value(&args, "--dir").unwrap_or_else(|| {
-                    die("usage: mmctl bulk upload --dir <dir> [--prefix <p/>] [--label L] [--resume <bulk-id>] [--chunk-files N] [--chunk-bytes N]")
+                    die("usage: mmctl bulk upload --dir <dir> [--prefix <p/>] [--label L] [--document-dates <file.json>] [--resume <bulk-id>] [--chunk-files N] [--chunk-bytes N]\n--document-dates maps a path below --dir to its date: {\"notes/a.md\": \"2026-03-31\"}. An upload states all metadata: a file sent without a date loses an earlier one. Give the same file again with --resume.")
                 });
                 let prefix = flag_value(&args, "--prefix").cloned().unwrap_or_default();
                 if !prefix.is_empty() && !prefix.ends_with('/') {
@@ -720,9 +722,14 @@ fn main() {
                     die(&format!("--dir {dir} is not a directory"));
                 }
                 let resume = flag_value(&args, "--resume");
+                let dates = flag_value(&args, "--document-dates");
+                if dates.is_none() && args.iter().any(|a| a == "--document-dates") {
+                    die("--document-dates requires a JSON file");
+                }
+                let dates = bulk::DocumentDates::read(dates, root, &prefix);
                 if bulk::needs_parts(root, resume) {
                     return bulk::upload(
-                        root, &prefix, resume, flag_value(&args, "--label"), chunk_files, chunk_bytes,
+                        root, &prefix, resume, flag_value(&args, "--label"), &dates, (chunk_files, chunk_bytes),
                     );
                 }
                 let mut paths: Vec<(String, std::path::PathBuf)> = Vec::new();
@@ -758,10 +765,10 @@ fn main() {
                         .unwrap_or_else(|e| die(&format!("read {}: {e}", p.display())));
                     let sha = sha256_hex(&bytes);
                     let media = media_type_for(logical);
-                    manifest.push(serde_json::json!({
+                    manifest.push(dates.state(serde_json::json!({
                         "filename": logical, "sha256": sha,
                         "bytes_len": bytes.len(), "media_type": media,
-                    }));
+                    })));
                     by_name.insert(logical.clone(), (p.clone(), media.to_string(), bytes.len() as u64));
                 }
 
@@ -835,10 +842,10 @@ fn main() {
                     }
                     let bytes = std::fs::read(path)
                         .unwrap_or_else(|e| die(&format!("read {}: {e}", path.display())));
-                    chunk.push(serde_json::json!({
+                    chunk.push(dates.state(serde_json::json!({
                         "filename": name, "media_type": media,
                         "content_base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
-                    }));
+                    })));
                     chunk_size += len;
                 }
                 bulk::flush(&bulk_id, &mut chunk, &mut sent, total_needed);
@@ -882,7 +889,7 @@ fn main() {
                 );
                 println!("{}", pretty(&body));
             }
-            _ => die("usage: mmctl bulk upload --dir <dir> [--prefix <p/>] [--label L] [--resume <bulk-id>] | bulk status <bulk-id> [--needed] | bulk complete <bulk-id>"),
+            _ => die("usage: mmctl bulk upload --dir <dir> [--prefix <p/>] [--label L] [--document-dates <file.json>] [--resume <bulk-id>] | bulk status <bulk-id> [--needed] | bulk complete <bulk-id>"),
         },
         Some("get") if args.get(1).map(String::as_str) == Some("run") => {
             let run_id = args
@@ -1233,7 +1240,9 @@ fn main() {
             eprintln!("  author patterns | pattern <id> | new <name> [--pattern <id>] [--seed]");
             eprintln!("  author list | show <d> | answer <d> -f <answers.yaml> [--no-materialize] | validate <d> | assist <d> | export <d> --out <dir>");
             eprintln!("  bundle apply -f <bundle.json> [--dir <dir>]      (prod deploy; verifies hashes first)");
-            eprintln!("  bulk upload --dir <dir> [--prefix <p/>] [--label L] [--resume <bulk-id>]   (chunked corpus load)");
+            eprintln!("  bulk upload --dir <dir> [--prefix <p/>] [--label L] [--document-dates <file.json>] [--resume <bulk-id>]   (chunked corpus load)");
+            eprintln!("    --document-dates maps a path below --dir to its date: {{\"notes/a.md\": \"2026-03-31\"}}");
+            eprintln!("    a file sent without a date loses an earlier one");
             eprintln!("  bulk status <bulk-id> [--needed] | bulk complete <bulk-id>");
             eprintln!("  token issue <uid> <level> <scopes,csv> [compartments,csv]   (mgmt token)");
             eprintln!("  token issue --request <claims.json>   (mgmt token)");

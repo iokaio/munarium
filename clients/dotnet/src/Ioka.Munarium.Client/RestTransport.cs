@@ -496,20 +496,32 @@ internal sealed partial class RestTransport : ITransport
         ChunkSource chunks, string declaredSha256 = "",
         string? mediaType = null, string? filename = null, string? shapeRef = null,
         CancellationToken ct = default) =>
+        PutSourceAsync(
+            chunks,
+            new SourceMeta
+            {
+                DeclaredSha256 = declaredSha256, MediaType = mediaType,
+                Filename = filename, ShapeRef = shapeRef,
+            },
+            ct);
+
+    public Task<PutSourceResult> PutSourceAsync(
+        ChunkSource chunks, SourceMeta meta, CancellationToken ct = default) =>
         // Uploads are idempotent by content address, so transient failures
         // retry — the ChunkSource factory rebuilds the body per attempt.
         // Streaming ingest is exempt from the request deadline: only the
         // caller's token bounds it. Constant-memory push-stream body.
         SendAsync(
             HttpMethod.Put, "/v1/sources",
-            () => new AsyncChunkContent(chunks(), mediaType ?? "application/octet-stream"),
+            () => new AsyncChunkContent(chunks(), meta.MediaType ?? "application/octet-stream"),
             MunariumJsonContext.Default.PutSourceResult, RetryClass.Read, null, ct,
             deadline: false,
             configure: request =>
             {
-                if (declaredSha256.Length > 0) request.Headers.Add("x-content-sha256", declaredSha256);
-                if (filename is not null) request.Headers.Add("x-filename", filename);
-                if (shapeRef is not null) request.Headers.Add("x-shape-ref", shapeRef);
+                if (meta.DeclaredSha256.Length > 0) request.Headers.Add("x-content-sha256", meta.DeclaredSha256);
+                if (meta.Filename is not null) request.Headers.Add("x-filename", meta.Filename);
+                if (meta.ShapeRef is not null) request.Headers.Add("x-shape-ref", meta.ShapeRef);
+                if (meta.DocumentDate is not null) request.Headers.Add("x-document-date", meta.DocumentDate);
             });
 
     public Task<RecordIngestResult> RecordIngestAsync(

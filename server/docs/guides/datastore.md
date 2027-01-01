@@ -1,7 +1,8 @@
 # Deploying and operating Munarium Datastore
 
 For [document filters](../api/rest.md#document-filters), PostgreSQL and
-the datastore resolve sources from the same pinned index metadata. The
+the datastore resolve sources from the same pinned index metadata: path,
+media type and document date. The
 datastore restricts lexical candidates and exact vector scans before each
 limit. An index that cannot apply the restriction, including an approximate
 vector index without filtered search, refuses the request. A collection

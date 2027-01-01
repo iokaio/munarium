@@ -85,8 +85,9 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
             .memory
             .reserve(bytes.len())
             .map_err(|e| e.to_status())?;
-        let (source_id, content_hash, already_existed) = retrieval
-            .put_source(
+        let document_date = crate::grpc::none_if_empty(&header.document_date);
+        let stored = retrieval
+            .put_dated_source(
                 &header.declared_sha256,
                 if header.media_type.is_empty() {
                     "application/octet-stream"
@@ -99,15 +100,18 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
                 } else {
                     Some(&header.shape_ref)
                 },
+                document_date.as_deref(),
                 &bytes,
             )
             .await
             .map_err(|e| to_status(&e))?;
         Ok(Response::new(pb::PutSourceResponse {
-            source_id,
-            content_hash,
+            source_id: stored.source_id,
+            content_hash: stored.content_hash,
             bytes_len: bytes.len() as u64,
-            already_existed,
+            already_existed: stored.existed,
+            document_date: document_date.unwrap_or_default(),
+            document_date_removed: stored.date_removed,
         }))
     }
 
@@ -182,6 +186,7 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
                 media_type: f.media_type,
                 content_base64: base64::engine::general_purpose::STANDARD.encode(&f.content),
                 sha256: crate::grpc::none_if_empty(&f.sha256),
+                document_date: crate::grpc::none_if_empty(&f.document_date),
                 collections: (!f.collections.is_empty()).then_some(f.collections),
             })
             .collect();
@@ -196,6 +201,8 @@ impl pb::ingest_service_server::IngestService for IngestSvc {
                     source_id: r.source_id.unwrap_or_default(),
                     sha256: r.sha256.unwrap_or_default(),
                     existed: r.existed,
+                    document_date: r.document_date.unwrap_or_default(),
+                    document_date_removed: r.document_date_removed,
                     bound_to: r.bound_to,
                     error: r.error.unwrap_or_default(),
                 })

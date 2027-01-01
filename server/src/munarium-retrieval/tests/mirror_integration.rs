@@ -2557,7 +2557,7 @@ async fn check_metadata_rebuild(mode: &str, change: bool) {
         media: &[String],
     ) -> munarium_core::Result<Vec<String>> {
         let filter = pg
-            .source_filter(col, pin, &["notes/é/%_".into()], media, None)
+            .source_filter(col, pin, &["notes/é/%_".into()], media, None, None)
             .await?;
         pg.matching_sources(col, pin, &filter).await
     }

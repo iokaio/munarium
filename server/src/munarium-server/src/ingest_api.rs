@@ -147,12 +147,18 @@ async fn ingest_one(
     // collection bindings are). Then resolve targets with the real hash and
     // CHECK CLEARANCE FOR ALL of them before ANY bind commits, so a
     // forbidden target can never leave a partial binding behind.
-    let (source_id, hash, existed) = retrieval
-        .put_source(
+    let munarium_retrieval::StoredSource {
+        source_id,
+        content_hash: hash,
+        existed,
+        date_removed,
+    } = retrieval
+        .put_dated_source(
             file.sha256.as_deref().unwrap_or(""),
             &file.media_type,
             &file.filename,
             None,
+            file.document_date.as_deref(),
             &bytes,
         )
         .await?;
@@ -192,6 +198,8 @@ async fn ingest_one(
         source_id: Some(source_id),
         sha256: Some(hash),
         existed,
+        document_date: file.document_date.clone(),
+        document_date_removed: date_removed,
         bound_to,
         error: None,
     })
@@ -216,6 +224,8 @@ pub async fn op_ingest_batch(
                 source_id: None,
                 sha256: None,
                 existed: false,
+                document_date: None,
+                document_date_removed: false,
                 bound_to: Vec::new(),
                 error: Some(crate::error::client_facing_error(&e)),
             }),
@@ -421,17 +431,20 @@ async fn bound_source_ids(
     Ok(out)
 }
 
+/// What a source path holds now: the hash of its bytes and its document date.
+type StoredFacts = (String, Option<String>);
+
 /// `sources` rows for these filenames, chunked so a 66k-file manifest never
 /// builds one giant bind array.
-async fn existing_source_hashes(
+async fn existing_source_facts(
     pool: &sqlx::PgPool,
     tenant: &str,
     filenames: &[String],
-) -> ApiResult<std::collections::HashMap<String, String>> {
+) -> ApiResult<std::collections::HashMap<String, StoredFacts>> {
     let mut out = std::collections::HashMap::with_capacity(filenames.len() / 4);
     for chunk in filenames.chunks(BULK_SQL_CHUNK) {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT filename, content_hash FROM sources
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT filename, content_hash, to_char(document_date, 'YYYY-MM-DD') FROM sources
              WHERE tenant_id = $1 AND filename = ANY($2)",
         )
         .bind(tenant)
@@ -439,8 +452,8 @@ async fn existing_source_hashes(
         .fetch_all(pool)
         .await
         .map_err(store_err)?;
-        for (f, h) in rows {
-            out.insert(f, h);
+        for (name, hash, date) in rows {
+            out.insert(name, (hash, date));
         }
     }
     Ok(out)
@@ -452,7 +465,7 @@ fn validate_manifest(files: &[dto::BulkManifestEntry]) -> ApiResult<Vec<Manifest
         .map_err(invalid)?;
     // Validate every entry BEFORE any row is written: path rules (the same
     // security boundary single ingest enforces), hash shape, duplicates.
-    let mut manifest: Vec<(String, String, i64, String)> = Vec::with_capacity(files.len());
+    let mut manifest: Vec<ManifestFile> = Vec::with_capacity(files.len());
     let mut seen = std::collections::HashSet::with_capacity(files.len());
     for entry in files {
         munarium_core::sources::validate_path(&entry.filename)?;
@@ -462,6 +475,14 @@ fn validate_manifest(files: &[dto::BulkManifestEntry]) -> ApiResult<Vec<Manifest
                 entry.filename
             )));
         }
+        munarium_core::sources::validate_document_date(entry.document_date.as_deref()).map_err(
+            |_| {
+                invalid(format!(
+                    "manifest entry '{}': document_date must be a calendar date written YYYY-MM-DD",
+                    entry.filename
+                ))
+            },
+        )?;
         let sha = normalize_sha256(&entry.sha256, &entry.filename)?;
         if !seen.insert(entry.filename.clone()) {
             return Err(invalid(format!(
@@ -480,6 +501,7 @@ fn validate_manifest(files: &[dto::BulkManifestEntry]) -> ApiResult<Vec<Manifest
             sha,
             bytes_len,
             entry.media_type.clone(),
+            entry.document_date.clone(),
         ));
     }
 
@@ -521,24 +543,27 @@ pub async fn op_bulk_open(
 
     for chunk in manifest.chunks(BULK_SQL_CHUNK) {
         let mut qb = sqlx::QueryBuilder::new(
-            "INSERT INTO bulk_upload_files (tenant_id, bulk_id, filename, sha256, bytes_len, media_type) ",
+            "INSERT INTO bulk_upload_files
+             (tenant_id, bulk_id, filename, sha256, bytes_len, media_type, document_date) ",
         );
-        qb.push_values(chunk, |mut b, (filename, sha, len, media)| {
+        qb.push_values(chunk, |mut b, (filename, sha, len, media, date)| {
             b.push_bind(&access.tenant_id)
                 .push_bind(&bulk_id)
                 .push_bind(filename)
                 .push_bind(sha)
                 .push_bind(len)
-                .push_bind(media);
+                .push_bind(media)
+                .push_bind(date)
+                .push_unseparated("::text::date");
         });
         qb.build().execute(pool).await.map_err(store_err)?;
     }
 
-    // Diff against already-stored sources: same path + same bytes = nothing
-    // owed. Same path + DIFFERENT bytes stays pending — the client intends an
-    // update and a rebuild will be owed.
+    // Diff against already-stored sources: same path, bytes and document date
+    // = nothing owed. DIFFERENT bytes or another date (also none) stay pending:
+    // the client intends an update and a rebuild will be owed.
     let filenames: Vec<String> = manifest.iter().map(|(f, ..)| f.clone()).collect();
-    let existing = existing_source_hashes(pool, &access.tenant_id, &filenames).await?;
+    let existing = existing_source_facts(pool, &access.tenant_id, &filenames).await?;
 
     // "The bytes are here" is NOT the same as "the document landed".
     // `ingest_one` stores bytes BEFORE it checks clearance on the target
@@ -549,9 +574,13 @@ pub async fn op_bulk_open(
     // So a stored-but-unbound file is only skippable when the matchers say it
     // binds nowhere; otherwise it stays pending and the re-send re-binds it.
     let runbooks = load_matcher_runbooks(state, access).await?;
-    let candidates: Vec<&(String, String, i64, String)> = manifest
+    let candidates: Vec<&ManifestFile> = manifest
         .iter()
-        .filter(|(f, sha, ..)| existing.get(f).is_some_and(|h| h == sha))
+        .filter(|(f, sha, _, _, date)| {
+            existing
+                .get(f)
+                .is_some_and(|(hash, dated)| hash == sha && dated == date)
+        })
         .collect();
     let candidate_ids: Vec<String> = candidates
         .iter()
@@ -561,7 +590,7 @@ pub async fn op_bulk_open(
     let matched: Vec<String> = candidates
         .iter()
         .zip(candidate_ids.iter())
-        .filter(|((f, sha, _, media), sid)| {
+        .filter(|((f, sha, _, media, _), sid)| {
             bound.contains(sid.as_str())
                 || matcher_targets(&runbooks, access, f, media, sha).is_empty()
         })
@@ -615,8 +644,8 @@ pub async fn op_bulk_chunk(
 
     // Manifest rows for exactly this chunk's filenames.
     let names: Vec<String> = files.iter().map(|f| f.filename.clone()).collect();
-    let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT filename, sha256, media_type FROM bulk_upload_files
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT filename, sha256, media_type, to_char(document_date, 'YYYY-MM-DD') FROM bulk_upload_files
          WHERE tenant_id = $1 AND bulk_id = $2 AND filename = ANY($3)",
     )
     .bind(&access.tenant_id)
@@ -625,9 +654,9 @@ pub async fn op_bulk_chunk(
     .fetch_all(pool)
     .await
     .map_err(store_err)?;
-    let manifest: std::collections::HashMap<String, (String, String)> = rows
+    let manifest: std::collections::HashMap<String, (String, String, Option<String>)> = rows
         .into_iter()
-        .map(|(f, sha, media)| (f, (sha, media)))
+        .map(|(f, sha, media, date)| (f, (sha, media, date)))
         .collect();
 
     let runbooks = load_matcher_runbooks(state, access).await?;
@@ -646,18 +675,32 @@ pub async fn op_bulk_chunk(
             source_id: None,
             sha256: None,
             existed: false,
+            document_date: None,
+            document_date_removed: false,
             bound_to: Vec::new(),
             error: Some(error),
         };
-        let Some((declared_sha, declared_media)) = manifest.get(&file.filename) else {
+        let Some((declared_sha, declared_media, declared_date)) = manifest.get(&file.filename)
+        else {
             results.push(fail("not in the session manifest".into()));
             continue;
         };
-        if &file.media_type != declared_media {
-            let msg = format!(
+        let differs = if &file.media_type != declared_media {
+            Some(format!(
                 "media_type '{}' does not match the manifest's '{declared_media}'",
                 file.media_type
-            );
+            ))
+        } else if &file.document_date != declared_date {
+            let shown = |date: &Option<String>| date.clone().unwrap_or_else(|| "none".into());
+            Some(format!(
+                "document_date '{}' does not match the manifest's '{}'",
+                shown(&file.document_date),
+                shown(declared_date)
+            ))
+        } else {
+            None
+        };
+        if let Some(msg) = differs {
             mark_bulk_file(
                 pool,
                 writer.as_mut().map(|(_, tx)| &mut **tx),
@@ -924,10 +967,11 @@ pub async fn op_bulk_complete(
     };
 
     // Paranoid re-verify: every entry this session considers landed must
-    // still exist in `sources` with the manifest's hash. A path overwritten
-    // by a LATER upload with different bytes is a mismatch, not silence.
-    let landed: Vec<(String, String)> = sqlx::query_as(
-        "SELECT filename, sha256 FROM bulk_upload_files
+    // still exist in `sources` with the manifest's hash and document date. A
+    // path overwritten by a LATER upload with other facts is a mismatch, not
+    // silence.
+    let landed: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT filename, sha256, to_char(document_date, 'YYYY-MM-DD') FROM bulk_upload_files
          WHERE tenant_id = $1 AND bulk_id = $2 AND status IN ('stored', 'skipped_existing')
          ORDER BY filename",
     )
@@ -936,13 +980,15 @@ pub async fn op_bulk_complete(
     .fetch_all(pool)
     .await
     .map_err(store_err)?;
-    let landed_names: Vec<String> = landed.iter().map(|(f, _)| f.clone()).collect();
-    let current = existing_source_hashes(pool, &access.tenant_id, &landed_names).await?;
+    let landed_names: Vec<String> = landed.iter().map(|(f, ..)| f.clone()).collect();
+    let current = existing_source_facts(pool, &access.tenant_id, &landed_names).await?;
     let mut mismatched = Vec::new();
-    for (filename, sha) in &landed {
+    for (filename, sha, date) in &landed {
         match current.get(filename) {
             None => missing.push(filename.clone()),
-            Some(h) if h != sha => mismatched.push(filename.clone()),
+            Some((hash, dated)) if hash != sha || dated != date => {
+                mismatched.push(filename.clone())
+            }
             Some(_) => {}
         }
     }
@@ -1054,7 +1100,7 @@ pub async fn bulk_status(
 }
 
 /// POST /v1/ingest/bulk/{bulk_id}/complete — finalize: verifies every
-/// manifest entry is present in `sources` with its declared hash.
+/// manifest entry is present in `sources` with its declared hash and date.
 #[utoipa::path(post, path = "/v1/ingest/bulk/{bulk_id}/complete",
     params(("bulk_id" = String, Path, description = "bulk session")),
     responses((status = 200, description = "completed, or incomplete with the discrepancy lists", body = dto::BulkCompleteResponse)),

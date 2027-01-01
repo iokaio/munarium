@@ -264,7 +264,8 @@ the publication ID and restricts retrieval to the pinned source and content
 hash in that record. An unknown or out-of-scope ID adds no passages. A
 collection with no governance snapshot supplies no matches for publication
 IDs. A publication's effective interval says when it governs a question.
-It does not establish the date of the source document.
+It does not establish the date of the source document. To restrict by that
+date, add [`document_date`](../api/rest.md#document-dates).
 
 Without a stored governance snapshot, a query searches the collection's own active
 index using the default query policy. Once a snapshot is saved, its publications

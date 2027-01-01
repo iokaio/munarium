@@ -18,6 +18,11 @@ token (an `rw` static token passes). That is the designed division of
 labor — a loader holds an ingest-scoped token and can ingest but not
 query; see [tokens-and-reports.md](tokens-and-reports.md).
 
+Files and bulk manifest entries also take a
+[document date](ingest.md#document-dates). In a bulk session state the same
+date in the manifest entry and in the chunk file. An upload without a date
+removes an earlier one.
+
 ## Auto-binding vs explicit targets
 
 Where a document lands is declarative by default: omit `collections` and
@@ -39,6 +44,7 @@ let res = client.ingest.ingest(dto::IngestFileRequest {
     media_type: "text/markdown".into(),
     content_base64: base64::engine::general_purpose::STANDARD.encode(text),
     sha256: None,
+    document_date: None, // or Some("2026-03-31".into())
     collections: None,   // auto-bind via runbook `sources:` matchers
 }).await?;
 println!("{} -> {:?} (existed: {})", res.filename, res.bound_to, res.existed);
@@ -156,7 +162,8 @@ gRPC). The lifecycle:
 
 1. **Open** with the full manifest (filename, sha256, length, media type
    per entry). The server diffs it against stored sources — entries whose
-   path already holds those exact bytes are `already_present` — and answers
+   path already holds those exact bytes with the same document date are
+   `already_present` — and answers
    with `needed`: the upload work list.
 2. **Chunk** the needed files up in lists of **at most 500** (the same
    client-side typed guard as batch; per-document idempotent, per-item
@@ -268,7 +275,7 @@ Notes:
   streaming source upload; the `HttpClient` the library creates already
   has that.
 - `existed: true` means a genuine idempotent replay — same path, same
-  bytes. Same path with NEW content reports `existed: false` because a
+  bytes, same document date. Same path with NEW content or another date reports `existed: false` because a
   rebuild is now owed.
 - The bulk session expires (`expires_at` on status); an expired session
   refuses further chunks — reopen with the same manifest and only the

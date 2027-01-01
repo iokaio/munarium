@@ -36,20 +36,23 @@ async fn metadata_filters_preserve_the_same_source_before_both_candidate_limits(
         .await
         .unwrap()
         .id;
-    for (path, body) in [
-        ("notes/entry.md", "orchid"),
-        ("other/entry.md", "orchid nebula travel"),
+    // The document outside each filter ranks first without it.
+    for (path, date, body) in [
+        ("notes/entry.md", "2026-03-31", "orchid"),
+        ("other/entry.md", "2026-04-01", "orchid nebula travel"),
     ] {
-        let (source, _, _) = pg
-            .put_source(
+        let source = pg
+            .put_dated_source(
                 "",
                 "text/markdown",
                 path,
                 Some("article@1"),
+                Some(date),
                 body.as_bytes(),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .source_id;
         pg.bind_source(&collection, &source, None).await.unwrap();
     }
     let built = pg
@@ -137,11 +140,20 @@ async fn metadata_filters_preserve_the_same_source_before_both_candidate_limits(
             damage: None,
         }),
     });
-    let filter = DocumentFilter {
-        prefixes: vec!["notes/".into()],
-        media_types: vec!["text/markdown".into()],
-        publication: None,
-    };
+    let filters = [
+        DocumentFilter {
+            prefixes: vec!["notes/".into()],
+            media_types: vec!["text/markdown".into()],
+            ..Default::default()
+        },
+        DocumentFilter {
+            dates: Some(munarium_retrieval_pg::DocumentDates {
+                from: Some("2026-03-31".into()),
+                to: Some("2026-03-31".into()),
+            }),
+            ..Default::default()
+        },
+    ];
     for (engine, service) in [
         (
             "postgresql",
@@ -156,14 +168,16 @@ async fn metadata_filters_preserve_the_same_source_before_both_candidate_limits(
         prepared.lexical_candidates = 1;
         prepared.vector_candidates = 1;
         prepared.top_k = 1;
-        let (found, execution) = service
-            .search_documents(&collection, &prepared, Some(&pin), None, Some(&filter))
-            .await
-            .unwrap();
-        assert_eq!(execution.engine, engine);
-        assert_eq!(found.hits.len(), 1);
-        assert_eq!(found.hits[0].source_path, "notes/entry.md");
-        assert_eq!(found.hits[0].lexical_rank, Some(1));
-        assert_eq!(found.hits[0].vector_rank, Some(1));
+        for filter in &filters {
+            let (found, execution) = service
+                .search_documents(&collection, &prepared, Some(&pin), None, Some(filter))
+                .await
+                .unwrap();
+            assert_eq!(execution.engine, engine);
+            assert_eq!(found.hits.len(), 1);
+            assert_eq!(found.hits[0].source_path, "notes/entry.md");
+            assert_eq!(found.hits[0].lexical_rank, Some(1));
+            assert_eq!(found.hits[0].vector_rank, Some(1));
+        }
     }
 }

@@ -376,6 +376,10 @@ as `query_parameters` and send the management bearer and uid as metadata.
   10 and 11 for turns. Each turn collection envelope carries `filter_json`
   on field 3. JSON request RPCs accept the REST `filter` member. Older
   servers can ignore unknown protobuf fields. Verify the response echo.
+- `SourceHeader.document_date` (field 5) and `IngestFile.document_date`
+  (field 6) state the [document date](rest.md#document-dates). Results carry
+  the stored `document_date` and `document_date_removed`. An empty string
+  states no date and removes an earlier one.
 
 Server 1.2 vocabulary CRUD/settings/refresh, explicit vocabulary-scoped search and
 checked narrative answers under `/v1.2/` have native RPCs and methods in all four

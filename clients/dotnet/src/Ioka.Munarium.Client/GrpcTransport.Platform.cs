@@ -133,6 +133,7 @@ internal sealed partial class GrpcTransport
             MediaType = file.MediaType,
             Content = content,
             Sha256 = file.Sha256 ?? "",
+            DocumentDate = file.DocumentDate ?? "",
         };
         pb.Collections.AddRange(file.Collections ?? []);
         return (pb, null);
@@ -177,6 +178,8 @@ internal sealed partial class GrpcTransport
         SourceId = Opt(r.SourceId),
         Sha256 = Opt(r.Sha256),
         Existed = r.Existed,
+        DocumentDate = Opt(r.DocumentDate),
+        DocumentDateRemoved = r.DocumentDateRemoved,
         BoundTo = r.BoundTo.ToArray(),
         Error = Opt(r.Error),
     };

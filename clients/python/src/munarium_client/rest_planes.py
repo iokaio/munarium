@@ -193,8 +193,11 @@ class RestIngest:
         media_type: str | None = None,
         filename: str | None = None,
         shape_ref: str | None = None,
+        document_date: str | None = None,
     ) -> m.PutSourceResult:
-        raw = self._t.put_source(data, declared_sha256, media_type, filename, shape_ref)
+        raw = self._t.put_source(
+            data, declared_sha256, media_type, filename, shape_ref, document_date
+        )
         return m.PutSourceResult.model_validate(raw)
 
     def record_ingest(
@@ -910,8 +913,11 @@ class AsyncRestIngest:
         media_type: str | None = None,
         filename: str | None = None,
         shape_ref: str | None = None,
+        document_date: str | None = None,
     ) -> m.PutSourceResult:
-        raw = await self._t.put_source(data, declared_sha256, media_type, filename, shape_ref)
+        raw = await self._t.put_source(
+            data, declared_sha256, media_type, filename, shape_ref, document_date
+        )
         return m.PutSourceResult.model_validate(raw)
 
     async def record_ingest(

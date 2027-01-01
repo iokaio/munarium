@@ -679,14 +679,24 @@ internal sealed partial class GrpcTransport : ITransport
         ChunkSource chunks, string declaredSha256 = "",
         string? mediaType = null, string? filename = null, string? shapeRef = null,
         CancellationToken ct = default) =>
+        PutSourceAsync(
+            chunks,
+            new SourceMeta
+            {
+                DeclaredSha256 = declaredSha256, MediaType = mediaType,
+                Filename = filename, ShapeRef = shapeRef,
+            },
+            ct);
+
+    public Task<PutSourceResult> PutSourceAsync(
+        ChunkSource chunks, SourceMeta meta, CancellationToken ct = default) =>
         // Uploads are idempotent by content address, so transient failures
         // retry — the ChunkSource factory rebuilds the sequence per attempt.
         Retry.RunAsync(RetryClass.Read, _retries, null, _ =>
-            PutSourceOnceAsync(chunks(), declaredSha256, mediaType, filename, shapeRef, ct), ct);
+            PutSourceOnceAsync(chunks(), meta, ct), ct);
 
     private async Task<PutSourceResult> PutSourceOnceAsync(
-        IAsyncEnumerable<ReadOnlyMemory<byte>> chunks, string declaredSha256,
-        string? mediaType, string? filename, string? shapeRef, CancellationToken ct)
+        IAsyncEnumerable<ReadOnlyMemory<byte>> chunks, SourceMeta meta, CancellationToken ct)
     {
         var refusal = _refusals.Begin();
         // Streaming uploads run without the per-request deadline.
@@ -698,10 +708,11 @@ internal sealed partial class GrpcTransport : ITransport
                 {
                     Header = new SourceHeader
                     {
-                        DeclaredSha256 = declaredSha256,
-                        MediaType = mediaType ?? "",
-                        Filename = filename ?? "",
-                        ShapeRef = shapeRef ?? "",
+                        DeclaredSha256 = meta.DeclaredSha256,
+                        MediaType = meta.MediaType ?? "",
+                        Filename = meta.Filename ?? "",
+                        ShapeRef = meta.ShapeRef ?? "",
+                        DocumentDate = meta.DocumentDate ?? "",
                     },
                 }, ct).ConfigureAwait(false);
             await foreach (var chunk in chunks.WithCancellation(ct).ConfigureAwait(false))
@@ -722,6 +733,8 @@ internal sealed partial class GrpcTransport : ITransport
                 ContentHash = resp.ContentHash,
                 BytesLen = resp.BytesLen,
                 AlreadyExisted = resp.AlreadyExisted,
+                DocumentDate = Opt(resp.DocumentDate),
+                DocumentDateRemoved = resp.DocumentDateRemoved,
             };
         }
         catch (RpcException e) when (IsCallerCancellation(e, ct))

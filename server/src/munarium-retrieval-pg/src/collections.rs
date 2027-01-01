@@ -976,12 +976,13 @@ impl PgRetrieval {
         let snapshot: Vec<_> = sources
             .iter()
             .map(|s| {
-                [
-                    s.get::<&str, _>("source_id"),
+                crate::filter_sources::filter_source(
+                    s.get("source_id"),
                     s.get("filename"),
                     s.get("media_type"),
                     s.get("content_hash"),
-                ]
+                    s.get("document_date"),
+                )
             })
             .collect();
         if self.exact_max_chars.is_some() {
@@ -1050,6 +1051,7 @@ impl PgRetrieval {
                     filename: row.get("filename"),
                     content_hash: row.get("content_hash"),
                     media_type: row.get("media_type"),
+                    document_date: row.get("document_date"),
                 };
                 let sid = &source.source_id;
                 let path = &source.filename;

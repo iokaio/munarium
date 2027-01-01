@@ -356,6 +356,7 @@ class BulkFileErrorDto(_Model):
 
 class BulkManifestEntry(_Model):
     bytes_len: UInt64
+    document_date: str | None = None
     filename: str
     media_type: str
     sha256: str
@@ -1328,6 +1329,7 @@ class IngestBatchResponse(_Model):
 class IngestFileRequest(_Model):
     collections: list[str] | None = None
     content_base64: str
+    document_date: str | None = None
     filename: str
     media_type: str
     sha256: str | None = None
@@ -1335,6 +1337,8 @@ class IngestFileRequest(_Model):
 
 class IngestResultDto(_Model):
     bound_to: list[str]
+    document_date: str | None = None
+    document_date_removed: bool | None = None
     error: str | None = None
     existed: bool
     filename: str
@@ -1771,6 +1775,8 @@ class PutSourceResponse(_Model):
     already_existed: bool
     bytes_len: UInt64
     content_hash: str
+    document_date: str | None = None
+    document_date_removed: bool | None = None
     source_id: str
 
 
@@ -2180,6 +2186,7 @@ class SourceInfoDto(_Model):
     bytes_len: UInt64
     content_hash: str
     created_at: str
+    document_date: str | None = None
     extraction_method: str | None = None
     extraction_status: str | None = None
     filename: str

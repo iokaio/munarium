@@ -11,7 +11,7 @@ message ServerApiRequest {
   bytes body = 3;
   // Empty chooses the operation's declared request media type.
   string content_type = 4;
-  // Only x-filename, x-content-sha256 and x-shape-ref are accepted.
+  // Only x-filename, x-content-sha256, x-shape-ref and x-document-date are accepted.
   map<string, string> source_headers = 5;
 }
 message ServerApiParameter { string name = 1; string value = 2; }

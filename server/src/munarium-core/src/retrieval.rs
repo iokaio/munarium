@@ -183,6 +183,8 @@ pub struct SourceInfo {
     pub blob_uri: Option<String>,
     pub extraction_status: Option<String>,
     pub extraction_method: Option<String>,
+    /// The calendar date stated at upload, as `YYYY-MM-DD`.
+    pub document_date: Option<String>,
     pub created_at: String,
 }
 

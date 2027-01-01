@@ -532,6 +532,8 @@ pub struct BulkFileErrorDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BulkManifestEntry {
     pub bytes_len: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
     pub filename: String,
     pub media_type: String,
     pub sha256: String,
@@ -2071,6 +2073,8 @@ pub struct IngestFileRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collections: Option<Vec<String>>,
     pub content_base64: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
     pub filename: String,
     pub media_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2082,6 +2086,10 @@ pub struct IngestFileRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngestResultDto {
     pub bound_to: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_date_removed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub existed: bool,
@@ -2739,6 +2747,10 @@ pub struct PutSourceResponse {
     pub already_existed: bool,
     pub bytes_len: u64,
     pub content_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_date_removed: Option<bool>,
     pub source_id: String,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
@@ -3389,6 +3401,8 @@ pub struct SourceInfoDto {
     pub bytes_len: u64,
     pub content_hash: String,
     pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extraction_method: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

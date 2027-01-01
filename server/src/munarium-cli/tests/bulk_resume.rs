@@ -9,6 +9,8 @@ fn resume(changed: bool, paged: bool) {
     for name in ["b.txt", "a.txt", "c.txt"] {
         std::fs::write(root.path().join(name), name).unwrap();
     }
+    let dates = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(dates.path(), r#"{"c.txt":"2026-03-04"}"#).unwrap();
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", socket.local_addr().unwrap());
     let server = std::thread::spawn(move || {
@@ -50,7 +52,7 @@ fn resume(changed: bool, paged: bool) {
                 "/seal"=>{sealed=true;json!({"status":"open"})},
                 "/needed"=>json!({"needed":["a.txt"],"next_after":"a.txt"}),
                 "/needed?after=a.txt"=>json!({"needed":["c.txt"]}),
-                "/chunk"=>json!({"results":[]}),
+                "/chunk"=>json!({"results":[{"document_date_removed":body["files"][0]["document_date"].is_null()}]}),
                 "/complete"=>json!({"status":"completed"}),
                 _=>{code=400;json!({"detail":"unexpected route"})}
             }.to_string();
@@ -70,6 +72,8 @@ fn resume(changed: bool, paged: bool) {
         .args(["bulk", "upload", "--dir"])
         .arg(root.path())
         .args(["--resume", "blkp-demo", "--chunk-files", "1"])
+        .arg("--document-dates")
+        .arg(dates.path())
         .output()
         .unwrap();
     let log = String::from_utf8_lossy(&result.stderr);
@@ -87,6 +91,11 @@ fn resume(changed: bool, paged: bool) {
             calls[i].1["files"][0]["filename"],
             ["a.txt", "b.txt", "c.txt"][i - 1]
         );
+        // Only the file named in the dates file states one.
+        assert_eq!(
+            calls[i].1["files"][0]["document_date"],
+            [Value::Null, Value::Null, json!("2026-03-04")][i - 1]
+        );
     }
     if changed {
         assert_eq!(calls.len(), 3);
@@ -99,9 +108,24 @@ fn resume(changed: bool, paged: bool) {
         let names: Vec<_> = calls
             .iter()
             .filter(|(p, _)| p == "/chunk")
-            .map(|(_, b)| b["files"][0]["filename"].clone())
+            .map(|(_, b)| {
+                let file = &b["files"][0];
+                (file["filename"].clone(), file["document_date"].clone())
+            })
             .collect();
-        assert_eq!(names, ["a.txt", "c.txt"]);
+        assert_eq!(
+            names,
+            [
+                (json!("a.txt"), Value::Null),
+                (json!("c.txt"), json!("2026-03-04"))
+            ]
+        );
+        assert_eq!(
+            log.matches("1 files had a document date and were sent without one")
+                .count(),
+            1,
+            "{log}"
+        );
         assert_eq!(calls.last().unwrap().0, "/complete");
     }
 }

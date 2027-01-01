@@ -572,6 +572,7 @@ class SyncGrpcIngest:
         media_type: str | None = None,
         filename: str | None = None,
         shape_ref: str | None = None,
+        document_date: str | None = None,
     ) -> m.PutSourceResult:
         """Upload source bytes. ``data`` is bytes or a zero-arg FACTORY
         returning an iterable of chunks: uploads are idempotent by content
@@ -584,7 +585,14 @@ class SyncGrpcIngest:
             try:
                 # Streaming uploads run without the per-request deadline.
                 resp = self._c.ingest.PutSource(
-                    gc.source_chunks(chunks, declared_sha256, media_type, filename, shape_ref),
+                    gc.source_chunks(
+                        chunks,
+                        declared_sha256,
+                        media_type,
+                        filename,
+                        shape_ref,
+                        document_date=document_date,
+                    ),
                     metadata=gc.metadata(self._c.token, None, self._c.uid),
                 )
             except grpc.RpcError as e:
@@ -598,6 +606,8 @@ class SyncGrpcIngest:
                 content_hash=resp.content_hash,
                 bytes_len=resp.bytes_len,
                 already_existed=resp.already_existed,
+                document_date=resp.document_date or None,
+                document_date_removed=resp.document_date_removed,
             )
 
     def record_ingest(

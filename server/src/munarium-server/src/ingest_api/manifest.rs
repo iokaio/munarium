@@ -94,12 +94,18 @@ async fn close(
 // Lengths delimit even paths and media types containing line breaks.
 fn digest(entries: &[ManifestFile]) -> String {
     let mut hash = sha2::Sha256::new();
-    for (path, sha, len, media) in entries {
+    for (path, sha, len, media, date) in entries {
         for field in [path, sha, media] {
             hash.update((field.len() as u64).to_be_bytes());
             hash.update(field.as_bytes());
         }
         hash.update(len.to_be_bytes());
+        // No path has this length, so a date cannot be read as the next entry.
+        // A part without dates keeps the digest of earlier releases.
+        if let Some(date) = date {
+            hash.update(u64::MAX.to_be_bytes());
+            hash.update(date.as_bytes());
+        }
     }
     hex::encode(hash.finalize())
 }

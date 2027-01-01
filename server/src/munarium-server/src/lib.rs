@@ -74,6 +74,8 @@ mod datastore_serving;
 mod docs_coverage;
 mod document_adoption;
 mod document_capacity;
+#[cfg(test)]
+mod document_date_tests;
 mod error;
 mod evidence_api;
 mod evidence_hierarchy;

@@ -90,6 +90,32 @@ fn two_chunk_source(bytes: Vec<u8>) -> ChunkSource {
     chunks_from_vec(vec![bytes[..mid].to_vec(), bytes[mid..].to_vec()])
 }
 
+/// The same bytes with a date are a change. Without one the date goes.
+async fn document_date(
+    client: &MunariumClient,
+    meta: &SourceMeta,
+    bytes: &[u8],
+) -> Result<(), String> {
+    for date in [Some("2026-03-31".to_owned()), None] {
+        let meta = SourceMeta {
+            document_date: date.clone(),
+            ..meta.clone()
+        };
+        let put = client
+            .ingest
+            .put_source(meta, two_chunk_source(bytes.to_vec()))
+            .await
+            .map_err(|e| e.to_string())?;
+        if put.document_date != date
+            || put.already_existed
+            || put.document_date_removed != date.is_none()
+        {
+            return Err(format!("expected the date {date:?}, got {put:?}"));
+        }
+    }
+    Ok(())
+}
+
 pub async fn run(rest: &MunariumClient, grpc: Option<&MunariumClient>) -> usize {
     let mut r = Report { failed: 0 };
     println!("munarium-client plane smokes (postgres store required)");
@@ -126,6 +152,7 @@ pub async fn run(rest: &MunariumClient, grpc: Option<&MunariumClient>) -> usize 
         media_type: Some("text/plain".into()),
         filename: Some("climoke.txt".into()),
         shape_ref: Some(SHAPE_REF.into()),
+        document_date: None,
     };
     let outcome = match rest
         .ingest
@@ -149,6 +176,10 @@ pub async fn run(rest: &MunariumClient, grpc: Option<&MunariumClient>) -> usize 
         Err(e) => Err(e.to_string()),
     };
     r.check("ingest.put-source-streamed (REST)", outcome);
+    r.check(
+        "ingest.document-date (REST)",
+        document_date(rest, &meta, &bytes).await,
+    );
 
     let outcome = match rest
         .ingest
@@ -275,17 +306,16 @@ pub async fn run(rest: &MunariumClient, grpc: Option<&MunariumClient>) -> usize 
         let content2 = format!("gamma ticket {}: the scanner scans.", nonce());
         let bytes2 = content2.into_bytes();
         let declared2 = hex::encode(sha2::Sha256::digest(&bytes2));
+        let meta2 = SourceMeta {
+            declared_sha256: declared2.clone(),
+            media_type: Some("text/plain".into()),
+            filename: Some("climoke-grpc.txt".into()),
+            shape_ref: Some(SHAPE_REF.into()),
+            document_date: None,
+        };
         let outcome = match grpc
             .ingest
-            .put_source(
-                SourceMeta {
-                    declared_sha256: declared2.clone(),
-                    media_type: Some("text/plain".into()),
-                    filename: Some("climoke-grpc.txt".into()),
-                    shape_ref: Some(SHAPE_REF.into()),
-                },
-                two_chunk_source(bytes2),
-            )
+            .put_source(meta2.clone(), two_chunk_source(bytes2.clone()))
             .await
         {
             Ok(resp) if resp.content_hash == declared2 => Ok(()),
@@ -293,6 +323,10 @@ pub async fn run(rest: &MunariumClient, grpc: Option<&MunariumClient>) -> usize 
             Err(e) => Err(e.to_string()),
         };
         r.check("ingest.put-source-streamed (gRPC)", outcome);
+        r.check(
+            "ingest.document-date (gRPC)",
+            document_date(grpc, &meta2, &bytes2).await,
+        );
 
         let outcome = match grpc
             .ingest

@@ -7,8 +7,9 @@ use sqlx::{PgConnection, PgPool};
 
 /// Bound statement size for both bulk upload protocols.
 pub const BULK_SQL_CHUNK: usize = 5_000;
-/// Validated path, normalized SHA-256, byte length and media type.
-pub type ManifestFile = (String, String, i64, String);
+/// Validated path, normalized SHA-256, byte length, media type and the
+/// document date if one was stated.
+pub type ManifestFile = (String, String, i64, String, Option<String>);
 
 fn invalid(message: impl Into<String>) -> KernelError {
     KernelError::InvalidInput(message.into())
@@ -248,8 +249,8 @@ pub async fn append(
         if let Some(name) = prior {
             return Err(invalid(format!("manifest lists '{name}' more than once")));
         }
-        let existing: Vec<(String, String, bool)> = sqlx::query_as(
-            "SELECT s.filename,s.content_hash,EXISTS(SELECT FROM collection_sources c
+        let existing: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(
+            "SELECT s.filename,s.content_hash,to_char(s.document_date,'YYYY-MM-DD'),EXISTS(SELECT FROM collection_sources c
                 WHERE c.tenant_id=s.tenant_id AND c.source_id=s.source_id)
              FROM sources s WHERE s.tenant_id=$1 AND s.filename=ANY($2)",
         )
@@ -260,15 +261,15 @@ pub async fn append(
         .map_err(storage_err)?;
         let by_name: std::collections::HashMap<_, _> = existing
             .into_iter()
-            .map(|(name, sha, bound)| (name, (sha, bound)))
+            .map(|(name, sha, date, bound)| (name, (sha, date, bound)))
             .collect();
         let mut insert = sqlx::QueryBuilder::new(
             "INSERT INTO bulk_upload_files
-             (tenant_id,bulk_id,filename,sha256,bytes_len,media_type,status) ",
+             (tenant_id,bulk_id,filename,sha256,bytes_len,media_type,document_date,status) ",
         );
-        insert.push_values(batch, |mut b, (name, sha, len, media)| {
-            let present = by_name.get(name).is_some_and(|(current, bound)| {
-                current == sha && (*bound || no_targets(name, media, sha))
+        insert.push_values(batch, |mut b, (name, sha, len, media, date)| {
+            let present = by_name.get(name).is_some_and(|(current, dated, bound)| {
+                current == sha && dated == date && (*bound || no_targets(name, media, sha))
             });
             skipped += i32::from(present);
             b.push_bind(tenant)
@@ -277,6 +278,8 @@ pub async fn append(
                 .push_bind(sha)
                 .push_bind(len)
                 .push_bind(media)
+                .push_bind(date)
+                .push_unseparated("::text::date")
                 .push_bind(if present {
                     "skipped_existing"
                 } else {
@@ -415,7 +418,7 @@ pub struct Completion {
     pub mismatched_count: u64,
 }
 
-// Lock the same header as a chunk before reading source hashes. One SQL
+// Lock the same header as a chunk before reading source facts. One SQL
 // snapshot covers every file. Only discrepancies cross the connection,
 // in filename order, and only the first 100 of each kind are retained.
 pub async fn complete(
@@ -451,7 +454,8 @@ pub async fn complete(
             "SELECT f.filename, f.status IN ('pending','failed') OR s.filename IS NULL
              FROM bulk_upload_files f LEFT JOIN sources s ON s.tenant_id=f.tenant_id AND s.filename=f.filename
              WHERE f.tenant_id=$1 AND f.bulk_id=$2
-             AND (f.status IN ('pending','failed') OR s.content_hash IS DISTINCT FROM f.sha256)
+             AND (f.status IN ('pending','failed') OR s.content_hash IS DISTINCT FROM f.sha256
+                  OR s.document_date IS DISTINCT FROM f.document_date)
              ORDER BY f.filename")
             .bind(tenant).bind(id).fetch(&mut *tx);
         while let Some(issue) = issues.next().await {

@@ -49,7 +49,7 @@ request media type and streaming flag. The normative payload schemas remain in
 - `query`: ordered name/value pairs, preserving repeated query parameters;
 - `body`: UTF-8 JSON, YAML or binary bytes;
 - `content_type`: optional override of the operation's request media type;
-- `source_headers`: only `x-filename`, `x-content-sha256`, `x-shape-ref`;
+- `source_headers`: only `x-filename`, `x-content-sha256`, `x-shape-ref`, `x-document-date`;
 - `idempotency_key`: optional explicit command key.
 
 JSON helpers preserve explicit `null`, omitted fields and 64-bit integers.

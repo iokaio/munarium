@@ -5,6 +5,28 @@ use munarium_core::{KernelError, Result};
 use sha2::Digest as _;
 use sqlx::{Postgres, Transaction};
 
+/// An inclusive range of stated document dates. Either end may be open. The
+/// caller has checked that each bound is a calendar date.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct DocumentDates {
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+/// What a version keeps about one source. A date is a fifth member only when
+/// one was stated, so a version without dates keeps the digest it always had.
+pub(crate) fn filter_source<'a>(
+    source_id: &'a str,
+    path: &'a str,
+    media_type: &'a str,
+    hash: &'a str,
+    document_date: Option<&'a str>,
+) -> Vec<&'a str> {
+    let mut source = vec![source_id, path, media_type, hash];
+    source.extend(document_date);
+    source
+}
+
 /// A restriction resolved against an authorized, pinned collection version.
 pub struct SourceFilter(pub(crate) serde_json::Value);
 
@@ -17,21 +39,23 @@ impl PgRetrieval {
         tx: &mut Transaction<'_, Postgres>,
         collection: &str,
         version: &str,
-        sources: &[[&str; 4]],
+        sources: &[Vec<&str>],
     ) -> Result<bool> {
         let payload =
             serde_json::to_string(sources).map_err(|e| KernelError::Storage(e.to_string()))?;
         let digest = hex::encode(sha2::Sha256::digest(payload.as_bytes()));
         let claimed: bool = sqlx::query_scalar(
             "WITH claimed AS (
-                UPDATE index_versions SET filter_sources_sha256=$4
+                UPDATE index_versions
+                   SET filter_sources_sha256=$4, filter_dates_recorded=true
                  WHERE tenant_id=$1 AND collection_id=$2 AND id=$3
                    AND filter_sources_sha256 IS NULL
                  RETURNING tenant_id, id
              ), captured AS (
                 INSERT INTO index_filter_sources
-                    (tenant_id, index_version_id, source_id, source_path, media_type, source_hash)
-                SELECT tenant_id, id, item->>0, item->>1, item->>2, item->>3
+                    (tenant_id, index_version_id, source_id, source_path, media_type, source_hash,
+                     document_date)
+                SELECT tenant_id, id, item->>0, item->>1, item->>2, item->>3, (item->>4)::date
                   FROM claimed, jsonb_array_elements($5::jsonb) item
              )
              SELECT EXISTS (SELECT FROM claimed)",
@@ -47,6 +71,20 @@ impl PgRetrieval {
         if claimed {
             return Ok(true);
         }
+        // An equal digest proves that no source of this build has a date that
+        // the version lacks. An older version can then answer date ranges.
+        sqlx::query(
+            "UPDATE index_versions SET filter_dates_recorded=true
+             WHERE tenant_id=$1 AND collection_id=$2 AND id=$3
+               AND filter_sources_sha256=$4 AND NOT filter_dates_recorded",
+        )
+        .bind(&self.tenant_id)
+        .bind(collection)
+        .bind(version)
+        .bind(&digest)
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_err)?;
         sqlx::query_scalar(
             "SELECT filter_sources_sha256=$4 FROM index_versions
              WHERE tenant_id=$1 AND collection_id=$2 AND id=$3",
@@ -69,9 +107,10 @@ impl PgRetrieval {
         prefixes: &[String],
         media: &[String],
         publication: Option<(&str, &str)>,
+        dates: Option<&DocumentDates>,
     ) -> Result<SourceFilter> {
-        let legacy: bool = sqlx::query_scalar(
-            "SELECT filter_sources_sha256 IS NULL FROM index_versions
+        let (legacy, dated): (bool, bool) = sqlx::query_as(
+            "SELECT filter_sources_sha256 IS NULL, filter_dates_recorded FROM index_versions
              WHERE tenant_id=$1 AND collection_id=$2 AND id=$3",
         )
         .bind(&self.tenant_id)
@@ -83,6 +122,11 @@ impl PgRetrieval {
         if legacy && !media.is_empty() {
             return Err(KernelError::InvalidInput(format!(
                 "index {version} lacks immutable media type metadata"
+            )));
+        }
+        if (legacy || !dated) && dates.is_some() {
+            return Err(KernelError::InvalidInput(format!(
+                "index {version} lacks immutable document date metadata. Build the collection index again"
             )));
         }
         if legacy && !prefixes.is_empty() {
@@ -108,6 +152,8 @@ impl PgRetrieval {
         Ok(SourceFilter(serde_json::json!({
             "legacy": legacy, "prefixes": prefixes, "media": media,
             "source": publication.map(|p| p.0), "digest": publication.map(|p| p.1),
+            "date_from": dates.and_then(|d| d.from.as_deref()),
+            "date_to": dates.and_then(|d| d.to.as_deref()),
         })))
     }
 

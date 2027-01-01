@@ -65,7 +65,7 @@ mod extraction_cache;
 pub use extraction_cache::cache_reservation;
 mod filter_sources;
 mod shape_activation;
-pub use filter_sources::SourceFilter;
+pub use filter_sources::{DocumentDates, SourceFilter};
 pub mod index_build_metrics;
 pub mod provenance;
 pub mod required;
@@ -356,6 +356,17 @@ pub(crate) fn recipe_version_id(identity: &str) -> String {
 
 /// Cheap to clone (a pool handle, a tenant id, two `Arc`s): the session
 /// plane fans one out per collection to search concurrently (2026-08-25).
+/// What one upload did to its path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSource {
+    pub source_id: String,
+    pub content_hash: String,
+    /// The path already held these bytes with this document date.
+    pub existed: bool,
+    /// The path had a document date and this upload stated none.
+    pub date_removed: bool,
+}
+
 #[derive(Clone)]
 pub struct PgRetrieval {
     pub(crate) pool: PgPool,
@@ -886,6 +897,33 @@ impl PgRetrieval {
         shape_ref: Option<&str>,
         bytes: &[u8],
     ) -> Result<(String, String, bool)> {
+        let stored = self
+            .put_dated_source(
+                declared_sha256,
+                media_type,
+                filename,
+                shape_ref,
+                None,
+                bytes,
+            )
+            .await?;
+        Ok((stored.source_id, stored.content_hash, stored.existed))
+    }
+
+    /// As `put_source`, with the calendar date that the caller states for the
+    /// document. Every upload states all metadata of its path: without a date
+    /// it removes an earlier one and says so. The same bytes with another date
+    /// are a change, because an index version keeps the date it was built with.
+    pub async fn put_dated_source(
+        &self,
+        declared_sha256: &str,
+        media_type: &str,
+        filename: &str,
+        shape_ref: Option<&str>,
+        document_date: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<StoredSource> {
+        munarium_core::sources::validate_document_date(document_date)?;
         let actual = hex::encode(sha2::Sha256::digest(bytes));
         if !declared_sha256.is_empty() && declared_sha256.to_lowercase() != actual {
             return Err(KernelError::InvalidInput(format!(
@@ -910,8 +948,9 @@ impl PgRetrieval {
 
         // Was this path already holding these bytes? Decided before the write
         // so the answer is about the caller's request, not the row we leave.
-        let prior: Option<(String,)> = sqlx::query_as(
-            "SELECT content_hash FROM sources WHERE tenant_id = $1 AND source_id = $2",
+        let prior: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT content_hash, to_char(document_date, 'YYYY-MM-DD')
+               FROM sources WHERE tenant_id = $1 AND source_id = $2",
         )
         .bind(&self.tenant_id)
         .bind(&source_id)
@@ -920,8 +959,9 @@ impl PgRetrieval {
         .map_err(storage_err)?;
         let existed = prior
             .as_ref()
-            .map(|(h,)| h.as_str() == actual)
-            .unwrap_or(false);
+            .is_some_and(|(hash, date)| *hash == actual && date.as_deref() == document_date);
+        let date_removed =
+            document_date.is_none() && prior.as_ref().is_some_and(|(_, date)| date.is_some());
 
         // Bytes first, metadata second. If the metadata write fails, an
         // orphaned blob is inert (nothing reads a source that has no row);
@@ -931,8 +971,9 @@ impl PgRetrieval {
 
         let metadata = sqlx::query(
             "INSERT INTO sources (tenant_id, source_id, filename, content_hash, media_type,
-                                  shape_ref, blob_uri, storage_backend, bytes_len)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                                  shape_ref, blob_uri, storage_backend, bytes_len,
+                                  document_date)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::date)
              ON CONFLICT (tenant_id, source_id) DO UPDATE SET
                  content_hash      = EXCLUDED.content_hash,
                  media_type        = EXCLUDED.media_type,
@@ -940,6 +981,7 @@ impl PgRetrieval {
                  blob_uri          = EXCLUDED.blob_uri,
                  storage_backend   = EXCLUDED.storage_backend,
                  bytes_len         = EXCLUDED.bytes_len,
+                 document_date     = EXCLUDED.document_date,
                  -- new bytes at this path invalidate any prior extraction
                  extraction_status = NULL,
                  extraction_method = NULL",
@@ -952,7 +994,8 @@ impl PgRetrieval {
         .bind(shape_ref)
         .bind(&blob_uri)
         .bind(self.sources.backend_id())
-        .bind(bytes.len() as i64);
+        .bind(bytes.len() as i64)
+        .bind(document_date);
         if let Some(ticket) = munarium_store_pg::quota::current() {
             let mut tx = self.pool.begin().await.map_err(storage_err)?;
             munarium_store_pg::quota::record(
@@ -970,7 +1013,12 @@ impl PgRetrieval {
         } else {
             metadata.execute(&self.pool).await.map_err(storage_err)?;
         }
-        Ok((source_id, actual, existed))
+        Ok(StoredSource {
+            source_id,
+            content_hash: actual,
+            existed,
+            date_removed,
+        })
     }
 
     /// Metadata for one source — the answer to "where did this document
@@ -981,6 +1029,7 @@ impl PgRetrieval {
         let row = sqlx::query(
             "SELECT source_id, filename, media_type, content_hash, bytes_len,
                     storage_backend, blob_uri, extraction_status, extraction_method,
+                    to_char(document_date, 'YYYY-MM-DD') AS document_date,
                     created_at::text AS created_at_text
                FROM sources WHERE tenant_id = $1 AND source_id = $2",
         )
@@ -1004,6 +1053,7 @@ impl PgRetrieval {
             blob_uri: row.get("blob_uri"),
             extraction_status: row.get("extraction_status"),
             extraction_method: row.get("extraction_method"),
+            document_date: row.get("document_date"),
             created_at: row.get("created_at_text"),
         })
     }

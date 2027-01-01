@@ -638,6 +638,71 @@ async fn reuse_recipe_binds_exact_chunker_and_its_effective_limit() {
 }
 
 #[tokio::test]
+async fn a_document_date_selects_a_direct_version_and_its_range_facts() {
+    let bytes = b"Fictional harbor notes.";
+    let Some(fixture) = Fixture::new(bytes).await else {
+        return;
+    };
+    let pg = &fixture.pg;
+    let dates = munarium_retrieval_pg::DocumentDates {
+        from: Some("2026-03-31".into()),
+        to: None,
+    };
+    let (collection, dates) = (&fixture.collection, &dates);
+    let matching = |id: String| async move {
+        let filter = pg
+            .source_filter(collection, &id, &[], &[], None, Some(dates))
+            .await?;
+        pg.matching_sources(collection, &id, &filter).await
+    };
+    let put = |date: Option<&'static str>| async move {
+        pg.put_dated_source("", "text/plain", PATH, Some("para"), date, bytes)
+            .await
+            .unwrap()
+            .source_id
+    };
+
+    // A version from a release without dates. It says so until a build has
+    // looked at the dates. That build changes nothing else.
+    let undated = fixture.build(DIRECT_MAX_CHARS).await.index_version_id;
+    sqlx::query("UPDATE index_versions SET filter_dates_recorded=false WHERE id=$1")
+        .bind(&undated)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    let refused = matching(undated.clone()).await.unwrap_err().to_string();
+    assert!(refused.contains("document date"), "{refused}");
+    let replay = fixture.build(DIRECT_MAX_CHARS).await;
+    assert_eq!(
+        (replay.index_version_id.as_str(), replay.committed),
+        (undated.as_str(), false)
+    );
+    assert!(matching(undated.clone()).await.unwrap().is_empty());
+
+    let source = put(Some("2026-03-31")).await;
+    let dated = fixture.build(DIRECT_MAX_CHARS).await;
+    assert!(dated.committed);
+    let spec = fixture.published_spec(&dated).await;
+    assert!(spec.extractor.config.contains_key("document_dates_sha256"));
+    assert_eq!(
+        matching(dated.index_version_id.clone()).await.unwrap(),
+        [source]
+    );
+
+    put(Some("2026-03-30")).await;
+    let earlier = fixture.build(DIRECT_MAX_CHARS).await;
+    assert!(earlier.committed);
+    assert!(matching(earlier.index_version_id).await.unwrap().is_empty());
+    // The applied date of a version stays. Without a date the first one is back.
+    assert_eq!(matching(dated.index_version_id).await.unwrap().len(), 1);
+    put(None).await;
+    assert_eq!(
+        fixture.build(DIRECT_MAX_CHARS).await.index_version_id,
+        undated
+    );
+}
+
+#[tokio::test]
 async fn characterizes_current_direct_max_chars_artifact_collision() {
     let short = "Fictional harbor notes. ".repeat(12);
     let long = "Fictional orchard notes. ".repeat(12);

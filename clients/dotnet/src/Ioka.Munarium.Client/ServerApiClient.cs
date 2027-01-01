@@ -122,7 +122,7 @@ public sealed partial class ServerApiClient : IAsyncDisposable
         request.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(input.ContentType.Length == 0 ? media : input.ContentType);
         foreach (var (key, value) in input.SourceHeaders)
         {
-            if (key is not ("x-filename" or "x-content-sha256" or "x-shape-ref")) throw new InvalidInputException("unsupported source header");
+            if (key is not ("x-filename" or "x-content-sha256" or "x-shape-ref" or "x-document-date")) throw new InvalidInputException("unsupported source header");
             request.Headers.Add(key, value);
         }
         if (_options.Token != null) request.Headers.Authorization = new("Bearer", _options.Token);

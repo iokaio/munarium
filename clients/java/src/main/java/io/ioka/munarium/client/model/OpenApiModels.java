@@ -411,6 +411,7 @@ public final class OpenApiModels {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record BulkManifestEntry(
             @JsonProperty("bytes_len") BigInteger bytesLen,
+            @JsonProperty("document_date") String documentDate,
             @JsonProperty("filename") String filename,
             @JsonProperty("media_type") String mediaType,
             @JsonProperty("sha256") String sha256) {
@@ -1555,6 +1556,7 @@ public final class OpenApiModels {
     public record IngestFileRequest(
             @JsonProperty("collections") List<String> collections,
             @JsonProperty("content_base64") String contentBase64,
+            @JsonProperty("document_date") String documentDate,
             @JsonProperty("filename") String filename,
             @JsonProperty("media_type") String mediaType,
             @JsonProperty("sha256") String sha256) {}
@@ -1562,6 +1564,8 @@ public final class OpenApiModels {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record IngestResultDto(
             @JsonProperty("bound_to") List<String> boundTo,
+            @JsonProperty("document_date") String documentDate,
+            @JsonProperty("document_date_removed") Boolean documentDateRemoved,
             @JsonProperty("error") String error,
             @JsonProperty("existed") Boolean existed,
             @JsonProperty("filename") String filename,
@@ -2117,6 +2121,8 @@ public final class OpenApiModels {
             @JsonProperty("already_existed") Boolean alreadyExisted,
             @JsonProperty("bytes_len") BigInteger bytesLen,
             @JsonProperty("content_hash") String contentHash,
+            @JsonProperty("document_date") String documentDate,
+            @JsonProperty("document_date_removed") Boolean documentDateRemoved,
             @JsonProperty("source_id") String sourceId) {
         public PutSourceResponse {
             checkUnsigned(bytesLen);
@@ -2625,6 +2631,7 @@ public final class OpenApiModels {
             @JsonProperty("bytes_len") BigInteger bytesLen,
             @JsonProperty("content_hash") String contentHash,
             @JsonProperty("created_at") String createdAt,
+            @JsonProperty("document_date") String documentDate,
             @JsonProperty("extraction_method") String extractionMethod,
             @JsonProperty("extraction_status") String extractionStatus,
             @JsonProperty("filename") String filename,

@@ -37,8 +37,9 @@ Three consequences worth internalizing before you load anything:
 
 | You upload | What happens |
 |---|---|
-| same path, same bytes | idempotent replay (`existed: true`) |
+| same path, same bytes, same document date or none both times | idempotent replay (`existed: true`) |
 | same path, new bytes | an **update** in place; a rebuild is now owed |
+| same path, same bytes, another or no document date | an **update** in place; a rebuild is now owed |
 | different path, same bytes | two **separate** sources, bound and retired independently |
 
 That last row is deliberate. Staging the same policy document under both
@@ -76,6 +77,25 @@ mmctl bulk status <bulk-id> --needed     # progress + remaining work list
 mmctl bulk upload --dir ... --prefix rev/ --resume <bulk-id>   # after any failure
 ```
 
+### State document dates
+
+To [filter by document date](../api/rest.md#document-filters), name the dates
+in a JSON file. Each key is a path below `--dir`, written with forward slashes.
+
+```json
+{"letters/2026-03-31.md": "2026-03-31", "minutes/may.md": "2026-05-04"}
+```
+
+```bash
+mmctl bulk upload --dir sources/corpus_text --prefix rev/ --document-dates dates.json
+```
+
+`mmctl` refuses a path that is not below `--dir`. Files that the JSON file
+does not name are sent without a date, which **removes** an earlier date.
+`mmctl` prints how many files lost one. Use the same JSON file with
+`--resume`. Build the collection index again to apply the dates. See
+[document dates](../api/rest.md#document-dates).
+
 ### Choose a manifest size
 
 For up to 100,000 files, `mmctl` sends the complete list in one request.
@@ -106,13 +126,17 @@ in order, using their original sizes. If a part differs, start a new session
 and cancel the old list. After sealing, the CLI reads the remaining names in
 pages and sends chunks of at most 500 files.
 
-A matching source hash saves an upload unless a collection should receive
-the document and it is still unbound. Completion rechecks stored hashes.
-An `incomplete` response gives exact counts and up to 100 examples each
-of missing files and changed hashes. See the [bulk API](../api/rest.md#multipart-bulk-manifests)
+A matching source hash and document date save an upload unless a collection should receive
+the document and it is still unbound. Completion rechecks stored hashes and
+document dates. An `incomplete` response gives exact counts and up to 100
+examples each of missing files and files whose hash or date differs. See the [bulk API](../api/rest.md#multipart-bulk-manifests)
 for the request sequence.
 
 ### Upgrade a replicated installation
+
+Migration 0132 adds empty columns for document dates and rewrites no rows.
+Replicas of the earlier release ignore dates. State dates only after the last
+replica is upgraded.
 
 Apply migration 0127 with the Server upgrade. It creates two tables and a
 partial index on the existing file table. Plan for the index build to scan

@@ -220,6 +220,7 @@ public class PlatformSmokes
             {
                 Filename = "public/handbook.md", MediaType = "text/markdown",
                 ContentBase64 = B64("The public handbook grants twenty vacation days."),
+                DocumentDate = "2026-03-31",
             },
             new IngestFile
             {
@@ -228,6 +229,9 @@ public class PlatformSmokes
             },
         ]);
         Expect(batch.Count == 2, $"expected 2 results, got {batch.Count}");
+        Expect(
+            batch[0].DocumentDate == "2026-03-31" && batch[1].DocumentDate is null,
+            $"the stated document date must come back: {batch[0].DocumentDate}");
         Expect(
             Nth(batch, 0, "batch").BoundTo.SequenceEqual(["ent-public"])
                 && Nth(batch, 1, "batch").BoundTo.SequenceEqual(["ent-secret"]),

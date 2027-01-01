@@ -825,7 +825,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                             .setDeclaredSha256(orEmpty(meta.declaredSha256()))
                             .setMediaType(orEmpty(meta.mediaType()))
                             .setFilename(orEmpty(meta.filename()))
-                            .setShapeRef(orEmpty(meta.shapeRef())))
+                            .setShapeRef(orEmpty(meta.shapeRef()))
+                            .setDocumentDate(orEmpty(meta.documentDate())))
                     .build());
             try (InputStream in = data.open()) {
                 byte[] buf = new byte[CHUNK_BYTES];
@@ -875,7 +876,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
         }
         return new Ingesting.PutSourceResult(
                 resp.getSourceId(), resp.getContentHash(), unsigned("bytes_len", resp.getBytesLen()),
-                resp.getAlreadyExisted());
+                resp.getAlreadyExisted(), optStr(resp.getDocumentDate()),
+                resp.getDocumentDateRemoved());
     }
 
     @Override
@@ -948,7 +950,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
                     .setFilename(f.filename())
                     .setMediaType(orEmpty(f.mediaType()))
                     .setContent(ByteString.copyFrom(content))
-                    .setSha256(orEmpty(f.sha256()));
+                    .setSha256(orEmpty(f.sha256()))
+                    .setDocumentDate(orEmpty(f.documentDate()));
             if (f.collections() != null) {
                 fb.addAllCollections(f.collections());
             }
@@ -967,7 +970,8 @@ public final class GrpcTransport implements io.ioka.munarium.client.Transport {
             for (Ingest.IngestResult r : resp.getResultsList()) {
                 serverResults.add(new Ingesting.IngestResult(
                         r.getFilename(), optStr(r.getSourceId()), optStr(r.getSha256()),
-                        r.getExisted(), r.getBoundToList(), optStr(r.getError())));
+                        r.getExisted(), r.getBoundToList(), optStr(r.getError()),
+                        optStr(r.getDocumentDate()), r.getDocumentDateRemoved()));
             }
         }
         int sentCount = (int) sentSlot.stream().filter(b -> b).count();

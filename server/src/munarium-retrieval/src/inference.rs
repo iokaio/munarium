@@ -534,6 +534,8 @@ pub struct DocumentFilter {
     pub prefixes: Vec<String>,
     pub media_types: Vec<String>,
     pub publication: Option<(String, String)>,
+    /// Stated document dates. A document without one cannot match a range.
+    pub dates: Option<munarium_retrieval_pg::DocumentDates>,
 }
 
 impl crate::Retrieval {
@@ -573,6 +575,7 @@ impl crate::Retrieval {
                     .publication
                     .as_ref()
                     .map(|(id, hash)| (id.as_str(), hash.as_str())),
+                filter.dates.as_ref(),
             )
             .await?;
         self.search_scoped(

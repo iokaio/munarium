@@ -1377,14 +1377,16 @@
         "extraction_status": "text",
         "extraction_method": "text",
         "bytes_len": "bigint",
+        "document_date": "date",
         "created_at": "timestamptz"
       },
-      "content": "Logical filename, source id/hash, blob URI and extraction metadata; multiple collections can share a source.",
+      "content": "Logical filename, source id/hash, blob URI and extraction metadata, and the calendar date the caller stated for the document; multiple collections can share a source.",
       "json_content": {},
       "owner": "Tenant source owner and all bound collection owners; backing-store operator owns physical cleanup.",
       "policy": "sources",
       "origins": [
-        "src/munarium-store-pg/migrations/0006_retrieval.sql"
+        "src/munarium-store-pg/migrations/0006_retrieval.sql",
+        "src/munarium-store-pg/migrations/0132_document_dates.sql"
       ]
     },
     "source_blobs": {
@@ -1479,9 +1481,10 @@
         "collection_id": "text",
         "activated_at": "timestamptz",
         "deactivated_at": "timestamptz",
-        "filter_sources_sha256": "text"
+        "filter_sources_sha256": "text",
+        "filter_dates_recorded": "boolean"
       },
-      "content": "Manifest holds source set/build/provenance data; current pointer differs from immutable history. The optional digest identifies the filter metadata captured for this index version.",
+      "content": "Manifest holds source set/build/provenance data; current pointer differs from immutable history. The optional digest identifies the filter metadata captured for this index version. A marker records whether stated document dates were captured too.",
       "json_content": {
         "manifest": "Source identities, build settings and provenance, including location_coverage_sources for exact-span indexes and retention_exclusions mapping each excluded journal source ID to its denied path."
       },
@@ -1492,7 +1495,8 @@
         "src/munarium-store-pg/migrations/0011_collections.sql",
         "src/munarium-store-pg/migrations/0028_index_version_activation.sql",
         "src/munarium-store-pg/migrations/0030_index_version_deactivation.sql",
-        "src/munarium-store-pg/migrations/0110_index_filter_sources.sql"
+        "src/munarium-store-pg/migrations/0110_index_filter_sources.sql",
+        "src/munarium-store-pg/migrations/0132_document_dates.sql"
       ]
     },
     "index_chunks": {
@@ -2090,17 +2094,19 @@
         "sha256": "text",
         "bytes_len": "bigint",
         "media_type": "text",
+        "document_date": "date",
         "status": "text",
         "error": "text",
         "source_id": "text",
         "updated_at": "timestamptz"
       },
-      "content": "Logical filename/hash/size/type, source linkage and errors; retained manifest bookkeeping.",
+      "content": "Logical filename/hash/size/type, stated document date, source linkage and errors; retained manifest bookkeeping.",
       "json_content": {},
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "retained",
       "origins": [
-        "src/munarium-store-pg/migrations/0020_bulk_uploads.sql"
+        "src/munarium-store-pg/migrations/0020_bulk_uploads.sql",
+        "src/munarium-store-pg/migrations/0132_document_dates.sql"
       ]
     },
     "index_lexeme_frequency": {
@@ -3920,14 +3926,16 @@
         "source_id": "text",
         "source_path": "text",
         "media_type": "text",
-        "source_hash": "text"
+        "source_hash": "text",
+        "document_date": "date"
       },
-      "content": "Source identity, path, media type and digest fixed for the selected index version. The rows follow the version and cascade on its deletion. They contain no original document bytes.",
+      "content": "Source identity, path, media type, digest and stated document date fixed for the selected index version. The rows follow the version and cascade on its deletion. They contain no original document bytes.",
       "json_content": {},
       "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
       "policy": "catalog",
       "origins": [
-        "src/munarium-store-pg/migrations/0110_index_filter_sources.sql"
+        "src/munarium-store-pg/migrations/0110_index_filter_sources.sql",
+        "src/munarium-store-pg/migrations/0132_document_dates.sql"
       ]
     },
     "application_registrations": {

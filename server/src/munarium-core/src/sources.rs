@@ -23,6 +23,29 @@ use sha2::Digest as _;
 mod write;
 pub use write::{SourceWrite, SourceWriteError, SourceWriteResult, VerifiedWrite};
 
+/// Is this a real calendar day, written `YYYY-MM-DD`, in the years 0001 to
+/// 9999? The fixed width also makes text order equal to date order.
+pub fn is_calendar_date(text: &str) -> bool {
+    text.len() == 10
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+        && !text.starts_with("0000")
+        && text.parse::<chrono::NaiveDate>().is_ok()
+}
+
+/// The date that a caller states for a document. None was stated is an
+/// ordinary answer. No other time may take its place.
+pub fn validate_document_date(date: Option<&str>) -> Result<()> {
+    match date {
+        Some(text) if !is_calendar_date(text) => Err(KernelError::InvalidInput(
+            "document_date must be a calendar date written YYYY-MM-DD".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Deterministic, stable, and derivable client-side without a round trip:
 /// `"src-" + sha256("{tenant}/{path}")[..16]`.
 pub fn source_id(tenant: &str, path: &str) -> String {

@@ -655,6 +655,9 @@ public final class RestTransport implements Transport {
             if (meta.shapeRef() != null) {
                 b.header("x-shape-ref", meta.shapeRef());
             }
+            if (meta.documentDate() != null) {
+                b.header("x-document-date", meta.documentDate());
+            }
             b.PUT(BodyPublishers.ofInputStream(data::open));
             try {
                 return convert(decode(http.send(b.build(), BodyHandlers.ofByteArray())),

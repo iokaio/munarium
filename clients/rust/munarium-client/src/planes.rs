@@ -64,6 +64,9 @@ pub struct SourceMeta {
     /// bound. The server rejects an absent or empty filename.
     pub filename: Option<String>,
     pub shape_ref: Option<String>,
+    /// Calendar date of the document, `YYYY-MM-DD`. An upload without one
+    /// removes a date that an earlier upload of this path stated.
+    pub document_date: Option<String>,
 }
 
 /// Writes through the deterministic gates. Idempotency-Key required — the
@@ -170,7 +173,7 @@ pub trait IngestPlane: Send + Sync {
     /// Upload source bytes. The source is a FACTORY, not a stream: uploads
     /// are idempotent by content address, so a transient failure is safe to
     /// retry — and retrying needs a fresh stream. Re-uploading known bytes
-    /// returns `already_existed: true`.
+    /// with the same document date returns `already_existed: true`.
     async fn put_source(
         &self,
         meta: SourceMeta,

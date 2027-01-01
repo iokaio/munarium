@@ -955,9 +955,17 @@ pub struct PutSourceResponse {
     /// hex sha-256 — integrity of the stored bytes.
     pub content_hash: String,
     pub bytes_len: u64,
-    /// True only when this path already held these exact bytes. Re-uploading
-    /// a path with NEW content is an update, and reports false.
+    /// True only when this path already held these exact bytes with the same
+    /// document date. Re-uploading a path with NEW content or another date is
+    /// an update, and reports false.
     pub already_existed: bool,
+    /// The calendar date stored with the source. Absent = none was stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
+    /// `true` when the path had a document date and this upload stated none,
+    /// so that the date is gone. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub document_date_removed: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
@@ -1001,7 +1009,8 @@ pub struct SearchRequest {
     pub index_version: Option<String>,
     /// `{"collections": ["<name-or-id>"]}` routes the search to that
     /// collection's partitioned index (exactly one). Optional source_path_prefixes
-    /// and media_types restrict both search legs before ranking.
+    /// and media_types and an inclusive document_date range restrict both
+    /// search legs before ranking.
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     #[serde(deserialize_with = "json::optional")]
@@ -1856,13 +1865,18 @@ pub struct RevokeTokenResponse {
 /// One file for the ingest plane. Content is base64 (JSON-safe); the
 /// declared sha256, when present, is verified before commit. As with
 /// PUT /v1/sources, re-uploading a logical path replaces its current bytes.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct IngestFileRequest {
     pub filename: String,
     pub media_type: String,
     pub content_base64: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// Calendar date of the document, `YYYY-MM-DD`, as the caller knows it.
+    /// Nothing else supplies it. Every upload states all metadata of its path:
+    /// without this field an earlier date is removed, and the result says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
     /// Explicit collection names to bind into. Absent = auto-bind via the
     /// declarative `sources:` matchers of every active runbook the token may
     /// reach. Either way the token's level/compartments must permit each
@@ -1892,6 +1906,9 @@ pub struct SourceInfoDto {
     /// text | docx | pdf-text | ocr — OCR'd text is not equivalent evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extraction_method: Option<String>,
+    /// The calendar date stated at upload. Absent = none was stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
     pub created_at: String,
 }
 
@@ -1904,10 +1921,17 @@ pub struct IngestResultDto {
     pub source_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
-    /// True only when this path already held these exact bytes — a genuine
-    /// idempotent replay. Re-uploading a path with NEW content reports false,
-    /// because a rebuild is now owed.
+    /// True only when this path already held these exact bytes with the same
+    /// document date — a genuine idempotent replay. Re-uploading a path with
+    /// NEW content or another date reports false, because a rebuild is now owed.
     pub existed: bool,
+    /// The calendar date stored with the source. Absent = none was stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
+    /// `true` when the path had a document date and this upload stated none,
+    /// so that the date is gone. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub document_date_removed: bool,
     /// Collections this file is now bound to (from this call).
     pub bound_to: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1931,13 +1955,18 @@ pub struct IngestBatchResponse {
 /// One manifest entry: what the client intends to upload. `sha256` is the
 /// declared content hash (hex) verified against every received chunk file;
 /// the diff against already-stored sources also compares it, so an identical
-/// re-run needs no bytes at all.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+/// re-run needs no bytes at all. An entry with another document date, or with
+/// none where the source has one, owes its file again.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct BulkManifestEntry {
     pub filename: String,
     pub sha256: String,
     pub bytes_len: u64,
     pub media_type: String,
+    /// Calendar date of the document, `YYYY-MM-DD`. The chunk file must state
+    /// the same date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_date: Option<String>,
 }
 
 /// Start a session before sending any filenames.
@@ -2111,7 +2140,7 @@ pub struct TurnRequest {
     /// Always take the ordinary path, including for evaluation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decline_certified: bool,
-    /// Optional source_path_prefixes and media_types, with OR inside lists and AND across fields.
+    /// Optional source_path_prefixes and media_types, with OR inside lists, an inclusive document_date range, and AND across fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type=Option<Object>)]
     pub filter: Option<serde_json::Value>,

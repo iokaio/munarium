@@ -33,7 +33,7 @@ async fn only_the_requested_collection_is_locked_even_on_the_sixth_call() {
         .unwrap()
         .id;
     let filter = setup
-        .source_filter(&col, &version, &[], &[], None)
+        .source_filter(&col, &version, &[], &[], None, None)
         .await
         .unwrap();
 
@@ -183,7 +183,7 @@ async fn repeated_search_and_maintenance_ignore_an_unrelated_locked_partition() 
     }
     let prefixes = vec!["one".to_string()];
     let captured = r
-        .source_filter(col, version, &prefixes, &[], None)
+        .source_filter(col, version, &prefixes, &[], None, None)
         .await
         .unwrap();
     for _ in 1..=7 {
@@ -228,7 +228,7 @@ async fn repeated_search_and_maintenance_ignore_an_unrelated_locked_partition() 
     .unwrap();
     for _ in 1..=7 {
         let legacy = r
-            .source_filter(col, version, &prefixes, &[], None)
+            .source_filter(col, version, &prefixes, &[], None, None)
             .await
             .unwrap();
         assert_eq!(

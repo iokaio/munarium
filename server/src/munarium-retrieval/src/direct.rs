@@ -466,6 +466,22 @@ fn direct_spec(
             ))),
         );
     }
+    // Chunks do not depend on a date, but the version's filter facts do. Keep
+    // the spec of a build without dates as it was.
+    let dates: Vec<_> = build
+        .sources
+        .iter()
+        .filter_map(|s| Some((&s.source_id, s.document_date.as_ref()?)))
+        .collect();
+    if !dates.is_empty() {
+        extractor_config.insert(
+            "document_dates_sha256".into(),
+            Param::Text(hex::encode(sha2::Sha256::digest(
+                serde_json::to_vec(&dates)
+                    .map_err(|error| KernelError::Storage(error.to_string()))?,
+            ))),
+        );
+    }
     Ok(munarium_datastore::model::BuildSpec {
         spec_version: 1,
         scope: munarium_datastore::model::Scope {

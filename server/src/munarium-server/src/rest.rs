@@ -1051,11 +1051,13 @@ struct ShapeApplyQuery {
 }
 
 /// Upload current source bytes by tenant and logical path. The server verifies
-/// X-Content-Sha256 (when present) before commit; re-upload replaces the bytes.
+/// X-Content-Sha256 (when present) before commit; re-upload replaces the bytes
+/// and all metadata. An upload without X-Document-Date removes an earlier date.
 #[utoipa::path(put, path = "/v1/sources",
     params(("X-Content-Sha256" = Option<String>, Header, description = "declared hex sha-256, verified before commit"),
            ("X-Filename" = Option<String>, Header, description = "original filename"),
-           ("X-Shape-Ref" = Option<String>, Header, description = "shape binding for later chunking")),
+           ("X-Shape-Ref" = Option<String>, Header, description = "shape binding for later chunking"),
+           ("X-Document-Date" = Option<String>, Header, description = "calendar date of the document, YYYY-MM-DD; omit it when none is known")),
     request_body(content = Vec<u8>, content_type = "application/octet-stream",
         description = "raw source bytes"),
     responses((status = 200, body = dto::PutSourceResponse)), tag = "ingest")]
@@ -1090,15 +1092,28 @@ async fn put_source(
             )
         })?;
     let shape_ref = headers.get("x-shape-ref").and_then(|v| v.to_str().ok());
+    // A date that cannot be read is refused. It is never taken as absent.
+    let document_date = headers
+        .get("x-document-date")
+        .map(|v| v.to_str().unwrap_or("unreadable"));
     let _store = state.memory.reserve(body.len())?;
-    let (source_id, content_hash, already_existed) = retrieval
-        .put_source(declared, media_type, filename, shape_ref, &body)
+    let stored = retrieval
+        .put_dated_source(
+            declared,
+            media_type,
+            filename,
+            shape_ref,
+            document_date,
+            &body,
+        )
         .await?;
     Ok(Json(dto::PutSourceResponse {
-        source_id,
-        content_hash,
+        source_id: stored.source_id,
+        content_hash: stored.content_hash,
         bytes_len: body.len() as u64,
-        already_existed,
+        already_existed: stored.existed,
+        document_date: document_date.map(String::from),
+        document_date_removed: stored.date_removed,
     }))
 }
 
@@ -1128,6 +1143,7 @@ async fn get_source(
         blob_uri: i.blob_uri,
         extraction_status: i.extraction_status,
         extraction_method: i.extraction_method,
+        document_date: i.document_date,
         created_at: i.created_at,
     }))
 }

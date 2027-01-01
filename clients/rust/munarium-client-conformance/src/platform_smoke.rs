@@ -272,6 +272,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
                     media_type: "text/markdown".into(),
                     content_base64: b64("The public handbook grants twenty vacation days."),
                     sha256: None,
+                    document_date: Some("2026-03-31".into()),
                     collections: None,
                 },
                 dto::IngestFileRequest {
@@ -279,6 +280,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
                     media_type: "text/markdown".into(),
                     content_base64: b64("Secret launch window: vacation blackout in Q4."),
                     sha256: None,
+                    document_date: None,
                     collections: None,
                 },
             ],
@@ -286,6 +288,11 @@ async fn application_and_compartments(env: &mut Env) -> R {
         .await
         .map_err(|e| format!("batch ingest: {e}"))?;
     expect!(batch.results.len() == 2, "expected 2 results: {batch:?}");
+    expect!(
+        batch.results[0].document_date.as_deref() == Some("2026-03-31")
+            && batch.results[1].document_date.is_none(),
+        "the stated document date must come back: {batch:?}"
+    );
     expect!(
         nth(&batch.results, 0, "batch")?.bound_to == vec!["ent-public".to_string()]
             && nth(&batch.results, 1, "batch")?.bound_to == vec!["ent-secret".to_string()],
@@ -302,6 +309,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
             media_type: "text/markdown".into(),
             content_base64: b64("nope"),
             sha256: None,
+            document_date: None,
             collections: Some(vec!["ent-secret".into()]),
         })
         .await
@@ -510,6 +518,7 @@ async fn application_and_compartments(env: &mut Env) -> R {
             media_type: "text/markdown".into(),
             content_base64: b64("x"),
             sha256: None,
+            document_date: None,
             collections: None,
         })
         .await
@@ -969,12 +978,14 @@ spec:
         sha256: sha(text),
         bytes_len: text.len() as u64,
         media_type: "text/markdown".into(),
+        document_date: None,
     };
     let file = |name: &str, text: &str| dto::IngestFileRequest {
         filename: name.into(),
         media_type: "text/markdown".into(),
         content_base64: b64(text),
         sha256: None,
+        document_date: None,
         collections: None,
     };
 

@@ -216,9 +216,13 @@ class PutSourceResult(_Model):
     #: hex sha-256 — integrity of the stored bytes.
     content_hash: str
     bytes_len: UInt64
-    #: True only when this path already held these exact bytes. Re-uploading a
-    #: path with NEW content is an update and reports False.
+    #: True only when this path already held these exact bytes with the same
+    #: document date. NEW content or another date is an update, reported False.
     already_existed: bool
+    #: Calendar date stored with the source, YYYY-MM-DD. None = none was stated.
+    document_date: str | None = None
+    #: True when the path had a document date and this upload stated none.
+    document_date_removed: bool = False
 
 
 class RecordIngestResult(_Model):
@@ -976,6 +980,9 @@ class IngestFile(_Model):
     media_type: str
     content_base64: str
     sha256: str | None = None
+    #: Calendar date of the document, YYYY-MM-DD. An upload without one removes
+    #: a date that an earlier upload of this path stated.
+    document_date: str | None = None
     #: Explicit collection names to bind into. Absent = auto-bind via the
     #: declarative ``sources:`` matchers of every reachable active runbook.
     collections: list[str] | None = None
@@ -988,8 +995,12 @@ class IngestResult(_Model):
     filename: str
     source_id: str | None = None
     sha256: str | None = None
-    #: True only on a genuine idempotent replay (same path, same bytes).
+    #: True only on a genuine idempotent replay (same path, bytes and date).
     existed: bool
+    #: Calendar date stored with the source, YYYY-MM-DD. None = none was stated.
+    document_date: str | None = None
+    #: True when the path had a document date and this upload stated none.
+    document_date_removed: bool = False
     #: Collections this file is now bound to (from this call).
     bound_to: list[str]
     error: str | None = None
@@ -1004,6 +1015,8 @@ class BulkManifestEntry(_Model):
     sha256: str
     bytes_len: UInt64
     media_type: str
+    #: Calendar date of the document, YYYY-MM-DD. The chunk file states the same.
+    document_date: str | None = None
 
 
 class BulkOpenResult(_Model):
@@ -1079,6 +1092,8 @@ class SourceInfo(_Model):
     extraction_status: str | None = None
     #: text | docx | pdf-text | ocr.
     extraction_method: str | None = None
+    #: Calendar date stated at upload, YYYY-MM-DD. None = none was stated.
+    document_date: str | None = None
     created_at: str
 
 

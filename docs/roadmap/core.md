@@ -538,16 +538,14 @@ rates and refusals by evidence layer under the caller's scope.
 ### Retrieval filters and scale
 
 **Today.** [Document filters](../../server/docs/api/rest.md#document-filters)
-restrict search and ask by source path prefix and media type. Governed
-questions can select publication IDs. Document dates are still unavailable.
+restrict search and ask by source path prefix, media type and a range of
+document dates stated at upload. Governed questions can select publication IDs.
 The semantic leg is an exact scan, and
 semantic indexes are not served in datastore mode
 ([limitations](../../server/docs/guides/inference-endpoints.md#limitations)).
 
 **Proposal.**
 
-- Complete metadata filters on search and ask by storing and filtering
-  document dates (M, priority 1).
 - An approximate semantic index once the pending measurements allow it
   (L, priority 2).
 - Semantic indexes in datastore mode (L, priority 3).

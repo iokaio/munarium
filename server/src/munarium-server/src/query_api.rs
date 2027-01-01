@@ -29,7 +29,7 @@ pub struct CollectionQuery {
     /// Always take the ordinary path.
     #[serde(default)]
     pub decline_certified: bool,
-    /// Optional publication_ids, source_path_prefixes and media_types. Match any value in each list and all supplied keys.
+    /// Optional publication_ids, source_path_prefixes, media_types and an inclusive document_date range. Match any value in each list and all supplied keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type=Option<Object>)]
     pub filter: Option<serde_json::Value>,

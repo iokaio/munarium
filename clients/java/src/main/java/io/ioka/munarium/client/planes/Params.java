@@ -131,18 +131,35 @@ public final class Params {
 
     /** Metadata for a hash-verified, path-keyed source upload. */
     public record SourceMeta(
-            String declaredSha256, String mediaType, String filename, String shapeRef) {
+            String declaredSha256,
+            String mediaType,
+            String filename,
+            String shapeRef,
+            String documentDate) {
+        public SourceMeta(
+                String declaredSha256, String mediaType, String filename, String shapeRef) {
+            this(declaredSha256, mediaType, filename, shapeRef, null);
+        }
+
         /** {@code filename} is REQUIRED by the server — identity + matcher key. */
         public static SourceMeta of(String filename, String mediaType) {
             return new SourceMeta(null, mediaType, filename, null);
         }
 
         public SourceMeta withSha256(String hex) {
-            return new SourceMeta(hex, mediaType, filename, shapeRef);
+            return new SourceMeta(hex, mediaType, filename, shapeRef, documentDate);
         }
 
         public SourceMeta withShapeRef(String ref) {
-            return new SourceMeta(declaredSha256, mediaType, filename, ref);
+            return new SourceMeta(declaredSha256, mediaType, filename, ref, documentDate);
+        }
+
+        /**
+         * Calendar date of the document, {@code YYYY-MM-DD}. An upload without
+         * one removes a date that an earlier upload of this path stated.
+         */
+        public SourceMeta withDocumentDate(String date) {
+            return new SourceMeta(declaredSha256, mediaType, filename, shapeRef, date);
         }
     }
 

@@ -7,6 +7,22 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- State the [date of a document](docs/api/rest.md#document-dates) when you
+  upload it, and restrict search, ask and session turns to an inclusive range
+  of dates with `document_date` in the [document filter](docs/api/rest.md#document-filters).
+  Server derives the date from nothing else. Documents without a date match
+  no range. Migration 0132 adds the columns. Build a collection index again
+  to apply dates. An index built before this release refuses a date range
+  until then.
+
+  **An upload without a date removes an earlier one.** A 1.6.0 client or
+  `mmctl` states no date. If it uploads a dated file again, the date is gone
+  and that client does not mention it. The response says
+  `document_date_removed: true`, and `GET /v1/sources/{source_id}` shows the
+  stored date. Upgrade loaders before you state dates. `mmctl bulk upload`
+  takes the dates from a file with `--document-dates`. In bulk sessions a
+  changed date now makes a file `needed` although its bytes are stored.
+
 - [Audit reports with bodies](docs/api/rest.md#audit-pages-with-bodies)
   now page at 8 MiB of JSON by default. Operators can change
   `MUNARIUM_REPORT_AUDIT_BYTES`. A larger first entry is sent whole
@@ -401,7 +417,7 @@ for registry availability, digests and public signing instructions. The detailed
 - [Document filters](docs/api/rest.md#document-filters) restrict search and
   session turns by source path prefix or media type. Governed questions also
   accept publication IDs. Responses and turn records include the applied
-  filter. Document dates remain unavailable.
+  filter.
 - Check credentials, route permissions and declared lengths before collecting
   uploads. A refused credential or oversized declaration can now take precedence
   over a busy replica. Public login forms accept up to 64 KiB. Large concurrent

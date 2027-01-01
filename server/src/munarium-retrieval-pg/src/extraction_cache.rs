@@ -729,6 +729,7 @@ mod tests {
                         filename,
                         content_hash,
                         media_type: media.into(),
+                        document_date: None,
                     };
                     for pass in 1..=2 {
                         let mut read = Read::default();
@@ -796,6 +797,7 @@ mod tests {
             filename: "pier.txt".into(),
             content_hash: hex::encode(content),
             media_type: "text/plain".into(),
+            document_date: None,
         };
         let mut key = CacheKey {
             collection: &collection,

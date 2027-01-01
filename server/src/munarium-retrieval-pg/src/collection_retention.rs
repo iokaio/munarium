@@ -81,6 +81,7 @@ impl PgRetrieval {
                  WHERE o.tenant_id=$1 AND o.collection_id=$2 AND NOT o.explicit AND r.denied
              )
              SELECT c.source_id, s.filename, s.content_hash, s.media_type, s.bytes_len,
+                    to_char(s.document_date, 'YYYY-MM-DD') AS document_date,
                     r.path AS denied_path, COALESCE(o.explicit, true) AS explicit
                FROM candidates c
                LEFT JOIN sources s ON s.tenant_id=$1 AND s.source_id=c.source_id

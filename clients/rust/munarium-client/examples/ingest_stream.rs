@@ -29,6 +29,7 @@ async fn main() -> munarium_client::Result<()> {
                 media_type: Some("text/plain".into()),
                 filename: Some("ticket-1.txt".into()),
                 shape_ref: None,
+                document_date: None,
             },
             source,
         )

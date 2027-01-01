@@ -498,7 +498,8 @@ modes.
 `search` and both forms of `ask` take an optional
 [document filter](../api/rest.md#document-filters). For example,
 `"filter": {"source_path_prefixes": ["notes/"]}` restricts retrieval
-to that directory. Only collection `ask` accepts `publication_ids`.
+to that directory and `"document_date": {"from": "2026-01-01"}` to documents
+with a stated date from that day on. Only collection `ask` accepts `publication_ids`.
 Use a new operation key when changing the filter.
 
 | Tool | Scope | Arguments and result |

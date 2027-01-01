@@ -228,30 +228,34 @@ filter. Session creation binds the runbook. Supply the restriction on each
 turn. Document-only research profiles support filters. Profiles that also
 select Matrix data views or ledger facts refuse them.
 
-Each metadata key takes a nonempty array of nonblank strings. Any value in
-one list may match. Every supplied key must match the same source.
+`document_date` takes an object. Every other metadata key takes a nonempty
+array of nonblank strings. Any value in one list may match. Every supplied
+key must match the same source.
 
 | Key | Match |
 |---|---|
 | `source_path_prefixes` | Literal, case-sensitive start of the stored relative source path. Use a trailing slash for a directory. No absolute paths, empty components, backslashes or traversal. Characters such as `%`, `_` and `*` stand for themselves. |
 | `media_types` | Exact media type supplied at ingest. |
+| `document_date` | The [date stated at upload](#document-dates), for example `{"from": "2026-01-01", "to": "2026-03-31"}`. Give `from`, `to` or both as `YYYY-MM-DD`. Both days belong to the range. |
 | `publication_ids` | Only on a [governed collection query](../guides/collection-vocabularies.md#collection-queries-and-publication-governance-121). Only publications in scope on `effective_on` qualify. |
 
 The settings `MUNARIUM_METADATA_FILTER_MAX_VALUES` and
 `MUNARIUM_METADATA_FILTER_MAX_VALUE_BYTES` default to 16 entries per metadata
 key and 1024 UTF-8 bytes per entry. Unsupported keys, malformed paths, invalid
 lists and invalid combinations return [invalid-input](errors.md#problem-invalid-input).
-Document dates are unavailable. Neither upload time nor publication dates
-establish a document date, so document date ranges are refused.
+A document without a stated date matches no range. Upload time, publication
+dates and file properties never stand in for it.
 
 Server checks access first and limits both lexical and vector candidates
 before ranking, fusion and reranking. Filters use the selected index version's
-path and media type even after a replacement upload. Older indexes may supply
+path, media type and document date even after a replacement upload. Older indexes may supply
 paths from stored chunk provenance. When the index lacks the requested kind
 of metadata, Server refuses the read. Rebuild the collection to add metadata
 to an older version with unchanged sources. The rebuild keeps its index ID.
 Once recorded, metadata stays fixed. A later build with a changed media type
-creates a different version even when the path and bytes are unchanged.
+or document date creates a different version even when the path and bytes are
+unchanged. An index built before document dates were recorded refuses a date
+range until you build it again.
 Server never substitutes the current source catalog.
 
 A filtered response echoes `filter`. The flag
@@ -290,8 +294,8 @@ current `expected_revision`. [Console collection and token reviews](../guides/co
 | | `POST/GET /v1/versions/{id}/counters` · `PUT/GET /v1/versions/{id}/digests` | `RecordCounts`/`CounterTotals` · `UpsertDigest`/`ListDigests` |
 | Retrieval | `POST /v1/search` | `HybridSearch` |
 | | `GET /v1/indexes/{shape_ref}` · `POST /v1/indexes/{shape_ref}/build?version_id=&activate=` | `GetIndexVersion` |
-| Ingest | `PUT /v1/sources` (body = bytes; `X-Content-Sha256` verified before commit) | `PutSource` |
-| | `GET /v1/sources/{source_id}` — metadata, never the bytes: `source_id`, `filename`, `media_type`, `content_hash`, `bytes_len`, `storage_backend`, `blob_uri`, `extraction_status`, `extraction_method`, `created_at` | `ServerApiService` |
+| Ingest | `PUT /v1/sources` (body = bytes; `X-Content-Sha256` verified before commit; optional [`X-Document-Date`](#document-dates)) | `PutSource` |
+| | `GET /v1/sources/{source_id}` — metadata, never the bytes: `source_id`, `filename`, `media_type`, `content_hash`, `bytes_len`, `storage_backend`, `blob_uri`, `extraction_status`, `extraction_method`, `document_date`, `created_at` | `ServerApiService` |
 | | `POST /v1/versions/{id}/ingests` | `RecordIngest` |
 | Shapes/Runbooks | `POST /v1/shapes` · `POST /v1/runbooks` · `POST /v1/runbooks/{ref}/runs` · `GET /v1/runs/{id}` · `POST /v1/runs/{id}/steps/{n}/approve` | `RunbookService/*` |
 | [Tenant and application quotas](../ops/quotas.md) | `GET /v1/quotas`, `PUT /v1/quotas` (management role, designated operator for tenant changes) | `ServerApiService.GetQuotas`, `ServerApiService.SetQuota` |
@@ -313,7 +317,7 @@ current `expected_revision`. [Console collection and token reviews](../guides/co
 | Sealed evidence (2026-08-28) | `POST /v1/evidence` — seal an artifact **inline** (manifest + `bytes_base64` in one round-trip, up to 8 MiB decoded) or take a single-use upload **grant** (omit the bytes) · `PUT /v1/evidence/{id}/bytes?grant=` · `POST /v1/evidence/{id}/commit` (re-reads and re-verifies both hashes; commit is the moment the artifact becomes citable, so it is the moment the claim must be true) · `GET /v1/evidence/{id}` (the manifest itself, **unwrapped** — the contract says this route returns an `EvidenceManifest`, so it does; a 200 already means `committed`, since pending answers 409 and purged 410 — access-checked, audited) · `GET /v1/evidence/{id}/rows?from=&limit=` ([audited CSV pages](#evidence-row-pages); Parquet artifacts can be sealed and replayed) · `GET /v1/evidence/{id}/accesses?limit=` (**mgmt**: who resolved it and how it went, never what was read) · **`DELETE /v1/evidence/{id}`** (**mgmt**: purge the bytes now; refuses `evidence-on-hold` under a legal hold, which is what makes a hold mean anything; the metadata row survives with `purged_at` so every citation keeps resolving as `evidence-expired` rather than `not-found`) · **`POST /v1/evidence/{id}/legal-hold`** (**mgmt**, `{hold: bool}`: a hold blocks deletion and never reading, and survives the artifact's own expiry indefinitely). A retention **janitor** sweeps expired, unheld artifacts on `MUNARIUM_EVIDENCE_PURGE_INTERVAL_SECS` (0 = disabled, the default: a janitor nobody configured, deleting regulated data on a schedule nobody chose, is worse than one that never runs); it deletes bytes BEFORE marking the row, so a failure is self-healing rather than a row that claims to be purged while its bytes remain. The manifest is the vendored contract's `EvidenceManifest` (`contract/matrix/evidence-manifest.schema.json`), carried verbatim. Auth: static rw, or a capability token with the new `evidence` scope — which must additionally **dominate** the class the manifest declares, so a principal cannot seal evidence it could not itself read. Idempotent by the domain tuple `(tenant, logical_result_hash, policy_version, authorization_class)` — note `artifact_hash` is absent from it, so re-serializing one logical result does not mint a second artifact; the seal route deliberately does not consult the header-keyed `Idempotency-Key` store the other commands use, because the domain key is the stronger guarantee (it holds across replicas and across headers) (corrected 2026-09-02; the earlier "idempotent twice over" wording described a header layer the route never had). Named `ServerApiService` RPCs in Server 1.2 | `ServerApiService` |
 | Chronology rules (2026-08-17) | `POST /v1/chronology-rules` (YAML asset, rw) · `GET /v1/chronology-rules/{name}` — the sixth gate's arming surface: a version created with metadata `{"chronology_rules": "<name>"}` runs `check_chronology` on every gated write; certain violations join the findings stream. `mmctl apply -f` kind-sniffs the asset | `ServerApiService` |
 | Ingestion | `POST /v1/ingest` · `POST /v1/ingest/batch` (base64 files; explicit `collections` or declarative runbook matchers; clearance-checked) — capability JWT (`ingest` scope) + uid | `ServerApiService` |
-| Bulk upload sessions (2026-08-19) | `POST /v1/ingest/bulk` (open with a manifest of `{filename, sha256, bytes_len, media_type}`; the server diffs it against `sources` and answers with the `needed` work list) · `POST /v1/ingest/bulk/{id}/chunk` (≤500 files/chunk, same envelope as batch; each file verified against its manifest sha256 — a mismatch fails per-file, never the chunk; storage/binding identical to single ingest) · `GET /v1/ingest/bulk/{id}?include_needed=` (progress + resume work list) · `POST /v1/ingest/bulk/{id}/complete` (finalize: every entry re-verified against `sources`; `incomplete` names what is missing or hash-drifted). Per-document idempotent — re-sending a failed chunk wholesale re-writes nothing already stored; a re-run over an already-loaded corpus needs zero bytes. Sessions expire after 7 days. Same auth as ingest. `mmctl bulk upload --dir <dir> --prefix <p/>` drives the whole flow | `ServerApiService` |
+| Bulk upload sessions (2026-08-19) | `POST /v1/ingest/bulk` (open with a manifest of `{filename, sha256, bytes_len, media_type}` and an optional [`document_date`](#document-dates); the server diffs it against `sources` and answers with the `needed` work list) · `POST /v1/ingest/bulk/{id}/chunk` (≤500 files/chunk, same envelope as batch; each file verified against its manifest sha256 — a mismatch fails per-file, never the chunk; storage/binding identical to single ingest) · `GET /v1/ingest/bulk/{id}?include_needed=` (progress + resume work list) · `POST /v1/ingest/bulk/{id}/complete` (finalize: every entry re-verified against `sources`; `incomplete` names what is missing or hash-drifted). Per-document idempotent — re-sending a failed chunk wholesale re-writes nothing already stored; a re-run over an already-loaded corpus needs zero bytes. Sessions expire after 7 days. Same auth as ingest. `mmctl bulk upload --dir <dir> --prefix <p/>` drives the whole flow | `ServerApiService` |
 | Answer trace | `GET /v1/audit/sessions/{session_id}/turns/{ordinal}` ([details](#answer-trace)) | `ServerApiService.TraceAnswer` |
 | Reports | `GET /v1/reports/usage?group_by=uid\|session\|runbook\|collection` · `GET /v1/reports/audit` ([cursor paging](#report-pages) with a legacy `before` filter) · `GET /v1/reports/cost` (mgmt role) · `GET /v1/reports/budgets` (2026-09-01, mgmt: today's spending-cap ledger per provider config × tier — held/settled tokens, reservations — beside each scope's configured `spec.budgets.dailyTokens` or opt-in `dailyTotalTokens` (`all` scope) ceiling and the remaining balance; read through the enforcer's own UTC-day window expression so the report and the 429 `daily-cap-reached` refusal cannot disagree about which day it is; a configured cap with no traffic yet still gets a zero row; when a token total is above 9223372036854775807, its integer is that number and `held_tokens_exact` or `settled_tokens_exact` has the exact total as text, see [large totals](../tokenbudgets.md#large-totals)) | `ServerApiService` |
 | Reports, dashboard views (2026-08-17) | `GET /v1/reports/timeseries?window=1h\|24h\|7d\|30d&plane=` (bucketed count/4xx/5xx/p50/p95 over the interactions trail — aggregates across every instance on the shared database; `plane` is `rest`, `grpc` or, from ClearView, `mcp`) · `GET /v1/reports/endpoints?window=&limit=` (from 1.6.0 each REST row is a route template such as `GET /v1/sessions/{id}`; calls recorded before then, calls that matched no route, gRPC calls and MCP calls keep their recorded `method`) · `GET /v1/reports/runbooks?window=` · `GET /v1/reports/sessions?window=` (mgmt role) | `ServerApiService` |
@@ -378,7 +382,8 @@ following sequence. All five new operations also have named methods on
    `upload.bulk_session_documents` (default and maximum 1,000,000).
    At most four sessions per tenant may be `collecting`.
 2. `POST /v1/ingest/bulk/{bulk_id}/parts` with `{"part":1,"files":[…]}`.
-   Each entry contains `filename`, `sha256`, `bytes_len` and `media_type`.
+   Each entry contains `filename`, `sha256`, `bytes_len` and `media_type`,
+   and optionally a [`document_date`](#document-dates).
    Both limits apply to each part, 8 MiB including JSON framing and
    1 to 100,000 entries. Send consecutive part numbers from 1.
    Retry a lost reply with the same entries in the same order.
@@ -396,7 +401,7 @@ following sequence. All five new operations also have named methods on
    file status. Start again from the first page after a failed chunk.
 5. Use the existing `POST /v1/ingest/bulk/{bulk_id}/chunk` and
    `POST /v1/ingest/bulk/{bulk_id}/complete` operations. Completion
-   checks the current content hashes. Only sealed sessions accept these
+   checks the current content hashes and document dates. Only sealed sessions accept these
    operations. Only open sessions accept chunks.
 
 `GET /v1/ingest/bulk/{bulk_id}` reports progress without returning filenames
@@ -1017,8 +1022,39 @@ are refused, because the path becomes an object-store key.
 
 The response carries `source_id` (stable, derived from the path) alongside
 `content_hash` (integrity of the bytes). `already_existed` is true only when
-that path already held those exact bytes; re-uploading a path with new content
-is an update and returns false, because a rebuild is then owed.
+that path already held those exact bytes with the same document date;
+re-uploading a path with new content or another date is an update and returns
+false, because a rebuild is then owed.
+
+### Document dates
+
+State the calendar date of a document when you upload it. Searches can then
+[filter by a range of dates](#document-filters). The date is optional, and
+Server takes it from nowhere else. Write a real day as `YYYY-MM-DD`. Any other
+form is `invalid-input`, and nothing of that file is stored.
+
+| Upload | Where the date goes |
+|---|---|
+| `PUT /v1/sources` | `X-Document-Date` header |
+| `POST /v1/ingest`, `POST /v1/ingest/batch` | `document_date` of the file |
+| Bulk session | `document_date` of the manifest entry, and the same value on the file in the chunk. A file whose date differs from its entry fails. |
+| gRPC `PutSource`, `IngestFiles` | `SourceHeader.document_date`, `IngestFile.document_date`. An empty string states no date. |
+
+**An upload without a date removes an earlier date.** Each upload replaces
+everything known about its path. The result then has no `document_date` and
+says `document_date_removed: true`. Clients and `mmctl` from before this
+field state no date. When such a client uploads a dated file again, the
+date is gone and the client does not mention it. Send the file once more
+with its date to restore it. `GET /v1/sources/{source_id}` shows the stored
+date.
+
+A date belongs to the index version that was built with it. To apply a new,
+changed or removed date, build the collection index again. A new
+[semantic index](../guides/inference-endpoints.md#build-the-semantic-index)
+requests vectors for all its chunks from the endpoint, also when only a date
+changed, so state the dates of a collection before you build. During a
+rolling upgrade, replicas of the earlier release ignore dates, so upload
+dated files after the last replica is upgraded.
 
 `GET /v1/sources/{source_id}` answers "did this land, and where?" — the
 observability route for object storage. `storage_backend` names the

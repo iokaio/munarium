@@ -314,7 +314,14 @@ impl ServerApiClient {
             request = request.header("idempotency-key", idem);
         }
         for (name, value) in input.source_headers {
-            if !["x-filename", "x-content-sha256", "x-shape-ref"].contains(&name.as_str()) {
+            if ![
+                "x-filename",
+                "x-content-sha256",
+                "x-shape-ref",
+                "x-document-date",
+            ]
+            .contains(&name.as_str())
+            {
                 return Err(invalid("unsupported source header"));
             }
             request = request.header(name, value);

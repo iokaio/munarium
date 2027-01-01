@@ -21,6 +21,54 @@ const PART_BYTES: usize = 7 * 1024 * 1024;
 
 type LocalFile = (String, PathBuf);
 
+/// Document dates by path below `--dir`, from the `--document-dates` file.
+/// The server checks that each one is a calendar date.
+#[derive(Default)]
+pub(super) struct DocumentDates {
+    prefix: String,
+    dates: std::collections::HashMap<String, String>,
+}
+
+impl DocumentDates {
+    pub(super) fn read(file: Option<&String>, root: &Path, prefix: &str) -> Self {
+        let Some(file) = file else {
+            return Self::default();
+        };
+        let text =
+            std::fs::read_to_string(file).unwrap_or_else(|e| die(&format!("read {file}: {e}")));
+        Self::parse(&text, root, prefix).unwrap_or_else(|e| die(&format!("{file}: {e}")))
+    }
+
+    fn parse(text: &str, root: &Path, prefix: &str) -> Result<Self, String> {
+        let dates: std::collections::HashMap<String, String> = serde_json::from_str(text)
+            .map_err(|e| format!("expected an object of \"path\": \"YYYY-MM-DD\": {e}"))?;
+        // A date for a path that is not uploaded is most likely a wrong path.
+        // Its document would silently stay without a date.
+        if let Some(path) = dates.keys().filter(|p| !root.join(p).is_file()).min() {
+            return Err(format!("'{path}' is not a file below {}", root.display()));
+        }
+        if let Some(path) = dates.keys().filter(|p| p.contains('\\')).min() {
+            return Err(format!("write '{path}' with forward slashes"));
+        }
+        Ok(Self {
+            prefix: prefix.to_owned(),
+            dates,
+        })
+    }
+
+    /// State the date in a manifest entry or chunk file, if there is one.
+    pub(super) fn state(&self, mut file: Value) -> Value {
+        let date = file["filename"]
+            .as_str()
+            .and_then(|name| name.strip_prefix(&self.prefix))
+            .and_then(|path| self.dates.get(path));
+        if let Some(date) = date {
+            file["document_date"] = json!(date);
+        }
+        file
+    }
+}
+
 fn walk(root: &Path, mut visit: impl FnMut(PathBuf)) {
     let read = |p: &Path| {
         std::fs::read_dir(p).unwrap_or_else(|e| die(&format!("read_dir {}: {e}", p.display())))
@@ -165,7 +213,7 @@ fn submit(id: &str, part: usize, files: &[Value], replay: bool) {
     check(response);
 }
 
-fn declare(id: &str, paths: &mut Sorted, mut progress: Value) {
+fn declare(id: &str, paths: &mut Sorted, dates: &DocumentDates, mut progress: Value) {
     let mut part = 1;
     let mut accepted = 0;
     loop {
@@ -182,7 +230,7 @@ fn declare(id: &str, paths: &mut Sorted, mut progress: Value) {
             // actual array omits. Count the envelope exactly on replay.
             let mut bytes = json!({"part":part,"files":[]}).to_string().len() - 1;
             for _ in 0..n {
-                let file = entry(paths.next().unwrap_or_else(|| differ(part)));
+                let file = dates.state(entry(paths.next().unwrap_or_else(|| differ(part))));
                 bytes += file.to_string().len() + 1;
                 if bytes > 8 * 1024 * 1024 {
                     differ(part);
@@ -211,9 +259,11 @@ fn declare(id: &str, paths: &mut Sorted, mut progress: Value) {
     if progress["total"] != paths.total {
         die("directory count differs from the declared total. Start a new session");
     }
-    send_parts(part, paths.map(entry), |number, files| {
-        submit(id, number, files, false)
-    });
+    send_parts(
+        part,
+        paths.map(|file| dates.state(entry(file))),
+        |number, files| submit(id, number, files, false),
+    );
     send(Api::bulk_seal(id).request());
 }
 
@@ -297,8 +347,8 @@ pub(super) fn upload(
     prefix: &str,
     resume: Option<&String>,
     label: Option<&String>,
-    chunk_files: usize,
-    chunk_bytes: u64,
+    dates: &DocumentDates,
+    (chunk_files, chunk_bytes): (usize, u64),
 ) {
     use base64::Engine as _;
     let mut paths = Sorted::new(root, prefix);
@@ -322,7 +372,7 @@ pub(super) fn upload(
     let progress = send(Api::bulk_status(&id).request());
     let status = match progress["status"].as_str() {
         Some("collecting") => {
-            declare(&id, &mut paths, progress);
+            declare(&id, &mut paths, dates, progress);
             paths.rewind();
             send(Api::bulk_status(&id).request())
         }
@@ -359,8 +409,10 @@ pub(super) fn upload(
         }
         let bytes =
             std::fs::read(&path).unwrap_or_else(|e| die(&format!("read {}: {e}", path.display())));
-        chunk.push(json!({"filename":name,"media_type":media_type_for(name),
-            "content_base64":base64::engine::general_purpose::STANDARD.encode(&bytes)}));
+        chunk.push(
+            dates.state(json!({"filename":name,"media_type":media_type_for(name),
+            "content_base64":base64::engine::general_purpose::STANDARD.encode(&bytes)})),
+        );
         size += len;
     });
     flush(&id, &mut chunk, &mut sent, total);
@@ -394,6 +446,15 @@ pub(super) fn flush(bulk_id: &str, chunk: &mut Vec<Value>, sent: &mut usize, tot
                     "chunk ok ({n} files; {sent}/{total_needed}): stored {} skipped {} pending {} failed {}",
                     body["stored"], body["skipped_existing"], body["pending"], body["failed"]
                 );
+                let removed = body["results"].as_array().map_or(0, |results| {
+                    results
+                        .iter()
+                        .filter(|r| r["document_date_removed"] == true)
+                        .count()
+                });
+                if removed > 0 {
+                    eprintln!("  {removed} files had a document date and were sent without one. Their dates are removed. State dates with --document-dates.");
+                }
                 let errs: Vec<&serde_json::Value> = body["results"]
                     .as_array()
                     .map(|a| a.iter().filter(|x| !x["error"].is_null()).collect())
@@ -426,6 +487,28 @@ pub(super) fn flush(bulk_id: &str, chunk: &mut Vec<Value>, sent: &mut usize, tot
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_dates_follow_the_path_below_the_directory() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("law")).unwrap();
+        std::fs::write(root.path().join("law/a.txt"), "a").unwrap();
+        let parse = |text: &str| DocumentDates::parse(text, root.path(), "corpus/");
+        let dates = parse(r#"{"law/a.txt":"2026-03-04"}"#).unwrap();
+        assert_eq!(
+            dates.state(json!({"filename":"corpus/law/a.txt"}))["document_date"],
+            "2026-03-04"
+        );
+        for other in ["corpus/law/b.txt", "law/a.txt"] {
+            let file = json!({"filename":other});
+            assert_eq!(dates.state(file.clone()), file);
+        }
+        // A date that no uploaded file would carry is an error, never ignored.
+        for wrong in [r#"{"law/b.txt":"2026-03-04"}"#, r#"["law/a.txt"]"#] {
+            assert!(parse(wrong).is_err(), "{wrong}");
+        }
+    }
+
     #[test]
     fn escaped_paths_split_on_json_bytes_before_the_entry_limit() {
         let files = (0..PART).map(|i| {
