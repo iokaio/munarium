@@ -124,8 +124,8 @@ spec:
             httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
           readinessProbe:
             httpGet: { path: /readyz, port: 8080{{ include "munarium.probeScheme" . }} }
-          {{- if or $hasSetPolicy $mcpPolicy $tls $federated $compute }}
           volumeMounts:
+            {{- include "munarium.scratchMount" . | nindent 12 }}
             {{- if $hasSetPolicy }}
             - { name: mcp-set-policy, mountPath: /etc/munarium/mcp-sets, readOnly: true }
             {{- end }}
@@ -145,6 +145,7 @@ spec:
             - { name: compute-client, mountPath: /etc/munarium/compute, readOnly: true }
             {{- end }}
       volumes:
+        {{- include "munarium.scratchVolume" (list . nil) | nindent 8 }}
         {{- if $hasSetPolicy }}
         - name: mcp-set-policy
           configMap:
@@ -172,7 +173,6 @@ spec:
             secretName: {{ dig "tls" "clientSecretName" "munarium-compute-client-tls" .Values.compute | quote }}
             defaultMode: 0440
         {{- end }}
-          {{- end }}
 {{- if .Values.workloadIdentity.clientId }}
 ---
 # The subject Terraform's federated credential is pinned to:

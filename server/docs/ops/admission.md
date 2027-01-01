@@ -225,6 +225,12 @@ For example, ten 64 MiB uploads and five 8 MiB ranges need at least 680 MiB.
 The default is 137,438,953,472 bytes (128 GiB), enough for 512 default REST
 slots at 256 MiB each. The gRPC `DownloadOriginal` bridge uses the same
 REST slots. Server counts each request once and preallocates no files.
+The Helm chart sets 16 GiB for each Server pod
+([`downloadDiskBytes`](../../deploy/helm/munarium/README.md#temporary-disk)).
+
+The files go to the system's temporary directory: `TMPDIR`, or `/tmp` if it
+is unset. With a read-only root filesystem, mount a writable volume there.
+Without one, uploads and downloads fail with HTTP 500 `storage-error`.
 
 Check `download.disk_bytes` in `GET /v1/limits`. When several processes use
 one volume, budget for the sum of their limits, filesystem overhead and

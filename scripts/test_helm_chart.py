@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Rendering checks for the Server Helm chart's replica count (SCALE-1),
-optional builder group (SCALE-2) and optional compute worker.
+optional builder group (SCALE-2), optional compute worker and temporary disk.
 
 Each case renders the chart with `helm template` and inspects the deployment.
 They cover the bare chart, the production profile, legacy values (including
@@ -12,13 +12,15 @@ count across both groups, the drain bound and staging volumes. When the
 `v1.4.0` tag is reachable, legacy values must also render byte for byte as
 the v1.4.0 chart renders them, apart from the 1.6.0 transport change: with
 the explicit opt-out `tls.enabled=false`, the only differences are the
-`MUNARIUM_TLS=disabled` entry and the dropped capabilities. The Restricted
+`MUNARIUM_TLS=disabled` entry, the dropped capabilities and the temporary
+disk. The Restricted
 cases hold every pod of the chart against the Pod Security Standard of that
 name. The TLS cases cover the 1.6.0 default (the
 certificate Secret, the probes' scheme, the group-readable key, the gateway's
 backend verification), values without a `tls` key, and the opt-out. The
 compute worker cases cover the disabled default, what the worker's pod gets
-and does not get, Server's four settings, and the smallest amounts.
+and does not get, Server's four settings, and the smallest amounts. The
+temporary disk cases cover a writable /tmp in every Server pod and its budget.
 
 Limits: this proves what the chart renders, not what a cluster does with it.
 Startup guards, effective provider shares, surge, rollback, and adding and
@@ -197,6 +199,7 @@ ROLE_ENV = [
     "- { name: MUNARIUM_GRPC_ADDR, value: disabled }",
     '- { name: MUNARIUM_SHUTDOWN_GRACE_SECS, value: "20" }',
 ]
+SERVER_DISK = '- { name: MUNARIUM_DOWNLOAD_DISK_BYTES, value: "17179869184" }'
 BUILDER = ["--set", "builder.enabled=true"]
 
 
@@ -242,6 +245,7 @@ class BuilderGroupTests(unittest.TestCase):
                          "--set", "matrix.baseUrl=http://matrix", "--set", "docIntel.provider=azure")
         builder = env_lines(named(docs, "Deployment", "munarium-builder"))
         serving = env_lines(named(docs, "Deployment", "munarium-server"))
+        self.assertIn(SERVER_DISK, serving)
         self.assertEqual(builder[: len(serving)], serving, "the builder shares the serving environment")
         self.assertEqual(builder[len(serving):], ROLE_ENV)
         # The serving group never gains the builder role from the chart.
@@ -306,18 +310,16 @@ class BuilderGroupTests(unittest.TestCase):
 
     def test_staging_volumes_render_only_when_sized(self):
         plain = named(documents(*BUILDER), "Deployment", "munarium-builder")
-        self.assertNotIn("emptyDir", plain)
+        self.assertEqual(plain.count("emptyDir"), 1)
         self.assertNotIn("/var/munarium/staging", plain)
-        opted_out = named(documents(*BUILDER, "--set", "tls.enabled=false"),
-                          "Deployment", "munarium-builder")
-        self.assertNotIn("volumes:", opted_out)
         self.assertNotIn("MUNARIUM_DATASTORE_STAGING_ROOT", plain)
         sized = named(documents(*BUILDER, "--set", "builder.staging.sizeLimit=64Gi"),
                       "Deployment", "munarium-builder")
         self.assertIn("MUNARIUM_DATASTORE_STAGING_ROOT, value: /var/munarium/staging", sized)
         self.assertIn("- { name: staging, mountPath: /var/munarium/staging }", sized)
         self.assertIn("- { name: scratch, mountPath: /tmp }", sized)
-        self.assertEqual(sized.count('emptyDir: { sizeLimit: "64Gi" }'), 2)
+        self.assertIn('- name: staging\n          emptyDir: { sizeLimit: "64Gi" }', sized)
+        self.assertEqual(sized.count("emptyDir"), 2)
 
     def test_workload_identity_reaches_the_builder(self):
         doc = named(documents(*BUILDER, "--set", "workloadIdentity.clientId=cid",
@@ -386,7 +388,7 @@ class LegacyUpgradeTests(unittest.TestCase):
             # 1.6.0 serves TLS by default, on Server and on the gateway; the
             # v1.4 render is reproduced only with both explicit opt-outs. The
             # only differences are Server's opt-out entry with its comment, and
-            # the dropped capabilities.
+            # the dropped capabilities, and the temporary disk.
             pinned = ["--set", "image.tag=1.4.0"]
             for extra in (
                 pinned,
@@ -402,6 +404,7 @@ class LegacyUpgradeTests(unittest.TestCase):
                 self.assertEqual(before.returncode, 0, before.stderr)
                 self.assertEqual(after.returncode, 0, after.stderr)
                 expected = without_dropped_capabilities(without_tls_opt_out(after.stdout))
+                expected = without_temporary_disk(expected)
                 self.assertEqual(expected, before.stdout, extra)
                 self.assertNotEqual(render(*extra).stdout, before.stdout, "TLS is the default")
 
@@ -425,6 +428,22 @@ def without_dropped_capabilities(rendered: str) -> str:
     if rendered.count(line) != 1:
         raise AssertionError(f"expected one {line!r} in the render")
     return rendered.replace(line, "", 1)
+
+
+def without_temporary_disk(rendered: str) -> str:
+    """The render without the budget for temporary files and their volume at /tmp."""
+    for part in (
+        f"            {SERVER_DISK}\n",
+        "          volumeMounts:\n            - { name: scratch, mountPath: /tmp }\n",
+        "      volumes:\n"
+        "        # For uploads, downloads and builds. Disk-backed, lost with the pod.\n"
+        "        - name: scratch\n"
+        '          emptyDir: { sizeLimit: "18253611008" }\n',
+    ):
+        if rendered.count(part) != 1:
+            raise AssertionError(f"expected one {part!r} in the render")
+        rendered = rendered.replace(part, "", 1)
+    return rendered
 
 
 COMPUTE = ["--set", "compute.enabled=true", "--set", "compute.image.repository=example.invalid/compute"]
@@ -711,6 +730,126 @@ class RestrictedPodTests(unittest.TestCase):
             ):
                 self.assertNotEqual(broken, doc)
                 self.assertNotEqual(restricted_gaps(broken), [])
+
+
+def quantity(text: str) -> int:
+    """A Kubernetes amount of bytes, as far as these tests write one."""
+    number, unit = re.fullmatch(r"(\d+)(|Mi|Gi)", text).groups()
+    return int(number) * {"": 1, "Mi": 1 << 20, "Gi": 1 << 30}[unit]
+
+
+def temporary_disk_gaps(doc: str) -> list[str]:
+    """Why Server could not pass an upload or a download through /tmp in this pod."""
+    lines = [line for line in doc.splitlines() if not line.lstrip().startswith("#")]
+    gaps = []
+    budgets = re.findall(r'^            - \{ name: MUNARIUM_DOWNLOAD_DISK_BYTES, value: "(\d+)" \}$',
+                         "\n".join(lines), re.MULTILINE)
+    if len(budgets) != 1:
+        gaps.append(f"{len(budgets)} budgets")
+    mounts = [line for line in lines if re.search(r"mountPath: [\"']?/tmp[\"']?(?:[ ,}]|$)", line)]
+    if mounts != ["            - { name: scratch, mountPath: /tmp }"]:
+        gaps.append(f"/tmp: {mounts}")
+    text = block(lines, lines.index("      volumes:")) if "      volumes:" in lines else []
+    limits = re.findall(r'^        - name: scratch\n          emptyDir: \{ sizeLimit: "(\w+)" \}$',
+                        "\n".join(text), re.MULTILINE)
+    if len(limits) != 1:
+        gaps.append(f"{len(limits)} disk-backed volumes")
+    elif budgets and quantity(limits[0]) <= int(budgets[0]):
+        gaps.append(f"limit {limits[0]} does not exceed the budget {budgets[0]}")
+    return gaps
+
+
+@unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
+class TemporaryDiskTests(unittest.TestCase):
+    """Server writes raw uploads and original downloads to /tmp. Its root file
+    system is read-only, so without this volume both fail with HTTP 500."""
+
+    # Without the certificate, a serving pod has no other volume.
+    BARE = ["--set", "tls.enabled=false", "--set", "gateway.enabled=false"]
+
+    def servers(self, *args: str) -> dict[str, str]:
+        """Every pod that runs Server: all but the compute worker, which writes no file."""
+        docs = [d for d in documents(*COMPUTE, *args) if "\n      containers:\n" in d]
+        pods = {re.search(r"^  name: (.+)$", d, re.MULTILINE)[1]: d for d in docs}
+        self.assertNotIn("emptyDir", pods.pop("munarium-compute"))
+        return pods
+
+    def test_every_server_pod_can_write_to_tmp_within_its_limit(self):
+        for args in ([], self.BARE, ["--set", "downloadDiskBytes=1"],
+                     ["--set", "downloadDiskBytes=549755813888"],
+                     ["--set", "builder.staging.sizeLimit=8Gi"],
+                     [*self.BARE, "--set", "builder.staging.sizeLimit=64Mi"]):
+            pods = self.servers(*BUILDER, *args)
+            self.assertEqual(sorted(pods), ["munarium-builder", "munarium-server"])
+            for name, doc in pods.items():
+                with self.subTest(args=args, workload=name):
+                    self.assertEqual(temporary_disk_gaps(doc), [])
+        alone = deployment(*self.BARE)
+        self.assertEqual(alone.count("mountPath"), 1)
+        self.assertEqual(temporary_disk_gaps(alone), [])
+
+    def test_a_missing_or_unsuitable_part_is_found(self):
+        for doc in self.servers(*BUILDER).values():
+            limit = re.search(r"          emptyDir: \{ sizeLimit: .*\}\n", doc)[0]
+            volume = "        - name: scratch\n" + limit
+            mount = "            - { name: scratch, mountPath: /tmp }\n"
+            budget = re.search(r"            - \{ name: MUNARIUM_DOWNLOAD_DISK_BYTES.*\n", doc)[0]
+            for part, instead in (
+                (volume, ""),
+                (volume, "        - name: scratch\n          emptyDir: { medium: Memory }\n"),
+                (volume, "        - name: scratch\n          emptyDir: {}\n"),
+                (volume, "        - name: scratch\n          configMap: { name: x }\n"),
+                (mount, ""),
+                (mount, mount.replace(" }", ", readOnly: true }")),
+                (mount, mount.replace("/tmp", "/var/tmp")),
+                (mount, mount + "            - { name: other, mountPath: /tmp }\n"),
+                (budget, ""),
+                (budget, budget + budget),
+                (limit, '          emptyDir: { sizeLimit: "1" }\n'),
+            ):
+                with self.subTest(part=part.strip(), instead=instead.strip()):
+                    self.assertEqual(doc.count(part), 1)
+                    self.assertEqual(len(temporary_disk_gaps(doc.replace(part, instead, 1))), 1)
+
+    def test_one_value_sets_the_budget_and_the_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            values = Path(tmp) / "values.yaml"
+            # A whole number in a values file reaches the template as a float.
+            values.write_text("downloadDiskBytes: 34359738368\n", encoding="utf-8")
+            for args in (["-f", str(values)], ["--set", "downloadDiskBytes=34359738368"],
+                         ["--set-string", "downloadDiskBytes=34359738368"]):
+                with self.subTest(args=args):
+                    doc = self.servers(*args)["munarium-server"]
+                    self.assertIn('MUNARIUM_DOWNLOAD_DISK_BYTES, value: "34359738368"', doc)
+                    self.assertIn('emptyDir: { sizeLimit: "35433480192" }', doc)
+
+    def test_reused_values_without_the_key_get_the_default(self):
+        self.assertEqual(deployment("--set", "downloadDiskBytes=null"), deployment())
+        self.assertIn(SERVER_DISK, deployment())
+
+    def test_other_budgets_fail_the_render(self):
+        for value in ("0", "-1", "1.5", "16Gi", "1e10", "", "1000000000000000"):
+            with self.subTest(value=value):
+                out = render("--set", f"downloadDiskBytes={value}")
+                self.assertNotEqual(out.returncode, 0)
+                self.assertIn("downloadDiskBytes must be a positive whole number of bytes", out.stderr)
+
+    def test_the_builder_has_the_same_disk_and_the_space_for_its_builds(self):
+        pods = self.servers(*BUILDER)
+        plain, serving = (pods[name] for name in ("munarium-builder", "munarium-server"))
+        for part in (SERVER_DISK, "- { name: scratch, mountPath: /tmp }",
+                     'name: scratch\n          emptyDir: { sizeLimit: "18253611008" }'):
+            self.assertIn(part, serving)
+            self.assertIn(part, plain)
+        for size, extra in (("8Gi", 8 << 30), ("1.5Ti", 3 << 39), ("500M", 500 * 10**6), ("10e9", 10**10),
+                            ("8589934592", 8 << 30), ("64Mi", 64 << 20)):
+            with self.subTest(size=size):
+                doc = self.servers(*BUILDER, "--set", f"builder.staging.sizeLimit={size}")["munarium-builder"]
+                self.assertIn(f'name: staging\n          emptyDir: {{ sizeLimit: "{size}" }}', doc)
+                self.assertIn(f'name: scratch\n          emptyDir: {{ sizeLimit: "{(17 << 30) + extra}" }}', doc)
+        out = render(*BUILDER, "--set", "builder.staging.sizeLimit=much")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('builder.staging.sizeLimit: cannot read the amount "much"', out.stderr)
 
 
 @unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")

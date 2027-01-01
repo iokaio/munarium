@@ -79,13 +79,14 @@ digest value; use a Helm post-renderer to replace the image with
 | `replicas` | `2` | server pods |
 | `providerReplicaCount` | _(omitted)_ | `MUNARIUM_REPLICA_COUNT`, the provider RPM/TPM divisor that arms the cluster startup checks. Omitted: no entry is rendered, as in v1.4. `auto`: `replicas`, plus `builder.replicas` when the builder group is enabled. A positive integer: that divisor. Anything else fails the render. See [replica count](#replica-count-and-provider-limits) |
 | `strategy` | `{}` | Deployment update strategy, rendered verbatim when set. Empty keeps the Kubernetes default (RollingUpdate, 25% surge) |
+| `downloadDiskBytes` | `17179869184` | `MUNARIUM_DOWNLOAD_DISK_BYTES` of each Server pod: the node disk, in bytes, that simultaneous raw uploads and original downloads may take. Only this budget limits them. The pod's `/tmp` is a disk-backed `emptyDir` whose own limit, 1 GiB higher, normally does not count these files. See [temporary disk](#temporary-disk) |
 | `mcp.setPolicy` | `null` | Optional [MCP collection policy](../../../docs/ops/mcp.md#collection-policy). The chart mounts the same read-only file on serving and builder pods and rolls both groups on changes. |
 | `mcp.generationPolicy` | `null` | Trusted v1.5 MCP generation policy object. Set `version: 1` and the collection rules documented in the [MCP guide](../../../docs/ops/mcp.md). One ConfigMap is mounted read-only on both pod groups, and policy edits roll both deployments. Set MCP and paid-tool opt-ins separately on serving pods. |
 | `builder.enabled` | `false` | Renders the optional [builder group](#builder-group): a separate `munarium-builder` Deployment that runs the build-job worker and serves no traffic. Off renders exactly the v1.4 objects |
 | `builder.replicas` | `1` | builder pods, independent of `replicas`; a non-negative integer |
 | `builder.resources` / `builder.strategy` | `{}` / `{}` | the builder container's resources and the builder Deployment's update strategy, rendered verbatim when set |
 | `builder.shutdownGraceSecs` / `builder.terminationGracePeriodSeconds` | `20` / `30` | the builders' `MUNARIUM_SHUTDOWN_GRACE_SECS` (drain bound) and the pod termination grace. The render fails unless `1 <= shutdownGraceSecs < terminationGracePeriodSeconds` |
-| `builder.staging.sizeLimit` | `""` | a size such as `64Gi` mounts disk-backed `emptyDir` volumes for the build workspace (`MUNARIUM_DATASTORE_STAGING_ROOT=/var/munarium/staging`) and `/tmp` scratch. Empty mounts none |
+| `builder.staging.sizeLimit` | `""` | a size such as `64Gi` mounts a disk-backed `emptyDir` of that size for the build workspace (`MUNARIUM_DATASTORE_STAGING_ROOT=/var/munarium/staging`) and adds the same size to the builder's [`/tmp`](#temporary-disk) for scratch. Empty mounts no build workspace |
 | `compute.enabled` | `false` | 1.7.0: renders the optional [compute worker](#compute-worker) for Code Mode and gives the serving pods the four `MUNARIUM_COMPUTE_*` settings. Off renders nothing for it |
 | `compute.image.repository` / `compute.image.tag` / `compute.image.digest` | _(required)_ / `""` / `""` | the worker image, built from `server/compute/Dockerfile`. An empty tag means the chart's app version, because the worker must match Server. A digest (`sha256:...`) replaces the tag |
 | `compute.replicas` | `1` | worker pods. Each runs two programs at a time |
@@ -182,7 +183,7 @@ admits 30 per pod per window. Keep the profile in the values of every later
 upgrade.
 
 **Upgrade a v1.4 release with its original values.** Omit the key. The
-rendered Deployment is identical to the v1.4 chart's for the same values, so
+chart then renders no count, like the v1.4 chart for the same values, so
 each pod keeps its previous effective count, ordinarily 1. `--reuse-values`
 carries the v1.4 chart's values, which lack both new keys; both read as
 omitted.
@@ -225,6 +226,52 @@ aggregate admissions at steady state and during surge, two upgrades and a
 rollback ([SCALE-1-T1](../../../docs/design/scale-out.md#scale-1-t1)). The
 rendering cases are checked by `scripts/test_helm_chart.py` from the
 repository root.
+
+## Temporary disk
+
+Raw evidence uploads (`PUT /v1/evidence/{id}/bytes`) and downloads of
+originals pass through a file in `/tmp`. The root filesystem of the pods is
+read-only, so the chart always mounts a disk-backed `emptyDir` there. No value
+turns it off.
+
+`downloadDiskBytes` is the budget of one Server pod for all such files at the
+same time. A transfer that does not fit gets 503 `overloaded`, and the client
+can repeat it later.
+
+**Only this budget protects the node from uploads and downloads.** The volume
+has a limit as well, 1 GiB above the budget, but Kubernetes normally counts only
+files that have a name. The files of uploads and downloads have none. The limit
+does count an unpacked text index, described below, and Kubernetes evicts a pod
+that exceeds it. A cluster that measures volumes with project quotas may count
+all files.
+
+- **The disk belongs to the node.** Pods on one node share it with images, logs
+  and other workloads. The chart requests no ephemeral storage for it, and the
+  budget does not reserve any. Keep the sum of the budgets on a node below its
+  free disk.
+- **The default is 16 GiB**, room for 64 transfers of the largest size,
+  256 MiB. Server's own default of 128 GiB is more than an ordinary node has
+  free.
+- **Raise it** when `munarium_download_disk_refusals_total` grows or clients get
+  `overloaded` for `download.disk_bytes`, and the nodes have the space. Below
+  268435456 bytes the largest files never fit. [How the budget is
+  counted](../../../docs/ops/admission.md#temporary-disk-for-original-downloads).
+
+Set the budget only here. If you already set the variable yourself, one value
+wins: with `kubectl set env`, the chart's value replaces yours at the next
+upgrade with Helm 3. A post-renderer changes the chart's output, so its value
+wins, but the volume keeps the limit from the chart. Remove the variable there,
+and remove a `/tmp` mount of your own, because a container cannot have two.
+
+An index opened from Datastore artifacts also unpacks its text index into
+`/tmp`. The budget does not count that, but the volume's limit does. The chart
+does not turn this mode on; if you do, give `/tmp` enough space for the open
+indexes as well.
+
+Builders get the same budget and the same `/tmp`, although no Service leads to
+them. `builder.staging.sizeLimit` is added to the limit there, because a build
+also unpacks its text index into `/tmp`. So a builder can take up to twice that
+size and 17 GiB from its node.
 
 ## Builder group
 

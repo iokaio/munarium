@@ -23,6 +23,16 @@ replicas: 2
 # live processes at `replicas`. platform-v1 requires `type: Recreate`.
 strategy: {}
 
+# Disk of the node that the uploads and downloads of one Server pod may take
+# at the same time, in bytes (MUNARIUM_DOWNLOAD_DISK_BYTES). Raw evidence
+# uploads and original downloads pass through a file in /tmp. A transfer that
+# does not fit gets 503 `overloaded`. Only this budget protects the node from
+# them: the chart mounts a disk-backed emptyDir at /tmp with a limit 1 GiB
+# higher, but Kubernetes normally does not count these files, because they have
+# no name. 16 GiB is room for 64 transfers of the largest size, 256 MiB.
+# Server's own default, 128 GiB, is more than an ordinary node has free.
+downloadDiskBytes: 17179869184
+
 # Trusted MCP generation policy (version 1 JSON object rendered from values).
 # Set only with a Server image that supports the policy. This mounts the file
 # and rolls both deployments when its contents change.
@@ -56,8 +66,9 @@ builder:
   shutdownGraceSecs: 20
   terminationGracePeriodSeconds: 30
   # A size such as 64Gi mounts disk-backed emptyDir volumes for the build
-  # workspace (MUNARIUM_DATASTORE_STAGING_ROOT) and /tmp scratch. Empty mounts
-  # none: the root filesystem is read-only.
+  # workspace (MUNARIUM_DATASTORE_STAGING_ROOT) and adds the same amount to
+  # /tmp for scratch. Empty mounts no build workspace, and a build that writes
+  # artifacts fails: the root filesystem is read-only.
   staging:
     sizeLimit: ""
 

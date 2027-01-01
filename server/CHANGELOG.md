@@ -193,6 +193,10 @@ for registry availability, digests and public signing instructions. The detailed
   share a 128 GiB temporary disk budget per process across REST and gRPC.
   Set `MUNARIUM_DOWNLOAD_DISK_BYTES` to fit the available volume. A download
   that would exceed the budget returns `overloaded` before staging begins.
+  The Helm chart mounts a disk-backed `/tmp` for these files in every Server
+  pod and sets a budget of
+  [16 GiB](deploy/helm/munarium/README.md#temporary-disk) for each. Upgrade
+  the chart together with the image.
 
 - [Request limits](docs/api/rest.md#upgrading-request-limits) rise from 2 to
   8 MiB for ordinary JSON, from 1 to 8 MiB decoded for inline seals and

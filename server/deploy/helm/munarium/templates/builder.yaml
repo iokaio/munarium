@@ -99,8 +99,8 @@ spec:
             httpGet: { path: /healthz, port: 8080{{ include "munarium.probeScheme" . }} }
           readinessProbe:
             httpGet: { path: /readyz, port: 8080{{ include "munarium.probeScheme" . }} }
-          {{- if or $staging.sizeLimit $hasSetPolicy $mcpPolicy $tls }}
           volumeMounts:
+            {{- include "munarium.scratchMount" . | nindent 12 }}
             {{- if $hasSetPolicy }}
             - { name: mcp-set-policy, mountPath: /etc/munarium/mcp-sets, readOnly: true }
             {{- end }}
@@ -112,13 +112,10 @@ spec:
             {{- end }}
             {{- if $staging.sizeLimit }}
             - { name: staging, mountPath: /var/munarium/staging }
-            - { name: scratch, mountPath: /tmp }
             {{- end }}
-          {{- end }}
-      {{- if or $staging.sizeLimit $hasSetPolicy $mcpPolicy $tls }}
-      # Build workspace and Tantivy scratch (TMPDIR defaults to /tmp): the
-      # root filesystem is read-only. Disk-backed, lost with the pod.
+      # Build workspace, if sized. Disk-backed, lost with the pod.
       volumes:
+        {{- include "munarium.scratchVolume" (list . $staging.sizeLimit) | nindent 8 }}
         {{- if $hasSetPolicy }}
         - name: mcp-set-policy
           configMap:
@@ -133,8 +130,5 @@ spec:
         {{- if $staging.sizeLimit }}
         - name: staging
           emptyDir: { sizeLimit: {{ $staging.sizeLimit | quote }} }
-        - name: scratch
-          emptyDir: { sizeLimit: {{ $staging.sizeLimit | quote }} }
         {{- end }}
-      {{- end }}
 {{- end }}

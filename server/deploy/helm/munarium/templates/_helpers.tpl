@@ -63,6 +63,63 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/*
+MUNARIUM_DOWNLOAD_DISK_BYTES of each Server pod. Reused values from an earlier
+release have no key, so the default of values.yaml is repeated here. A number
+from a values file arrives as a float.
+*/}}
+{{- define "munarium.downloadDiskBytes" -}}
+{{- $v := .Values.downloadDiskBytes -}}
+{{- if kindIs "invalid" $v -}}
+{{- $v = 17179869184 -}}
+{{- end -}}
+{{- $n := toString $v -}}
+{{- if kindIs "float64" $v -}}
+{{- $n = eq $v (floor $v) | ternary (printf "%.0f" $v) $n -}}
+{{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]{0,14}$" $n) -}}
+{{- fail (printf "downloadDiskBytes must be a positive whole number of bytes, such as 17179869184 for 16 GiB; got %v" $v) -}}
+{{- end -}}
+{{- $n -}}
+{{- end -}}
+
+{{/* A Kubernetes amount of storage in bytes: 64Gi, 1.5T or 8589934592. */}}
+{{- define "munarium.storageBytes" -}}
+{{- $v := toString . -}}
+{{- $unit := regexFind "[KMGTP]i$|[kMGTP]$" $v -}}
+{{- $n := trimSuffix $unit $v -}}
+{{- if not (regexMatch "^[0-9]+([.][0-9]+)?([eE][+]?[0-9]+)?$" $n) -}}
+{{- fail (printf "builder.staging.sizeLimit: cannot read the amount %q; write it like 64Gi" $v) -}}
+{{- end -}}
+{{- $scale := dict "" 1 "k" 1e3 "M" 1e6 "G" 1e9 "T" 1e12 "P" 1e15 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "Pi" 1125899906842624 -}}
+{{- printf "%.0f" (mulf (float64 $n) (index $scale $unit)) -}}
+{{- end -}}
+
+{{/*
+Server's temporary files go to /tmp (TMPDIR is unset), and the root filesystem
+is read-only. Every Server pod mounts this volume.
+*/}}
+{{- define "munarium.scratchMount" -}}
+- { name: scratch, mountPath: /tmp }
+{{- end -}}
+
+{{/*
+Its limit is 1 GiB above the budget. Only the budget limits uploads and
+downloads: their files have no name, and Kubernetes normally counts only files
+that have one, such as an unpacked text index. A cluster that measures with
+project quotas may count all. Takes the root context and the space that builds
+need there in addition, or nil.
+*/}}
+{{- define "munarium.scratchVolume" -}}
+{{- $bytes := add (include "munarium.downloadDiskBytes" (index . 0) | int64) 1073741824 -}}
+{{- with index . 1 -}}
+{{- $bytes = add $bytes (include "munarium.storageBytes" . | int64) -}}
+{{- end -}}
+# For uploads, downloads and builds. Disk-backed, lost with the pod.
+- name: scratch
+  emptyDir: { sizeLimit: {{ $bytes | quote }} }
+{{- end -}}
+
 {{/* A processor amount in thousandths: 1, "1.5" or "1500m". */}}
 {{- define "munarium.milliCpu" -}}
 {{- $v := toString . -}}
@@ -145,10 +202,10 @@ true
 {{- end -}}
 
 {{/*
-The environment every Server group shares: store, database, auth, logging,
-the provider replica count, source store, Matrix and document intelligence.
-The serving Deployment renders exactly these entries, as the v1.4 chart did;
-the builder group appends its role settings.
+The environment every Server group shares: store, database, auth, logging, the
+budget for temporary files, the provider replica count, source store, Matrix
+and document intelligence. The serving Deployment appends its sign-in and
+compute settings, the builder group its role settings.
 */}}
 {{- define "munarium.serverEnv" -}}
 - { name: MUNARIUM_STORE, value: postgres }
@@ -158,6 +215,7 @@ the builder group appends its role settings.
 - { name: MUNARIUM_AUTH_MODE, value: static }
 - { name: MUNARIUM_STATIC_TOKENS, value: {{ .Values.staticTokens | quote }} }
 - { name: MUNARIUM_LOG, value: info }
+- { name: MUNARIUM_DOWNLOAD_DISK_BYTES, value: {{ include "munarium.downloadDiskBytes" . | quote }} }
 {{- $sessions := (.Values.console | default dict).sessions | default "legacy" }}
 {{- if eq $sessions "enabled" }}
 - { name: MUNARIUM_CONSOLE_SESSIONS, value: enabled }

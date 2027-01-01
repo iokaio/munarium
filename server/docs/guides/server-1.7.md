@@ -20,6 +20,15 @@ the manifest length of each concurrent upload when sizing the volume.
 Allow memory for publication after each file arrives. Older replicas
 continue buffering uploads in memory during a rolling upgrade.
 
+With the Helm chart, upgrade the chart together with the image. The root
+filesystem of its pods is read-only, and the chart of 1.6 mounts no writable
+`/tmp`, so raw uploads and original downloads would fail with HTTP 500. The
+new chart mounts one from the node's disk. Its value `downloadDiskBytes`, 16
+GiB by default, sets `MUNARIUM_DOWNLOAD_DISK_BYTES` for each Server pod.
+Check that your nodes have that much free disk, and raise the value if clients
+get `overloaded` for `download.disk_bytes`.
+[Details](../../deploy/helm/munarium/README.md#temporary-disk)
+
 ## Check open sessions after a token change
 
 In 1.6, an ordinary turn could still search a collection after the caller
