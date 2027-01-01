@@ -85,7 +85,12 @@ impl Admission {
             tx.commit().await.map_err(read_error)
         })
         .await
-        .map_err(|_| SourceReadError::Busy)??;
+        .map_err(|_| SourceReadError::StageTimeout)?
+        .map_err(|error| match error {
+            // A stricter database timeout can fire before the staging clock.
+            SourceReadError::Busy => SourceReadError::StageTimeout,
+            other => other,
+        })?;
         drop(reading.0.take());
         Ok(())
     }

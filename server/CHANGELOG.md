@@ -7,6 +7,13 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- [Original downloads](docs/ops/admission.md#postgresql-original-reads)
+  verify the full document in one storage read before returning any range.
+  PostgreSQL readers share a 256 MiB allowance and use up to half the pool.
+  Older replicas do not count toward the allowance until upgraded.
+  Allow at least 60 seconds for client and proxy timeouts. A download that
+  times out waiting for capacity or staging returns 503 with `Retry-After`.
+
 - [Large document jobs](docs/guides/document-intelligence.md#large-document-jobs)
   stream Word bodies up to 512 MiB and support up to 1,000 local OCR pages.
   Existing databases keep the previous isolated PDF and local OCR defaults

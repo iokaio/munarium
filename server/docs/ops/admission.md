@@ -233,3 +233,38 @@ closes the file and releases its reservation once any pending file operation
 finishes. The file is anonymous. The operating system closes its handle on
 process exit. A new process starts with no reservations and never sweeps
 another process's files.
+
+## PostgreSQL original reads
+
+Even a one-byte range needs a full digest check. To avoid decompressing
+the same prefixes repeatedly, PostgreSQL expands each compressed document
+once. Participating replicas share an allowance of 256 MiB of original
+content per database. Allow extra memory for PostgreSQL working copies.
+A replica can stage reads on half its configured connections, rounded down
+(five at the default of ten). Client delivery uses no database connection.
+
+After normal request admission, readers wait in order for up to 15 seconds
+for bytes and a connection. A large document can make a later small read
+wait. Staging then has a separate 15-second deadline. The database may
+enforce a shorter timeout. If capacity runs out, retry the read after
+the delay in the 503 `overloaded` response. Choosing a smaller range saves
+temporary disk space but still requires checking the full document.
+
+Waiting and staging together can take 30 seconds before any success status
+or document bytes can be sent. That can exhaust a 30-second client timeout.
+Set the client request timeout and the reverse proxy's upstream read timeout
+to **at least 60 seconds**. Allow more time for transfer on slow links.
+The Server returns the connection before delivery. It checks retention and
+authorization again before sending a successful response.
+
+The warning `original read reached its time limit` includes `document_bytes`
+and `phase`. For `admission`, reduce concurrent downloads and retry after
+the specified delay. For `staging`, check database latency and temporary
+disk throughput. If a document consistently takes longer than 15 seconds to
+stage on this machine, every PostgreSQL attempt will return 503. Use object
+storage for that document. Increasing the client timeout cannot extend the
+Server's staging deadline. Changing the configured backend does not move
+existing data.
+
+During a rolling upgrade, older replicas do not participate in the shared
+allowance. Leave room for their reads until all replicas have been upgraded.

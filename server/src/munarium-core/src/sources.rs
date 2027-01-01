@@ -146,6 +146,8 @@ pub enum SourceReadError {
     Integrity,
     #[error("source reader at capacity")]
     Busy,
+    #[error("source staging timed out")]
+    StageTimeout,
 }
 
 pub type SourceReadResult = std::result::Result<(), SourceReadError>;

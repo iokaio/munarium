@@ -3,7 +3,13 @@
 //! only the requested interval in an anonymous file, owned by the response.
 use super::{damaged, unavailable, ApiError};
 use crate::body_budget::{Budget, Reservation};
-use munarium_core::sources::{SourceKey, SourceStore, SOURCE_WINDOW};
+use munarium_core::{
+    sources::{
+        SourceDigest, SourceHasher, SourceKey, SourceReadError, SourceReceiver, SourceStore,
+        SOURCE_WINDOW,
+    },
+    KernelError,
+};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -62,6 +68,57 @@ pub(super) struct Verified {
     pub digest: String,
 }
 
+// The sink never owns a public response. Only a complete and verified
+// read can turn the private file into a Reader.
+struct Selection {
+    file: Option<Staged>,
+    full: SourceHasher,
+    selected: Option<Sha256>,
+    part: Range<u64>,
+    len: u64,
+    next: u64,
+    invalid: bool,
+}
+
+fn at_capacity(document_bytes: u64, phase: &'static str) -> ApiError {
+    tracing::warn!(parent: None, document_bytes, phase, "original read reached its time limit");
+    ApiError::Custom(super::CustomError::overloaded())
+}
+
+fn staging_error() -> KernelError {
+    KernelError::Storage("original staging failed".into())
+}
+
+#[async_trait::async_trait]
+impl SourceReceiver for Selection {
+    async fn receive(&mut self, offset: u64, bytes: Vec<u8>) -> munarium_core::Result<()> {
+        if offset != self.next
+            || bytes.len() > SOURCE_WINDOW
+            || bytes.len() as u64 > self.len - self.next
+        {
+            self.invalid = true;
+            return Err(staging_error());
+        }
+        self.next += bytes.len() as u64;
+        self.full.update(&bytes);
+        let start = self.part.start.max(offset);
+        let end = self.part.end.min(self.next);
+        if start < end {
+            let range = (start - offset) as usize..(end - offset) as usize;
+            if let Some(selected) = self.selected.as_mut() {
+                selected.update(&bytes[range.clone()]);
+            }
+            let file = self.file.take().ok_or_else(staging_error)?;
+            self.file = Some(
+                file.update(move |f| f.write_all(&bytes[range]))
+                    .await
+                    .map_err(|_| staging_error())?,
+            );
+        }
+        Ok(())
+    }
+}
+
 impl Verified {
     pub async fn open(
         store: &dyn SourceStore,
@@ -70,41 +127,46 @@ impl Verified {
         part: Range<u64>,
         pool: &Arc<Budget>,
     ) -> Result<Self, ApiError> {
-        let mut file = Staged::create(pool, part.end - part.start).await?;
-        let mut full = Sha256::new();
-        let mut selected = Sha256::new();
-        let mut offset = 0;
-        loop {
-            let (total, bytes) = store
-                .read_window(key, offset)
-                .await
-                .map_err(super::read_error)?;
-            if total != len || bytes.len() as u64 != (len - offset).min(SOURCE_WINDOW as u64) {
-                return Err(damaged());
-            }
-            full.update(&bytes);
-            let next = offset + bytes.len() as u64;
-            let start = part.start.max(offset);
-            let end = part.end.min(next);
-            if start < end {
-                let range = (start - offset) as usize..(end - offset) as usize;
-                selected.update(&bytes[range.clone()]);
-                file = file.update(move |f| f.write_all(&bytes[range])).await?;
-            }
-            if next == len {
-                break;
-            }
-            offset = next;
-        }
-        if hex::encode(full.finalize()) != key.content_hash {
+        let remaining = part.end - part.start;
+        let mut selection = Selection {
+            file: Some(Staged::create(pool, remaining).await?),
+            full: SourceHasher::default(),
+            selected: (remaining != len).then(Sha256::new),
+            part,
+            len,
+            next: 0,
+            invalid: false,
+        };
+        let result = store.read_to(key, len, &mut selection).await;
+        if selection.invalid {
             return Err(damaged());
         }
-        let file = file.update(|f| f.rewind()).await?;
+        result.map_err(|error| match error {
+            SourceReadError::Busy => at_capacity(len, "admission"),
+            SourceReadError::StageTimeout => at_capacity(len, "staging"),
+            SourceReadError::Integrity => damaged(),
+            SourceReadError::Store(error) => super::read_error(error),
+        })?;
+        let SourceDigest::Complete { sha256, .. } = selection.full.finish(len) else {
+            return Err(damaged());
+        };
+        if sha256 != key.content_hash {
+            return Err(damaged());
+        }
+        let digest = selection
+            .selected
+            .map(|hash| hex::encode(hash.finalize()))
+            .unwrap_or(sha256);
+        let file = selection
+            .file
+            .ok_or_else(unavailable)?
+            .update(|f| f.rewind())
+            .await?;
         Ok(Self {
             reader: Reader::Ready(file),
-            remaining: part.end - part.start,
+            remaining,
             sent: Sha256::new(),
-            digest: hex::encode(selected.finalize()),
+            digest,
         })
     }
 }
@@ -317,6 +379,153 @@ mod tests {
         assert_eq!(pool.current.load(Relaxed), 0);
         let file = Staged::create(&pool, 1).await.unwrap();
         assert!(file.update(|_| panic!("test unwind")).await.is_err());
+        assert_eq!(pool.current.load(Relaxed), 0);
+    }
+    #[tokio::test]
+    async fn range_verification_checks_the_tail_before_returning_a_slice() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let store = munarium_store_mem::MemSourceStore::new();
+        let mut bytes = vec![7; 2 * SOURCE_WINDOW + 1];
+        let len = bytes.len() as u64;
+        bytes[SOURCE_WINDOW - 1..SOURCE_WINDOW + 2].copy_from_slice(b"abc");
+        let key = SourceKey::new("t", "source", &hex::encode(Sha256::digest(&bytes))).unwrap();
+        let pool = Budget::disk(Some("3")).unwrap();
+        let start = SOURCE_WINDOW as u64 - 1;
+        let open = || Verified::open(&store, &key, len, start..start + 3, &pool);
+
+        // The selected bytes are intact. Only the later, unselected window changed.
+        bytes[2 * SOURCE_WINDOW] ^= 1;
+        store.put(&key, "text/plain", &bytes).await.unwrap();
+        assert!(
+            matches!(open().await, Err(ApiError::Custom(e)) if e.slug == "evidence-hash-mismatch")
+        );
+        assert_eq!(pool.current.load(Relaxed), 0);
+
+        bytes[2 * SOURCE_WINDOW] ^= 1;
+        store.put(&key, "text/plain", &bytes).await.unwrap();
+        let mut response = open().await.unwrap();
+        assert_eq!(response.digest, hex::encode(Sha256::digest(b"abc")));
+        assert_eq!(pool.current.load(Relaxed), 3);
+        assert_eq!(&response.next().await.unwrap().unwrap()[..], b"abc");
+        assert!(response.next().await.is_none());
+        assert_eq!(pool.current.load(Relaxed), 0);
+    }
+
+    #[derive(Clone, Copy)]
+    enum Delivery<'a> {
+        Original,
+        Available(&'a tokio::sync::Semaphore),
+        Truncated,
+        WrongOffset,
+        Timeout,
+        Revoked,
+    }
+
+    #[async_trait::async_trait]
+    impl SourceStore for Delivery<'_> {
+        async fn put(&self, _: &SourceKey, _: &str, _: &[u8]) -> munarium_core::Result<String> {
+            unreachable!()
+        }
+        async fn get(&self, _: &SourceKey) -> munarium_core::Result<Vec<u8>> {
+            panic!("original download requested the whole object")
+        }
+        async fn read_window(
+            &self,
+            _: &SourceKey,
+            _: u64,
+        ) -> munarium_core::Result<(u64, Vec<u8>)> {
+            panic!("original download requested a separate window")
+        }
+        async fn read_to(
+            &self,
+            _: &SourceKey,
+            len: u64,
+            sink: &mut dyn munarium_core::sources::SourceReceiver,
+        ) -> munarium_core::sources::SourceReadResult {
+            use munarium_core::sources::SourceReadError;
+            assert_eq!(len, 5);
+            let _budget = if let Self::Available(bytes) = self {
+                Some(
+                    bytes
+                        .try_acquire_many(len as u32)
+                        .map_err(|_| SourceReadError::Busy)?,
+                )
+            } else {
+                None
+            };
+            sink.receive(0, b"ab".to_vec()).await?;
+            if matches!(self, Self::Timeout) {
+                return Err(SourceReadError::StageTimeout);
+            }
+            if matches!(self, Self::Truncated) {
+                return Ok(());
+            }
+            let offset = if matches!(self, Self::WrongOffset) {
+                3
+            } else {
+                2
+            };
+            sink.receive(offset, b"cde".to_vec()).await?;
+            if matches!(self, Self::Revoked) {
+                return Err(munarium_store_pg::source_retention::denied().into());
+            }
+            Ok(())
+        }
+        async fn exists(&self, _: &SourceKey) -> munarium_core::Result<bool> {
+            unreachable!()
+        }
+        async fn delete(&self, _: &SourceKey) -> munarium_core::Result<()> {
+            unreachable!()
+        }
+        fn backend_id(&self) -> &'static str {
+            "test"
+        }
+    }
+
+    #[tokio::test]
+    async fn range_verification_uses_one_read_and_withholds_failed_stages() {
+        use axum::response::IntoResponse;
+        use std::sync::atomic::Ordering::Relaxed;
+        let key = SourceKey::new("t", "original", &hex::encode(Sha256::digest(b"abcde"))).unwrap();
+        let pool = Budget::disk(Some("2")).unwrap();
+        let allowance = tokio::sync::Semaphore::new(5);
+        let pending = allowance.acquire().await.unwrap();
+        let store = Delivery::Available(&allowance);
+        for (store, status) in [
+            (store, 503),
+            (Delivery::Timeout, 503),
+            (Delivery::Revoked, 410),
+            (Delivery::WrongOffset, 409),
+            (Delivery::Truncated, 409),
+        ] {
+            let Err(error) = Verified::open(&store, &key, 5, 1..2, &pool).await else {
+                panic!("released an unverified stage");
+            };
+            let response = error.into_response();
+            assert_eq!(response.status(), status);
+            if status == 503 {
+                assert_eq!(response.headers()["retry-after"], "1");
+                let body = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert!(problem["type"].as_str().unwrap().ends_with("/overloaded"));
+                assert_eq!(problem["retryable"], true);
+                assert_eq!(problem["retry_action"], "repeat");
+            }
+            assert_eq!(pool.current.load(Relaxed), 0);
+        }
+        // One byte of disk does not reduce the byte allowance required for the full read.
+        drop(pending);
+        let mut retry = Verified::open(&store, &key, 5, 1..2, &pool).await.unwrap();
+        assert_eq!(pool.current.load(Relaxed), 1);
+        assert_eq!(&retry.next().await.unwrap().unwrap()[..], b"b");
+        assert!(retry.next().await.is_none());
+        let mut body = Verified::open(&Delivery::Original, &key, 5, 1..3, &pool)
+            .await
+            .unwrap();
+        assert_eq!(&body.next().await.unwrap().unwrap()[..], b"bc");
+        assert!(body.next().await.is_none());
         assert_eq!(pool.current.load(Relaxed), 0);
     }
 }

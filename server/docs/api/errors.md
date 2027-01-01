@@ -137,6 +137,9 @@ bytes name `evidence.seal_bytes`. MCP request refusals name `mcp.input_bytes`.
 A full shared buffer pool returns `overloaded` with `request.memory_bytes`.
 An original download that cannot reserve temporary space returns
 `overloaded` with `download.disk_bytes` and the configured process limit.
+A [PostgreSQL original read](../ops/admission.md#postgresql-original-reads)
+can also return 503 `overloaded` when it times out waiting for capacity or
+staging the document. Wait for `Retry-After` before repeating the request.
 The audit and endpoints reports [clamp the requested size](rest.md#report-pages)
 to 1 through 1,000. Other reports refuse invalid sizes and name
 `report.list`, `report.console_rows` or `report.usage_rows`.
