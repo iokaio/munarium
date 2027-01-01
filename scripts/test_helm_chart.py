@@ -222,6 +222,20 @@ class BuilderGroupTests(unittest.TestCase):
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertEqual(out.stdout, default.stdout, args)
 
+    def test_both_groups_require_an_image_and_name_the_published_one(self):
+        for template, other in (("deployment", "builder"), ("builder", "deployment")):
+            with self.subTest(template), tempfile.TemporaryDirectory() as scratch:
+                # Helm reports one template's error, so leave the other out.
+                chart = Path(scratch) / "munarium"
+                shutil.copytree(CHART, chart)
+                (chart / "templates" / f"{other}.yaml").unlink()
+                out = render("--set", "image.repository=", "--set", "builder.enabled=true", chart=chart)
+                self.assertNotEqual(out.returncode, 0, "an image repository is required")
+                self.assertIn(f"templates/{template}.yaml", out.stderr)
+                self.assertIn("image.repository is required", out.stderr)
+                self.assertIn("for example docker.io/iokaio/munarium", out.stderr)
+                self.assertNotIn("no official public image", out.stderr)
+
     def test_builder_group_is_outside_every_service_and_route(self):
         docs = documents(*BUILDER)
         builder = named(docs, "Deployment", "munarium-builder")
