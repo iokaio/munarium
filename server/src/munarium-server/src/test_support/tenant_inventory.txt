@@ -38,6 +38,7 @@ munarium-store-pg/src/attempts.rs tenants_with_sealed_attempts index_build_attem
 munarium-store-pg/src/budget.rs sweep_stale token_budget_reservations 1: settles abandoned reservations of all tenants by age
 munarium-store-pg/src/bulk.rs cleanup {table} 1: deletes only the rows that the subquery selects with the tenant
 munarium-store-pg/src/compute/queue.rs lock cq_run 1: the queue and owning process lock the globally unique invocation before checking tenant authority and recording its completion
+munarium-store-pg/src/compute/queue_metrics.rs load cq_run 1: worker scaling counts all tenants of one queue by profile and worker without returning tenant data
 munarium-store-pg/src/console_approvals.rs observe console_sessions 1: the secret session handle finds the session, the tenant is not known here
 munarium-store-pg/src/console_sign_in.rs changes console_sign_in_changes 1: the offline command of the database operator reads the changes of every tenant, the console passes its tenant
 munarium-store-pg/src/console_sign_in.rs end console_sign_in_changes 1: the offline command ends the settings of the whole environment and keeps the tenant of its last decision

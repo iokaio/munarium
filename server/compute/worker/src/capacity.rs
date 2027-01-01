@@ -306,6 +306,27 @@ impl Ledger {
     pub fn snapshot(&self) -> Result<Snapshot> {
         self.room(&Resources::read(self.settings)?)
     }
+    // Called under the same ticket lock as snapshot and Bind.
+    pub(crate) fn report(
+        &self,
+        r: Snapshot,
+        draining: bool,
+        quarantined: bool,
+    ) -> munarium_compute_wire::v2::Capacity {
+        munarium_compute_wire::v2::Capacity {
+            usable_bytes: r.usable.bytes,
+            reserved_bytes: r.reserved.bytes,
+            usable_millicores: r.usable.millicores,
+            reserved_millicores: r.reserved.millicores,
+            draining,
+            quarantined,
+            usable_runs: r.usable.runs,
+            reserved_runs: r.reserved.runs,
+            standard_millicores: self.settings.standard,
+            large_millicores: self.settings.large,
+            reserved_large: self.active.large,
+        }
+    }
     fn room(&self, r: &Resources) -> Result<Snapshot> {
         let usable = r.usable;
         let reserved = self.active.cost(self.settings).ok_or_else(invalid)?;
@@ -471,6 +492,33 @@ mod tests {
             r.fd_room = f;
             assert_eq!(l.room(&r).unwrap().standard, ok)
         }
+    }
+    #[test]
+    fn reports_the_ledger_ceiling_and_mixed_charges() {
+        let (mut ledger, mut r) = fixture(8192, 8000);
+        ledger.settings.standard = 750;
+        ledger.settings.large = 1500;
+        r.usable.runs = 2;
+        ledger.initial = r.usable;
+        let a = ledger.take(Standard, &r).unwrap();
+        let b = ledger.take(Large, &r).unwrap();
+        let room = ledger.room(&r).unwrap();
+        let c = ledger.report(room, false, false);
+        assert!(!room.standard && !room.large);
+        assert_eq!(
+            (c.usable_runs, c.reserved_runs, c.reserved_large),
+            (2, 2, 1)
+        );
+        assert_eq!(
+            (
+                c.standard_millicores,
+                c.large_millicores,
+                c.reserved_millicores
+            ),
+            (750, 1500, 3000)
+        );
+        ledger.release(b).unwrap();
+        ledger.release(a).unwrap();
     }
     #[test]
     fn ceilings() {

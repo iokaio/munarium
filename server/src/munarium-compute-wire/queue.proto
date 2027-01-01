@@ -74,6 +74,13 @@ message Capacity {
   uint64 reserved_millicores = 4;
   bool draining = 5;
   bool quarantined = 6;
+  // Autoscaling inputs. Missing limits mean unknown, never unlimited.
+  // usable_runs includes process, descriptor and configured ceilings.
+  uint64 usable_runs = 7;
+  uint64 reserved_runs = 8;
+  uint64 standard_millicores = 9;
+  uint64 large_millicores = 10;
+  uint64 reserved_large = 11;
 }
 // Send one identical ticket to every eligible owner. A sequence is positive
 // and increases for this worker boot. The worker enforces its local expiry.

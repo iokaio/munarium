@@ -335,13 +335,9 @@ impl State {
         s.metrics
             .capacity(healthy, room, self.peers.len(), self.drain.is_some());
         let ready = s.metrics.ready();
-        let report = room.map(|r| wire::Capacity {
-            usable_bytes: r.usable.bytes,
-            reserved_bytes: r.reserved.bytes,
-            usable_millicores: r.usable.millicores,
-            reserved_millicores: r.reserved.millicores,
-            draining: s.stop.is_cancelled(),
-            quarantined: !healthy || !ready,
+        let report = room.map(|r| {
+            self.ledger
+                .report(r, s.stop.is_cancelled(), !healthy || !ready)
         });
         let reporting = now >= self.next_report || s.stop.is_cancelled();
         if reporting {
