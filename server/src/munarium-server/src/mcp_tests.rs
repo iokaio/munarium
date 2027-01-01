@@ -140,6 +140,21 @@ struct Reply {
     body: Value,
 }
 
+fn is_html(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/html"))
+}
+
+impl Reply {
+    fn html_bytes(&self) -> &[u8] {
+        assert!(is_html(&self.headers), "expected an HTML console page");
+        &self.bytes
+    }
+}
+
 async fn send_raw(
     router: &axum::Router,
     method: &str,
@@ -173,10 +188,26 @@ async fn send_at(
     let status = resp.status().as_u16();
     let headers = resp.headers().clone();
     let bytes = to_bytes(resp.into_body(), 64 * 1024 * 1024).await.unwrap();
+    // The console tests read the HTML pages as bytes.
+    let body = if bytes.is_empty() || is_html(&headers) {
+        Value::Null
+    } else {
+        // A literal object key can look like serde_json's private number marker.
+        serde_json::from_slice::<munarium_api_types::json::LiteralValue>(&bytes)
+            .unwrap_or_else(|e| {
+                panic!(
+                    "invalid MCP JSON (HTTP {status}, content type {:?}) at line {}, column {}",
+                    headers.get("content-type"),
+                    e.line(),
+                    e.column()
+                )
+            })
+            .0
+    };
     Reply {
         status,
         headers,
-        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        body,
         bytes,
     }
 }
@@ -4508,7 +4539,7 @@ async fn ux13_populated_admin_mcp_page_over_postgres() {
     )
     .await;
     assert_eq!(mcp_a.status, 200);
-    let mcp_html_a = String::from_utf8(mcp_a.bytes.to_vec()).unwrap();
+    let mcp_html_a = String::from_utf8(mcp_a.html_bytes().to_vec()).unwrap();
     let (_, mcp_rest_a) = mcp_html_a
         .split_once("<h2>Whole-table evidence reads</h2>")
         .unwrap_or_else(|| panic!("missing whole-table link card on /admin/mcp: {mcp_html_a}"));
@@ -4547,7 +4578,7 @@ async fn ux13_populated_admin_mcp_page_over_postgres() {
     )
     .await;
     assert_eq!(reply_a.status, 200);
-    let html_a = String::from_utf8(reply_a.bytes.to_vec()).unwrap();
+    let html_a = String::from_utf8(reply_a.html_bytes().to_vec()).unwrap();
     assert!(
         html_a.contains("<h1>MCP whole-table evidence reads</h1>")
             && html_a.contains(r#"<a href="/admin/mcp">Back to MCP</a>"#),
@@ -4608,7 +4639,7 @@ async fn ux13_populated_admin_mcp_page_over_postgres() {
     )
     .await;
     assert_eq!(mcp_b.status, 200);
-    let mcp_html_b = String::from_utf8(mcp_b.bytes.to_vec()).unwrap();
+    let mcp_html_b = String::from_utf8(mcp_b.html_bytes().to_vec()).unwrap();
     for omitted in [
         reader_jti.as_str(),
         UID,
@@ -4633,7 +4664,7 @@ async fn ux13_populated_admin_mcp_page_over_postgres() {
     )
     .await;
     assert_eq!(reply_b.status, 200);
-    let html_b = String::from_utf8(reply_b.bytes.to_vec()).unwrap();
+    let html_b = String::from_utf8(reply_b.html_bytes().to_vec()).unwrap();
     assert!(
         html_b.contains("<h1>MCP whole-table evidence reads</h1>")
             && html_b.contains(r#"<a href="/admin/mcp">Back to MCP</a>"#),
@@ -4721,7 +4752,7 @@ async fn check_ux13_separate_totals(url: String) {
             "{path}: {:?}",
             reply.headers
         );
-        String::from_utf8(reply.bytes.to_vec()).unwrap()
+        String::from_utf8(reply.html_bytes().to_vec()).unwrap()
     }
     async fn html(router: axum::Router, path: &'static str) -> String {
         load(router, path, false).await
@@ -5037,7 +5068,7 @@ impl TotalsServer {
     /// The page without totals: it says so, says how to retry, and shows no
     /// number and no other tenant.
     fn assert_unavailable(reply: &Reply, reason: &str, when: &str) {
-        let html = String::from_utf8_lossy(&reply.bytes);
+        let html = String::from_utf8_lossy(reply.html_bytes());
         assert_eq!(reply.status, 503, "{when}: {html}");
         assert!(reply.headers.contains_key("retry-after"), "{when}");
         for part in [
@@ -5059,7 +5090,7 @@ impl TotalsServer {
 
     /// The tenant's exact totals, which no other tenant shares.
     fn assert_exact(reply: &Reply, tenant: &str, when: &str) {
-        let html = String::from_utf8_lossy(&reply.bytes);
+        let html = String::from_utf8_lossy(reply.html_bytes());
         assert_eq!(reply.status, 200, "{when}: {html}");
         let (reads, unlinked) = if tenant == TOTALS_A { (1, 1) } else { (0, 2) };
         for part in [
@@ -5115,7 +5146,7 @@ async fn ux13_waiting_totals_leave_connections_for_the_next_page_over_postgres()
         let page = server
             .prompt(TOTALS_A, "/admin/mcp", "three totals requests wait")
             .await;
-        let html = String::from_utf8_lossy(&page.bytes);
+        let html = String::from_utf8_lossy(page.html_bytes());
         assert_eq!(page.status, 200, "{html}");
         assert!(html.contains("<code>get_evidence</code>"), "{html}");
         assert!(!html.contains("· problem"), "{html}");
@@ -5182,7 +5213,7 @@ async fn ux13_totals_of_two_tenants_take_turns_over_postgres() {
                     .await
                     .unwrap_or_else(|_| panic!("{second} waited for {first}"));
                 TotalsServer::assert_unavailable(&refused, "already running", second);
-                let html = String::from_utf8_lossy(&refused.bytes);
+                let html = String::from_utf8_lossy(refused.html_bytes());
                 assert!(!html.contains(first), "{second} sees {first}: {html}");
             }
             held.rollback().await.unwrap();
@@ -5442,7 +5473,7 @@ async fn ux13_failed_totals_give_the_place_back_over_postgres() {
             .unwrap();
         for when in ["first", "second", "third"] {
             let reply = server.prompt(TOTALS_A, TOTALS_PATH, when).await;
-            let html = String::from_utf8_lossy(&reply.bytes);
+            let html = String::from_utf8_lossy(reply.html_bytes());
             assert_eq!(reply.status, 200, "{when}: {html}");
             assert!(html.contains("· problem"), "{when}: {html}");
             assert!(!html.contains("<td>"), "{when}: {html}");

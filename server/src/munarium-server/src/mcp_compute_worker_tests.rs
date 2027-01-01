@@ -138,10 +138,21 @@ async fn largest_quoted_reply_and_unusual_literal_keys_on_both_revisions() {
         if value.is_string() {
             assert_eq!(bytes.len(), 32768)
         }
+        // Check the structured result on the wire independently of the reply decoder.
+        let mut fragment = br#""result":"#.to_vec();
+        fragment.extend_from_slice(&bytes);
         fake.done.as_mut().unwrap().outcome = Some(Outcome::CanonicalJson(bytes));
         let f = example(&url, &fake, |s| s.result_max_bytes = 106496).await;
         for revision in [Revision::Legacy, Revision::Modern] {
-            let r = f.call(revision, f.arguments()).await;
+            let reply = f
+                .response(
+                    revision,
+                    "tools/call",
+                    json!({"name":"compute_evidence","arguments":f.arguments()}),
+                )
+                .await;
+            assert!(reply.bytes.windows(fragment.len()).any(|w| w == fragment));
+            let r = &reply.body["result"];
             assert_eq!(r["isError"], false);
             assert!(r["structuredContent"]["result"] == value);
         }
