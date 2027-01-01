@@ -1408,7 +1408,9 @@ async fn support_session_with_window(
     let content = answer.to_owned();
     let app = Router::new().route(
         "/api/chat",
-        axum::routing::post(move || {
+        // Read the entire prompt before replying. Otherwise a large request
+        // can still be in flight when the fixture closes the connection.
+        axum::routing::post(move |_: axum::body::Bytes| {
             let content = content.clone();
             async move {
                 axum::Json(json!({"model":"fixed","done":true,"done_reason":"stop",
