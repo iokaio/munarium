@@ -2,6 +2,7 @@
 """Independent failure controls for the shared gate execution contract."""
 
 import copy
+import io
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
+import check_code_mode_tests
 import test_validation
 from check_matrix_contract import VENDORED, check as check_matrix_contract
 from matrix_pin import PIN_RS, pin_matrix_root, tracked_values
@@ -42,6 +44,10 @@ COMPAT_COMMANDS = [
         "{python}", "-m", "unittest", "discover",
         "-s", "tools/compat", "-p", "test_compat.py",
     ],
+]
+CODE_MODE_TESTS = [
+    "cargo", "test", "--locked", "-p", "munarium-server", "--lib",
+    "--features", "code-mode",
 ]
 
 
@@ -329,6 +335,60 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(step["prerequisites"], ["py", "git"])
         local = (ROOT / "server/gates.ps1").read_text(encoding="utf-8")
         self.assertRegex(local, r"(?m)^ +Add-CatalogSteps @\([^)]*'regenerate\.regression'")
+
+    def test_code_mode_gate_lists_its_tests_and_then_runs_them(self):
+        catalog = load()
+        for step_id, command, before in (
+            ("inventory.code-mode", ["{python}", "tools/check_code_mode_tests.py"], []),
+            ("tests.code-mode", CODE_MODE_TESTS, ["inventory.code-mode"]),
+        ):
+            with self.subTest(step=step_id):
+                step = catalog_step(catalog, step_id)
+                self.assertEqual(step["commands"], [command])
+                self.assertEqual(step["depends_on"], before)
+                self.assertTrue(step["required"])
+                self.assertEqual(step["cwd"], "server")
+        local = (ROOT / "server/tools/validation-tiers.ps1").read_text(encoding="utf-8")
+        for step_id in ("inventory.code-mode", "tests.code-mode"):
+            self.assertEqual(local.count(f"Add-ValidationStep '{step_id}'"), 1)
+
+    def test_code_mode_tests_must_exist_and_run(self):
+        def run(feature, ignored):
+            """Cargo, whose lists are fixed for the three calls."""
+
+            def cargo(command, **_):
+                listed = ["api::old", "db::old"]
+                if "--features" in command:
+                    listed = ignored if "--ignored" in command else listed + feature
+                text = "".join(f"{name}: test\n" for name in listed)
+                text += f"\n{len(listed)} tests, 0 benchmarks\n"
+                return subprocess.CompletedProcess(command, 0, stdout=text)
+
+            return cargo
+
+        database = {"MUNARIUM_TEST_DATABASE_URL": "postgres://test"}
+        new = ["compute::new", "mcp::pg_new"]
+        for stream in ("stdout", "stderr"):
+            quiet = patch.object(sys, stream, io.StringIO())
+            quiet.start()
+            self.addCleanup(quiet.stop)
+        # Another ignored test is not this check's subject.
+        self.assertEqual(check_code_mode_tests.main(database, run(new, ["db::old"])), 0)
+        for feature, ignored in (([], []), (new, ["mcp::pg_new"])):
+            with self.subTest(feature=feature, ignored=ignored):
+                self.assertEqual(
+                    check_code_mode_tests.main(database, run(feature, ignored)), 1
+                )
+        # Without a database the PostgreSQL tests would return early or be ignored.
+        self.assertEqual(check_code_mode_tests.main({}, run(new, [])), 1)
+        failing = Mock(side_effect=subprocess.CalledProcessError(101, "cargo"))
+        self.assertEqual(check_code_mode_tests.main(database, failing), 1)
+        for output in ("", "a: test\n", "a: test\n\n2 tests, 0 benchmarks\n"):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                check_code_mode_tests.names(output)
+        self.assertEqual(
+            check_code_mode_tests.names("a: test\n\n1 test, 0 benchmarks\n"), {"a"}
+        )
 
     def test_postgres_readiness_waits_for_tcp(self):
         # The image starts a temporary socket-only server during initialization.
@@ -815,6 +875,14 @@ class CatalogTests(unittest.TestCase):
             lambda c: catalog_step(c, "regenerate.regression").update(required=False),
             lambda c: catalog_step(c, "regenerate.regression").update(commands=[["true"]]),
             lambda c: catalog_step(c, "regenerate.regression")["commands"][0].extend(["-k", "inventory"]),
+            # Code Mode: the feature, the whole library, and the check before it.
+            lambda c: c["steps"].remove(catalog_step(c, "tests.code-mode")),
+            lambda c: catalog_step(c, "tests.code-mode").update(required=False),
+            lambda c: catalog_step(c, "tests.code-mode").update(depends_on=[]),
+            lambda c: catalog_step(c, "tests.code-mode").update(commands=[CODE_MODE_TESTS[:-2]]),
+            lambda c: catalog_step(c, "tests.code-mode")["commands"][0].append("compute"),
+            lambda c: c["steps"].remove(catalog_step(c, "inventory.code-mode")),
+            lambda c: catalog_step(c, "inventory.code-mode").update(commands=[["true"]]),
         ):
             broken = copy.deepcopy(catalog)
             edit(broken)
@@ -853,6 +921,33 @@ class CatalogTests(unittest.TestCase):
             ("  terraform:\n    permissions:\n      contents: read\n", "  terraform:\n"),
 
             ("arguments: --all-features", 'arguments: ""'),
+            # Code Mode tests, the worker's own job and its dependency check.
+            ("gate_catalog.py inventory.code-mode tests.code-mode", "gate_catalog.py tests.code-mode"),
+            ("gate_catalog.py inventory.code-mode tests.code-mode", "gate_catalog.py inventory.code-mode"),
+            ("  compute:\n    permissions:\n      contents: read\n", "  compute:\n"),
+            ("  compute:\n    permissions:\n      contents: read\n", "  compute:\n    permissions:\n      contents: read\n      packages: write\n"),
+            ("  compute:\n", "  compute:\n    if: false\n"),
+            ("    timeout-minutes: 60\n", ""),
+            ("        shell: bash\n        working-directory: server/compute\n", "        working-directory: server/compute\n"),
+            ("cargo clippy --locked --workspace --all-targets -- -D warnings", "true"),
+            ("--features worker/test-engine -- -D warnings", "-- -D warnings"),
+            ("cargo test --locked -p worker --features test-engine", "cargo test --locked -p worker"),
+            ("^test thousand_runs ", "^test "),
+            ("cargo test --locked --release -p engine -p worker", "cargo test --locked -p engine -p worker"),
+            ("cargo test --locked --release -p engine -p worker", "cargo test --locked --release -p worker"),
+            ("^test two_full_tables ", "^test "),
+            ("-p munarium-compute-wire --features test-worker", "-p munarium-compute-wire"),
+            ("third_party_notices.py --check --workspace compute", "third_party_notices.py --workspace compute"),
+            ("--build-arg DOCKER_HUB=mirror.gcr.io", ""),
+            ("run: worker/tests/image.sh munarium-compute-worker", "run: true"),
+            ("-f docker-compose.code-mode.yml config --quiet", "config --quiet"),
+            (
+                "          manifest-path: server/compute/Cargo.toml\n"
+                "          arguments: --all-features --config server/deny.toml\n",
+                "          manifest-path: server/Cargo.toml\n"
+                "          arguments: --all-features\n",
+            ),
+            ("--all-features --config server/deny.toml", "--all-features"),
             ("terraform fmt -check -recursive", "true"),
             ("gate_catalog.py clippy.default", "gate_catalog.py format"),
             ("regenerate.regression format", "format"),

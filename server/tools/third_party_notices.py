@@ -7,7 +7,8 @@ dependency graphs of this tree -- then a person reviews it (the notices rule:
     py third_party_notices.py                       # writes THIRD_PARTY_NOTICES.md beside this tree's root
     py third_party_notices.py --check               # exit 1 if the committed file's component table is stale
     py third_party_notices.py --sbom out.cdx.json   # also write a CycloneDX 1.5 SBOM of the same components
-    py third_party_notices.py --workspace compute   # the compute worker image: compute/THIRD_PARTY_NOTICES.md
+    py third_party_notices.py --workspace compute --cargo-target x86_64-unknown-linux-gnu --cargo-target aarch64-unknown-linux-gnu
+                                                    # the compute worker image: compute/THIRD_PARTY_NOTICES.md
 
 Ecosystems, each detected by what the tree carries:
 

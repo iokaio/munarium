@@ -220,6 +220,32 @@ The [merged Matrix Q-01 DNS follow-up](https://github.com/iokaio/munarium-matrix
 tests verified-TLS issuer discovery and keys with both address families.
 The generated Server pin and CI checkout select the merged revision.
 
+The January 2027 additions cover Code Mode, which the default build leaves out.
+In `lint-test`, `inventory.code-mode` and `tests.code-mode` follow the workspace
+tests. The first lists the library tests of `munarium-server` with and without
+the feature `code-mode`. It fails if the feature adds no test, if one of the
+added tests is ignored, or if `MUNARIUM_TEST_DATABASE_URL` is not set. The second
+runs the library tests with the feature. `gates.ps1` runs both against its own
+PostgreSQL. If the feature becomes a default, add a catalog step that runs
+`cargo test --locked -p munarium-server --lib --no-default-features` in the same
+change, so that the tests without it keep a command.
+
+The new job `compute` covers the worker workspace `server/compute`: format,
+Clippy, and the tests with the embedded engine and with the stand-in for process
+failures. It also runs the private protocol tests, which need the feature
+`test-worker`, and checks the worker's third-party notices. It builds the AMD64
+image and runs `compute/worker/tests/image.sh` on it under the limits of the
+Helm chart, with two tables of the largest size at once. It has read access to
+the contents, no secret and no service. Its image pulls are anonymous: the Rust
+image and the Dockerfile syntax come from `mirror.gcr.io`, and the base image
+comes from `gcr.io`. Each test run must show one named test, because Cargo also
+succeeds when it runs none. `cargo-deny` checks the worker's own lock file with
+the rules of `server/deny.toml`. Negative controls reject removing or weakening
+each part. ARM64 is not covered; a job on an ARM64 runner is a later step.
+
+On Linux, run the parts of the `compute` job with the commands in the
+[workflow](../../../.github/workflows/server-ci.yml). The image check needs Docker.
+
 The October 2026 registry audit adds authenticated Docker Hub pulls with a public
 mirror fallback for the two Server CI services, client conformance and the
 independent `cargo-deny` action. To opt in, set repository Actions secrets

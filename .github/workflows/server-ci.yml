@@ -1,8 +1,9 @@
 # Manual Server CI, also called by the full monorepo rehearsal.
 # Jobs: lint-test (fmt, clippy, workspace
 # tests with pg, conformance in-process/pg/black-box/platform, doc drift,
-# boundary + migration checks), cargo-deny, and terraform (the shipped example
-# module must parse and validate).
+# boundary + migration checks), compute (the Code Mode worker, its image and its
+# Compose file), cargo-deny, and terraform (the shipped example module must
+# parse and validate).
 #
 # The separate Server release workflow handles signed image publication.
 name: server-ci
@@ -142,6 +143,8 @@ jobs:
         run: python3 tools/gate_catalog.py clippy.all-features
       - name: test (includes pg integration via MUNARIUM_TEST_DATABASE_URL)
         run: python3 tools/gate_catalog.py tests.workspace
+      - name: Code Mode tests (off by default, so the workspace run never sees them)
+        run: python3 tools/gate_catalog.py inventory.code-mode tests.code-mode
       - name: diskann feature (clippy + tests; off by default, so the workspace run never sees it)
         run: python3 tools/gate_catalog.py clippy.diskann tests.diskann
       - name: conformance (in-process + postgres)
@@ -355,6 +358,74 @@ jobs:
             one env MUNARIUM_JSON_ARTIFACT_READ="$dir/workspace-$cfg" cargo test --locked --test datastore_suite "${f[@]}" json_feature_artifact_read_other_configuration -- --ignored
           done
 
+  # The Code Mode worker (server/compute) is a Cargo workspace and an image of
+  # its own. It has two engines: the embedded one, and a debug-only stand-in that
+  # exercises process failures. A filter or a build setting that leaves every
+  # test out still exits with 0, so each run must show its longest test.
+  compute:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: server/compute
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: |
+            server/compute
+            server
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: clippy (embedded engine, then the stand-in)
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked --workspace --all-targets --features worker/test-engine -- -D warnings
+      - name: worker tests with the stand-in
+        run: |
+          cargo test --locked -p worker --features test-engine | tee "$RUNNER_TEMP/stand-in.log"
+          grep -q '^test thousand_runs \.\.\. ok$' "$RUNNER_TEMP/stand-in.log"
+      - name: engine and worker tests with the embedded engine
+        run: |
+          cargo test --locked --release -p engine -p worker | tee "$RUNNER_TEMP/embedded.log"
+          grep -q '^test two_full_tables \.\.\. ok$' "$RUNNER_TEMP/embedded.log"
+      - name: private protocol tests with its test worker
+        working-directory: server
+        run: |
+          cargo test --locked -p munarium-compute-wire --features test-worker | tee "$RUNNER_TEMP/wire.log"
+          grep -q '^test service::cancel_releases_slot \.\.\. ok$' "$RUNNER_TEMP/wire.log"
+      - name: third-party notices are current for the worker image
+        working-directory: server
+        run: >-
+          python3 tools/third_party_notices.py --check --workspace compute
+          --cargo-target x86_64-unknown-linux-gnu --cargo-target aarch64-unknown-linux-gnu
+      # Anonymous pulls. Docker Hub's images (the Dockerfile syntax and the Rust
+      # image) come from its public mirror, and the base image comes from gcr.io.
+      # The Dockerfile pins the digest of both images.
+      - name: build the worker image (AMD64)
+        working-directory: server
+        run: >-
+          docker build --platform linux/amd64
+          --build-arg DOCKER_HUB=mirror.gcr.io
+          --build-arg BUILDKIT_SYNTAX=mirror.gcr.io/docker/dockerfile:1
+          -f compute/Dockerfile -t munarium-compute-worker .
+      - name: worker image under the limits of the chart
+        run: worker/tests/image.sh munarium-compute-worker
+      - name: Compose file for Code Mode
+        working-directory: server
+        run: >-
+          MUNARIUM_TOKEN_SECRET=only-for-config
+          docker compose -f docker-compose.yml -f docker-compose.code-mode.yml config --quiet
+
   cargo-deny:
     permissions:
       contents: read
@@ -396,6 +467,11 @@ jobs:
           # its siblings) is inside the checked surface; the default graph
           # alone would leave a feature-gated dependency tree unaudited.
           arguments: --all-features
+      # The Code Mode worker has a lock file of its own, checked by the same rules.
+      - uses: ./.ci-cargo-deny
+        with:
+          manifest-path: server/compute/Cargo.toml
+          arguments: --all-features --config server/deny.toml
       - name: remove Docker Hub login
         if: always() && env.DOCKERHUB_AUTHENTICATED == 'true'
         run: docker logout docker.io

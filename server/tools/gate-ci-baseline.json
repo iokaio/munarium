@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source_commit": "5fbc92958552c21612f60b6236e6dbc8b8a81ef4",
-  "preserved_sha256": "e3d607c6026eeace6459f288f695a266fb4a62e8a4927fa31a7a36a5015ea5b9",
+  "preserved_sha256": "bbf65e2d5dae76dbe2753702de76d4c60495fbe1b0abc851b399a70e69857f1d",
   "regeneration_audit": "The fmt catalog invocation adds regenerate.regression, which runs the full tools.test_regenerate module with Python and Git. The only changes outside the catalog are the platform-authority and lint-test PostgreSQL health commands. Both now check 127.0.0.1 over TCP so the temporary socket-only server cannot signal readiness. The image, users, ports, intervals, timeouts, retries, triggers, permissions, jobs, existing commands, prerequisites and feature selections are unchanged.",
   "steps": {
     "fmt": {
@@ -34,6 +34,14 @@
         "tests.workspace"
       ],
       "before": "      - name: test (includes pg integration via MUNARIUM_TEST_DATABASE_URL)\n        run: cargo test --workspace\n"
+    },
+    "Code Mode tests (off by default, so the workspace run never sees them)": {
+      "ids": [
+        "inventory.code-mode",
+        "tests.code-mode"
+      ],
+      "before": null,
+      "added": "January 2027: a new requirement with no pre-P16 block. It lists the Code Mode tests, which fails if there is none or one is ignored, and then runs the library tests of munarium-server with the feature."
     },
     "diskann feature (clippy + tests; off by default, so the workspace run never sees it)": {
       "ids": [
@@ -520,6 +528,55 @@
         }
       },
       {
+        "id": "inventory.code-mode",
+        "commands": [
+          [
+            "{python}",
+            "tools/check_code_mode_tests.py"
+          ]
+        ],
+        "cwd": "server",
+        "required": true,
+        "features": "code-mode",
+        "depends_on": [],
+        "prerequisites": [
+          "py",
+          "cargo"
+        ],
+        "adapters": {
+          "local": "receipt-command-arrays",
+          "ci": "python-command-arrays"
+        }
+      },
+      {
+        "id": "tests.code-mode",
+        "commands": [
+          [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "munarium-server",
+            "--lib",
+            "--features",
+            "code-mode"
+          ]
+        ],
+        "cwd": "server",
+        "required": true,
+        "features": "code-mode",
+        "depends_on": [
+          "inventory.code-mode"
+        ],
+        "prerequisites": [
+          "cargo"
+        ],
+        "adapters": {
+          "local": "receipt-command-arrays",
+          "ci": "python-command-arrays"
+        }
+      },
+      {
         "id": "tests.diskann",
         "commands": [
           [
@@ -637,5 +694,6 @@
   "matrix_w4_review_repin_audit": "Matrix 1.6 review repin: the sole workflow edit advances the Matrix consumer publisher checkout from 07b91ec to f85457dc for the asset-apply decision-reason header. Triggers, path filters, permissions, prerequisites, services, commands, feature flags, all jobs and the audited extraction checkout retain their existing coverage. Use the merged Matrix commit before merging the Server integration PR.",
   "matrix_s21_release_repin_audit": "S-21 Matrix 1.6.0 release repin: the sole workflow edit advances the consumer checkout from f85457dc to the tree-identical squash merge 41b9aa9. Triggers, path filters, permissions, prerequisites, services, commands, feature flags, all jobs and the audited extraction checkout retain their existing coverage.",
   "matrix_q01_dns_repin_audit": "Q-01 DNS qualification repin: the sole workflow edit advances the consumer checkout from 41b9aa9 to the Matrix candidate 570f577. Triggers, path filters, permissions, prerequisites, services, commands, feature flags, jobs and the audited extraction checkout retain their existing coverage. Use the merged Matrix commit before landing Server.",
-  "matrix_q01_dns_merged_repin_audit": "Q-01 DNS release repin: the sole workflow edit advances the consumer checkout from 570f577 to the Matrix squash merge 3cd27ae. The two Matrix trees differ only in roadmap documentation. Triggers, path filters, permissions, prerequisites, services, commands, feature flags, jobs and the audited extraction checkout retain their existing coverage."
+  "matrix_q01_dns_merged_repin_audit": "Q-01 DNS release repin: the sole workflow edit advances the consumer checkout from 570f577 to the Matrix squash merge 3cd27ae. The two Matrix trees differ only in roadmap documentation. Triggers, path filters, permissions, prerequisites, services, commands, feature flags, jobs and the audited extraction checkout retain their existing coverage.",
+  "code_mode_audit": "January 2027, CM3 B-8: the complete diff adds coverage and removes none. lint-test gains one catalog step after tests.workspace: inventory.code-mode and tests.code-mode, on the PostgreSQL service and variable that the job already has. The new job compute has contents: read, no secret, no service and a time limit. It runs format, Clippy and the tests of server/compute with both engines, the munarium-compute-wire tests with their test worker, the notices check, the AMD64 image build with worker/tests/image.sh, and docker compose config of the Code Mode file. Its images come from mirror.gcr.io and gcr.io without credentials. cargo-deny gains a second call of the same pinned action for server/compute/Cargo.toml under server/deny.toml. The header comment names the new job. Triggers, path filters, the permissions, services, prerequisites and commands of the existing jobs, and all existing catalog entries are unchanged. ci-rehearsal.yml calls this workflow with contents: read, which is what the new job needs. If code-mode becomes a default feature, add `cargo test --locked -p munarium-server --lib --no-default-features` as a catalog step in the same change, so that the tests without it keep a command."
 }

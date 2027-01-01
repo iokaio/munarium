@@ -60,7 +60,7 @@ check names rather than the caller-prefixed names.
 
 | Workflow | Coverage |
 |---|---|
-| [Server](../.github/workflows/server-ci.yml) | Server gates, platform authority, embedded storage, dependency policy and Terraform |
+| [Server](../.github/workflows/server-ci.yml) | Server gates, platform authority, embedded storage, Code Mode worker and its image, dependency policy and Terraform |
 | [SDKs](../.github/workflows/clients-ci.yml) | Server wire crates, SDK packaging and live conformance |
 | [Matrix](../.github/workflows/matrix-ci.yml) | Rust, database and client tests, image build and comparison with the Server's vendored contract |
 | [Matrix and Server](../.github/workflows/matrix-server-contract.yml) | Integration tests against Server from the same revision and a pinned release |

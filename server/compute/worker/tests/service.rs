@@ -5,11 +5,15 @@ use common::*;
 use munarium_compute_wire::v1::{done::Outcome, run_reply::Frame as Reply, run_request::Frame, *};
 use std::{
     fs,
+    net::SocketAddr,
     time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpSocket,
+    net::{
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+        TcpListener, TcpStream,
+    },
     time::{sleep, timeout},
 };
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
@@ -552,16 +556,16 @@ async fn thousand_runs() {
 }
 
 /// Callers without a certificate that open connections, send `first` and then
-/// nothing more. Each opens the next one as soon as the worker closes one.
+/// nothing more. Each opens the next one as soon as the worker closes one. They
+/// do not bind an address: choosing a free port in `bind` can take 10 ms when
+/// other containers use many ports, and it would block this whole process.
 fn silent_callers(f: &Fixture, count: usize, first: &[u8]) -> tokio::task::JoinSet<()> {
     let mut callers = tokio::task::JoinSet::new();
     for _ in 0..count {
-        let (to, from, first) = (f.rpc, "127.0.0.2:0".parse().unwrap(), first.to_vec());
+        let (to, first) = (f.rpc, first.to_vec());
         callers.spawn(async move {
             loop {
-                let socket = TcpSocket::new_v4().unwrap();
-                socket.bind(from).unwrap();
-                if let Ok(mut tcp) = socket.connect(to).await {
+                if let Ok(mut tcp) = TcpStream::connect(to).await {
                     let _ = tcp.write_all(&first).await;
                     let _ = tcp.read_to_end(&mut vec![]).await;
                 } else {
@@ -575,7 +579,7 @@ fn silent_callers(f: &Fixture, count: usize, first: &[u8]) -> tokio::task::JoinS
 
 /// What a real TLS client sends first.
 async fn client_hello() -> Vec<u8> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let to = listener.local_addr().unwrap();
     let tls = ClientTlsConfig::new()
         .ca_certificate(Certificate::from_pem(Ca::new().pem))
@@ -592,6 +596,10 @@ async fn client_hello() -> Vec<u8> {
     attempt.abort();
     hello
 }
+
+/// The load tests run one after another. Each needs the processor to itself to
+/// say something about the worker.
+static ONE_LOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Server's limit for a new connection, including its new attempts.
 const CONNECT: Duration = Duration::from_secs(2);
@@ -618,6 +626,7 @@ async fn connect(f: &Fixture, attempts: &mut u32) -> Client {
 }
 
 async fn server_gets_through(count: usize, first: &[u8]) {
+    let _one = ONE_LOAD.lock().await;
     let f = Fixture::start().await;
     let mut held = connect(&f, &mut 0).await;
     assert_eq!(run_ok(&mut held).await, b"42");
@@ -669,10 +678,57 @@ async fn connections_that_stop_after_a_hello_do_not_shut_server_out() {
     all_counts(&client_hello().await).await;
 }
 
+/// A relay to `to` that makes each message `late`, as a network between hosts
+/// does. It connects when the first one arrives, so that the worker sees the
+/// caller's first message at once.
+async fn distant(to: SocketAddr, late: Duration) -> SocketAddr {
+    async fn pass(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, late: Duration) {
+        let mut bytes = vec![0; 65536];
+        while let Ok(n @ 1..) = from.read(&mut bytes).await {
+            sleep(late).await;
+            if to.write_all(&bytes[..n]).await.is_err() {
+                break;
+            }
+        }
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((caller, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (from, back) = caller.into_split();
+                if from.readable().await.is_ok() {
+                    if let Ok(worker) = TcpStream::connect(to).await {
+                        let (answer, forward) = worker.into_split();
+                        tokio::join!(pass(from, forward, late), pass(answer, back, late));
+                    }
+                }
+            });
+        }
+    });
+    address
+}
+/// Without a minimum time for each handshake the others take the place of this
+/// one while its messages travel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_round_trip_of_20_ms_does_not_shut_server_out() {
+    let _one = ONE_LOAD.lock().await;
+    let mut f = Fixture::start().await;
+    let _callers = silent_callers(&f, 500, b"");
+    sleep(Duration::from_millis(200)).await;
+    f.rpc = distant(f.rpc, Duration::from_millis(10)).await;
+    for _ in 0..5 {
+        let (start, mut attempts) = (Instant::now(), 0);
+        connect(&f, &mut attempts).await;
+        eprintln!("distant caller: {:?}, {attempts} attempts", start.elapsed());
+    }
+}
+
 /// The connection age ends Server's channel while the port is under load. The
 /// running call finishes, and the channel then opens a new connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connection_age_under_load_loses_no_run() {
+    let _one = ONE_LOAD.lock().await;
     let f = Fixture::spawn(&[("COMPUTE_TEST_CONNECTION_MS", "500")]);
     timeout(GUARD, async {
         while f.client().describe(DescribeRequest {}).await.is_err() {
@@ -702,7 +758,7 @@ async fn connection_age_under_load_loses_no_run() {
 #[tokio::test]
 async fn an_unfinished_handshake_ends_by_itself() {
     let f = Fixture::start().await;
-    let mut tcp = tokio::net::TcpStream::connect(f.rpc).await.unwrap();
+    let mut tcp = TcpStream::connect(f.rpc).await.unwrap();
     let start = Instant::now();
     timeout(GUARD, tcp.read_to_end(&mut vec![]))
         .await

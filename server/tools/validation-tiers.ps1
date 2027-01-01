@@ -113,6 +113,12 @@ function Add-ValidationTiers {
         Add-ValidationStep 'tests.diskann' {
             Invoke-ValidationEnvironment @{ MUNARIUM_TEST_DATABASE_URL = $script:Validation.DatabaseUrl } { Invoke-CatalogCommand 'tests.diskann' -Tests }
         } -Requires cargo -DependsOn 'postgres.setup'
+        Add-ValidationStep 'inventory.code-mode' {
+            Invoke-ValidationEnvironment @{ MUNARIUM_TEST_DATABASE_URL = $script:Validation.DatabaseUrl } { Invoke-CatalogCommand 'inventory.code-mode' }
+        } -Requires @('cargo','py') -DependsOn 'postgres.setup'
+        Add-ValidationStep 'tests.code-mode' {
+            Invoke-ValidationEnvironment @{ MUNARIUM_TEST_DATABASE_URL = $script:Validation.DatabaseUrl } { Invoke-CatalogCommand 'tests.code-mode' -Tests }
+        } -Requires cargo -DependsOn @('postgres.setup','inventory.code-mode')
     }
     if ($Postgres) {
         Add-ValidationStep 'tests.json-postgres' {

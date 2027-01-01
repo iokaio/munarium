@@ -433,6 +433,55 @@
       }
     },
     {
+      "id": "inventory.code-mode",
+      "commands": [
+        [
+          "{python}",
+          "tools/check_code_mode_tests.py"
+        ]
+      ],
+      "cwd": "server",
+      "required": true,
+      "features": "code-mode",
+      "depends_on": [],
+      "prerequisites": [
+        "py",
+        "cargo"
+      ],
+      "adapters": {
+        "local": "receipt-command-arrays",
+        "ci": "python-command-arrays"
+      }
+    },
+    {
+      "id": "tests.code-mode",
+      "commands": [
+        [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "munarium-server",
+          "--lib",
+          "--features",
+          "code-mode"
+        ]
+      ],
+      "cwd": "server",
+      "required": true,
+      "features": "code-mode",
+      "depends_on": [
+        "inventory.code-mode"
+      ],
+      "prerequisites": [
+        "cargo"
+      ],
+      "adapters": {
+        "local": "receipt-command-arrays",
+        "ci": "python-command-arrays"
+      }
+    },
+    {
       "id": "tests.diskann",
       "commands": [
         [
