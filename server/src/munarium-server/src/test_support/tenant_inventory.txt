@@ -28,7 +28,6 @@ munarium-server/src/scale_diagnostics.rs read_build_queue index_build_jobs 1: th
 munarium-server/src/state.rs open_platform platform_authority 1: a start asks whether any tenant is enrolled
 munarium-server/src/state.rs start idempotency_keys 1: removes old keys of all tenants by age
 munarium-server/src/state.rs start sessions 1: closes idle sessions of all tenants by age
-munarium-server/src/vocabulary_api/turns.rs take vocabulary_tenant_turns 2: the worker takes the next tenants that are due and then works on each by itself
 munarium-store-pg/src/application_workloads.rs use_proof application_workload_proofs 2: removes the use counts of expired tokens of all tenants by age
 munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_candidates 1: a replica checks the files of every tenant it serves
 munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_pins 1: joined on the tenant of each candidate
@@ -57,3 +56,4 @@ munarium-store-pg/src/quota.rs outside quota_policies 1: a replica looks for quo
 munarium-store-pg/src/run_leases.rs renew runbook_runs 1: renews only runs whose secret random token this Server holds, of any tenant
 munarium-store-pg/src/run_leases.rs take_interrupted runbook_runs 1: any Server continues the interrupted runs of all tenants, and each is taken by its tenant and id
 munarium-store-pg/src/source_retention.rs sweep source_retention 1: lists pending removals of all tenants, each one runs with its tenant
+munarium-store-pg/src/vocabulary_turns.rs take vocabulary_tenant_turns 2: the worker takes the next tenants that are due and then works on each by itself

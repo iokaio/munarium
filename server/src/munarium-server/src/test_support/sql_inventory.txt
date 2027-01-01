@@ -55,5 +55,5 @@ state.rs 12
 statement_support.rs 1
 storage_api.rs 6
 tokens_api.rs 1
-vocabulary_api.rs 16
+vocabulary_api.rs 15
 vocabulary_api/index.rs 9

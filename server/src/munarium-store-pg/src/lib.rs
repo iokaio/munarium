@@ -87,6 +87,7 @@ pub mod source_retention;
 pub mod sources;
 pub mod turn_decisions;
 pub mod upkeep;
+pub mod vocabulary_turns;
 pub use artifacts::{ArtifactCatalog, ArtifactState, BindingSlot, InsertOutcome};
 pub use attempts::{AttemptMode, AttemptState, BuildAttempts, ClaimOutcome};
 pub use budget::PgBudgetStore;
