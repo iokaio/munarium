@@ -44,14 +44,23 @@ protocol revisions (A3):
 | Revision | How a client uses it |
 |---|---|
 | `2026-07-28` | Stateless. Every request carries `params._meta` with `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`, and the headers `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name` (the `=?base64?…?=` form is decoded before comparison). Methods: `server/discover`, `tools/list`, `tools/call`, `ping`. A client may start with a tool call. |
-| `2025-11-25` | `initialize` (answered with `protocolVersion: "2025-11-25"`, the `tools` capability and `serverInfo`), `notifications/initialized`, `ping`, then `tools/list` and `tools/call` with `MCP-Protocol-Version: 2025-11-25`. No MCP session id is issued. |
+| `2025-11-25` | Send `initialize` with a string `params.protocolVersion`. Server replies with `2025-11-25`, the `tools` capability and `serverInfo`. No MCP session ID is issued. |
+
+During [legacy negotiation](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#version-negotiation),
+Server offers `2025-11-25` even if the client proposes an older or unknown
+revision. This does not enable the proposed revision. A client that accepts
+the offer sends `notifications/initialized` and uses
+`MCP-Protocol-Version: 2025-11-25` on that notification and subsequent
+`ping`, `tools/list` and `tools/call` requests. A missing or non-string
+`protocolVersion` in `initialize` returns 400/`-32602`.
 
 Transport rules: one JSON-RPC message per request (batches are refused with
 400/`-32600`); notifications get 202 with an empty body; `GET` and `DELETE`
 get 405; a request body over `MUNARIUM_MCP_INPUT_MAX_BYTES` gets 413; a body
 that is not `application/json` gets 415 and an `Accept` that does not allow
 JSON gets 406. A header that disagrees with the body is 400/`-32020`; an
-unsupported version is 400/`-32022` with `data.supported`; an unknown method
+unsupported version outside legacy negotiation is 400/`-32022` with
+`data.supported`; an unknown method
 is 404/`-32601` (including `subscriptions/listen`, resources, prompts and
 tasks, which this profile does not offer); an unknown tool name is `-32602`.
 A request with modern metadata is never served by the legacy path. Every MCP

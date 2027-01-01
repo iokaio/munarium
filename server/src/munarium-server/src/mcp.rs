@@ -1053,12 +1053,9 @@ async fn handle(
     // and validated strictly; it can never fall through to the legacy
     // dispatch. Only `initialize`, or a request under the legacy header with
     // no modern metadata, is legacy.
-    let meta_version = params
-        .get("_meta")
-        .and_then(|m| m.get(META_VERSION))
-        .and_then(Value::as_str);
+    let meta_version = params.get("_meta").and_then(|m| m.get(META_VERSION));
     let header_version = header_str(&headers, "mcp-protocol-version");
-    let revision = if let Some(v) = meta_version {
+    let revision = if let Some(v) = meta_version.and_then(Value::as_str) {
         if header_version != Some(v) {
             count(&state, method, "header-mismatch");
             return rpc_error(
@@ -1081,6 +1078,17 @@ async fn handle(
         }
         Revision::Modern
     } else if method == "initialize" {
+        // A malformed modern offer must not become a legacy handshake.
+        if meta_version.is_some() {
+            count(&state, method, "invalid");
+            return rpc_error(
+                StatusCode::BAD_REQUEST,
+                id.as_ref(),
+                INVALID_PARAMS,
+                "modern metadata requires a string protocolVersion",
+                None,
+            );
+        }
         Revision::Legacy
     } else {
         match header_version {
@@ -1163,13 +1171,14 @@ async fn handle(
         })),
         (Revision::Legacy, "initialize") => {
             let requested = params.get("protocolVersion").and_then(Value::as_str);
-            if requested != Some(LEGACY) {
-                count(&state, method, "unsupported-version");
+            // Offer our handshake revision even when the client proposes another.
+            if requested.is_none() {
+                count(&state, method, "invalid");
                 return rpc_error(
                     StatusCode::BAD_REQUEST,
                     Some(&id),
                     INVALID_PARAMS,
-                    "Unsupported protocol version",
+                    "protocolVersion must be a string",
                     Some(json!({"supported": SUPPORTED, "requested": requested})),
                 );
             }

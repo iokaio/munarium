@@ -339,6 +339,12 @@ for registry availability, digests and public signing instructions. The detailed
   start off. The `code-mode` feature stays out of default builds pending
   containment review and accuracy evaluation. Existing tokens gain no access.
 
+- Fixed [MCP version negotiation](docs/ops/mcp.md). In 1.6.0, Server
+  returned `-32602` when a legacy client proposed a different revision in
+  `initialize`. Server now offers `2025-11-25` as the MCP lifecycle requires.
+  Clients that accept it can continue with that revision. A missing or
+  non-string version still returns `-32602`.
+
 - Typed gRPC services and the Server API bridge now send `RetryInfo` whenever
   REST sends `Retry-After`. Existing status codes and reasons are unchanged.
 

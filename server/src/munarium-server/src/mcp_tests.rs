@@ -1706,20 +1706,138 @@ async fn a3_protocol_fixtures_for_both_revisions() {
     assert!(l.body["result"].get("resultType").is_none());
     assert!(l.body["result"].get("ttlMs").is_none());
     assert!(l.body["result"].get("cacheScope").is_none());
-    let bad_init = send_raw(
+}
+
+#[tokio::test]
+async fn legacy_initialize_negotiates_only_the_handshake() {
+    let router = crate::rest::router(mem_state(enabled()).await);
+    let t = token("tenant-m", "u", 0, &["mcp", "query"], None);
+    let request = |params: Value| {
+        serde_json::to_vec(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params}),
+        )
+        .unwrap()
+    };
+    let offer = |v: &str| request(json!({"protocolVersion": v, "capabilities": {}}));
+    let init = send_raw(&router, "POST", Some(&t), JSON_HEADERS, offer(LEGACY)).await;
+    assert_eq!(init.status, 200);
+    assert_eq!(init.body["result"]["protocolVersion"], LEGACY);
+    for v in [
+        "2024-11-05",
+        "2025-03-26",
+        "2025-06-18",
+        "2099-01-01",
+        MODERN,
+    ] {
+        let r = send_raw(&router, "POST", Some(&t), JSON_HEADERS, offer(v)).await;
+        assert_eq!(r.status, 200, "{v}: {}", r.body);
+        assert_eq!(r.body, init.body, "{v}");
+    }
+
+    // The negotiated version is required on subsequent requests.
+    let listed = legacy(&router, &t, "tools/list", json!({})).await;
+    assert_eq!(listed.status, 200);
+    assert!(!tool_names(&listed).is_empty());
+    for version in [None, Some("2025-06-18")] {
+        let mut headers = JSON_HEADERS.to_vec();
+        if let Some(v) = version {
+            headers.push(("mcp-protocol-version", v));
+        }
+        let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+        let r = send_raw(
+            &router,
+            "POST",
+            Some(&t),
+            &headers,
+            serde_json::to_vec(&list).unwrap(),
+        )
+        .await;
+        assert_eq!(r.status, 400);
+        assert_eq!(r.body["error"]["code"], -32022);
+    }
+
+    for params in [
+        json!({}),
+        json!({"protocolVersion": 5}),
+        json!({"protocolVersion": null}),
+    ] {
+        let r = send_raw(&router, "POST", Some(&t), JSON_HEADERS, request(params)).await;
+        assert_eq!(r.status, 400);
+        assert_eq!(r.body["error"]["code"], -32602);
+        assert_eq!(
+            r.body["error"]["data"]["supported"],
+            json!([MODERN, LEGACY])
+        );
+    }
+
+    // Modern metadata never selects the legacy handshake.
+    let mut headers = JSON_HEADERS.to_vec();
+    headers.extend([
+        ("mcp-method", "initialize"),
+        ("mcp-protocol-version", "2025-06-18"),
+    ]);
+    let body = request(json!({"protocolVersion": LEGACY, "_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2025-06-18",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    }}));
+    let r = send_raw(&router, "POST", Some(&t), &headers, body).await;
+    assert_eq!(r.status, 400);
+    assert_eq!(r.body["error"]["code"], -32022);
+    let r = rpc(
         &router,
+        &t,
+        "initialize",
+        json!({"protocolVersion": LEGACY}),
+    )
+    .await;
+    assert_eq!(r.status, 404);
+    assert_eq!(r.body["error"]["code"], -32601);
+    for meta in [
+        json!({"io.modelcontextprotocol/protocolVersion": null}),
+        json!({"io.modelcontextprotocol/protocolVersion": 5}),
+    ] {
+        let body = request(json!({"protocolVersion": "2025-06-18", "_meta": meta}));
+        let r = send_raw(&router, "POST", Some(&t), JSON_HEADERS, body).await;
+        assert_eq!(r.status, 400);
+        assert_eq!(r.body["error"]["code"], -32602);
+    }
+
+    // Capabilities alone do not name a modern revision.
+    for v in [LEGACY, "2025-06-18"] {
+        let body = request(json!({"protocolVersion": v, "_meta": {
+            "io.modelcontextprotocol/clientCapabilities": {}
+        }}));
+        let r = send_raw(&router, "POST", Some(&t), JSON_HEADERS, body).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body, init.body);
+    }
+
+    let body = offer("2025-06-18");
+    let r = send_raw(&router, "POST", None, JSON_HEADERS, body.clone()).await;
+    assert_eq!(r.status, 401);
+    let named = crate::rest::router(mem_state(McpSettings {
+        tool_sets_enabled: true,
+        tool_sets_file: Some(std::sync::Arc::new(
+            crate::mcp_tool_sets::ToolSetsFile::parse(
+                br#"{"version":1,"sets":[{"tenant":"tenant-m","name":"support-desk","enabled":true,"version":1,"tools":["search"]}]}"#,
+            ).unwrap(),
+        )),
+        ..enabled()
+    }).await);
+    let r = send_at(
+        &named,
+        "/mcp/support-desk",
         "POST",
         Some(&t),
         JSON_HEADERS,
-        serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-03-26", "capabilities": {}}}))
-        .unwrap(),
+        body,
     )
     .await;
-    assert_eq!(
-        bad_init.body["error"]["data"]["supported"],
-        json!([MODERN, LEGACY])
-    );
+    assert_eq!(r.status, 403);
+    assert!(r.body["type"]
+        .as_str()
+        .unwrap()
+        .ends_with("/mcp-set-not-granted"));
 }
 
 #[tokio::test]
