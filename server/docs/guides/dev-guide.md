@@ -7018,20 +7018,11 @@ $env:MUNARIUM_LOG = 'munarium_server=debug'
 .\target\debug\munarium-server.exe
 ```
 
-The boot lines are identical to the five above. The difference appears
-after requests begin. Here is the output after two `POST /v1/versions`
-calls:
-
-```text
-2026-08-12T03:02:23.226988Z DEBUG munarium_server::interactions: interaction (memory store; not persisted) uid=user-1 method=POST /v1/versions
-2026-08-12T03:02:23.266198Z DEBUG munarium_server::interactions: interaction (memory store; not persisted) uid=user-2 method=POST /v1/versions
-```
-
-That one debug site (interactions.rs:81) is more useful than it looks:
-the memory store has no interactions table, so the audit trail moves to the
-log. As a result, `munarium_server=debug` gives any memory-mode server a free
-per-request access log with uid and method. On a Postgres-backed server, the
-same records go to the database, and the debug log stays quiet.
+With the memory store, each recorded request emits a debug event with
+the request ID. The writer discards the interaction after logging the
+event. In 1.7.2 you can no longer search these events by user ID. For
+user attribution, use the request ID to find the interaction in a
+PostgreSQL deployment, as described below.
 
 **Where the log actually is.** A foreground boot writes to your
 terminal. Script-launched servers split their streams. Review §3's "Where

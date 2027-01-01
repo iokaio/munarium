@@ -57,7 +57,7 @@
     "trace.export": ["T6", "T6", "T6"],
     "trace.spans": ["T6", "T6", "T6"],
     "safety.markers": ["met", "met", "met"],
-    "safety.user": ["T3", "met", "met"]
+    "safety.user": ["met", "met", "met"]
   },
   "server_only": {
     "console.legacy": "met",

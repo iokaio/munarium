@@ -326,3 +326,158 @@ fn check_metrics(text: &str, prometheus: bool) {
         ],
     );
 }
+
+#[tokio::test]
+async fn telemetry_profile_user_attribution_stays_in_audit() {
+    use crate::middleware::{capture, GrpcCaptureLayer};
+    use tower::Layer;
+
+    let logs = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::DEBUG)
+        .map_event_format(crate::SqlxOptionLogFormat)
+        .with_writer(Arc::new(logs.reopen().unwrap()))
+        .finish();
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let mut config = crate::providers_api::usage_tests::test_config(
+        None,
+        crate::config::AuthMode::Static(vec![(
+            KEY.into(),
+            "west".into(),
+            crate::config::StaticRole::Mgmt,
+        )]),
+        false,
+    );
+    let secret = uuid::Uuid::new_v4().simple().to_string().into_bytes();
+    let token = munarium_access::issue(
+        &secret,
+        "fictional-subject-3269",
+        "west",
+        0,
+        vec![],
+        vec!["capabilities_read".into()],
+        None,
+        300,
+        uuid::Uuid::new_v4().to_string(),
+    )
+    .unwrap()
+    .0;
+    config.token_secret = Some(secret);
+    let state = crate::state::AppState::new(config).await.unwrap();
+
+    const CALLER: &str = "fictional-user-7264";
+    const SEGMENT: &str = "fictional-path-2873";
+    let mismatch = crate::rest::router(state.clone())
+        .oneshot(
+            Request::get("/v1/capabilities")
+                .header("authorization", format!("Bearer {token}"))
+                .header("x-munarium-uid", CALLER)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mismatch.status(), StatusCode::FORBIDDEN);
+    let problem = axum::body::to_bytes(mismatch.into_body(), 8192)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&problem).contains("uid-mismatch"));
+    let mut ids = Vec::new();
+    for status in [StatusCode::OK, StatusCode::FORBIDDEN] {
+        let app = axum::Router::new()
+            .route(
+                "/v1/sessions/{id}",
+                axum::routing::get(move || async move {
+                    tracing::info!(status = status.as_u16(), "profile HTTP handler");
+                    status
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(state.clone(), capture));
+        let reply = app
+            .oneshot(
+                Request::get(format!("/v1/sessions/{SEGMENT}"))
+                    .header("x-munarium-uid", CALLER)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), status);
+        ids.push(reply.headers()[ID].to_str().unwrap().to_owned());
+    }
+
+    let rpc = tower::service_fn(|_: Request<tonic::body::BoxBody>| async {
+        tracing::info!("profile RPC handler");
+        Ok::<_, std::convert::Infallible>(tonic::Status::permission_denied("refused").into_http())
+    });
+    let reply = GrpcCaptureLayer {
+        state: state.clone(),
+    }
+    .layer(rpc)
+    .oneshot(
+        Request::post("/mmp.v1.CommandService/CreateVersion")
+            .header("authorization", format!("Bearer {KEY}"))
+            .header("munarium-uid", CALLER)
+            .body(tonic::body::empty_body())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.headers()["grpc-status"], "7");
+    drop(reply);
+    state.interactions_tx.flush(&state.metrics).await;
+    assert_eq!(
+        crate::interactions::TEST_TAP
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(user, _, _)| user == CALLER)
+            .count(),
+        3
+    );
+
+    let log = std::fs::read_to_string(logs.path()).unwrap();
+    let events: Vec<Value> = log
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let mut exposed = Vec::new();
+    for (status, id) in [200, 403].into_iter().zip(ids) {
+        let event = events
+            .iter()
+            .find(|e| {
+                e["fields"]["message"] == "profile HTTP handler" && e["fields"]["status"] == status
+            })
+            .unwrap();
+        assert_eq!(event["span"]["request_id"], id);
+        assert_eq!(event["span"]["path"], "/v1/sessions/{id}");
+        if event.to_string().contains(CALLER) {
+            exposed.push(format!("HTTP {status}"));
+        }
+    }
+    let rpc = events
+        .iter()
+        .find(|e| e["fields"]["message"] == "profile RPC handler")
+        .unwrap();
+    assert!(rpc["span"]["request_id"].is_string());
+    assert!(!log.contains("/mmp.v1.CommandService/CreateVersion"));
+    if rpc.to_string().contains(CALLER) {
+        exposed.push("gRPC refusal".into());
+    }
+    let writes: Vec<_> = events
+        .iter()
+        .filter(|e| e["fields"]["message"] == "interaction (memory store; not persisted)")
+        .collect();
+    assert_eq!(writes.len(), 3);
+    if writes.iter().any(|e| e.to_string().contains(CALLER)) {
+        exposed.push("memory writer".into());
+    }
+    assert!(exposed.is_empty(), "user ID recorded in {exposed:?}");
+    assert!(writes.iter().all(|e| e["fields"]["request_id"].is_string()));
+    for marker in [CALLER, SEGMENT, "fictional-subject-3269", KEY, &token] {
+        assert!(!log.contains(marker));
+        assert!(!crate::metrics::render(&state).contains(marker));
+    }
+}

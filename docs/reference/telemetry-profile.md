@@ -10,8 +10,9 @@ text, prompts, embeddings, credentials, tokens, cookies, connection strings
 or user identifiers in logs, metrics or spans. Use counts, durations, sizes,
 codes and kinds. A tenant ID may appear in logs and spans by default, never
 as a metric label. The request ID identifies an attempt, not a user.
-Server still attaches a user ID to an HTTP span. Treat current diagnostic
-logs as sensitive until this is corrected.
+Use the request ID to find the user in the tenant's audit records.
+Protect startup output separately. The optional [first-run console sign-in](../../server/docs/guides/console-proxy-sign-on.md#first-run-token-sign-in)
+prints a temporary management credential to stderr.
 
 **Audit is separate.** Keep the Server ledger, interaction records, console
 audit and Matrix journal as the durable record. Operators must be able to
@@ -61,7 +62,7 @@ respectively. This profile and its tests are T1. They change no defaults.
 | `trace.export` | T6 | T6 | T6 | Enable OTLP export only on explicit configuration. No exporter exists yet. |
 | `trace.spans` | T6 | T6 | T6 | Emit the named spans below with content-free attributes. |
 | `safety.markers` | met | met | met | Keep the tested fictional content and credentials out of diagnostics and metrics. |
-| `safety.user` | T3 | met | met | Exclude user identifiers. Server's HTTP span currently records `uid`. |
+| `safety.user` | met | met | met | Exclude user identifiers from logs, metrics and spans. |
 
 ### Server requests
 

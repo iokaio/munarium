@@ -472,7 +472,7 @@ pub async fn capture(
     // latency_ms measures from middleware entry (auth sniff + body buffering
     // included) — the caller-observed latency, and the same clock the RED
     // histogram uses.
-    let span = tracing::info_span!("http", %uid, %request_id, method = %http_method, path = %path);
+    let span = tracing::info_span!("http", %request_id, method = %http_method, path = %route);
     let call = next.run(req).instrument(span);
     let response = match upload {
         Some(upload) => upload.run(call).await,
@@ -943,7 +943,8 @@ where
 
             let request_id = new_request_id();
             let started = Instant::now();
-            let span = tracing::info_span!("grpc", %uid, %request_id, method = %path);
+            // Before dispatch, the RPC path may contain arbitrary caller text.
+            let span = tracing::info_span!("grpc", %request_id);
             use crate::quotas::wire::{wrap, Payload};
             let mode = match path.as_str() {
                 "/mmp.v1.IngestService/IngestFiles" => Some(Payload::Files),

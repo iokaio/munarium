@@ -30,6 +30,18 @@ triggers and blocks writes to `interactions`, `console_actions`,
 `mcp_invocations` and `audit_trace_reads`. The migration took 24 ms with
 1,000,112 interactions. Reads of those tables can continue.
 
+## Find a request in the audit trail
+
+Searching Server logs by user ID no longer works. Update saved searches
+and support procedures to use `request_id`. For an HTTP request, copy
+`x-munarium-request-id` from the response when present. Search for that
+value in the logs and in the tenant's PostgreSQL `interactions` records.
+The matching row still contains the user ID in `uid`. Use the tenant and
+request time to distinguish attempts.
+
+The memory store discards interaction records. Its debug log keeps the
+request ID, so you can correlate events, but it cannot identify the user.
+
 ## Going back to 1.6
 
 Once migration 0104 has been applied, a fresh 1.6 process refuses to

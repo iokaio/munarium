@@ -29,6 +29,11 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.2 (unreleased)
 
+- Searching Server logs by user ID no longer works. Use `request_id`
+  to find the [audit record](docs/guides/server-1.7.md#find-a-request-in-the-audit-trail),
+  which still includes the user ID. Query expansion logs report a count
+  instead of the generated terms.
+
 - The Server binary starts through an internal library. Its command line and log targets stay the same.
 
 - **Direct build defaults stay unchanged (D28-22 item 1).** [Spooled direct builds](docs/guides/datastore.md#postgresql-direct-build-preparation)

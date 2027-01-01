@@ -204,7 +204,7 @@ pub fn spawn_writer(
         let mut rows = Vec::new();
         while let Some(rec) = rx.recv().await {
             let Some(pool) = pool.as_ref() else {
-                tracing::debug!(uid = %rec.uid, method = %rec.method, "interaction (memory store; not persisted)");
+                tracing::debug!(request_id = %rec.request_id, plane = rec.plane, "interaction (memory store; not persisted)");
                 outstanding.fetch_sub(1, Ordering::Relaxed);
                 continue;
             };

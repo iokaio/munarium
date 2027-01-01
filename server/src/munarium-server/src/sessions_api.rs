@@ -366,7 +366,7 @@ async fn expand_query_with_model(
     tracing::info!(
         provider = %response.provider,
         model = %response.model,
-        terms = ?terms,
+        term_count = terms.len(),
         "runbook model query expansion completed"
     );
     Ok(ModelExpansion {
@@ -1135,7 +1135,14 @@ pub(crate) async fn retrieve_documents(
                 }
             }
             Err(error) if !expansion.required => {
-                tracing::warn!(error = %error, "optional model query expansion unavailable; using original query");
+                let code = match &error {
+                    ApiError::Mesh(e) => crate::error::problem_slug(e),
+                    ApiError::Custom(e) => e.slug,
+                };
+                tracing::warn!(
+                    error.code = code,
+                    "optional model query expansion unavailable; using original query"
+                );
             }
             Err(error) => return Err(error),
         }
