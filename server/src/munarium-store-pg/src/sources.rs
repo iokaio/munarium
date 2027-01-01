@@ -13,7 +13,7 @@
 //! seam does not depend on the metadata row's write ordering.
 
 use async_trait::async_trait;
-use munarium_core::sources::{SourceKey, SourceStore};
+use munarium_core::sources::{SourceDigest, SourceKey, SourceStore};
 use munarium_core::{KernelError, Result};
 use sqlx::PgPool;
 
@@ -87,6 +87,28 @@ impl SourceStore for PgSourceStore {
                 id: key.blob_name(),
             })?
             .ok_or_else(|| KernelError::Storage("source exceeds direct-build input limit".into()))
+    }
+
+    async fn digest(&self, key: &SourceKey) -> Result<SourceDigest> {
+        // A substring per window repeatedly decompresses a TOASTed value.
+        // Compute both facts in one snapshot and transfer only the result.
+        let row: Option<(i32, String)> = sqlx::query_as(
+            "SELECT octet_length(bytes), encode(sha256(bytes), 'hex')
+             FROM source_blobs WHERE tenant_id=$1 AND blob_name=$2",
+        )
+        .bind(&key.tenant)
+        .bind(key.blob_name())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_err)?;
+        row.map(|(len, sha256)| SourceDigest::Complete {
+            bytes_len: len as u64,
+            sha256,
+        })
+        .ok_or_else(|| KernelError::NotFound {
+            kind: "source blob",
+            id: key.blob_name(),
+        })
     }
 
     async fn read_window(&self, key: &SourceKey, offset: u64) -> Result<(u64, Vec<u8>)> {

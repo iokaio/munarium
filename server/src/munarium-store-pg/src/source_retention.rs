@@ -3,7 +3,7 @@
 use crate::storage_err;
 use async_trait::async_trait;
 use munarium_core::{
-    sources::{SourceKey, SourceStore},
+    sources::{SourceDigest, SourceKey, SourceStore},
     KernelError, Result,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -155,6 +155,12 @@ impl SourceStore for GuardedSources {
         let bytes = self.inner.get_bounded(key, max_bytes).await?;
         self.check(key).await?;
         Ok(bytes)
+    }
+    async fn digest(&self, key: &SourceKey) -> Result<SourceDigest> {
+        self.check(key).await?;
+        let digest = self.inner.digest(key).await?;
+        self.check(key).await?;
+        Ok(digest)
     }
     async fn read_window(&self, key: &SourceKey, offset: u64) -> Result<(u64, Vec<u8>)> {
         self.check(key).await?;

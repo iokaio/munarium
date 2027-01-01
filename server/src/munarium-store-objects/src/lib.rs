@@ -47,7 +47,7 @@ pub mod artifacts;
 pub use artifacts::ObjectArtifactStore;
 
 use async_trait::async_trait;
-use munarium_core::sources::{SourceKey, SourceStore};
+use munarium_core::sources::{SourceDigest, SourceHasher, SourceKey, SourceStore};
 use munarium_core::{KernelError, Result};
 use object_store::aws::AmazonS3Builder;
 use object_store::azure::MicrosoftAzureBuilder;
@@ -422,6 +422,21 @@ impl SourceStore for ObjectSourceStore {
             ));
         }
         Ok(bytes)
+    }
+
+    async fn digest(&self, key: &SourceKey) -> Result<SourceDigest> {
+        // Read the metadata and body from one GET, including for an empty object.
+        let result = self.read_blob(key).await?;
+        let total = result.meta.size;
+        let mut stream = result.into_stream();
+        let mut hash = SourceHasher::default();
+        while let Some(part) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            let part = part.map_err(|e| self.storage_err("GET", key, e))?;
+            for chunk in part.chunks(munarium_core::sources::SOURCE_WINDOW) {
+                hash.update(chunk);
+            }
+        }
+        Ok(hash.finish(total))
     }
 
     async fn read_window(&self, key: &SourceKey, offset: u64) -> Result<(u64, Vec<u8>)> {

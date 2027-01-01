@@ -68,6 +68,63 @@ impl SourceKey {
 /// Maximum bytes returned by a single original-file read.
 pub const SOURCE_WINDOW: usize = 64 * 1024;
 
+/// A complete read has both facts. An inconsistent read must fail even if
+/// the bytes received so far happen to match a caller's expected digest.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SourceDigest {
+    Complete { bytes_len: u64, sha256: String },
+    Incomplete(u64),
+}
+
+/// Count and hash without retaining the incoming chunks.
+#[derive(Default)]
+pub struct SourceHasher {
+    bytes_len: u64,
+    digest: sha2::Sha256,
+}
+
+impl SourceHasher {
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.bytes_len += bytes.len() as u64;
+        self.digest.update(bytes);
+    }
+
+    pub fn finish(self, total: u64) -> SourceDigest {
+        if self.bytes_len != total {
+            return SourceDigest::Incomplete(self.bytes_len);
+        }
+        SourceDigest::Complete {
+            bytes_len: total,
+            sha256: hex::encode(self.digest.finalize()),
+        }
+    }
+}
+
+/// Compatibility path for stores that only support bounded window reads.
+pub async fn digest_windows(
+    store: &(impl SourceStore + ?Sized),
+    key: &SourceKey,
+) -> Result<SourceDigest> {
+    let mut hash = SourceHasher::default();
+    let mut length = None;
+    loop {
+        let offset = hash.bytes_len;
+        let (total, data) = store.read_window(key, offset).await?;
+        if total != *length.get_or_insert(total) {
+            return Ok(SourceDigest::Incomplete(total));
+        }
+        if data.len() as u64 != (total - offset).min(SOURCE_WINDOW as u64) {
+            return Ok(SourceDigest::Incomplete(
+                offset.saturating_add(data.len() as u64),
+            ));
+        }
+        hash.update(&data);
+        if hash.bytes_len == total {
+            return Ok(hash.finish(total));
+        }
+    }
+}
+
 /// Where document bytes actually live.
 ///
 /// Deliberately narrow: bytes in, bytes out, addressed by logical path. The
@@ -81,6 +138,12 @@ pub trait SourceStore: Send + Sync {
     async fn put(&self, key: &SourceKey, media_type: &str, bytes: &[u8]) -> Result<String>;
 
     async fn get(&self, key: &SourceKey) -> Result<Vec<u8>>;
+
+    /// Measure the actual stored revision, independently of the key's hash.
+    async fn digest(&self, key: &SourceKey) -> Result<SourceDigest> {
+        digest_windows(self, key).await
+    }
+
     /// Report the full stored length and copy at most SOURCE_WINDOW bytes
     /// starting at offset. An empty slice at EOF still verifies existence.
     /// Never fall back to an unbounded get for an external implementation.

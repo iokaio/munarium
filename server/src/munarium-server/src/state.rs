@@ -1288,6 +1288,11 @@ impl AppState {
         &self.documents.budgets
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_sources(&mut self, store: Arc<dyn SourceStore>) {
+        self.documents.sources = store;
+    }
+
     /// The bytes store, for artifact blobs under the reserved keyspace.
     pub fn source_store(&self) -> &Arc<dyn SourceStore> {
         &self.documents.sources

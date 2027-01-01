@@ -47,7 +47,7 @@ use munarium_core::evidence::{
     DEFAULT_ROW_LIMIT, EVIDENCE_PATH_PREFIX, GRANT_TTL_SECS, INLINE_SEAL_MAX_BYTES,
     MAX_ARTIFACT_BYTES, MAX_ROW_LIMIT, MEDIA_TYPE_CSV,
 };
-use munarium_core::sources::SourceKey;
+use munarium_core::sources::{SourceDigest, SourceKey, SOURCE_WINDOW};
 use munarium_core::KernelError;
 
 use crate::error::{ApiError, CustomError};
@@ -113,26 +113,29 @@ fn parse_manifest(
     Ok(manifest)
 }
 
+fn length_mismatch(manifest: &EvidenceManifest, actual: u64) -> ApiError {
+    ApiError::Custom(CustomError::evidence_hash_mismatch(format!(
+        "manifest declares bytes_len {} but {actual} bytes arrived",
+        manifest.bytes_len
+    )))
+}
+
+fn hash_mismatch(manifest: &EvidenceManifest, actual: &str) -> ApiError {
+    ApiError::Custom(CustomError::evidence_hash_mismatch(format!(
+        "artifact_hash mismatch: manifest declares {}, the bytes hash to sha256:{actual}",
+        manifest.artifact_hash
+    )))
+}
+
 /// Verify the bytes are the bytes the manifest declared. Fails closed.
 fn verify_bytes(manifest: &EvidenceManifest, bytes: &[u8]) -> ApiResult<()> {
     use sha2::Digest;
     if bytes.len() as i64 != manifest.bytes_len {
-        return Err(ApiError::Custom(CustomError::evidence_hash_mismatch(
-            format!(
-                "manifest declares bytes_len {} but {} bytes arrived",
-                manifest.bytes_len,
-                bytes.len()
-            ),
-        )));
+        return Err(length_mismatch(manifest, bytes.len() as u64));
     }
-    let actual = format!("sha256:{}", hex::encode(sha2::Sha256::digest(bytes)));
-    if actual != manifest.artifact_hash {
-        return Err(ApiError::Custom(CustomError::evidence_hash_mismatch(
-            format!(
-                "artifact_hash mismatch: manifest declares {}, the bytes hash to {actual}",
-                manifest.artifact_hash
-            ),
-        )));
+    let digest = hex::encode(sha2::Sha256::digest(bytes));
+    if manifest.artifact_hash.strip_prefix("sha256:") != Some(&digest) {
+        return Err(hash_mismatch(manifest, &digest));
     }
     Ok(())
 }
@@ -395,19 +398,31 @@ pub async fn op_commit(
         trim_hash(&artifact.manifest.artifact_hash),
     )
     .map_err(ApiError::Mesh)?;
-    // Only ABSENCE is the client's state (`evidence-not-committed`, 409:
-    // upload first). A backend outage on the read is a storage error and
-    // must not send the caller off to re-upload bytes that are there.
-    let _memory = state
-        .memory
-        .copies(artifact.manifest.bytes_len as usize, 2)?;
-    let stored = state.source_store().get(&key).await.map_err(|e| match e {
-        KernelError::NotFound { .. } => {
-            ApiError::Custom(CustomError::evidence_not_committed(evidence_id))
+    let manifest = &artifact.manifest;
+    let window = state.memory.reserve_exact(SOURCE_WINDOW)?;
+    let digest = state
+        .source_store()
+        .digest(&key)
+        .await
+        .map_err(|e| match e {
+            // Only an absent upload asks the client to upload again.
+            KernelError::NotFound { .. } => {
+                ApiError::Custom(CustomError::evidence_not_committed(evidence_id))
+            }
+            other => ApiError::Mesh(other),
+        })?;
+    drop(window);
+    match digest {
+        SourceDigest::Incomplete(len) => return Err(length_mismatch(manifest, len)),
+        SourceDigest::Complete { bytes_len, sha256 } => {
+            if bytes_len != manifest.bytes_len as u64 {
+                return Err(length_mismatch(manifest, bytes_len));
+            }
+            if manifest.artifact_hash.strip_prefix("sha256:") != Some(&sha256) {
+                return Err(hash_mismatch(manifest, &sha256));
+            }
         }
-        other => ApiError::Mesh(other),
-    })?;
-    verify_bytes(&artifact.manifest, &stored)?;
+    }
 
     let committed = evidence.commit(tenant, evidence_id, &now_rfc3339()).await?;
     Ok(munarium_api_types::CommitEvidenceResponse {

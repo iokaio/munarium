@@ -324,6 +324,8 @@ pub(crate) mod tests {
 
     const SECRET: &[u8] = b"evidence-plane-test-secret-32-bytes!!";
 
+    mod verified_commit;
+
     mod authority_tests {
         include!("authority_tests.rs");
     }

@@ -135,6 +135,13 @@ impl Budget {
         r.grow_to(size)?;
         Ok(r)
     }
+
+    /// Charge a storage window even when it fits inside the request allowance.
+    pub fn reserve_exact(self: &Arc<Self>, size: usize) -> Result<Reservation, CustomError> {
+        let mut r = self.reserve(0)?;
+        r.grow_exact(size)?;
+        Ok(r)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -226,8 +233,14 @@ impl Reservation {
     /// Charge the full allocation once it no longer fits in the small allowance.
     /// A failed increase leaves the existing reservation intact.
     pub fn grow_to(&mut self, size: usize) -> Result<(), CustomError> {
-        if (self.pool.resource == Limit::RequestMemory && size <= SMALL) || size as u64 <= self.held
-        {
+        if self.pool.resource == Limit::RequestMemory && size <= SMALL {
+            return Ok(());
+        }
+        self.grow_exact(size)
+    }
+
+    fn grow_exact(&mut self, size: usize) -> Result<(), CustomError> {
+        if size as u64 <= self.held {
             return Ok(());
         }
         let extra = size as u64 - self.held;
