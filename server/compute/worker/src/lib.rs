@@ -19,6 +19,12 @@ pub mod capacity;
 mod child;
 mod large;
 mod metrics;
+mod queue;
+
+/// During the protocol transition only an entirely absent pair selects v1.
+pub fn queue_configured() -> bool {
+    std::env::var_os("COMPUTE_ENVIRONMENT").is_some() || std::env::var_os("COMPUTE_QUEUE").is_some()
+}
 mod supervisor;
 mod tls;
 pub use child::run as run_child;
@@ -268,6 +274,17 @@ pub async fn serve(
     let longest = Duration::from_millis(u64::from(longest.unwrap_or(0)) + 1000);
     let mut hash = Sha256::new();
     std::io::copy(&mut std::fs::File::open("/proc/self/exe")?, &mut hash)?;
+    if queue_configured() {
+        return queue::serve(
+            listener,
+            ops,
+            credentials,
+            large,
+            stop,
+            hash.finalize().to_vec(),
+        )
+        .await;
+    }
     let slots = Arc::new(Semaphore::new(offer[0].slots as usize));
     let metrics = Arc::new(Metrics::new(slots.clone()));
     let tasks = TaskTracker::new();

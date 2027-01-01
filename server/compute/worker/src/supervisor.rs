@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A detached run task owns both the process group and the admission
 //! permit. Cancellation only changes the outcome, never cleanup ownership.
-use crate::{expired, metrics::Metrics, unavailable, Replies};
+use crate::{expired, metrics::Metrics, unavailable};
 use munarium_compute_wire::{
     v1::{Done, Failure, FailureKind},
     Input, MAX_REPLY_BYTES,
@@ -274,12 +274,12 @@ fn reap_group(pid: i32) -> io::Result<bool> {
     }
 }
 
-async fn cleanup(
+async fn cleanup<T>(
     child: &mut Child,
     pid: i32,
     metrics: &Metrics,
     deadline: Instant,
-    tx: &Replies,
+    tx: &tokio::sync::mpsc::Sender<Result<T, tonic::Status>>,
 ) -> bool {
     let mut group_done = false;
     let mut leader = None;
@@ -332,10 +332,10 @@ async fn cleanup(
 
 /// Never wrap this future in a cancellation timeout. The caller keeps
 /// its permit until cleanup confirms that the group is gone.
-pub async fn execute(
+pub async fn execute<T>(
     input: &Input,
     profile: &'static engine::Profile,
-    tx: &Replies,
+    tx: &tokio::sync::mpsc::Sender<Result<T, tonic::Status>>,
     metrics: &Metrics,
     deadline: Instant,
     run_until: Instant,

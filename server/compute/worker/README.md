@@ -56,9 +56,75 @@ These limits do not replace a closed network:
 A connection closes after 60 seconds, when its calls have ended. The client
 then opens a new one under the rules above.
 
+## Queue service (protocol 2)
+
+Set both `COMPUTE_ENVIRONMENT` and `COMPUTE_QUEUE` to the installation and
+queue names used by Server. Each is a nonempty UTF-8 string of at most
+1,024 bytes without leading or trailing whitespace. The worker rejects
+a partial pair or a mismatch on the authenticated connection. During the
+transition, leaving both unset selects only the protocol 1 service. A
+failed connection never changes protocols.
+
+Set `COMPUTE_CONNECTIONS` to the number of established TLS connections
+the worker can hold, including overlap during rotation. The default is 16.
+For each additional connection reserve another descriptor and 2 MiB of
+parent memory. Startup requires at least 96 descriptors plus the extra
+connections and eight per run. A large run requires 47 seconds remaining on
+a 60 second connection. Allow up to five connections per Server during
+rotation. For three Servers the default covers that estimate. The Control
+reply limit in bytes is the greater of 4,096 and 32 plus 18 times
+`COMPUTE_CONNECTIONS`. Use the same limit on Server. For each byte above
+4,096 the parent also reserves four bytes per queued reply on every
+connection. Startup rejects a Membership exceeding the gRPC length field
+or the available memory and descriptor budgets.
+Watch `compute_connections_refused_total` for an exhausted budget.
+The parent also allows 16 calls waiting for a first frame. Control requests
+are limited to 4 KiB with a backlog of 32 replies per connection. The
+worker checks liveness before listing an owner. Rotate connections early.
+A new Bind needs more than 17 seconds left on a standard connection or
+47 seconds for large. Bound calls stay on the original connection.
+
+Each worker offers one ticket at a time for at most 750 ms. Capacity
+precedes the offer. Only its designated peer looks up work. A reply
+naming an owner permits that owner alone to bind the ticket once, on
+its authenticated connection with its own nonce. A late answer cannot
+change a newer ticket. No answer increases the lookup timeout from
+100 ms to 200, 400 and finally 750 ms. Each retry gets a new ticket.
+The worker excludes an unresponsive owner for one ticket, doubling on
+further misses. Set positive `COMPUTE_EXCLUDE_TICKETS` (default 8) and
+`COMPUTE_EXCLUDE_MS` (default 3000) to bound that exclusion. The first
+bound reached ends it. The worker always keeps an eligible owner if
+one is live. Binding resets that owner's penalty.
+
+An empty lookup parks the worker. The selected owner may cancel its
+claim with an empty reply before Bind without incurring a penalty or parking the worker. Demand during lookup leaves one wake
+pending. A waiting owner also gets a fallback check after 100–250 ms.
+When a large request has waited a second the worker may volunteer to
+drain. Only a grant pauses standard offers. The worker asks for renewal
+every 500 ms and resumes normal offers on expiry after 1.5 seconds, on
+loss of the waiter or on a large admission.
+
+Bind reserves the profile before Ready. Server has at most one second
+to authorize and send Open. Evidence follows Admitted. After Open any
+refusal ends this attempt. The worker holds the reservation through
+upload, hashing, execution and confirmed cleanup. It sends Cleanup on
+the original control connection with the ticket and generation, even
+during rotation or shutdown while that stream remains usable. A lost
+notification requires Server recovery. Withdrawing an offer never frees
+a database reservation. On shutdown allow at least 48 seconds for drain.
+
+Watch `compute_capacity_ready`, `compute_capacity_shrunk`,
+`compute_memory_pressure`, `compute_slots_quarantined` and
+`compute_draining` on the loopback listener. Pressure suspends offers.
+An uncertain cleanup also makes the worker unready. Compare
+`compute_reserved_bytes` and `compute_reserved_millicores` with
+`compute_usable_bytes` and `compute_usable_millicores`. Usable amounts
+already exclude the parent. `compute_reserved_runs` counts live
+reservations and `compute_control_peers` counts connected owners.
+
 ## Run lifecycle
 
-A call must begin with Open within 5 seconds. Until then it holds no slot.
+In protocol 1 a call must begin with Open within 5 seconds. Until then it holds no slot.
 Admission checks the declared sizes before it accepts any other byte and
 before anything runs. The answer names the limit:
 
@@ -75,7 +141,7 @@ profile in Open.
 `program-limit` therefore does not always mean that a program ran. A refusal
 carries no fuel, memory or row count.
 
-Each of two slots covers upload, execution and cleanup. Clients wait for
+In protocol 1 each of two slots covers upload, execution and cleanup. Clients wait for
 admission before sending program and table chunks, then half-close the
 request stream. The worker checks both lengths and digests before it
 starts a fresh process. No run uses a temporary file. Only the parent
@@ -117,7 +183,7 @@ kernel built without `CONFIG_PROC_CHILDREN`.
 
 `COMPUTE_LARGE=enabled` adds a second profile, `large`. It is off by default,
 and any value other than `enabled` or `disabled` stops the start. The worker
-offers the profile in Describe. Without the setting it refuses an Open that
+offers the profile in Welcome for protocol 2 or Describe for protocol 1. Without the setting it refuses an Open that
 names it and runs nothing.
 
 | | Standard | Large |
@@ -129,14 +195,15 @@ names it and runs nothing.
 | `RLIMIT_AS` of the child | 1 GiB | 2 GiB |
 | Time for the child, including startup | 10 seconds | 30 seconds |
 | Time for the request | 15 seconds | 45 seconds |
-| Slots taken | one of two | both |
+| Slots taken in protocol 1 | one of two | both |
 
 The child starts with the name of its profile and prepares that guest, memory
-and time before it reads any input. It ends if Open names another profile. A
+and time before it reads any input. It ends if Open names another profile. In protocol 1 a
 large run takes both slots in one step, so it starts only when nothing else
 runs, and a run that comes during it is refused.
 
-Give the container at least 1536 MiB of memory. That covers the child, the table
+For large in protocol 2 allow at least 1,600 MiB and 1.25 cores.
+For protocol 1 give the container at least 1536 MiB of memory. That covers the child, the table
 that the parent holds and a margin. The worker reads the limit of its control
 group and does not start below this amount, because the kernel would otherwise
 end the whole worker during a run. Where no control group shows a limit, as
@@ -184,7 +251,7 @@ without capabilities and without privilege escalation. It writes no file. Its
 licenses are in `/usr/share/licenses/munarium`, those of the Debian packages in
 `/usr/share/doc`.
 
-Give the container 1 GiB of memory and at least one processor. The memory
+For protocol 1 give the container 1 GiB of memory and at least one processor. The memory
 covers two children at their limit of 256 MiB each, two tables of 32 MiB held
 by the parent, the parent itself and a margin. With less than one processor for
 two slots, a program within every other limit can reach the 10 second limit.
@@ -233,10 +300,9 @@ Both suites use temporary certificate pairs and loopback sockets.
 
 ## Measuring capacity for protocol 2
 
-The current protocol 1 service still admits by slot. These checks qualify
-the reservation library before the protocol 2 service uses it. They do
-not enable overlap in the service. Production measurements must also
-cover the complete control and transfer streams, TLS and concurrent uploads.
+Protocol 2 admits overlapping runs, including large ones, when the
+following budgets permit. The direct child checks below isolate resource
+use from TLS and upload costs. The service checks include both.
 
 Use a dedicated Linux cgroup with a memory limit and a CPU quota. Reserve
 that memory and CPU on the node too. A shared ancestor can take away time
@@ -273,7 +339,7 @@ read-only mappings, stacks, page tables, pipes, metadata and framing.
 The parent allocates exactly the declared table length on the first chunk.
 A fixed glibc mmap threshold of 128 KiB returns large buffers on release.
 Neither a sampled peak nor the data limit bounds all kernel charges.
-Keep overlap disabled for an unqualified build or deployment.
+For a single run at a time set `COMPUTE_PARALLELISM=1`.
 
 Reserve 250 millicores for the parent. Each child needs 500 millicores
 by default, rising to 1,000 for **every** child whenever one is large.
@@ -313,3 +379,37 @@ control requires a dedicated 480 MiB cgroup and deliberately expects the
 measurement to fail. Never run this control in a shared cgroup.
 Read memory peak, limit events, OOM kills and CPU throttling in the
 container's cgroup as well as the per-child measurements.
+
+### Service measurements
+
+On a Threadripper PRO 5975WX the release worker handled full uploads
+over mutual TLS with one, two and four scripted Server connections.
+Measured sets included one, two and seven standard runs, one large alone,
+one large and one standard in both admission orders, two large with one
+standard and one large with three standard. The standard runs were
+replaced while a large run remained. The last set used a 2,560 MiB
+worker budget and 4.25 cores. The enclosing 6 GiB cgroup also held
+the test clients. These were local cgroup v1 runs. Larger sets are
+calculated. Repeat with separate clients and the deployed cgroup limits
+before relying on these amounts. The image test adds two simultaneous
+standard uploads at 896 MiB and 1.25 cores on the hosted cgroup v2 runner.
+
+The full reads program exhausts its work budget. It took about 22 to 24
+of the 30 seconds available even alone in direct child measurements.
+One earlier mixed measurement took 24.069 seconds, missing the 24 second
+test margin. The slowest recorded successful program took 10.9 seconds.
+At 20 to 27 percent lower processor speed, full reads can time out before
+the work limit. The 30 seconds are fixed in the large profile. An operator
+cannot increase that deadline. Reserve CPU on the node, raise the CPU
+debits to reduce contention or lower `COMPUTE_PARALLELISM`. More quota
+cannot speed up a single busy thread. Check large runs alone on the target
+processor and keep large disabled if they need more time than it allows.
+
+To measure a service set in an isolated Linux container with CPU and
+memory limits, run from `server/compute` with enough memory for the
+clients in addition to the worker. For example, use a 6 GiB container
+with 2.25 cores for this case.
+
+```console
+COMPUTE_LINKS=2 COMPUTE_MIX=ls cargo test --locked --release -p worker --test queue -- --ignored --exact full_service --nocapture
+```

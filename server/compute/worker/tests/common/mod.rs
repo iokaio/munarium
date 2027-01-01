@@ -92,7 +92,7 @@ impl Fixture {
     pub async fn large() -> Self {
         Self::with(&[("COMPUTE_LARGE", "enabled")]).await
     }
-    async fn with(extra: &[(&str, &str)]) -> Self {
+    pub async fn with(extra: &[(&str, &str)]) -> Self {
         let mut f = Self::spawn(extra);
         timeout(GUARD, async {
             // An accepted connection does not show that the worker serves. The

@@ -25,7 +25,7 @@ trap clean EXIT
 step() {
   local out
   out=$(COMPUTE_TEST_DIR=$dir COMPUTE_TEST_ADDRESS=${address:-} COMPUTE_TEST_NETWORK=$name \
-    "$cargo" test --locked --manifest-path "$here/Cargo.toml" --test image -- \
+    "$cargo" test --locked --manifest-path "$here/Cargo.toml" --test "${suite:-image}" -- \
     --ignored --exact --nocapture "$1" 2>&1) || {
     echo "$out" >&2
     return 1
@@ -41,7 +41,7 @@ start() {
   shift
   docker run -d --name "$name" --network "$name" \
     --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --memory "$memory" --memory-swap "$memory" --cpus 1 --pids-limit 64 --stop-timeout 60 \
+    --memory "$memory" --memory-swap "$memory" --cpus "${cores:-1}" --pids-limit 64 --stop-timeout 60 \
     -v "$dir:/tls:ro" \
     -e COMPUTE_CA_FILE=/tls/ca.crt -e COMPUTE_CERT_FILE=/tls/tls.crt \
     -e COMPUTE_KEY_FILE=/tls/tls.key -e COMPUTE_SERVER_NAME=server.test \
@@ -143,6 +143,13 @@ docker rm "$name" >/dev/null
 start 1536m -e COMPUTE_LARGE=enabled
 until_ready
 step_with_probes a_full_large_table_runs_alone $((1536 << 20))
+docker rm "$name" >/dev/null
+
+# Exercise protocol 2 in addition to the legacy service. Two standard
+# reservations consume exactly 896 MiB and 1.25 cores including the parent.
+cores=1.25 start 896m -e COMPUTE_ENVIRONMENT=lab -e COMPUTE_QUEUE=red
+until_ready
+suite=queue step_with_probes queue_image $((896 << 20))
 docker rm "$name" >/dev/null
 
 # The control: where a run does not fit, the same files must show it.

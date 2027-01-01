@@ -65,28 +65,42 @@ fn no_unrecognized_diagnostics() {
 
 pub struct Metrics {
     slots: Arc<Semaphore>,
+    refused_connections: AtomicU64,
     tls_ok: AtomicBool,
     quarantined: AtomicU64,
     success: AtomicU64,
     failures: AtomicU64,
     last: Mutex<String>,
+    capacity_ok: AtomicBool,
+    capacity: Mutex<Option<String>>,
 }
 
 impl Metrics {
     pub fn new(slots: Arc<Semaphore>) -> Self {
         Self {
             slots,
+            refused_connections: AtomicU64::new(0),
             tls_ok: AtomicBool::new(true),
             quarantined: AtomicU64::new(0),
             success: AtomicU64::new(0),
             failures: AtomicU64::new(0),
             last: Mutex::default(),
+            capacity_ok: AtomicBool::new(true),
+            capacity: Mutex::default(),
         }
     }
     pub fn tls(&self, ok: bool) {
         if self.tls_ok.swap(ok, Relaxed) != ok {
             tracing::info!(tls_ready = ok, "credentials changed")
         }
+    }
+    pub fn connection_refused(&self) {
+        if self.refused_connections.fetch_add(1, Relaxed) == 0 {
+            tracing::warn!("COMPUTE_CONNECTIONS exhausted");
+        }
+    }
+    pub fn shutdown(&self) {
+        self.slots.close()
     }
     pub fn quarantine(&self) {
         self.quarantined.fetch_add(1, Relaxed);
@@ -115,12 +129,48 @@ impl Metrics {
             tracing::info!("compute completed");
         }
     }
-    fn ready(&self) -> bool {
-        self.tls_ok.load(Relaxed) && self.quarantined.load(Relaxed) == 0 && !self.slots.is_closed()
+    pub fn capacity(
+        &self,
+        healthy: bool,
+        room: Option<crate::capacity::Snapshot>,
+        peers: usize,
+        drain: bool,
+    ) {
+        self.capacity_ok.store(healthy, Relaxed);
+        let mut text = format!(
+            "compute_capacity_ready {}\ncompute_control_peers {}\ncompute_draining {}\n",
+            u8::from(healthy),
+            peers,
+            u8::from(drain)
+        );
+        if let Some(r) = room {
+            use std::fmt::Write;
+            let _=writeln!(text,"compute_capacity_shrunk {}\ncompute_memory_pressure {}\ncompute_usable_bytes {}\ncompute_reserved_bytes {}\ncompute_usable_millicores {}\ncompute_reserved_millicores {}\ncompute_reserved_runs {}",u8::from(r.shrunk),u8::from(r.pressure),r.usable.bytes,r.reserved.bytes,r.usable.millicores,r.reserved.millicores,r.reserved.runs);
+        }
+        if let Ok(mut slot) = self.capacity.lock() {
+            *slot = Some(text)
+        }
+    }
+    pub fn ready(&self) -> bool {
+        self.capacity_ok.load(Relaxed)
+            && self.tls_ok.load(Relaxed)
+            && self.quarantined.load(Relaxed) == 0
+            && !self.slots.is_closed()
     }
     fn render(&self) -> String {
-        format!("compute_slots_available {}\ncompute_slots_quarantined {}\ncompute_success_total {}\ncompute_failures_total {}\ncompute_tls_ready {}\n{}",
-            self.slots.available_permits(),self.quarantined.load(Relaxed),self.success.load(Relaxed),
+        let room = self
+            .capacity
+            .lock()
+            .ok()
+            .and_then(|s| s.clone())
+            .unwrap_or_else(|| {
+                format!(
+                    "compute_slots_available {}\n",
+                    self.slots.available_permits()
+                )
+            });
+        format!("{room}compute_connections_refused_total {}\ncompute_slots_quarantined {}\ncompute_success_total {}\ncompute_failures_total {}\ncompute_tls_ready {}\n{}",
+            self.refused_connections.load(Relaxed),self.quarantined.load(Relaxed),self.success.load(Relaxed),
             self.failures.load(Relaxed),u8::from(self.tls_ok.load(Relaxed)),self.last.lock().map(|v|v.clone()).unwrap_or_default())
     }
     pub fn routes(self: Arc<Self>) -> Router {

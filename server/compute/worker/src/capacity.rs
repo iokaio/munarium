@@ -3,6 +3,10 @@
 //! only a snapshot. Bind takes a second reading before spending any room.
 mod cgroup;
 use cgroup::Reading;
+use munarium_compute_wire::queue::{
+    LARGE_MIN_MILLICORES, LARGE_RESERVATION_BYTES, STANDARD_MIN_MILLICORES,
+    STANDARD_RESERVATION_BYTES,
+};
 use std::{
     env, fs, io,
     sync::{
@@ -19,6 +23,7 @@ fn invalid() -> io::Error {
 }
 const MIB: u64 = 1 << 20;
 const PARENT: u64 = 256 * MIB;
+const INCLUDED_CONNECTIONS: u64 = 16;
 const CPU_PARENT: u64 = 250;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,8 +66,8 @@ impl Set {
         };
         let bytes = self
             .standard
-            .checked_mul(320 * MIB)?
-            .checked_add(self.large.checked_mul(1344 * MIB)?)?;
+            .checked_mul(STANDARD_RESERVATION_BYTES)?
+            .checked_add(self.large.checked_mul(LARGE_RESERVATION_BYTES)?)?;
         Some(Cost {
             bytes,
             millicores: runs.checked_mul(each)?,
@@ -75,6 +80,7 @@ struct Settings {
     memory: Option<u64>,
     cpu: Option<u64>,
     parallelism: Option<u64>,
+    connections: u64,
     standard: u64,
     large: u64,
 }
@@ -89,15 +95,30 @@ fn value(name: &str) -> Result<Option<u64>> {
         .transpose()
 }
 impl Settings {
+    fn control_bytes(self) -> Result<usize> {
+        // Tag, length and opaque 16-byte ID per connection, plus the
+        // revision and enclosing frame. gRPC has a u32 message length.
+        self.connections
+            .checked_mul(18)
+            .and_then(|n| n.checked_add(32))
+            .and_then(|n| u32::try_from(n).ok())
+            .map(|n| (n as usize).max(crate::queue::CONTROL_BYTES))
+            .ok_or_else(|| rule("COMPUTE_CONNECTIONS produces an oversized Membership frame"))
+    }
     fn read() -> Result<Self> {
         let s = Self {
             memory: value("COMPUTE_MEMORY_BYTES")?,
             cpu: value("COMPUTE_CPU_MILLICORES")?,
+            connections: value("COMPUTE_CONNECTIONS")?.unwrap_or(INCLUDED_CONNECTIONS),
             parallelism: value("COMPUTE_PARALLELISM")?,
-            standard: value("COMPUTE_STANDARD_MILLICORES")?.unwrap_or(500),
-            large: value("COMPUTE_LARGE_MILLICORES")?.unwrap_or(1000),
+            standard: value("COMPUTE_STANDARD_MILLICORES")?.unwrap_or(STANDARD_MIN_MILLICORES),
+            large: value("COMPUTE_LARGE_MILLICORES")?.unwrap_or(LARGE_MIN_MILLICORES),
         };
-        if s.standard < 500 || s.large < 1000 || s.large < s.standard {
+        s.control_bytes()?;
+        if s.standard < STANDARD_MIN_MILLICORES
+            || s.large < LARGE_MIN_MILLICORES
+            || s.large < s.standard
+        {
             return Err(rule("COMPUTE_STANDARD_MILLICORES must be >=500, COMPUTE_LARGE_MILLICORES >=1000 and >= standard"));
         }
         Ok(s)
@@ -154,7 +175,22 @@ impl Resources {
         // Runtime + main, blocking service work and short-lived operations.
         let fixed = threads.checked_add(12).ok_or_else(invalid)?;
         let pid_budget = r.pids.unwrap_or(u64::MAX).saturating_sub(fixed) / 4;
-        let fd_budget = fd_limit.saturating_sub(96) / 8;
+        let extra = cfg.connections.saturating_sub(INCLUDED_CONNECTIONS);
+        // Include the HTTP/2 receive window, queued replies, TLS and framing.
+        // Larger membership lists occupy a decoded vector and one heap
+        // allocation per ID in each queued frame. Charge four times
+        // the extra encoded bytes across every connection and slot.
+        let growth = (cfg.control_bytes()? - crate::queue::CONTROL_BYTES) as u64;
+        let parent = growth
+            .checked_mul(4 * crate::queue::BACKLOG as u64)
+            .and_then(|per| per.checked_mul(cfg.connections))
+            .and_then(|bytes| bytes.checked_add(PARENT + extra * 2 * MIB))
+            .ok_or_else(|| rule("COMPUTE_CONNECTIONS exceeds Membership memory budget"))?;
+        let fd_budget = fd_limit
+            .checked_sub(96 + extra)
+            .filter(|n| *n >= 8)
+            .ok_or_else(|| rule("descriptor limit cannot cover COMPUTE_CONNECTIONS and one run"))?
+            / 8;
         let runs = cfg
             .parallelism
             .unwrap_or(u64::MAX)
@@ -162,9 +198,9 @@ impl Resources {
             .min(fd_budget);
         Ok(Self {
             usable: Cost {
-                bytes: memory
-                    .checked_sub(PARENT)
-                    .ok_or_else(|| rule("memory must cover parent and reserve"))?,
+                bytes: memory.checked_sub(parent).ok_or_else(|| {
+                    rule("memory must cover parent, COMPUTE_CONNECTIONS and reserve")
+                })?,
                 millicores: cpu
                     .checked_sub(CPU_PARENT)
                     .ok_or_else(|| rule("CPU must cover parent"))?,
@@ -258,6 +294,12 @@ impl Ledger {
             .try_into()
             .map_err(|_| invalid())
     }
+    pub(crate) fn control_bytes(&self) -> Result<usize> {
+        self.settings.control_bytes()
+    }
+    pub(crate) fn connections(&self) -> usize {
+        self.settings.connections as usize
+    }
     pub fn quarantined(&self) -> bool {
         self.quarantine.load(Ordering::Acquire)
     }
@@ -350,6 +392,7 @@ mod tests {
             cpu: None,
             memory: None,
             parallelism: None,
+            connections: INCLUDED_CONNECTIONS,
             standard: 500,
             large: 1000,
         };
