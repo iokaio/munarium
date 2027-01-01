@@ -38,6 +38,7 @@ munarium-store-pg/src/attempts.rs retire_orphaned_direct_stage index_build_attem
 munarium-store-pg/src/attempts.rs tenants_with_sealed_attempts index_build_attempts 1: lists the tenants with unfinished work on this node
 munarium-store-pg/src/budget.rs sweep_stale token_budget_reservations 1: settles abandoned reservations of all tenants by age
 munarium-store-pg/src/bulk.rs cleanup {table} 1: deletes only the rows that the subquery selects with the tenant
+munarium-store-pg/src/compute/queue.rs lock cq_run 1: the queue and owning process lock the globally unique invocation before checking tenant authority and recording its completion
 munarium-store-pg/src/console_approvals.rs observe console_sessions 1: the secret session handle finds the session, the tenant is not known here
 munarium-store-pg/src/document_defaults/adoption.rs impact collection_sources 2: the preview for the database operator counts the sources of all tenants
 munarium-store-pg/src/document_defaults/adoption.rs impact collections 3: the preview for the database operator counts the collections of all tenants

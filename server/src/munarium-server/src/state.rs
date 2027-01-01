@@ -1155,6 +1155,16 @@ impl AppState {
             }
         };
         let mcp = crate::mcp::McpRuntime::new(mcp, admission.ordinary());
+        #[cfg(feature = "code-mode")]
+        let mcp = {
+            let mut runtime = mcp;
+            if let Some(c) = &mut runtime.settings.compute {
+                c.queue
+                    .resolve(config.replica_count, runtime.slot_capacity)
+                    .map_err(KernelError::InvalidInput)?;
+            }
+            runtime
+        };
         let grant_policies = crate::applications::Policies::load(&config.outbound)
             .map_err(KernelError::InvalidInput)?;
         let ledger = Ledger::initialize(&config).await?;

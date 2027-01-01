@@ -256,6 +256,11 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_COMPUTE_CERT_FILE` | file path | unset | no | yes | Client certificate chain for Server to present to the compute worker in builds with code-mode. |
 | `MUNARIUM_COMPUTE_KEY_FILE` | file path | unset | file contents | yes | Private key file for the compute client certificate in builds with code-mode. |
 | `MUNARIUM_COMPUTE_LARGE` | choice | disabled | no | yes | Allows Code Mode tables of up to 1,000,000 rows and 256 MiB in builds with code-mode. The compute worker needs COMPUTE_LARGE=enabled as well. |
+| `MUNARIUM_COMPUTE_QUEUE` | text | default | no | yes | Named Code Mode queue within the deployment environment. |
+| `MUNARIUM_COMPUTE_QUEUE_LENGTH` | unsigned integer | 0 | no | yes | Maximum waiting runs. Zero uses a quarter of MCP request capacity per replica, at least one per replica. |
+| `MUNARIUM_COMPUTE_QUEUE_TENANT` | unsigned integer | 0 | no | yes | Maximum waiting runs per tenant. Zero uses a quarter of the queue, at least one. |
+| `MUNARIUM_COMPUTE_TOKEN_RUNS` | unsigned integer | 1 | no | yes | Maximum simultaneous runs per tenant and token, including cleanup. |
+| `MUNARIUM_COMPUTE_WAIT_MS` | milliseconds | 30000 | no | yes | Maximum queue wait before an overloaded response. |
 | `MUNARIUM_MCP_ALLOWED_ORIGINS` | list | unset | no | yes | Browser origins permitted to send MCP requests with an Origin header. |
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | unsigned integer | 0 | no | yes | Maximum concurrent MCP requests within the REST request ceiling. |
 | `MUNARIUM_MCP_PAID_TOOLS` | choice | disabled | no | yes | Controls whether the MCP endpoint offers new paid generation calls. |
@@ -387,6 +392,10 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `code_mode.table_rows` | rows | 0 | 100000 | 1000000 | refused | deployment operator | Rows in a Code Mode table. MUNARIUM_COMPUTE_LARGE permits the maximum |
 | `code_mode.table_bytes` | bytes | 0 | 33554432 | 268435456 | refused | deployment operator | Size of a Code Mode table. MUNARIUM_COMPUTE_LARGE permits the maximum |
 | `code_mode.output_bytes` | bytes | 0 | 32768 | 32768 | refused | fixed in Server | Result of one Code Mode run |
+| `code_mode.queue_length` | runs | 0 | 0 | 2147483647 | refused | deployment operator | Waiting and claimed runs per queue. Zero derives the length from replica count and MCP request capacity |
+| `code_mode.queue_tenant` | runs | 0 | 0 | 2147483647 | refused | deployment operator | Waiting and claimed runs per tenant. Zero selects a quarter of the queue, at least one |
+| `code_mode.token_runs` | runs | 1 | 1 | 2147483647 | refused | deployment operator | Runs per tenant and token, including execution and cleanup |
+| `code_mode.wait_ms` | milliseconds | 1 | 30000 | 2147483647 | refused | deployment operator | Longest queue wait before refusing a run |
 | `mcp.turns` | turns | 1 | 5 | 10 | refused | caller | Turns per MCP session page |
 | `report.usage_rows` | rows | 1 | 500 | 500 | refused | caller | Usage groups per page |
 | `report.rows` | rows | 1 | 100 | 1000 | adjusted until 1.8 | caller | Audit report rows |

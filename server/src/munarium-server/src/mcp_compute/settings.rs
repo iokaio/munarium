@@ -6,6 +6,7 @@ use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 
 #[derive(Clone)]
 pub(crate) struct Connection {
+    pub(crate) queue: super::queue_settings::QueueSettings,
     pub(super) files: [String; 4],
     /// The operator allows tables above the standard limits.
     pub(crate) large: bool,
@@ -36,6 +37,7 @@ impl Connection {
             Some("enabled") => true,
             Some(_) => return Err(format!("{LARGE} must be enabled or disabled")),
         };
+        let queue = super::queue_settings::QueueSettings::read(&get)?;
         let settings = KEYS.map(get);
         if settings.iter().all(Option::is_none) && !large {
             return Ok(None);
@@ -52,6 +54,7 @@ impl Connection {
             ));
         };
         let connection = Self {
+            queue,
             files: [url, ca, cert, key],
             large,
             #[cfg(test)]
@@ -94,6 +97,7 @@ impl Connection {
     #[cfg(test)]
     pub(crate) fn fixture(channel: tonic::transport::Channel) -> Self {
         Self {
+            queue: super::queue_settings::QueueSettings::read(&|_| None).unwrap(),
             files: Default::default(),
             large: false,
             test_channel: Some(channel),

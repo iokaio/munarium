@@ -225,6 +225,11 @@ settings! {
         COMPUTE_CERT_FILE: File, UNSET, File, "Client certificate chain for Server to present to the compute worker in builds with code-mode.";
         COMPUTE_KEY_FILE: File, UNSET, File, "Private key file for the compute client certificate in builds with code-mode.";
         COMPUTE_LARGE: Choice, "disabled", Value, "Allows Code Mode tables of up to 1,000,000 rows and 256 MiB in builds with code-mode. The compute worker needs COMPUTE_LARGE=enabled as well.";
+        COMPUTE_QUEUE: Text, "default", Value, "Named Code Mode queue within the deployment environment.";
+        COMPUTE_QUEUE_LENGTH: UnsignedInteger, munarium_limits::Limit::CodeWaiting.default_text(), Value, "Maximum waiting runs. Zero uses a quarter of MCP request capacity per replica, at least one per replica.";
+        COMPUTE_QUEUE_TENANT: UnsignedInteger, munarium_limits::Limit::CodeTenant.default_text(), Value, "Maximum waiting runs per tenant. Zero uses a quarter of the queue, at least one.";
+        COMPUTE_TOKEN_RUNS: UnsignedInteger, munarium_limits::Limit::CodeToken.default_text(), Value, "Maximum simultaneous runs per tenant and token, including cleanup.";
+        COMPUTE_WAIT_MS: Milliseconds, munarium_limits::Limit::CodeWaitMs.default_text(), Value, "Maximum queue wait before an overloaded response.";
         MCP_ALLOWED_ORIGINS: List, UNSET, Value, "Browser origins permitted to send MCP requests with an Origin header.";
         MCP_MAX_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::McpRequests.default_text(), Value, "Maximum concurrent MCP requests within the REST request ceiling.";
         MCP_PAID_TOOLS: Choice, "disabled", Value, "Controls whether the MCP endpoint offers new paid generation calls.";

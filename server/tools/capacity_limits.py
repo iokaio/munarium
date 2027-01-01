@@ -190,6 +190,11 @@ cases(
 )
 cases("mcp.output_bytes", "MCP response", "result-too-large", 413)
 cases(
+    "code_mode.queue_length code_mode.queue_tenant code_mode.token_runs code_mode.wait_ms",
+    "Code Mode admission",
+    reason="overloaded tool error",
+)
+cases(
     "mcp.input_bytes",
     "MCP request",
     reason="HTTP 413 with JSON-RPC invalid request (-32600), no problem slug",
@@ -853,7 +858,8 @@ PLAN_ONLY = {
             "session turns use neither plain search nor corrections, and token lifetime is not load",
         ),
         (
-            "code_mode.table_rows code_mode.table_bytes",
+            "code_mode.table_rows code_mode.table_bytes code_mode.queue_length "
+            "code_mode.queue_tenant code_mode.token_runs code_mode.wait_ms",
             "load run has no compute worker",
         ),
         (

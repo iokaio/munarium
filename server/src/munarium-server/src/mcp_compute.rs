@@ -2,6 +2,7 @@
 //! Server side of the dedicated compute_evidence MCP operation.
 mod contract;
 mod problem;
+mod queue_settings;
 mod run;
 mod schema;
 mod settings;
@@ -32,6 +33,7 @@ use tokio::time::{timeout_at, Instant};
 pub(crate) fn test_config() -> Connection {
     Connection {
         files: Default::default(),
+        queue: queue_settings::QueueSettings::read(&|_| None).unwrap(),
         large: false,
         test_channel: None,
     }

@@ -187,6 +187,24 @@ configuration and never waits for a worker probe.
 | `MUNARIUM_COMPUTE_CERT_FILE` | Server client certificate file |
 | `MUNARIUM_COMPUTE_KEY_FILE` | Server client private key file |
 
+Server validates the following settings at startup for the v2 queue. They
+describe the intended policy. The migration starts with no enabled queue.
+
+| Setting | Default and scope |
+|---|---|
+| `MUNARIUM_COMPUTE_QUEUE` | `default` within the deployment environment |
+| `MUNARIUM_COMPUTE_QUEUE_LENGTH` | `0` derives the queue length from `MUNARIUM_REPLICA_COUNT` times a quarter of each Server's MCP request pool, rounded down with at least one place per Server |
+| `MUNARIUM_COMPUTE_QUEUE_TENANT` | `0` gives each tenant a quarter of the queue, rounded down with at least one place |
+| `MUNARIUM_COMPUTE_TOKEN_RUNS` | `1` per tenant and token, from enqueue through execution and cleanup |
+| `MUNARIUM_COMPUTE_WAIT_MS` | `30000` milliseconds of waiting, separate from execution time |
+
+Use the same resolved values across replicas. A single tenant can use the
+entire queue when you set both lengths to the same positive number. For an
+application token shared by many users, set the token limit to the number
+of concurrent calls the application may make, up to the tenant limit.
+Server rejects a tenant limit above the queue length and a token limit
+above the tenant limit. Keep enough MCP requests free for other tools.
+
 Set `MUNARIUM_MCP=enabled` and `MUNARIUM_MCP_TOOL_SETS=enabled`.
 Follow the [MCP authentication and gateway instructions](mcp.md#enabling-it).
 With a worker configured, `MUNARIUM_MCP_RESULT_MAX_BYTES` must be at least

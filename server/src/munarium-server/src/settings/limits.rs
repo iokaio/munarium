@@ -198,6 +198,18 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                 InferenceCalls => Some(state.inference_concurrency as u64),
                 McpOutput => Some(mcp.settings.result_max_bytes as u64),
                 McpInput => Some(mcp.settings.input_max_bytes as u64),
+                CodeWaiting | CodeTenant | CodeToken | CodeWaitMs => {
+                    #[cfg(feature = "code-mode")]
+                    let configured = mcp.settings.compute.as_ref().map(|c| match id {
+                        CodeWaiting => c.queue.waiting as u64,
+                        CodeTenant => c.queue.tenant as u64,
+                        CodeToken => c.queue.token as u64,
+                        _ => c.queue.wait_ms as u64,
+                    });
+                    #[cfg(not(feature = "code-mode"))]
+                    let configured = None;
+                    configured
+                }
                 CodeRows | CodeBytes => {
                     #[cfg(feature = "code-mode")]
                     let large = mcp.settings.compute.as_ref().map(|c| c.large);

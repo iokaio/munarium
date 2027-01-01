@@ -388,6 +388,10 @@ fn proof(limit: Limit) -> Proof {
             "the_table_decides_between_the_standard_and_the_large_limits",
         ),
         CodeOutput => Test("compute-wire/tests/protocol.rs", "output_and_diagnostics"),
+        CodeWaiting | CodeTenant | CodeToken | CodeWaitMs => Test(
+            "server/src/mcp_compute/queue_settings.rs",
+            "queue_lengths_follow_replica_and_request_budgets",
+        ),
         McpTurns => Check(|n| mcp_page(n, McpTurns)),
         WholeTableQueries => Internal("the console starts these queries one at a time"),
         UsageRows => Send(|n| get(format!("/v1/reports/usage?limit={n}"))),
