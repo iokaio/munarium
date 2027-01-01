@@ -183,7 +183,7 @@ async fn exchange(
     let (stdin, (bytes, mut stdout)) = tokio::try_join!(send, read)?;
     // The child waits for EOF after its reply. Capture VmHWM while its
     // address space is still present, then let it exit.
-    observe(pid, peak).await?;
+    observe(pid, peak)?;
     drop(stdin);
     if stdout.read(&mut [0]).await? != 0 {
         return Err(io::ErrorKind::InvalidData.into());
@@ -215,8 +215,8 @@ async fn exchange(
 
 // The engine sets hard limits before input. Check process high-water usage
 // independently as well, including allocations outside the sandbox.
-async fn observe(pid: i32, peak: &AtomicU64) -> io::Result<()> {
-    let status = tokio::fs::read_to_string(format!("/proc/{pid}/status")).await?;
+fn observe(pid: i32, peak: &AtomicU64) -> io::Result<()> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
     let kib = |name| {
         status
             .lines()
@@ -239,7 +239,7 @@ async fn observe(pid: i32, peak: &AtomicU64) -> io::Result<()> {
 async fn memory_limit(pid: i32, peak: &AtomicU64, process_bytes: u64) -> Failure {
     loop {
         sleep(Duration::from_millis(10)).await;
-        if observe(pid, peak).await.is_ok() && peak.load(Relaxed) > process_bytes {
+        if observe(pid, peak).is_ok() && peak.load(Relaxed) > process_bytes {
             return Failure::limited(FailureKind::ProgramLimit, engine::Limit::Memory.as_str());
         }
     }

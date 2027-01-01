@@ -15,6 +15,7 @@
 #[cfg(all(feature = "test-engine", not(debug_assertions)))]
 compile_error!("the test engine is restricted to debug builds");
 
+pub mod capacity;
 mod child;
 mod large;
 mod metrics;

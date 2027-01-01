@@ -230,3 +230,86 @@ Both build `target/debug/worker` or `target/release/worker`. Do not run two
 commands on one target directory at once, because one replaces the worker
 that the other tests.
 Both suites use temporary certificate pairs and loopback sockets.
+
+## Measuring capacity for protocol 2
+
+The current protocol 1 service still admits by slot. These checks qualify
+the reservation library before the protocol 2 service uses it. They do
+not enable overlap in the service. Production measurements must also
+cover the complete control and transfer streams, TLS and concurrent uploads.
+
+Use a dedicated Linux cgroup with a memory limit and a CPU quota. Reserve
+that memory and CPU on the node too. A shared ancestor can take away time
+or space without warning. For an unlimited dimension set a finite positive
+`COMPUTE_MEMORY_BYTES` or `COMPUTE_CPU_MILLICORES`. A smaller value lowers
+the operating budget. A value above the visible limit fails startup. Set
+`COMPUTE_PARALLELISM` to lower the number of simultaneous runs. CPU periods
+above 100 ms leave too little time for cleanup. Drain before lowering limits.
+A live reduction sets `Snapshot.shrunk` and suspends admission until limits
+are restored or the process restarts with its new budget.
+Cgroup membership and mounts must stay stable. The worker reads visible
+ancestors only. Check hidden ancestors on the host.
+
+The estimate reserves 192 MiB for the parent plus 64 MiB for safety.
+Keep that safety allowance free at admission. In addition to the hard
+reservation, an offer needs space for the new run in every limiting
+ancestor. The live check can discount inactive file cache only after
+subtracting dirty, writeback, mapped, locked and shared pages. Full memory
+stalls averaging at least one percent over the last ten seconds stop new offers where Linux reports them.
+
+| Per run | Standard | Large |
+| --- | ---: | ---: |
+| Child data limit | 256 MiB | 1,024 MiB |
+| One parent table buffer | 32 MiB | 256 MiB |
+| Additional allowance | 32 MiB | 64 MiB |
+| Total | 320 MiB | 1,344 MiB |
+
+The estimate assumes the supplied engine and runtime. The supervisor
+limits the main stack to 8 MiB and the child limits addresses to 1 or
+2 GiB. At 4 KiB per page, dense leaf page tables for those address spaces
+use 2 or 4 MiB. Sparse mappings can cost more. The child also maps the
+fixed interpreter and shared executable. The allowance must cover private
+read-only mappings, stacks, page tables, pipes, metadata and framing.
+The parent allocates exactly the declared table length on the first chunk.
+A fixed glibc mmap threshold of 128 KiB returns large buffers on release.
+Neither a sampled peak nor the data limit bounds all kernel charges.
+Keep overlap disabled for an unqualified build or deployment.
+
+Reserve 250 millicores for the parent. Each child needs 500 millicores
+by default, rising to 1,000 for **every** child whenever one is large.
+Linux shares a single quota among busy processes. Raise the per-run amounts
+with `COMPUTE_STANDARD_MILLICORES` and `COMPUTE_LARGE_MILLICORES` on a
+slower machine. Keep the large amount at least as high as the standard one.
+Also allow four process IDs and eight descriptors per run beyond the
+parent allowance. A reservation survives cancellation until the owner
+explicitly confirms cleanup. An abandoned reservation quarantines the
+worker. Drain and replace that process.
+
+Run the following from `server/compute` on Linux. Compile first. Run
+the resulting test executable in a fresh container with the build path
+mounted at the same location. Use one container per point so its peak
+and limit events belong to that point.
+
+```console
+cargo test --locked -p worker --test room --no-run --release
+cargo test --locked -p worker --test room --no-run --features test-engine
+COMPUTE_MIX=ls <room-test-binary> --ignored --exact simultaneous --nocapture
+<room-test-binary> --ignored --exact turnover --nocapture
+```
+
+Use `s` for standard and `l` for large. Try ss at 896 MiB and 1.25 cores,
+ls and sl at 1,920 MiB and 2.25 cores, lls at 3,264 MiB and 3.25 cores,
+and seven standard at 2,496 MiB and 3.75 cores. At 895 MiB ss must fail
+before spawning. The debug stand-in holds each full parent buffer and
+fills the child to within 20 MiB of its data limit. Release runs send
+a full table to the real child and execute the full reads program to
+its work limit. The check includes pipes and 10 ms sampling. The elapsed
+limit is 80% of the profile time from spawn, after table preparation.
+In mixed release runs the standard child is replaced until the large runs
+end. Turnover checks 200 changing buffer sizes with two reservations at
+once and requires less than 16 MiB of anonymous growth. Compare with
+`default_allocator` in a fresh process. The debug-only `insufficient_memory`
+control requires a dedicated 480 MiB cgroup and deliberately expects the
+measurement to fail. Never run this control in a shared cgroup.
+Read memory peak, limit events, OOM kills and CPU throttling in the
+container's cgroup as well as the per-child measurements.

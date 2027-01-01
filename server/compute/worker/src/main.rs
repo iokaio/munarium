@@ -64,6 +64,7 @@ fn health(path: &str) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn start() -> Result<(), worker::Error> {
+    worker::capacity::prepare_allocator()?;
     use std::env::var;
     use tokio::{
         net::TcpListener,
