@@ -240,7 +240,7 @@ fn proof(limit: Limit) -> Proof {
             "the_evidence_cache_keeps_tables_within_its_bytes",
         ),
         ValidationCache => Test(
-            "shapes/src/lib.rs",
+            "server/src/validation_cache.rs",
             "validation_results_stay_within_the_cache_bytes",
         ),
         QuestionBytes => Send(|n| {
