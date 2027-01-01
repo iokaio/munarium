@@ -342,7 +342,7 @@ class NegativeControls(unittest.TestCase):
             (
                 503,
                 "overloaded",
-            ): "download.disk_bytes request.memory_bytes requests.ordinary requests.heavy requests.plane mcp.requests",
+            ): "audit.memory_bytes download.disk_bytes request.memory_bytes requests.ordinary requests.heavy requests.plane mcp.requests",
         }
         self.assertEqual(
             {name: pair for pair, names in expected.items() for name in names.split()},
