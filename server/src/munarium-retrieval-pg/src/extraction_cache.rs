@@ -254,7 +254,17 @@ impl PgRetrieval {
             }
             return Ok(None);
         };
-        let size = cache_read_bytes(key.larger_cache, text_bytes, coordinate_bytes)?;
+        // A capable Server may still be writing small entries during the
+        // rolling restart. Recheck the one-way choice only for a larger hit,
+        // under the size lock, before charging or fetching either value.
+        let mut read_larger = key.larger_cache;
+        if self.cache_defaults == Some(false)
+            && (text_bytes as u64 > Limit::CacheText.cache_bound(false)
+                || coordinate_bytes as u64 > Limit::CacheCoordinates.cache_bound(false))
+        {
+            read_larger = document_defaults::cache_enabled(&mut tx).await?;
+        }
+        let size = cache_read_bytes(read_larger, text_bytes, coordinate_bytes)?;
         // A competing insert already won. We hold the write reservation
         // and a complete extraction. Never wait for a second reservation
         // while holding either the first one or a database lock.
@@ -299,7 +309,7 @@ impl PgRetrieval {
                     self.observe_cache(ExtractionCacheReason::MissAbsent);
                     return Ok(None);
                 };
-                let required = cache_read_bytes(key.larger_cache, text, coordinates)?;
+                let required = cache_read_bytes(read_larger, text, coordinates)?;
                 if required > size {
                     return Err(KernelError::ExtractionDeferred(format!(
                         "request.memory_bytes: cache entry changed during admission, requires {required} bytes, reserved {size} bytes"
@@ -427,10 +437,13 @@ fn cache_read_bytes(larger_cache: bool, text: i32, coordinates: i32) -> Result<u
             ));
         }
     }
-    // Packet, driver and result copies, plus decoded spans and strings.
-    Ok((text as usize)
-        .saturating_mul(5)
-        .saturating_add((coordinates as usize).saturating_mul(8)))
+    Ok(cache_reservation(text as usize, coordinates as usize))
+}
+
+/// Packet, driver and result copies, plus decoded spans and strings.
+pub fn cache_reservation(text: usize, coordinates: usize) -> usize {
+    text.saturating_mul(5)
+        .saturating_add(coordinates.saturating_mul(8))
 }
 
 /// Count the same JSON bytes that will be written, including escaping
@@ -602,6 +615,55 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn stale_workers_leave_synchronous_builds_unwritten_and_indexes_readable() {
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            return;
+        };
+        let tenant = format!("dock-{}", uuid::Uuid::new_v4());
+        let store = munarium_store_pg::PgStore::connect(&url, &tenant)
+            .await
+            .unwrap();
+        let pool = store.pool();
+        let current = document_defaults::load(pool).await.unwrap().larger_workers;
+        let pg = PgRetrieval::new(pool.clone(), &tenant).with_worker_defaults(current);
+        let collection = pg
+            .ensure_collection("piers", "para", 0, &[], None)
+            .await
+            .unwrap()
+            .id;
+        let (id, _, _) = pg
+            .put_source("", "text/plain", "pier.txt", Some("para"), b"Pier")
+            .await
+            .unwrap();
+        pg.bind_source(&collection, &id, None).await.unwrap();
+        let built = pg
+            .build_collection_index(&collection, 400, 1, true)
+            .await
+            .unwrap();
+        let stale = pg
+            .clone()
+            .with_exact_spans(500)
+            .with_worker_defaults(!current);
+        let err = stale
+            .build_collection_index(&collection, 500, 1, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("restart"), "{err}");
+        let err = stale.build_index("para", 400, 1, false).await.unwrap_err();
+        assert!(err.to_string().contains("restart"), "{err}");
+        assert_eq!(
+            sqlx::query_as::<_, (String, bool)>(
+                "SELECT id,active FROM index_versions WHERE tenant_id=$1"
+            )
+            .bind(&tenant)
+            .fetch_all(pool)
+            .await
+            .unwrap(),
+            [(built.id, true)]
+        );
+    }
+
+    #[tokio::test]
     async fn larger_cache_hit_reserves_before_fetch_and_retries() {
         let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
             return;
@@ -670,7 +732,38 @@ mod tests {
                 key.larger_cache = false;
                 let blocked = pg.cached_extraction(&key, None, None).await.err().unwrap();
                 assert!(blocked.to_string().contains("extraction.text_bytes"));
+                // A capable process started before cache adoption can read a
+                // new entry without changing its own write policy or recipe.
+                let earlier = pg.clone().with_cache_defaults(false);
+                assert_eq!(
+                    earlier.extraction_profile_sha256(),
+                    pg.clone()
+                        .with_cache_defaults(true)
+                        .extraction_profile_sha256()
+                );
+                let mixed = earlier
+                    .cached_extraction(&key, None, None)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(mixed.extracted.text.len(), text_mib * 1024 * 1024);
+                assert!(mixed.extracted.text.bytes().all(|b| b == b'x'));
+                let Coordinates::Cells(cells) = mixed.coordinates else {
+                    panic!()
+                };
+                assert_eq!(cells[0].sheet.len(), name_bytes);
                 key.larger_cache = true;
+            } else {
+                key.larger_cache = true;
+                let mixed = pg
+                    .clone()
+                    .with_cache_defaults(true)
+                    .cached_extraction(&key, None, None)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(mixed.extracted.text.len(), text_mib * 1024 * 1024);
+                key.larger_cache = false;
             }
             let denied = pg
                 .clone()

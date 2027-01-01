@@ -752,6 +752,23 @@ fn one_shot_subcommands_need_no_certificate() {
     );
 }
 
+#[test]
+fn document_defaults_is_an_operator_command_without_a_listener() {
+    for action in ["preview", "accept"] {
+        let out = server()
+            .args(["document-defaults", action])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains("document-defaults requires MUNARIUM_STORE=postgres"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("MUNARIUM_TLS"), "{stderr}");
+    }
+}
+
 // Keep the guard outside the source tree it checks so its forbidden-header
 // literals are never mistaken for reads. Every dashboard Rust file is scanned.
 fn console_sources(path: PathBuf) -> Vec<PathBuf> {

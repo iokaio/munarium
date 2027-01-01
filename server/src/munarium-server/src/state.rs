@@ -264,9 +264,31 @@ pub(crate) struct Extraction {
     pub(crate) larger_workers: bool,
     pub(crate) worker_default: usize,
     pub(crate) pdf_extraction: crate::config::PdfExtractionConfig,
+    pub(crate) proposed_pdf: Option<crate::config::PdfExtractionConfig>,
 }
 
 impl Extraction {
+    /// The reuse recipe includes the slot count in addition to the PDF
+    /// identity recorded in the manifest. Queue wait has no adoption default.
+    pub(crate) fn document_identity(&self, profile: crate::config::PdfExtractionConfig) -> String {
+        use crate::config::PdfExtractionConfig;
+        match profile {
+            PdfExtractionConfig::Inline => "pdf-text@1".to_owned(),
+            PdfExtractionConfig::Isolated(limits, _) if self.extraction_reuse => {
+                format!("{};slots={}", limits.identity(), limits.max_concurrent)
+            }
+            PdfExtractionConfig::Isolated(limits, _) => limits.identity(),
+        }
+    }
+
+    pub(crate) fn full_cache_read_bytes() -> i64 {
+        use munarium_limits::Limit;
+        munarium_retrieval_pg::cache_reservation(
+            Limit::CacheText.cache_bound(true) as usize,
+            Limit::CacheCoordinates.cache_bound(true) as usize,
+        ) as i64
+    }
+
     fn initialize(
         config: &Config,
         extraction_reuse: bool,
@@ -288,6 +310,10 @@ impl Extraction {
             pool,
         )
         .map_err(KernelError::InvalidInput)?;
+        // Capture the proposed profile in the same startup environment. An
+        // invalid proposal must not prevent serving the current profile.
+        let proposed_pdf =
+            crate::config::pdf_extraction_for(|k| std::env::var(k).ok(), true, cpus, pool).ok();
         let worker_default = match pdf_extraction {
             crate::config::PdfExtractionConfig::Isolated(limits, _) if defaults.larger_workers => {
                 limits.worker_count(cpus, pool)
@@ -317,6 +343,7 @@ impl Extraction {
             larger_workers: defaults.larger_workers,
             worker_default,
             pdf_extraction,
+            proposed_pdf,
         })
     }
 }
@@ -1509,6 +1536,7 @@ impl AppState {
         .with_extractors(Arc::clone(&self.extraction.extractors))
         .with_extraction_pool(self.memory.extraction_pool())
         .with_cache_defaults(self.extraction.larger_cache)
+        .with_worker_defaults(self.extraction.larger_workers)
         .with_extraction_reuse(self.extraction.extraction_reuse);
         if self.metrics.index_build_enabled() {
             pg = pg.with_index_build_observer(self.metrics.clone());

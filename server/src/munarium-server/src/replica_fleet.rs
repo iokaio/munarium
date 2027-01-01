@@ -138,7 +138,10 @@ fn plane() -> String {
 
 /// What this replica reports about itself.
 pub fn capabilities(state: &AppState) -> Vec<String> {
-    let mut caps = vec![CAP_VOCABULARY.to_owned()];
+    let mut caps = vec![
+        CAP_VOCABULARY.to_owned(),
+        crate::document_adoption::CAPABILITY.to_owned(),
+    ];
     caps.extend(state.quotas.capability());
     if state.console.settings.sessions() {
         caps.push(CAP_CONSOLE_SESSIONS.to_string());
@@ -189,21 +192,38 @@ pub async fn beat(state: &AppState) -> Result<()> {
     };
     let me = this_replica(state);
     let env = state.fleet.environment();
+    use crate::config::PdfExtractionConfig;
+    let extraction = &state.extraction;
+    let required = extraction.proposed_pdf.and_then(|profile| match profile {
+        PdfExtractionConfig::Inline => Some(0_i64), // no isolated worker
+        PdfExtractionConfig::Isolated(limits, _) => i64::try_from(
+            limits.reservation(munarium_limits::Limit::UploadBytes.default_value() as usize),
+        )
+        .ok(),
+    });
     bounded(
         "replica heartbeat",
         sqlx::query(
             "INSERT INTO server_replica_heartbeats
                  (environment_id, replica_id, instance_id, version, plane, replica_count,
                   capabilities, mcp_generation_policy_sha256, mcp_tool_sets_file_sha256,
-                  mcp_set_policy_sha256, started_at, last_seen_at, expires_at)
+                  mcp_set_policy_sha256, started_at, last_seen_at, expires_at,
+                  document_pool_bytes, document_worker_bytes, document_worker_identity,
+                  document_next_identity, running_larger_cache, running_larger_workers)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), now(),
-                     now() + make_interval(secs => $11::double precision))
+                     now() + make_interval(secs => $11::double precision),$12,$13,$14,$15,$16,$17)
              ON CONFLICT (environment_id, replica_id) DO UPDATE SET
                  instance_id = EXCLUDED.instance_id,
                  version = EXCLUDED.version,
                  plane = EXCLUDED.plane,
                  replica_count = EXCLUDED.replica_count,
                  capabilities = EXCLUDED.capabilities,
+                 document_pool_bytes = EXCLUDED.document_pool_bytes,
+                 document_worker_bytes = EXCLUDED.document_worker_bytes,
+                 document_worker_identity = EXCLUDED.document_worker_identity,
+                 document_next_identity = EXCLUDED.document_next_identity,
+                 running_larger_cache = EXCLUDED.running_larger_cache,
+                 running_larger_workers = EXCLUDED.running_larger_workers,
                  mcp_generation_policy_sha256 = EXCLUDED.mcp_generation_policy_sha256,
                  mcp_set_policy_sha256 = EXCLUDED.mcp_set_policy_sha256,
                  mcp_tool_sets_file_sha256 = EXCLUDED.mcp_tool_sets_file_sha256,
@@ -221,6 +241,16 @@ pub async fn beat(state: &AppState) -> Result<()> {
         .bind(&me.mcp_tool_sets_file_sha256)
         .bind(&me.mcp_set_policy_sha256)
         .bind(HEARTBEAT_TTL_SECS as f64)
+        .bind(i64::try_from(state.memory.limit).ok())
+        .bind(required)
+        .bind(extraction.document_identity(extraction.pdf_extraction))
+        .bind(
+            extraction
+                .proposed_pdf
+                .map(|profile| extraction.document_identity(profile)),
+        )
+        .bind(extraction.larger_cache)
+        .bind(extraction.larger_workers)
         .execute(pool),
     )
     .await?;
@@ -685,7 +715,7 @@ munarium-server console-fleet disable --actor A [--environment E]";
 /// Exit status when `enable` is refused by the preflight.
 pub const EXIT_REFUSED: i32 = 3;
 
-fn flags(
+pub(crate) fn flags(
     args: &[String],
 ) -> std::result::Result<std::collections::BTreeMap<String, String>, String> {
     let mut out = std::collections::BTreeMap::new();
@@ -869,6 +899,18 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn document_defaults_capability_is_independent_of_console_sessions() {
+        let state = crate::providers_api::usage_tests::test_state_with_auth(
+            None,
+            crate::config::AuthMode::Disabled,
+        )
+        .await;
+        assert!(capabilities(&state)
+            .iter()
+            .any(|v| v == "document-defaults"));
+    }
+
     #[test]
     fn the_preflight_requires_capable_agreeing_replicas_in_the_expected_number() {
         let two = [replica(2, true), replica(2, true)];
@@ -1026,7 +1068,28 @@ mod pg_tests {
             .find(|r| r.replica_id == b.fleet.replica_id)
             .unwrap();
         assert!(!theirs.supports_console_sessions());
-        assert_eq!(theirs.capabilities, [CAP_VOCABULARY]);
+        assert_eq!(
+            theirs.capabilities,
+            [CAP_VOCABULARY, crate::document_adoption::CAPABILITY]
+        );
+        let reported: (i64, i64, bool, bool, String, String) = sqlx::query_as(
+            "SELECT document_pool_bytes, document_worker_bytes, running_larger_workers,
+                    running_larger_cache, document_worker_identity, document_next_identity
+               FROM server_replica_heartbeats WHERE environment_id=$1 AND replica_id=$2",
+        )
+        .bind(&env)
+        .bind(&a.fleet.replica_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(reported.0, a.memory.limit as i64);
+        assert_eq!(reported.2, a.extraction.larger_workers);
+        assert_eq!(reported.3, a.extraction.larger_cache);
+        if let crate::config::PdfExtractionConfig::Inline = a.extraction.pdf_extraction {
+            assert_eq!(reported.1, 0);
+            assert_eq!(reported.4, "pdf-text@1");
+            assert_eq!(reported.5, reported.4);
+        }
         assert!(mine.seconds_since_heartbeat < HEARTBEAT_TTL_SECS as f64);
 
         // Expired: ignored before any prune...

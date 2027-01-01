@@ -349,19 +349,10 @@ choose `fail` to stop the build instead of publishing an incomplete index.
 on databases with existing collections, sources, versions or cache rows.
 The prior defaults are 512 MiB, 30 CPU seconds, 60 seconds elapsed, 64 MiB
 of output and two workers. Existing environment overrides still apply.
-Keep these bounds during rollout. After all serving replicas and build
-workers run the new binary, stop active extraction jobs and have the
-deployment administrator apply the following change to adopt the new
-identity defaults.
-
-```sql
-UPDATE document_defaults SET larger_workers = true WHERE singleton;
-```
-
-Restart all replicas and workers before resuming jobs. This setting is
-independent of `larger_cache`. It does not rebuild existing indexes or
-repeat a paid call. Review the cost of rebuilding with a new identity
-before starting a build. Fresh databases use the new defaults immediately.
+Keep these bounds during rollout. Fresh databases use the new defaults
+immediately. On an existing database, follow the
+[operator review procedure](#review-document-defaults) for `larger_workers`.
+The [cache choice](datastore.md#choose-extraction-cache-sizes) is independent.
 
 The PDF worker's response limit adds 4 KiB to the configured output cap for
 framing. The workbook response must fit within the configured cap, including
@@ -415,3 +406,96 @@ gRPC `RESOURCE_EXHAUSTED`), with guidance to retry when extraction capacity
 returns. It names no document. A queued build job records
 [`extraction_deferred`](../api/errors.md#job-failure-extraction_deferred).
 Neither policy is part of the identity.
+
+## Review document defaults
+
+Both choices affect every tenant in the PostgreSQL database and are
+**one-way**. The console's Stored records page shows the stored and running
+flags and which live processes need a restart. Only a database operator
+can review deployment totals or accept a switch. The operator command uses
+the Server database credential. It has no tenant session or HTTP endpoint.
+
+1. Upgrade all serving replicas and builders. Check that migration 0128 has
+   run. Use the same deployment environment and database as Server. Set
+   `--expected-replicas` to the total number of processes, including builders.
+   Every live heartbeat must report that count, document support, the
+   running choices and a process pool. A missing process, an extra process
+   or another live environment sharing this database prevents acceptance.
+   Worker adoption also requires a consistent proposed PDF identity across
+   live processes. If the profiles differ, check worker overrides and
+   concurrency before requesting another preview.
+2. Run a preview for one switch. For the cache, substitute `larger_cache`
+   in **both** commands. This example has three processes.
+
+   ```console
+   munarium-server document-defaults preview --switch larger_workers --expected-replicas 3
+   ```
+
+3. Read `effect`, including the per-process pool and the refusal list.
+   Let running builds finish before accepting worker changes. The command
+   names each running job by tenant and job ID. A synchronous build or
+   a claim in progress can also prevent the change. Cache adoption can
+   proceed during builds.
+4. Copy the preview's `review` value in place of `DIGEST`. Supply a
+   non-sensitive operator label. The database stores this self-reported
+   label separately from the database role, along with the time, digest
+   and reviewed effect in `document_defaults_history`.
+
+   ```console
+   munarium-server document-defaults accept --switch larger_workers --expected-replicas 3 --review DIGEST --actor shift-lead
+   ```
+
+5. Restart each replica and builder to load the choice. A process still
+   using the previous worker settings serves existing indexes but cannot
+   start new extraction builds or claim queued jobs. A restarted builder
+   can claim them. Check the running flags again. Neither acceptance
+   starts a build, calls a provider or changes a stored index.
+
+### Read the preview
+
+The worker estimate assumes a full next build of the active collections
+whose current index uses the previous PDF identity. The command compares
+the running and proposed profiles reported by the processes, including
+environment overrides and, when reuse is enabled, the worker slot count.
+Inline PDF keeps its identity. The preview lists active collections with
+no active index separately. They have no active identity to compare.
+A source bound to two affected collections counts twice. Bytes are the
+sum of the current source lengths for those bindings. Denied sources are excluded. Actual
+reuse, changes to the inputs and future provider charges can change what
+a build does. Missing identity evidence makes the estimate `unknown`.
+An older index without a comparable identity does not prevent adoption.
+Accepting that preview records the unknown estimate. A missing live
+capability or memory report still prevents adoption.
+
+`recorded_ocr` counts current source records marked OCR. A provider
+can charge for an empty result without leaving that marker. The paid
+count is therefore unknown when documents could be extracted again.
+Cache acceptance changes no extraction identity. Its storage figure is
+an upper bound for one new eligible revision per current PostgreSQL
+binding. The extra allowance is 127 MiB per revision. Historical revisions
+can accumulate independently.
+
+For an isolated worker, the reported reservation covers one maximum-size
+upload, the child and its response buffers under the proposed limits. A
+smaller process pool blocks worker adoption. Inline PDF needs no isolated
+slot. The cache comparison uses the full read reservation of 768 MiB.
+A smaller pool can still admit smaller entries.
+
+Each review reads a repeatable snapshot of metadata. On a large database
+allow time for joins over current bindings and grouping by collection.
+It reads no source or cache bodies and lets uploads continue. The command
+checks the fleet and build state again before writing. The digest covers
+the switch, both stored flags, the displayed counts and unknowns, and
+the fleet and its memory settings. All figures must match exactly.
+Heartbeat renewal times and changes to source revisions that leave the
+effect unchanged do not invalidate it. Uploads after the snapshot can
+affect a later build.
+
+A refusal exits with status 3 and includes a fresh preview. Review it
+before trying again. Status 0 means the requested operation succeeded,
+1 means a database failure and 2 means a usage or configuration error.
+A PostgreSQL Server binary missing migration 0128 stops at startup with
+SQLx `VersionMissing` before reading an entry. Already-running processes
+do not rerun migrations, which is why the command checks live heartbeats.
+Keep a compatible backup before upgrading. Neither switch can be reset
+by the command.

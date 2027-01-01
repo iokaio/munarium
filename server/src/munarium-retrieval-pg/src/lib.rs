@@ -53,6 +53,7 @@ mod collections;
 pub mod direct;
 pub mod export;
 mod extraction_cache;
+pub use extraction_cache::cache_reservation;
 mod filter_sources;
 pub use filter_sources::SourceFilter;
 pub mod index_build_metrics;
@@ -364,6 +365,7 @@ pub struct PgRetrieval {
     exact_max_chars: Option<usize>,
     extraction_reuse: bool,
     cache_defaults: Option<bool>,
+    worker_defaults: Option<bool>,
 }
 
 impl PgRetrieval {
@@ -391,6 +393,7 @@ impl PgRetrieval {
             exact_max_chars: None,
             extraction_reuse: false,
             cache_defaults: None,
+            worker_defaults: None,
         }
     }
 
@@ -449,6 +452,12 @@ impl PgRetrieval {
     /// stored with the profile so a direct BuildSpec can bind it before commit.
     pub fn with_exact_spans(mut self, max_chars: usize) -> Self {
         self.exact_max_chars = Some(max_chars);
+        self
+    }
+
+    /// Guard synchronous builds with Server's running worker profile.
+    pub fn with_worker_defaults(mut self, running: bool) -> Self {
+        self.worker_defaults = Some(running);
         self
     }
 
@@ -1302,6 +1311,9 @@ impl PgRetrieval {
         } else {
             timer.phase(IndexBuildPhase::Write);
             let mut tx = self.pool.begin().await.map_err(storage_err)?;
+            if let Some(running) = self.worker_defaults {
+                munarium_store_pg::document_defaults::guard_build(&mut tx, running).await?;
+            }
             sqlx::query(
                 "INSERT INTO index_versions (tenant_id, id, shape_ref, manifest, watermark_seq, active)
                  VALUES ($1, $2, $3, $4, $5, false)",

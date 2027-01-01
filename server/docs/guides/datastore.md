@@ -1023,18 +1023,19 @@ During a rolling upgrade, keep the old cache sizes while any older binary
 can serve or build. If the database was empty when migration 0125 ran,
 hold new submissions and builds until all replicas have upgraded.
 
-To accept the new sizes, upgrade every serving replica and build worker
-first. Stop builds, then have the database operator run the following
-statement. Restart every replica and worker before resuming builds.
+After upgrading every replica and builder, use the
+[database operator's review procedure](document-intelligence.md#review-document-defaults)
+with `--switch larger_cache`. Builds can continue. Restart each process to
+write larger entries. During that restart a capable process still using the
+small write limits checks the stored choice before reading an oversized hit.
+It reserves memory for the full result and defers if the pool cannot admit
+it. The extraction profile and cache key stay the same.
 
-```sql
-UPDATE document_defaults SET larger_cache = true WHERE singleton;
-```
-
-Before rolling back to older binaries, stop builds, restore the setting
-to `false` and check for entries above the old limits. Keep the newer
-binaries until those entries are pruned or the database has been
-restored to a compatible backup. Pruning can require another extraction.
+Adoption is one-way. Entries above the previous bounds stay intact until
+normal cleanup or pruning. There is no command to lower the limits or
+delete entries as part of adoption. A binary missing migration 0128 refuses
+startup on this schema. A rollback to such a binary requires a compatible
+database backup. Pruning alone cannot restore schema compatibility.
 
 #### Prune the extraction cache
 

@@ -109,7 +109,7 @@ impl IsolatedPdfLimits {
 
     // The child exits before decoding. Include the input, and the larger of
     // the child plus receiving buffer or the frame plus decoded allocations.
-    fn reservation(&self, input: usize) -> usize {
+    pub fn reservation(&self, input: usize) -> usize {
         let frame = self.max_output_bytes.saturating_add(FRAME_OVERHEAD);
         let child = usize::try_from(self.memory_bytes).unwrap_or(usize::MAX);
         input.saturating_add(

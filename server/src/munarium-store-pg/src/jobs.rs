@@ -611,11 +611,21 @@ pub enum JobTarget<'a> {
 #[derive(Debug, Clone)]
 pub struct BuildJobs {
     pool: PgPool,
+    running_workers: Option<bool>,
 }
 
 impl BuildJobs {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            running_workers: None,
+        }
+    }
+
+    /// Bind Server's startup snapshot to every claim made by this builder.
+    pub fn with_worker_defaults(mut self, running: bool) -> Self {
+        self.running_workers = Some(running);
+        self
     }
 
     /// Enqueue a job, deduplicating against open jobs for the same target.
@@ -752,6 +762,9 @@ impl BuildJobs {
         admit_direct: impl FnOnce(&str, &str) -> bool,
     ) -> Result<Option<BuildJob>> {
         let mut tx = self.pool.begin().await.map_err(storage_err)?;
+        if let Some(running) = self.running_workers {
+            crate::document_defaults::guard_build(&mut tx, running).await?;
+        }
         let select = match policy {
             ClaimPolicy::Fifo => {
                 "SELECT tenant_id, job_id, kind FROM index_build_jobs

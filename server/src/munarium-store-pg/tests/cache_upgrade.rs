@@ -104,5 +104,28 @@ async fn upgrade(options: PgConnectOptions) {
         .unwrap_err();
         assert_eq!(error.as_database_error().unwrap().constraint(), Some(limit));
     }
+    // PgStore::connect runs this migrator before it reads a flag or cache row.
+    // The database holds an entry above both former limits at this point.
+    migrate(128).run(&pool).await.unwrap();
+    assert!(matches!(
+        migrate(127).run(&pool).await,
+        Err(sqlx::migrate::MigrateError::VersionMissing(128))
+    ));
+    // Simulate an accepted worker change with a queued build. A replica
+    // started with the old settings must leave that work for a new process.
+    sqlx::raw_sql(
+        "UPDATE document_defaults SET larger_workers=true;
+         INSERT INTO index_build_jobs (tenant_id,job_id,kind,scope_kind,scope_id,state,requested_by)
+           VALUES ('lake','bjob-still-queued','direct','collection','col-piers','pending','test');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let stale = munarium_store_pg::jobs::BuildJobs::new(pool.clone()).with_worker_defaults(false);
+    let result = stale.claim_any("earlier", 60, 2).await;
+    assert!(matches!(result, Err(e) if e.to_string().contains("restart")));
+    let fresh = munarium_store_pg::jobs::BuildJobs::new(pool.clone()).with_worker_defaults(true);
+    let job = fresh.claim_any("restarted", 60, 2).await.unwrap().unwrap();
+    assert_eq!(job.attempts, 1);
     pool.close().await;
 }

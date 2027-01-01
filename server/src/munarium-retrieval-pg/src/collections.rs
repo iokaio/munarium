@@ -993,6 +993,9 @@ impl PgRetrieval {
             let (id, exists) = self.resolve_recipe_version(&identity).await?;
             let mut tx = self.pool.begin().await.map_err(storage_err)?;
             if !exists {
+                if let Some(running) = self.worker_defaults {
+                    munarium_store_pg::document_defaults::guard_build(&mut tx, running).await?;
+                }
                 timer.phase(IndexBuildPhase::Write);
                 let inserted = sqlx::query(
                     "INSERT INTO index_versions

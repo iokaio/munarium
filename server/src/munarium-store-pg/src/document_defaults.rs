@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Deployment settings and bounded reads of cached extraction data.
 
+pub mod adoption;
+
 use crate::storage_err;
 use munarium_core::Result;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -22,6 +24,31 @@ pub async fn load(pool: &PgPool) -> Result<DocumentDefaults> {
         larger_cache,
         larger_workers,
     })
+}
+
+/// Serialize worker adoption with claims and synchronous extraction. KEY
+/// SHARE permits an unrelated cache update, but conflicts with the explicit
+/// FOR UPDATE taken for worker adoption.
+pub async fn guard_build(tx: &mut Transaction<'_, Postgres>, running: bool) -> Result<()> {
+    let current: bool = sqlx::query_scalar(
+        "SELECT larger_workers FROM document_defaults WHERE singleton FOR KEY SHARE",
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(storage_err)?;
+    if current != running {
+        return Err(munarium_core::KernelError::InvalidInput(
+            "Document worker defaults changed. Please restart this process before building indexes.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn cache_enabled(tx: &mut Transaction<'_, Postgres>) -> Result<bool> {
+    sqlx::query_scalar("SELECT larger_cache FROM document_defaults WHERE singleton")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage_err)
 }
 
 /// Hold the same row through the following payload read. A missing key

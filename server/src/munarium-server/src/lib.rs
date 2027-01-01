@@ -72,6 +72,7 @@ mod datastore_jobs;
 mod datastore_serving;
 #[cfg(test)]
 mod docs_coverage;
+mod document_adoption;
 mod error;
 mod evidence_api;
 mod evidence_hierarchy;
@@ -265,6 +266,12 @@ async fn serve() {
             None => print!("{markdown}"),
         }
         return;
+    }
+
+    // The operator needs the database settings and a clean JSON stream.
+    if std::env::args().nth(1).as_deref() == Some("document-defaults") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(document_adoption::run(&args).await);
     }
 
     // The isolated recovery command needs only the PostgreSQL settings.

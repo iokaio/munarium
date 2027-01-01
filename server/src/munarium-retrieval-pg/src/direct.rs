@@ -1300,6 +1300,9 @@ impl PgRetrieval {
             })?;
         }
         let mut tx = self.pool().begin().await.map_err(storage_err)?;
+        if let Some(running) = self.worker_defaults {
+            munarium_store_pg::document_defaults::guard_build(&mut tx, running).await?;
+        }
         if let Some(fence) = fence {
             if !lock_generation(&mut tx, fence).await? {
                 // Dropping `tx` releases the lock; nothing was written.

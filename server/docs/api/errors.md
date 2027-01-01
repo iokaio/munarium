@@ -423,6 +423,15 @@ which for a storage failure was the database driver's message. From v1.5 it is o
 the messages above. Scripts that matched `error` text must move to `error_code` where
 one exists; a failure without a code has no stable machine-readable cause.
 
+## Document default refusals
+
+[`munarium-server document-defaults`](../guides/document-intelligence.md#review-document-defaults)
+prints the reviewed effect as JSON. On exit 3, `reason` distinguishes a stale
+preview, a failed preflight or a busy build or adoption. Check
+`effect.refusals` for missing reports, replica counts, affected processes,
+memory requirements or running jobs. No switch or history row changes on
+refusal. Review the new output before accepting again.
+
 ## Console fleet cutover refusals
 
 `munarium-server console-fleet enable` (Server v1.5, ClearView LOGIN1; migration 0087)

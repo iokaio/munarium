@@ -1401,6 +1401,25 @@
         "src/munarium-store-pg/migrations/0006_retrieval.sql"
       ]
     },
+    "document_defaults_history": {
+      "columns": {
+        "switch_name": "text",
+        "accepted_at": "timestamptz",
+        "database_role": "text",
+        "operator_label": "text",
+        "review_sha256": "text",
+        "reviewed_effect": "jsonb"
+      },
+      "content": "One-way deployment decisions, time, database role, operator-supplied label and preview digest.",
+      "json_content": {
+        "reviewed_effect": "The switch, stored flags, deployment-wide counts and unknowns, cache allowances, replica identities, worker limits, memory pools and readiness. No source names or document bodies."
+      },
+      "owner": "Deployment operator. Retain the audit trail with the database.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0128_document_defaults_history.sql"
+      ]
+    },
     "document_defaults": {
       "columns": {
         "singleton": "boolean",
@@ -3769,6 +3788,12 @@
         "version": "text",
         "plane": "text",
         "replica_count": "int",
+        "document_pool_bytes": "bigint",
+        "document_worker_bytes": "bigint",
+        "document_worker_identity": "text",
+        "document_next_identity": "text",
+        "running_larger_cache": "boolean",
+        "running_larger_workers": "boolean",
         "capabilities": "text[]",
         "mcp_generation_policy_sha256": "text",
         "mcp_tool_sets_file_sha256": "text",
@@ -3777,7 +3802,7 @@
         "last_seen_at": "timestamptz",
         "expires_at": "timestamptz"
       },
-      "content": "Process metadata only: deployment environment, replica and instance ids, build version, deployment plane, configured replica count, capability names, optional digests of the MCP generation policy, tool sets file and collection policy, and heartbeat times. No policy contents, credentials or corpus content.",
+      "content": "Process metadata only: deployment environment, replica and instance ids, build version, deployment plane, configured replica count, capability names, document settings, running and proposed PDF identities, memory pool and job size, optional digests of the MCP generation policy, tool sets file and collection policy, and heartbeat times. No policy contents, credentials or corpus content.",
       "json_content": {},
       "owner": "Deployment/environment operator.",
       "policy": "replica_fleet",
@@ -3786,6 +3811,7 @@
         "src/munarium-store-pg/migrations/0088_mcp_generation_policy_digest.sql",
         "src/munarium-store-pg/migrations/0104_mcp_tool_sets.sql",
         "src/munarium-store-pg/migrations/0116_mcp_set_policy.sql",
+        "src/munarium-store-pg/migrations/0128_document_defaults_history.sql",
         "src/munarium-server/src/replica_fleet.rs"
       ]
     },

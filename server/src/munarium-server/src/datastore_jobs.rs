@@ -316,8 +316,9 @@ pub(crate) fn spawn_builder_with(
     settings: BuilderSettings,
 ) -> crate::lifecycle::Builder {
     let weak = Arc::downgrade(state);
+    let running_workers = state.extraction.larger_workers;
     crate::lifecycle::Builder::spawn(move |stopped| async move {
-        let jobs = BuildJobs::new(pool.clone());
+        let jobs = BuildJobs::new(pool.clone()).with_worker_defaults(running_workers);
         // A stop can land after the database commits a wait but before
         // the selection future returns. Retain both candidates until the
         // earlier marker has actually been withdrawn.

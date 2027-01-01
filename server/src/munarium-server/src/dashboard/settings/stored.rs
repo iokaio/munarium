@@ -86,6 +86,101 @@ fn read_error(message: &str) -> String {
     .render()
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn document_defaults_console_only_shows_choices_and_restarts() {
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        return;
+    };
+    let state = crate::providers_api::usage_tests::test_state_with_auth(
+        Some(url),
+        crate::config::AuthMode::Disabled,
+    )
+    .await;
+    let env = format!("adoption-{}", uuid::Uuid::new_v4());
+    state.fleet.set_environment(&env);
+    crate::replica_fleet::beat(&state).await.unwrap();
+    let pool = state.pg_pool().unwrap();
+    let html = document_defaults(pool, &state).await;
+    assert!(html.contains("larger_cache") && html.contains("larger_workers"));
+    for switch in ["larger_cache", "larger_workers"] {
+        let command = format!(
+            "munarium-server document-defaults preview --switch {switch} --expected-replicas {}",
+            state.config.replica_count
+        );
+        assert!(html.contains(&command), "{html}");
+    }
+    for absent in [
+        "<form",
+        "accept",
+        "collections",
+        "documents",
+        "paid",
+        "bytes",
+        "Restart these replicas",
+    ] {
+        assert!(!html.contains(absent), "{html}");
+    }
+    sqlx::query(
+        "UPDATE server_replica_heartbeats SET running_larger_workers=NOT running_larger_workers
+                  WHERE environment_id=$1 AND replica_id=$2",
+    )
+    .bind(&env)
+    .bind(&state.fleet.replica_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let html = document_defaults(pool, &state).await;
+    assert!(html.contains("Restart these replicas") && html.contains(&state.fleet.replica_id));
+}
+
+// The tenant session has no authority to inspect deployment-wide counts.
+async fn document_defaults(pool: &sqlx::PgPool, state: &AppState) -> String {
+    let environment = state.fleet.environment();
+    let read = munarium_store_pg::document_defaults::adoption::status(pool, &environment);
+    let Ok(Ok((cache, workers, restart, unknown))) =
+        tokio::time::timeout(crate::replica_fleet::READ_TIMEOUT, read).await
+    else {
+        return read_error("Could not read document defaults.");
+    };
+    let mut html = format!(
+        "<h3>Document defaults</h3><p>Stored for the deployment: <code>larger_cache</code> {cache}, \
+         <code>larger_workers</code> {workers}. This process runs with cache {}, workers {}.</p>",
+        state.extraction.larger_cache, state.extraction.larger_workers
+    );
+    if (cache, workers)
+        != (
+            state.extraction.larger_cache,
+            state.extraction.larger_workers,
+        )
+    {
+        html.push_str("<p>This process needs a restart.</p>");
+    }
+    if !restart.is_empty() {
+        let _ = write!(
+            html,
+            "<p>Restart these replicas: {}.</p>",
+            esc(&restart.join(", "))
+        );
+    }
+    if !unknown.is_empty() {
+        let _ = write!(
+            html,
+            "<p>Running settings unknown for {}.</p>",
+            esc(&unknown.join(", "))
+        );
+    }
+    html.push_str("<p>The database operator can preview each change separately.</p>");
+    for switch in ["larger_cache", "larger_workers"] {
+        let _ = write!(
+            html,
+            "<p><code>munarium-server document-defaults preview --switch {switch} --expected-replicas {}</code></p>",
+            state.config.replica_count
+        );
+    }
+    html
+}
+
 pub(super) async fn server(state: &AppState, tenant: &str) -> String {
     let mut html = String::from("<h2>Stored records</h2><h3>Console fleet mode</h3>");
     let fleet = match crate::replica_fleet::console_fleet(state).await {
@@ -121,6 +216,7 @@ pub(super) async fn server(state: &AppState, tenant: &str) -> String {
         );
         return html;
     };
+    html.push_str(&document_defaults(pool, state).await);
     for record in RECORDS {
         let _ = write!(
             html,

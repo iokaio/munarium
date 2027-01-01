@@ -46,6 +46,11 @@ for registry availability, digests and public signing instructions. The detailed
   Allow at least 60 seconds for client and proxy timeouts. A download that
   times out waiting for capacity or staging returns 503 with `Retry-After`.
 
+- Database operators can [preview and accept document defaults](docs/guides/document-intelligence.md#review-document-defaults)
+  one at a time. Server checks live replicas and records the reviewed effect.
+  After a worker change, processes keep serving but leave builds queued until
+  they restart.
+
 - [Large document jobs](docs/guides/document-intelligence.md#large-document-jobs)
   stream Word bodies up to 512 MiB and support up to 1,000 local OCR pages.
   Existing databases keep the previous isolated PDF and local OCR defaults
