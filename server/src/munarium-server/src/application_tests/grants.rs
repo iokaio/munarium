@@ -1041,7 +1041,9 @@ async fn quota_counts_grant_actions_and_delegated_tokens_against_both_scopes() {
     post(state, GRANTS, &wrong, &list, 401).await;
     for app in [None, Some(f.app.as_str())] {
         assert_eq!(
-            crate::quotas::usage(state, &f.tenant, app, MINUTE)
+            state
+                .quotas
+                .usage(&f.tenant, app, MINUTE)
                 .await
                 .unwrap()
                 .used,

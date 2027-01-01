@@ -2,9 +2,9 @@
 //! A ticket reserves capacity without holding a pool connection while the
 //! caller sends data. Storage consumes it in each metadata transaction.
 use super::{
-    database, invalid, lock,
+    invalid, lock,
     minute::{identity, Refusal},
-    storage, DAY, STORED,
+    storage, Quotas, DAY, STORED,
 };
 use crate::state::AppState;
 use axum::http::HeaderMap;
@@ -16,64 +16,6 @@ use uuid::Uuid;
 
 fn unavailable() -> KernelError {
     KernelError::Storage("upload accounting unavailable".into())
-}
-
-/// Serialize a tenant's first policy with admissions. Reading metadata avoids
-/// downloading any objects. A legacy spent grant needs an existence check.
-pub(super) async fn baseline(state: &AppState, db: &mut PgConnection, tenant: &str) -> Result<()> {
-    let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM quota_policies WHERE tenant_id=$1 AND quota IN ($2,$3) AND ceiling IS NOT NULL)")
-        .bind(tenant).bind(DAY).bind(STORED).fetch_one(&mut *db).await.map_err(storage)?;
-    if active {
-        return Ok(());
-    }
-    let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM quota_holds WHERE tenant_id=$1 AND (expires_at>clock_timestamp() OR evidence_id IS NOT NULL))")
-        .bind(tenant).fetch_one(&mut *db).await.map_err(storage)?;
-    if busy {
-        return Err(KernelError::InvalidInput(
-            "wait for active uploads before enabling a byte quota".into(),
-        ));
-    }
-    sqlx::query("SET LOCAL statement_timeout='5s'")
-        .execute(&mut *db)
-        .await
-        .map_err(storage)?;
-    sqlx::query("DELETE FROM quota_content c WHERE c.tenant_id=$1 AND (
-        (kind='source' AND NOT EXISTS(SELECT 1 FROM sources s LEFT JOIN source_retention r USING(tenant_id,source_id)
-         WHERE s.tenant_id=c.tenant_id AND s.source_id=c.content_id AND s.content_hash=c.digest AND r.cleanup_state IS DISTINCT FROM 'completed'))
-        OR (kind='evidence' AND NOT EXISTS(SELECT 1 FROM evidence_artifacts e WHERE e.tenant_id=c.tenant_id AND e.evidence_id=c.content_id AND e.purged_at IS NULL)))")
-        .bind(tenant).execute(&mut *db).await.map_err(storage)?;
-    sqlx::query("INSERT INTO quota_content(tenant_id,kind,content_id,digest,application_id,bytes_len)
-        SELECT s.tenant_id,'source',s.source_id,s.content_hash,'',s.bytes_len FROM sources s LEFT JOIN source_retention r USING(tenant_id,source_id)
-        WHERE s.tenant_id=$1 AND r.cleanup_state IS DISTINCT FROM 'completed'
-        UNION ALL SELECT tenant_id,'evidence',evidence_id,artifact_hash,'',bytes_len FROM evidence_artifacts
-        WHERE tenant_id=$1 AND state='committed' AND purged_at IS NULL ON CONFLICT DO NOTHING")
-        .bind(tenant).execute(&mut *db).await.map_err(storage)?;
-    let pending:Vec<(String,String,String,i64)>=sqlx::query_as("SELECT e.evidence_id,e.blob_path,e.artifact_hash,e.bytes_len FROM evidence_artifacts e
-        WHERE tenant_id=$1 AND state='pending' AND EXISTS(SELECT 1 FROM evidence_grants g WHERE g.tenant_id=e.tenant_id AND g.evidence_id=e.evidence_id AND used_at IS NOT NULL)
-        AND NOT EXISTS(SELECT 1 FROM quota_content c WHERE c.tenant_id=e.tenant_id AND kind='evidence' AND content_id=e.evidence_id) LIMIT 1001")
-        .bind(tenant).fetch_all(&mut *db).await.map_err(storage)?;
-    if pending.len() > 1000 {
-        return Err(KernelError::InvalidInput(
-            "finish pending evidence uploads before enabling a byte quota".into(),
-        ));
-    }
-    for (id, path, hash, n) in pending {
-        let key = SourceKey::new(tenant, &path, hash.trim_start_matches("sha256:"))?;
-        if state.source_store().exists(&key).await? {
-            sqlx::query("INSERT INTO quota_content (tenant_id,kind,content_id,digest,application_id,bytes_len) VALUES($1,'evidence',$2,$3,'',$4)")
-                .bind(tenant).bind(id).bind(hash).bind(n).execute(&mut *db).await.map_err(storage)?;
-        }
-    }
-    sqlx::query("DELETE FROM quota_bytes WHERE tenant_id=$1 AND bucket=-1")
-        .bind(tenant)
-        .execute(&mut *db)
-        .await
-        .map_err(storage)?;
-    sqlx::query("INSERT INTO quota_bytes(tenant_id,application_id,bucket,used)
-        SELECT $1,'',-1,COALESCE(sum(bytes_len),0)::bigint FROM quota_content WHERE tenant_id=$1
-        UNION ALL SELECT $1,application_id,-1,sum(bytes_len)::bigint FROM quota_content WHERE tenant_id=$1 AND application_id<>'' GROUP BY application_id")
-        .bind(tenant).execute(&mut *db).await.map_err(storage)?;
-    Ok(())
 }
 
 pub(crate) fn route(method: &str, path: &str) -> bool {
@@ -92,22 +34,25 @@ pub(crate) fn route(method: &str, path: &str) -> bool {
 
 #[derive(Clone)]
 struct Ticket {
-    state: Arc<AppState>,
+    quotas: Arc<Quotas>,
     tenant: String,
     id: Uuid,
 }
 
 impl Ticket {
     async fn release(&self) -> Result<()> {
-        let pool = database(&self.state)?;
+        let pool = self.quotas.database()?;
         let pending:Option<(String,String,String,i64)>=sqlx::query_as(
             "SELECT e.evidence_id,e.blob_path,e.artifact_hash,e.bytes_len FROM quota_holds h JOIN evidence_artifacts e USING(tenant_id,evidence_id)
             WHERE h.tenant_id=$1 AND h.ticket=$2 AND e.purged_at IS NULL")
             .bind(&self.tenant).bind(self.id).fetch_optional(pool).await.map_err(storage)?;
         if let Some((id, path, hash, n)) = pending {
             let key = SourceKey::new(&self.tenant, &path, hash.trim_start_matches("sha256:"))?;
-            if self.state.source_store().exists(&key).await? {
-                return finish_grant(&self.state, &self.tenant, &id, &hash, n, self.id).await;
+            if self.quotas.sources.exists(&key).await? {
+                return self
+                    .quotas
+                    .finish_grant(&self.tenant, &id, &hash, n, self.id)
+                    .await;
             }
         }
         sqlx::query("DELETE FROM quota_holds WHERE tenant_id=$1 AND ticket=$2")
@@ -120,45 +65,105 @@ impl Ticket {
     }
 }
 
-pub(crate) async fn recover(state: &Arc<AppState>, tenant: &str) -> Result<()> {
-    let pool = database(state)?;
-    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT ticket FROM quota_holds WHERE tenant_id=$1 AND expires_at<=clock_timestamp() AND evidence_id IS NOT NULL LIMIT 16")
-        .bind(tenant).fetch_all(pool).await.map_err(storage)?;
-    for id in ids {
-        Ticket {
-            state: state.clone(),
-            tenant: tenant.into(),
-            id,
+impl Quotas {
+    /// Serialize a tenant's first policy with admissions. Reading metadata avoids
+    /// downloading any objects. A legacy spent grant needs an existence check.
+    pub(super) async fn baseline(&self, db: &mut PgConnection, tenant: &str) -> Result<()> {
+        let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM quota_policies WHERE tenant_id=$1 AND quota IN ($2,$3) AND ceiling IS NOT NULL)")
+            .bind(tenant).bind(DAY).bind(STORED).fetch_one(&mut *db).await.map_err(storage)?;
+        if active {
+            return Ok(());
         }
-        .release()
-        .await?;
+        let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM quota_holds WHERE tenant_id=$1 AND (expires_at>clock_timestamp() OR evidence_id IS NOT NULL))")
+            .bind(tenant).fetch_one(&mut *db).await.map_err(storage)?;
+        if busy {
+            return Err(KernelError::InvalidInput(
+                "wait for active uploads before enabling a byte quota".into(),
+            ));
+        }
+        sqlx::query("SET LOCAL statement_timeout='5s'")
+            .execute(&mut *db)
+            .await
+            .map_err(storage)?;
+        sqlx::query("DELETE FROM quota_content c WHERE c.tenant_id=$1 AND (
+            (kind='source' AND NOT EXISTS(SELECT 1 FROM sources s LEFT JOIN source_retention r USING(tenant_id,source_id)
+             WHERE s.tenant_id=c.tenant_id AND s.source_id=c.content_id AND s.content_hash=c.digest AND r.cleanup_state IS DISTINCT FROM 'completed'))
+            OR (kind='evidence' AND NOT EXISTS(SELECT 1 FROM evidence_artifacts e WHERE e.tenant_id=c.tenant_id AND e.evidence_id=c.content_id AND e.purged_at IS NULL)))")
+            .bind(tenant).execute(&mut *db).await.map_err(storage)?;
+        sqlx::query("INSERT INTO quota_content(tenant_id,kind,content_id,digest,application_id,bytes_len)
+            SELECT s.tenant_id,'source',s.source_id,s.content_hash,'',s.bytes_len FROM sources s LEFT JOIN source_retention r USING(tenant_id,source_id)
+            WHERE s.tenant_id=$1 AND r.cleanup_state IS DISTINCT FROM 'completed'
+            UNION ALL SELECT tenant_id,'evidence',evidence_id,artifact_hash,'',bytes_len FROM evidence_artifacts
+            WHERE tenant_id=$1 AND state='committed' AND purged_at IS NULL ON CONFLICT DO NOTHING")
+            .bind(tenant).execute(&mut *db).await.map_err(storage)?;
+        let pending:Vec<(String,String,String,i64)>=sqlx::query_as("SELECT e.evidence_id,e.blob_path,e.artifact_hash,e.bytes_len FROM evidence_artifacts e
+            WHERE tenant_id=$1 AND state='pending' AND EXISTS(SELECT 1 FROM evidence_grants g WHERE g.tenant_id=e.tenant_id AND g.evidence_id=e.evidence_id AND used_at IS NOT NULL)
+            AND NOT EXISTS(SELECT 1 FROM quota_content c WHERE c.tenant_id=e.tenant_id AND kind='evidence' AND content_id=e.evidence_id) LIMIT 1001")
+            .bind(tenant).fetch_all(&mut *db).await.map_err(storage)?;
+        if pending.len() > 1000 {
+            return Err(KernelError::InvalidInput(
+                "finish pending evidence uploads before enabling a byte quota".into(),
+            ));
+        }
+        for (id, path, hash, n) in pending {
+            let key = SourceKey::new(tenant, &path, hash.trim_start_matches("sha256:"))?;
+            if self.sources.exists(&key).await? {
+                sqlx::query("INSERT INTO quota_content (tenant_id,kind,content_id,digest,application_id,bytes_len) VALUES($1,'evidence',$2,$3,'',$4)")
+                    .bind(tenant).bind(id).bind(hash).bind(n).execute(&mut *db).await.map_err(storage)?;
+            }
+        }
+        sqlx::query("DELETE FROM quota_bytes WHERE tenant_id=$1 AND bucket=-1")
+            .bind(tenant)
+            .execute(&mut *db)
+            .await
+            .map_err(storage)?;
+        sqlx::query("INSERT INTO quota_bytes(tenant_id,application_id,bucket,used)
+            SELECT $1,'',-1,COALESCE(sum(bytes_len),0)::bigint FROM quota_content WHERE tenant_id=$1
+            UNION ALL SELECT $1,application_id,-1,sum(bytes_len)::bigint FROM quota_content WHERE tenant_id=$1 AND application_id<>'' GROUP BY application_id")
+            .bind(tenant).execute(&mut *db).await.map_err(storage)?;
+        Ok(())
     }
-    Ok(())
-}
 
-pub(crate) async fn finish_grant(
-    state: &AppState,
-    tenant: &str,
-    id: &str,
-    hash: &str,
-    n: i64,
-    ticket: Uuid,
-) -> Result<()> {
-    let mut tx = database(state)?.begin().await.map_err(storage)?;
-    lock(&mut tx, tenant).await?;
-    let live:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM evidence_artifacts WHERE tenant_id=$1 AND evidence_id=$2 AND purged_at IS NULL)")
-        .bind(tenant).bind(id).fetch_one(&mut *tx).await.map_err(storage)?;
-    if live {
-        quota::record(&mut tx, tenant, "evidence", id, hash, n, ticket).await?;
+    pub(crate) async fn recover(self: &Arc<Self>, tenant: &str) -> Result<()> {
+        let pool = self.database()?;
+        let ids:Vec<Uuid>=sqlx::query_scalar("SELECT ticket FROM quota_holds WHERE tenant_id=$1 AND expires_at<=clock_timestamp() AND evidence_id IS NOT NULL LIMIT 16")
+            .bind(tenant).fetch_all(pool).await.map_err(storage)?;
+        for id in ids {
+            Ticket {
+                quotas: self.clone(),
+                tenant: tenant.into(),
+                id,
+            }
+            .release()
+            .await?;
+        }
+        Ok(())
     }
-    sqlx::query("DELETE FROM quota_holds WHERE tenant_id=$1 AND ticket=$2")
-        .bind(tenant)
-        .bind(ticket)
-        .execute(&mut *tx)
-        .await
-        .map_err(storage)?;
-    tx.commit().await.map_err(storage)?;
-    Ok(())
+
+    pub(crate) async fn finish_grant(
+        &self,
+        tenant: &str,
+        id: &str,
+        hash: &str,
+        n: i64,
+        ticket: Uuid,
+    ) -> Result<()> {
+        let mut tx = self.database()?.begin().await.map_err(storage)?;
+        lock(&mut tx, tenant).await?;
+        let live:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM evidence_artifacts WHERE tenant_id=$1 AND evidence_id=$2 AND purged_at IS NULL)")
+            .bind(tenant).bind(id).fetch_one(&mut *tx).await.map_err(storage)?;
+        if live {
+            quota::record(&mut tx, tenant, "evidence", id, hash, n, ticket).await?;
+        }
+        sqlx::query("DELETE FROM quota_holds WHERE tenant_id=$1 AND ticket=$2")
+            .bind(tenant)
+            .bind(ticket)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+        tx.commit().await.map_err(storage)?;
+        Ok(())
+    }
 }
 
 pub(crate) struct Upload {
@@ -181,9 +186,9 @@ impl Upload {
         declared: Option<u64>,
     ) -> std::result::Result<Self, Refusal> {
         let (tenant, app) = identity(state, headers).await?;
-        recover(state, &tenant).await?;
+        state.quotas.recover(&tenant).await?;
         let ticket = Ticket {
-            state: state.clone(),
+            quotas: state.quotas.clone(),
             tenant,
             id: Uuid::new_v4(),
         };
@@ -204,7 +209,7 @@ impl Upload {
             return Ok(());
         }
         let tenant = &self.ticket.tenant;
-        let pool = database(&self.ticket.state)?;
+        let pool = self.ticket.quotas.database()?;
         let mut tx = pool.begin().await.map_err(storage)?;
         lock(&mut tx, tenant).await?;
         let seconds: i64 =

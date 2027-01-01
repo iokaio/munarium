@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An issued block belongs to a single replica, tenant, subject, policy
 //! revision and database minute. Lose the block on uncertainty, never reissue it.
-use super::{database, storage, Quotas, MINUTE};
+use super::{storage, Quotas, MINUTE};
 use crate::{
     error::ApiError,
     state::{AppState, Principal},
@@ -310,15 +310,11 @@ fn refill_error(error: sqlx::Error) -> KernelError {
 type Decision = std::result::Result<(), Refusal>;
 
 impl Quotas {
-    pub(crate) fn enabled(&self) -> bool {
-        self.operators.get().is_some_and(|o| !o.is_empty())
-    }
-
-    pub(crate) async fn charge(&self, state: &AppState, tenant: &str, app: &str) -> Decision {
-        if !self.enabled() && state.fleet.in_contact() {
+    pub(crate) async fn charge(&self, tenant: &str, app: &str) -> Decision {
+        if !self.counting() {
             return Ok(());
         }
-        let pool = database(state)?;
+        let pool = self.database()?;
         let connection = || async { crate::waits::DATABASE.checkout(pool).await.map_err(storage) };
         // No lock is held while this waits. Requests with units left do not
         // wait for each other or for a refill.
@@ -360,11 +356,11 @@ impl Quotas {
 }
 
 pub(crate) async fn principal(state: &AppState, headers: &HeaderMap) -> Decision {
-    if !super::counting(state) {
+    if !state.quotas.counting() {
         return Ok(());
     }
     let (tenant, app) = identity(state, headers).await?;
-    state.quotas.charge(state, &tenant, &app).await
+    state.quotas.charge(&tenant, &app).await
 }
 
 pub(super) async fn identity(

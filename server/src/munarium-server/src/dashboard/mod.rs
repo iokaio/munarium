@@ -671,7 +671,7 @@ async fn form_body(
     next: axum::middleware::Next,
 ) -> Response {
     if req.method() != axum::http::Method::POST {
-        if crate::quotas::counting(&state)
+        if state.quotas.counting()
             && !matches!(
                 req.uri().path(),
                 "/" | "/admin/login" | "/admin/health" | "/admin/oidc/callback"
@@ -679,11 +679,7 @@ async fn form_body(
         {
             // An unauthenticated page may display the sign-in form.
             if let Ok(admin) = admin_auth_for_page(&state, req.headers(), req.uri().query()).await {
-                if let Err(e) = state
-                    .quotas
-                    .charge(&state, &admin.tenant.tenant_id, "")
-                    .await
-                {
+                if let Err(e) = state.quotas.charge(&admin.tenant.tenant_id, "").await {
                     return e.into_response();
                 }
             }
@@ -729,11 +725,7 @@ async fn form_body(
             Err(r) => return r,
         };
         if parts.uri.path() != "/admin/logout" {
-            if let Err(e) = state
-                .quotas
-                .charge(&state, &admin.tenant.tenant_id, "")
-                .await
-            {
+            if let Err(e) = state.quotas.charge(&admin.tenant.tenant_id, "").await {
                 return e.into_response();
             }
         }

@@ -204,7 +204,7 @@ pub async fn capture(
         && route == "/v1/evidence/{evidence_id}/bytes";
     let mut incoming = None;
     let mut platform_tenant = None;
-    let count = crate::quotas::counting(&state)
+    let count = state.quotas.counting()
         && crate::quotas::counted(&http_method, &route)
         && crate::body_access::rule(&http_method, &route).is_some();
     // A confirmed empty, unmetered request has no frames to stage. Keep
@@ -282,7 +282,7 @@ pub async fn capture(
     let class = crate::admission::rest_class(&http_method, &route);
     if count && !mcp_inner && !bridge {
         let decision = match platform_tenant {
-            Some(tenant) => state.quotas.charge(&state, &tenant, "").await,
+            Some(tenant) => state.quotas.charge(&tenant, "").await,
             None => crate::quotas::principal(&state, req.headers()).await,
         };
         if let Err(e) = decision {
@@ -1120,18 +1120,17 @@ where
                         Ok(checked) => checked,
                         Err(e) => return Ok(e.into_http()),
                     };
-                let response = if crate::quotas::counting(&state)
-                    && crate::quotas::bytes::route(method, template)
-                {
-                    use crate::quotas::wire::{wrap, Payload};
-                    let (req, upload) = match wrap(&state, req, Payload::Bridge).await {
-                        Ok(pair) => pair,
-                        Err(e) => return Ok(e.into_http()),
+                let response =
+                    if state.quotas.counting() && crate::quotas::bytes::route(method, template) {
+                        use crate::quotas::wire::{wrap, Payload};
+                        let (req, upload) = match wrap(&state, req, Payload::Bridge).await {
+                            Ok(pair) => pair,
+                            Err(e) => return Ok(e.into_http()),
+                        };
+                        upload.run(inner.call(req)).await?
+                    } else {
+                        inner.call(req).await?
                     };
-                    upload.run(inner.call(req)).await?
-                } else {
-                    inner.call(req).await?
-                };
                 Ok(response.map(|body| crate::grpc_body::retain(body, hold, permit)))
             });
         }
@@ -1146,8 +1145,7 @@ where
         let bearer = crate::rest::bearer(req.headers()).map(String::from);
 
         Box::pin(async move {
-            let count =
-                crate::quotas::counting(&state) && path != "/mmp.v1.ProviderService/ProviderHealth";
+            let count = state.quotas.counting() && path != "/mmp.v1.ProviderService/ProviderHealth";
             if count
                 || !http_body::Body::is_end_stream(req.body())
                 || req.headers().contains_key("content-length")

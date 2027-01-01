@@ -71,9 +71,15 @@ fn cache_size(state: &AppState, id: Limit) -> crate::memory_plan::CacheSize {
 
 pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport> {
     use Limit::*;
-    let minute = crate::quotas::usage(state, tenant, None, crate::quotas::MINUTE).await?;
-    let day = crate::quotas::usage(state, tenant, None, crate::quotas::DAY).await?;
-    let stored = crate::quotas::usage(state, tenant, None, crate::quotas::STORED).await?;
+    let minute = state
+        .quotas
+        .usage(tenant, None, crate::quotas::MINUTE)
+        .await?;
+    let day = state.quotas.usage(tenant, None, crate::quotas::DAY).await?;
+    let stored = state
+        .quotas
+        .usage(tenant, None, crate::quotas::STORED)
+        .await?;
     let tokens = state.max_tokens.view(tenant).await?;
     let b = tokens.budgets;
     let vocabulary = if state.pg_pool().is_some() {

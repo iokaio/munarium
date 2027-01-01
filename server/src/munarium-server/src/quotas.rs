@@ -5,6 +5,7 @@ use crate::{
     config::{AuthMode, StaticRole},
     error::ApiError,
     middleware::Uid,
+    replica_fleet::FleetIdentity,
     rest,
     state::{request_hash, AppState},
 };
@@ -13,7 +14,7 @@ use axum::{
     http::HeaderMap,
     Extension, Json,
 };
-use munarium_core::{KernelError, Result};
+use munarium_core::{sources::SourceStore, KernelError, Result};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
 use std::{
@@ -44,8 +45,11 @@ pub(crate) fn counted(method: &str, route: &str) -> bool {
 pub(crate) const CAPABILITY: &str = "quotas-v1/";
 pub(crate) const MINUTE: &str = "requests_per_minute";
 
-#[derive(Default)]
 pub(crate) struct Quotas {
+    /// Absent with the memory store, which has no quotas.
+    pool: Option<PgPool>,
+    sources: Arc<dyn SourceStore>,
+    fleet: Arc<FleetIdentity>,
     cache: minute::Cache,
     operators: OnceLock<BTreeMap<String, String>>,
 }
@@ -62,13 +66,28 @@ fn forbidden() -> KernelError {
 fn invalid() -> KernelError {
     KernelError::InvalidInput("invalid quota or revision".into())
 }
-fn database(state: &AppState) -> Result<&PgPool> {
-    state
-        .pg_pool()
-        .ok_or_else(|| KernelError::InvalidInput("quotas require PostgreSQL".into()))
-}
 
 impl Quotas {
+    pub(crate) fn new(
+        pool: Option<PgPool>,
+        sources: Arc<dyn SourceStore>,
+        fleet: Arc<FleetIdentity>,
+    ) -> Self {
+        Self {
+            pool,
+            sources,
+            fleet,
+            cache: Default::default(),
+            operators: OnceLock::new(),
+        }
+    }
+
+    fn database(&self) -> Result<&PgPool> {
+        self.pool
+            .as_ref()
+            .ok_or_else(|| KernelError::InvalidInput("quotas require PostgreSQL".into()))
+    }
+
     /// One operator token per enabled tenant. Keep only its fingerprint.
     pub(crate) fn configure(&self, auth: &AuthMode, selection: &str) -> Result<()> {
         let mut operators = BTreeMap::new();
@@ -120,6 +139,46 @@ impl Quotas {
             request_hash(&serde_json::to_vec(&tenants).ok()?)
         ))
     }
+
+    /// Whether requests and uploads are counted here. Without operators no
+    /// tenant has a quota, so nothing is read, while the other replicas know of
+    /// this one. After it lost contact a quota may have been set, and the
+    /// database decides.
+    pub(crate) fn counting(&self) -> bool {
+        self.operators.get().is_some_and(|o| !o.is_empty()) || !self.fleet.in_contact()
+    }
+
+    /// Takes the lock of the environment until the change commits, so a replica
+    /// that starts meanwhile reads the quota or is seen here.
+    async fn compatible(&self, db: &mut PgConnection) -> Result<()> {
+        let own = self.capability().ok_or_else(forbidden)?;
+        let environment = self.fleet.environment();
+        munarium_store_pg::fleet::lock_for_change(db, &environment).await?;
+        let known = crate::replica_fleet::known_replicas(db, &environment).await?;
+        match known.obstacle(&self.fleet.replica_id, &own) {
+            None => Ok(()),
+            Some(obstacle) => Err(KernelError::InvalidInput(format!(
+                "a quota needs the same quota configuration on every running replica: {obstacle}"
+            ))),
+        }
+    }
+
+    pub(crate) async fn usage(&self, tenant: &str, app: Option<&str>, name: &str) -> Result<Usage> {
+        if !matches!(name, MINUTE | DAY | STORED) {
+            return Err(invalid());
+        }
+        if !self.counting() && app.is_none() {
+            return Ok(empty(name));
+        }
+        let mut db = crate::waits::DATABASE
+            .checkout(self.database()?)
+            .await
+            .map_err(storage)?;
+        if let Some(app) = app {
+            registered(&mut db, tenant, app).await?;
+        }
+        read(&mut db, tenant, app.unwrap_or_default(), name).await
+    }
 }
 
 pub(crate) async fn startup(state: &AppState) -> Result<()> {
@@ -130,16 +189,9 @@ pub(crate) async fn startup(state: &AppState) -> Result<()> {
 pub(crate) async fn initialize(state: &AppState, operators: &str) -> Result<()> {
     state.quotas.configure(&state.config.auth, operators)?;
     if state.quotas.capability().is_some() {
-        database(state)?;
+        state.quotas.database()?;
     }
     crate::replica_fleet::join(state).await
-}
-
-/// Whether requests and uploads are counted here. Without operators no tenant
-/// has a quota, so nothing is read, while the other replicas know of this one.
-/// After it lost contact a quota may have been set, and the database decides.
-pub(crate) fn counting(state: &AppState) -> bool {
-    state.quotas.enabled() || !state.fleet.in_contact()
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -183,21 +235,6 @@ async fn registered(db: &mut PgConnection, tenant: &str, app: &str) -> Result<()
     Ok(())
 }
 
-/// Takes the lock of the environment until the change commits, so a replica
-/// that starts meanwhile reads the quota or is seen here.
-async fn compatible(state: &AppState, db: &mut PgConnection) -> Result<()> {
-    let own = state.quotas.capability().ok_or_else(forbidden)?;
-    let environment = state.fleet.environment();
-    munarium_store_pg::fleet::lock_for_change(db, &environment).await?;
-    let known = crate::replica_fleet::known_replicas(db, &environment).await?;
-    match known.obstacle(&state.fleet.replica_id, &own) {
-        None => Ok(()),
-        Some(obstacle) => Err(KernelError::InvalidInput(format!(
-            "a quota needs the same quota configuration on every running replica: {obstacle}"
-        ))),
-    }
-}
-
 fn empty(name: &str) -> Usage {
     Usage {
         quota: name.into(),
@@ -219,28 +256,6 @@ async fn read(db: &mut PgConnection, tenant: &str, app: &str, name: &str) -> Res
     Ok(row.unwrap_or_else(|| empty(name)))
 }
 
-pub(crate) async fn usage(
-    state: &AppState,
-    tenant: &str,
-    app: Option<&str>,
-    name: &str,
-) -> Result<Usage> {
-    if !matches!(name, MINUTE | DAY | STORED) {
-        return Err(invalid());
-    }
-    if !counting(state) && app.is_none() {
-        return Ok(empty(name));
-    }
-    let mut db = crate::waits::DATABASE
-        .checkout(database(state)?)
-        .await
-        .map_err(storage)?;
-    if let Some(app) = app {
-        registered(&mut db, tenant, app).await?;
-    }
-    read(&mut db, tenant, app.unwrap_or_default(), name).await
-}
-
 #[utoipa::path(get,path="/v1/quotas",tag="settings",
     params(("quota"=Option<String>,Query,description="requests_per_minute (default), ingested_bytes_per_day or stored_bytes."),("application_id"=Option<String>,Query,description="Registered application in the caller's tenant")),
     responses((status=200,body=Usage),(status=403,description="Management credential required")))]
@@ -255,13 +270,14 @@ pub(crate) async fn get_quotas(
         return Err(forbidden().into());
     }
     Ok(Json(
-        usage(
-            &state,
-            &ctx.tenant_id,
-            subject.application_id.as_deref(),
-            subject.quota.as_deref().unwrap_or(MINUTE),
-        )
-        .await?,
+        state
+            .quotas
+            .usage(
+                &ctx.tenant_id,
+                subject.application_id.as_deref(),
+                subject.quota.as_deref().unwrap_or(MINUTE),
+            )
+            .await?,
     ))
 }
 
@@ -293,9 +309,9 @@ pub(crate) async fn set_quota(
     }
     let app = change.application_id.as_deref().unwrap_or_default();
     if name != MINUTE && change.value.is_some() {
-        bytes::recover(&state, tenant).await?;
+        state.quotas.recover(tenant).await?;
     }
-    let mut tx = database(&state)?.begin().await.map_err(storage)?;
+    let mut tx = state.quotas.database()?.begin().await.map_err(storage)?;
     lock(&mut tx, tenant).await?;
     if !app.is_empty() {
         registered(&mut tx, tenant, app).await?;
@@ -317,11 +333,11 @@ pub(crate) async fn set_quota(
         return Err(invalid().into());
     }
     if change.value.is_some() {
-        compatible(&state, &mut tx).await?;
+        state.quotas.compatible(&mut tx).await?;
         if name != MINUTE {
             tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                bytes::baseline(&state, &mut tx, tenant),
+                state.quotas.baseline(&mut tx, tenant),
             )
             .await
             .map_err(|_| KernelError::Storage("quota baseline timed out".into()))??;

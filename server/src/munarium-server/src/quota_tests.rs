@@ -181,7 +181,7 @@ async fn quotas_never_overissue_between_replicas() {
             jobs.spawn(async move {
                 let mut count = 0;
                 for _ in 0..(240 / replicas + 16) {
-                    match state.quotas.charge(&state, &tenant, "").await {
+                    match state.quotas.charge(&tenant, "").await {
                         Ok(()) => count += 1,
                         Err(e) => {
                             use axum::response::IntoResponse;
@@ -227,7 +227,7 @@ async fn quota_reads_of_one_tenant_run_side_by_side() {
         let mut jobs = tokio::task::JoinSet::new();
         for _ in 0..n {
             let (state, tenant) = (state.clone(), tenant.clone());
-            jobs.spawn(async move { state.quotas.charge(&state, &tenant, "").await.is_ok() });
+            jobs.spawn(async move { state.quotas.charge(&tenant, "").await.is_ok() });
         }
         async { jobs.join_all().await.into_iter().filter(|ok| *ok).count() }
     };
@@ -300,7 +300,7 @@ async fn quota_refusals_of_one_minute_send_one_refill() {
         let mut jobs = tokio::task::JoinSet::new();
         for _ in 0..n {
             let (state, tenant) = (state.clone(), tenant.clone());
-            jobs.spawn(async move { state.quotas.charge(&state, &tenant, "").await });
+            jobs.spawn(async move { state.quotas.charge(&tenant, "").await });
         }
         jobs.join_all()
     };
@@ -424,9 +424,9 @@ async fn quota_changes_preserve_issued_grants_and_require_current_authority() {
     .execute(pool)
     .await
     .unwrap();
-    state.quotas.charge(state, &tenant, "").await.unwrap();
+    state.quotas.charge(&tenant, "").await.unwrap();
     pool.close().await;
-    let e = state.quotas.charge(state, &tenant, "").await.unwrap_err();
+    let e = state.quotas.charge(&tenant, "").await.unwrap_err();
     use axum::response::IntoResponse;
     assert!(e.into_response().status().is_server_error());
 }
@@ -735,7 +735,9 @@ async fn quota_application_grants_follow_a_proved_key_and_issued_token() {
         assert_eq!(exchange(bad, body.clone()).await.0, 401);
     }
     assert_eq!(
-        crate::quotas::usage(&state, &tenant, None, crate::quotas::MINUTE)
+        state
+            .quotas
+            .usage(&tenant, None, crate::quotas::MINUTE)
             .await
             .unwrap()
             .used,
@@ -770,14 +772,18 @@ async fn quota_application_grants_follow_a_proved_key_and_issued_token() {
     }
     assert_eq!(exchange(key2, body2.clone()).await.0, 429);
     assert_eq!(
-        crate::quotas::usage(&state, &tenant, Some(id), crate::quotas::MINUTE)
+        state
+            .quotas
+            .usage(&tenant, Some(id), crate::quotas::MINUTE)
             .await
             .unwrap()
             .used,
         2
     );
     assert_eq!(
-        crate::quotas::usage(&state, &tenant, None, crate::quotas::MINUTE)
+        state
+            .quotas
+            .usage(&tenant, None, crate::quotas::MINUTE)
             .await
             .unwrap()
             .used,
@@ -819,7 +825,9 @@ async fn quota_application_grants_follow_a_proved_key_and_issued_token() {
     }
     for subject in [None, Some(id.as_str())] {
         assert_eq!(
-            crate::quotas::usage(&state, &tenant, subject, name)
+            state
+                .quotas
+                .usage(&tenant, subject, name)
                 .await
                 .unwrap()
                 .used,
@@ -947,7 +955,7 @@ async fn quota_latency_and_policy_read_on_a_quiet_tenant() {
         let mut times = Vec::new();
         for i in 0..410 {
             let now = std::time::Instant::now();
-            server.quotas.charge(server, &tenant, "").await.unwrap();
+            server.quotas.charge(&tenant, "").await.unwrap();
             if i >= 10 {
                 times.push(now.elapsed().as_nanos());
             }
@@ -959,29 +967,29 @@ async fn quota_latency_and_policy_read_on_a_quiet_tenant() {
         );
     }
     let other = format!("{tenant}-unset");
-    let off = crate::quotas::Quotas::default();
+    let off = crate::quotas::Quotas::new(
+        state.pg_pool().cloned(),
+        state.source_store().clone(),
+        state.fleet.clone(),
+    );
     off.configure(
         &AuthMode::Static(vec![("manager".into(), other.clone(), StaticRole::Mgmt)]),
         &crate::state::request_hash(b"manager"),
     )
     .unwrap();
-    off.charge(state, &other, "").await.unwrap();
+    off.charge(&other, "").await.unwrap();
     state.pg_pool().unwrap().close().await;
-    assert!(off.charge(state, &other, "").await.is_err());
+    assert!(off.charge(&other, "").await.is_err());
     assert!(
-        state.quotas.charge(state, &other, "").await.is_err(),
+        state.quotas.charge(&other, "").await.is_err(),
         "enabled process skipped an unconfigured tenant"
     );
-    assert!(
-        crate::quotas::usage(state, &other, None, crate::quotas::MINUTE)
-            .await
-            .is_err()
-    );
-    unconfigured
+    assert!(state
         .quotas
-        .charge(state, &tenant, "")
+        .usage(&other, None, crate::quotas::MINUTE)
         .await
-        .unwrap();
+        .is_err());
+    unconfigured.quotas.charge(&tenant, "").await.unwrap();
 }
 
 #[tokio::test]
@@ -1055,7 +1063,7 @@ async fn quota_byte_holds_cover_mismatches_duplicates_replacements_and_cleanup()
     let state = &states[0];
     let router = crate::rest::router(state.clone());
     let pool = state.pg_pool().unwrap();
-    let used = |name| crate::quotas::usage(state, &tenant, None, name);
+    let used = |name| state.quotas.usage(&tenant, None, name);
     set_bytes(&router, DAY, 12, 0).await;
     set_bytes(&router, STORED, 8, 0).await;
     for declared in [Some(2), Some(5)] {
@@ -1142,7 +1150,9 @@ async fn quota_byte_first_activation_preserves_existing_content() {
         "quota baseline for 10000 source rows took {:?}",
         started.elapsed()
     );
-    let usage = crate::quotas::usage(state, &tenant, None, crate::quotas::STORED)
+    let usage = state
+        .quotas
+        .usage(&tenant, None, crate::quotas::STORED)
         .await
         .unwrap();
     assert_eq!(usage.used, 110_000);
@@ -1200,14 +1210,13 @@ async fn quota_byte_lost_lease_is_fenced_and_a_new_day_keeps_its_allowance() {
         .await
         .unwrap();
     assert_eq!(
-        crate::quotas::usage(state, &tenant, None, DAY)
-            .await
-            .unwrap()
-            .used,
+        state.quotas.usage(&tenant, None, DAY).await.unwrap().used,
         0
     );
     assert_eq!(
-        crate::quotas::usage(state, &tenant, None, STORED)
+        state
+            .quotas
+            .usage(&tenant, None, STORED)
             .await
             .unwrap()
             .used,
@@ -1321,7 +1330,9 @@ async fn evidence_deadlines_release_the_quota_and_preserve_the_grant() {
         assert_eq!(state.download_disk.current.load(Relaxed), 0);
         assert_eq!(put(Body::from(CSV)).await.unwrap().status(), 204);
         assert_eq!(
-            crate::quotas::usage(state, &tenant, None, STORED)
+            state
+                .quotas
+                .usage(&tenant, None, STORED)
                 .await
                 .unwrap()
                 .used,
@@ -1341,7 +1352,7 @@ async fn quota_grant_commit_and_inline_replay_charge_each_artifact_once() {
         };
         let state = &states[0];
         let router = crate::rest::router(state.clone());
-        let used = |name| crate::quotas::usage(state, &tenant, None, name);
+        let used = |name| state.quotas.usage(&tenant, None, name);
         set_bytes(&router, DAY, 8192, 0).await;
         set_bytes(&router, STORED, 8192, 0).await;
         let mut m = manifest(2, &[]);
@@ -1454,10 +1465,7 @@ async fn quota_native_grpc_stream_refuses_before_retaining_excess_and_releases_c
             let details = status.get_error_details();
             assert_eq!(details.error_info().unwrap().metadata["quota"], DAY);
             assert_eq!(
-                crate::quotas::usage(state, &tenant, None, DAY)
-                    .await
-                    .unwrap()
-                    .used,
+                state.quotas.usage(&tenant, None, DAY).await.unwrap().used,
                 0
             );
         } else {
@@ -1473,7 +1481,9 @@ async fn quota_native_grpc_stream_refuses_before_retaining_excess_and_releases_c
                 5
             );
             assert_eq!(
-                crate::quotas::usage(state, &tenant, None, STORED)
+                state
+                    .quotas
+                    .usage(&tenant, None, STORED)
                     .await
                     .unwrap()
                     .used,
@@ -1542,10 +1552,7 @@ async fn quota_stream_retains_admission_when_both_windows_change() {
     );
     for name in [DAY, STORED] {
         assert_eq!(
-            crate::quotas::usage(state, &tenant, None, name)
-                .await
-                .unwrap()
-                .used,
+            state.quotas.usage(&tenant, None, name).await.unwrap().used,
             0,
             "outstanding reservations are not committed use"
         );
@@ -1571,19 +1578,12 @@ async fn quota_stream_retains_admission_when_both_windows_change() {
     assert_eq!(upload.await.unwrap().unwrap().status(), 200);
     for (name, expected) in [(MINUTE, 0), (DAY, 0), (STORED, 4)] {
         assert_eq!(
-            crate::quotas::usage(state, &tenant, None, name)
-                .await
-                .unwrap()
-                .used,
+            state.quotas.usage(&tenant, None, name).await.unwrap().used,
             expected
         );
     }
-    states[1]
-        .quotas
-        .charge(&states[1], &tenant, "")
-        .await
-        .unwrap();
-    assert!(state.quotas.charge(state, &tenant, "").await.is_err());
+    states[1].quotas.charge(&tenant, "").await.unwrap();
+    assert!(state.quotas.charge(&tenant, "").await.is_err());
 }
 
 #[tokio::test]

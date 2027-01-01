@@ -231,7 +231,7 @@ async fn a_replica_out_of_contact_counts_requests_it_has_no_setting_for() {
     // Without the database nobody knows whether the tenant has a quota.
     b.fleet.age_contact(Duration::from_secs(GONE as u64));
     b.pg_pool().unwrap().close().await;
-    let refused = b.quotas.charge(&b, &tenant, "").await;
+    let refused = b.quotas.charge(&tenant, "").await;
     assert!(
         matches!(refused, Err(crate::quotas::Refusal::Failure(_))),
         "{refused:?}"
@@ -290,7 +290,7 @@ async fn a_replica_out_of_contact_counts_daily_and_stored_bytes() {
     beat(&a).await.unwrap();
     set_bytes(&on_a, STORED, 8, 0).await;
     set_bytes(&on_a, DAY, 11, 0).await;
-    let used = |name| crate::quotas::usage(&a, &tenant, None, name);
+    let used = |name| a.quotas.usage(&tenant, None, name);
     assert_eq!(used(STORED).await.unwrap().used, 4);
     assert_eq!(used(DAY).await.unwrap().used, 4);
     // Both byte quotas count and refuse on B.

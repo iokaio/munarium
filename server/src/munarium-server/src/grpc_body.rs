@@ -509,7 +509,7 @@ pub async fn bridge(
                 .ok_or_else(|| Status::invalid_argument("missing tenant"))?;
             body_access::platform(state, peer.as_ref(), tenant, route, method)
                 .map_err(grpc_api::refusal)?;
-            if let Err(e) = state.quotas.charge(state, tenant, "").await {
+            if let Err(e) = state.quotas.charge(tenant, "").await {
                 return Err(e.status().await);
             }
         } else {

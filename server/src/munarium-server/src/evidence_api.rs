@@ -381,15 +381,16 @@ pub async fn op_put_bytes(
     let ticket = munarium_store_pg::quota::current();
     ready.finish().await?;
     if let Some(ticket) = ticket {
-        crate::quotas::bytes::finish_grant(
-            state,
-            tenant,
-            evidence_id,
-            &artifact.manifest.artifact_hash,
-            artifact.manifest.bytes_len,
-            ticket,
-        )
-        .await?;
+        state
+            .quotas
+            .finish_grant(
+                tenant,
+                evidence_id,
+                &artifact.manifest.artifact_hash,
+                artifact.manifest.bytes_len,
+                ticket,
+            )
+            .await?;
     }
     Ok(())
 }

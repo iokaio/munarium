@@ -10134,7 +10134,9 @@ async fn audit_set_pg_trace_clearance_and_activity() {
             assert_eq!(invocations().await.unwrap(), prior + 5);
         }
         assert_eq!(
-            crate::quotas::usage(&state, &tenant, None, crate::quotas::MINUTE)
+            state
+                .quotas
+                .usage(&tenant, None, crate::quotas::MINUTE)
                 .await
                 .unwrap()
                 .used,

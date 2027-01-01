@@ -225,7 +225,7 @@ pub struct AppState {
     /// control reserve, which is the whole ceiling by default, beside the
     /// reserve and the opt-in heavy bound.
     pub admission: crate::admission::Admission,
-    pub(crate) quotas: crate::quotas::Quotas,
+    pub(crate) quotas: Arc<crate::quotas::Quotas>,
     pub memory: Arc<crate::body_budget::Budget>,
     /// Audit records from the start of their requests until they are written.
     /// A pool of its own, so that neither side can use up the other.
@@ -251,7 +251,7 @@ pub struct AppState {
     /// This process's replica identity and deployment environment: the scope
     /// of its heartbeat and of the console fleet mode (ClearView SCALE-3 and
     /// LOGIN1, `replica_fleet.rs`).
-    pub fleet: crate::replica_fleet::FleetIdentity,
+    pub fleet: Arc<crate::replica_fleet::FleetIdentity>,
     /// The opt-in MCP endpoint (ClearView A1-A9): settings, the per-replica
     /// concurrency bound and, in tests, admission fault injection. With
     /// `MUNARIUM_MCP` unset nothing reads it beyond the router's switch.
@@ -1296,7 +1296,12 @@ impl AppState {
         .map_err(KernelError::InvalidInput)?;
         let mut sessions = crate::console_sessions::ConsoleSessions::new(console);
         sessions.proxy = proxy;
-        let fleet = crate::replica_fleet::FleetIdentity::from_env();
+        let fleet = Arc::new(crate::replica_fleet::FleetIdentity::from_env());
+        let quotas = Arc::new(crate::quotas::Quotas::new(
+            ledger.pg_pool().cloned(),
+            documents.sources.clone(),
+            fleet.clone(),
+        ));
         // Two v4 UUIDs (244 random bits), here as in migration 0136.
         let boot_secret = match ledger.pg_pool() {
             Some(pool) => munarium_store_pg::form_key::load(pool).await?,
@@ -1326,7 +1331,7 @@ impl AppState {
             workers,
             sizing: Default::default(),
             installation,
-            quotas: Default::default(),
+            quotas,
             platform,
             matrix,
             audit_bytes: crate::reports_api::configured_audit_bytes()?,

@@ -792,7 +792,7 @@ impl<'a> VerifiedKey<'a> {
         (sqlx::Transaction<'static, sqlx::Postgres>, Current),
         crate::quotas::Refusal,
     > {
-        state.quotas.charge(state, self.tenant, self.app).await?;
+        state.quotas.charge(self.tenant, self.app).await?;
         let db = pool(state)?;
         let mut tx = db.begin().await.map_err(storage("begin_exchange"))?;
         let row = match lock_registration(&mut tx, self.tenant, self.app).await {
