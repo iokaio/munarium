@@ -687,7 +687,11 @@ pub(crate) async fn check_promotion(
               WHERE r.environment_id = $1 AND r.tenant_id = $2
                 AND r.index_version_id = $3 AND r.artifact_id = $4
                 AND r.residency_state = 'open'
-                AND r.last_seen_at > now() - make_interval(secs => $5)
+                AND CASE WHEN n.residency_boot IS NULL OR n.residency_confirmed_at IS DISTINCT FROM n.last_seen_at
+                         THEN r.last_seen_at > now() - make_interval(secs => $5)
+                         ELSE r.residency_boot = n.residency_boot AND
+                              n.residency_confirmed_at > now() - make_interval(secs => $5)
+                    END
                 AND n.plane = $6 AND n.deployment_revision = $7",
         )
         .bind(&env)

@@ -24,7 +24,6 @@ dashboard/inventory.rs 1
 dashboard/mcp.rs 1
 dashboard/settings/stored.rs 3
 datastore_builds.rs 3
-datastore_serving.rs 3
 evidence_reads.rs 3
 governance_api.rs 5
 inference.rs 12

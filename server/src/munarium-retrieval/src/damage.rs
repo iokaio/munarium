@@ -423,25 +423,35 @@ impl DamageContext {
             .collect();
         let admissions = self.ledger.admit_all(&pins).await?;
         for (source, admission) in sources.iter().zip(&admissions) {
-            if admission.blocked_by.is_some() {
-                continue;
-            }
-            let key = &source.key;
-            let mut isolated = self.guard.isolated();
-            if let Some(at) = isolated.get_mut(key) {
-                if release_after_clearance(at, admission.generation) {
-                    // The pin was blocked and then cleared after this replica
-                    // isolated its copy. Discard the quarantined copy so the
-                    // next hydration re-fetches and re-verifies it against
-                    // the trusted pin; never trust the old local bytes.
-                    isolated.remove(key);
-                    cache.clear_quarantine(key);
-                    let _ = cache.evict(key);
-                    l0.remove(key);
-                }
-            }
+            self.apply_clearance(&source.key, admission, cache, l0);
         }
         Ok(admissions)
+    }
+
+    /// Apply the same clearance when the warmer read this pin with its binding.
+    pub fn apply_clearance(
+        &self,
+        key: &ArtifactCacheKey,
+        admission: &PinAdmission,
+        cache: &L1Cache,
+        l0: &L0Cache,
+    ) {
+        if admission.blocked_by.is_some() {
+            return;
+        }
+        let mut isolated = self.guard.isolated();
+        if let Some(at) = isolated.get_mut(key) {
+            if release_after_clearance(at, admission.generation) {
+                // The pin was blocked and then cleared after this replica
+                // isolated its copy. Discard the quarantined copy so the
+                // next hydration re-fetches and re-verifies it against
+                // the trusted pin; never trust the old local bytes.
+                isolated.remove(key);
+                cache.clear_quarantine(key);
+                let _ = cache.evict(key);
+                l0.remove(key);
+            }
+        }
     }
 
     /// The first local integrity failure for `key`: isolate the copy,

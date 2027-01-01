@@ -1309,3 +1309,243 @@ async fn the_verifier_key_commands_enroll_and_revoke_without_exposing_the_key() 
         assert!(run(bad.clone()).await.is_err(), "{bad:?}");
     }
 }
+
+async fn select_for_warmer(f: &Fleet, count: i32) {
+    let pool = f.pool();
+    for i in 0..count {
+        let version = if i == 0 {
+            f.version.clone()
+        } else {
+            format!("idx2-copy-{i}")
+        };
+        let collection = format!("warm-{i}");
+        sqlx::query("INSERT INTO index_versions (tenant_id,id,collection_id,shape_ref,manifest,active,activated_at)
+            VALUES ($1,$2,$3,'para','{}',true,now()) ON CONFLICT DO NOTHING")
+            .bind(&f.tenant).bind(&version).bind(&collection).execute(&pool).await.unwrap();
+        if i != 0 {
+            // Bind identical immutable bytes under a different logical version.
+            sqlx::query(
+                "INSERT INTO index_artifacts
+               SELECT (jsonb_populate_record(NULL::index_artifacts,
+                   to_jsonb(a) || jsonb_build_object('index_version_id',$3::text))).*
+               FROM index_artifacts a WHERE tenant_id=$1 AND index_version_id=$2",
+            )
+            .bind(&f.tenant)
+            .bind(&f.version)
+            .bind(&version)
+            .execute(&pool)
+            .await
+            .unwrap();
+            ArtifactCatalog::new(pool.clone(), &f.tenant)
+                .bind_new(&version, BindingSlot::Serving, &f.artifact, "warmer", None)
+                .await
+                .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO retrieval_rollout(tenant_id,scope_kind,scope_id,serving,changed_by)
+              VALUES ($1,'collection',$2,'datastore','warmer') ON CONFLICT DO NOTHING",
+        )
+        .bind(&f.tenant)
+        .bind(&collection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn warmer_observes_binding_and_fleet_block_on_next_pass() {
+    use crate::datastore_serving::{warm_once, Warmer};
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let f = Fleet::new(url, "warm-binding").await;
+    let replica = f.replica("warm-binding", DamageMode::Enforce).await;
+    let pool = f.pool();
+    let mut warmer = Warmer::default();
+    select_for_warmer(&f, 1).await;
+    warm_once(&f.state, &replica.parts, &mut warmer)
+        .await
+        .unwrap();
+    assert!(f.state.datastore_readiness().admits());
+    sqlx::query("UPDATE index_artifact_bindings SET slot='staged' WHERE tenant_id=$1 AND index_version_id=$2")
+        .bind(&f.tenant).bind(&f.version).execute(&pool).await.unwrap();
+    warm_once(&f.state, &replica.parts, &mut warmer)
+        .await
+        .unwrap();
+    assert!(!f.state.datastore_readiness().admits());
+    assert!(f.state.datastore_readiness().blocking()[0].ends_with("no-serving-binding"));
+    sqlx::query("UPDATE index_artifact_bindings SET slot='serving' WHERE tenant_id=$1 AND index_version_id=$2")
+        .bind(&f.tenant).bind(&f.version).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO artifact_integrity_pins(tenant_id,index_version_id,artifact_id,generation,state,active_incident_id)
+        VALUES($1,$2,$3,1,'blocked','test-block')")
+        .bind(&f.tenant).bind(&f.version).bind(&f.artifact).execute(&pool).await.unwrap();
+    warm_once(&f.state, &replica.parts, &mut warmer)
+        .await
+        .unwrap();
+    assert!(
+        f.state.datastore_readiness().admits(),
+        "a fleet block refuses only that pin"
+    );
+    assert_eq!(sqlx::query_scalar::<_,String>("SELECT residency_state FROM index_artifact_residency_snapshots WHERE tenant_id=$1 AND index_version_id=$2")
+        .bind(&f.tenant).bind(&f.version).fetch_one(&pool).await.unwrap(), "blocked");
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL with pg_stat_statements preloaded"]
+async fn warmer_unchanged_work_is_constant_and_only_updates_the_node() {
+    use crate::datastore_serving::{warm_once, Warmer};
+    let (_guard, url) = crate::quota_tests::isolated_database()
+        .await
+        .expect("postgres");
+    let f = Fleet::new(url, "warm-count").await;
+    let replica = f.replica("warm-count", DamageMode::Enforce).await;
+    let pool = f.pool();
+    sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut warmer = Warmer::default();
+    let mut counts = Vec::new();
+    for count in [1, 16] {
+        select_for_warmer(&f, count).await;
+        warm_once(&f.state, &replica.parts, &mut warmer)
+            .await
+            .unwrap();
+        assert!(f.state.datastore_readiness().admits());
+        let sample = || async {
+            sqlx::query_as::<_, (Vec<String>, String, i64)>(
+                "SELECT ARRAY(SELECT xmin::text FROM index_artifact_residency_snapshots
+                     WHERE tenant_id=$1 AND residency_state='open' ORDER BY index_version_id),
+                     (SELECT xmin::text FROM retrieval_node_snapshots WHERE node_id=$2),
+                     (SELECT sum(calls)::bigint FROM pg_stat_statements
+                      WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+                        AND toplevel AND query NOT LIKE '%pg_stat_statements%')",
+            )
+            .bind(&f.tenant)
+            .bind(&f.state.config.instance_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let before = sample().await;
+        assert_eq!(before.0.len(), count as usize);
+        warm_once(&f.state, &replica.parts, &mut warmer)
+            .await
+            .unwrap();
+        let after = sample().await;
+        assert_eq!(before.0, after.0, "unchanged residency was rewritten");
+        assert_ne!(before.1, after.1, "node was not confirmed");
+        counts.push(after.2 - before.2);
+    }
+    println!("warmer statements for 1 and 16 collections: {counts:?}");
+    assert!((2..=5).contains(&counts[0]));
+    assert_eq!(counts[0], counts[1]);
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL and MUNARIUM_DATASTORE_LOCAL_ROOT"]
+async fn warmer_promotion_requires_a_current_report_from_the_same_process() {
+    use crate::datastore_builds::check_promotion;
+    use munarium_store_pg::warmer::{Heartbeat, Observation};
+    let (_guard, url) = crate::quota_tests::isolated_database()
+        .await
+        .expect("postgres");
+    let f = Fleet::new(url, "warm-promotion").await;
+    let pool = f.pool();
+    ArtifactCatalog::new(pool.clone(), &f.tenant)
+        .bind_new(&f.version, BindingSlot::Staged, &f.artifact, "warmer", None)
+        .await
+        .unwrap();
+    let environment = f.state.deployment_environment_id();
+    let mut heartbeat = Heartbeat {
+        environment: &environment,
+        node: "one",
+        plane: "rest".into(),
+        revision: "test".into(),
+        mode: "datastore",
+        engines: vec!["tantivy".into()],
+        admission: "ready",
+        blocking: vec![],
+        used: 1,
+        boot: uuid::Uuid::new_v4(),
+        stale_after: crate::storage_api::STALE_AFTER_SECS as f64,
+    };
+    sqlx::query(
+        "INSERT INTO retrieval_plane_expectations(environment_id,plane,deployment_revision,
+        minimum_fresh_nodes,minimum_open_nodes,required_mode,actor)
+        VALUES($1,'rest','test',1,1,'datastore','test')",
+    )
+    .bind(&environment)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Keep the fresh-node gate satisfied while the staged proof expires.
+    heartbeat.node = "two";
+    heartbeat.publish(&pool, Some(&[])).await.unwrap();
+    heartbeat.node = "one";
+    heartbeat.boot = uuid::Uuid::new_v4();
+    let open = [Observation {
+        tenant: f.tenant.clone(),
+        version: f.version.clone(),
+        artifact: f.artifact.clone(),
+        engine: "tantivy".into(),
+        state: "open",
+        bytes: Some(1),
+    }];
+    let promote = || check_promotion(&f.state, &f.tenant, &f.version);
+    heartbeat.publish(&pool, Some(&open)).await.unwrap();
+    promote().await.unwrap();
+    heartbeat.boot = uuid::Uuid::new_v4();
+    assert!(heartbeat.publish(&pool, None).await.is_err());
+    heartbeat.publish(&pool, Some(&[])).await.unwrap();
+    assert!(promote()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("staged candidate open"));
+    heartbeat.publish(&pool, Some(&open)).await.unwrap();
+    sqlx::query(
+        "UPDATE retrieval_node_snapshots SET last_seen_at=now()-interval '1 hour',
+        residency_confirmed_at=now()-interval '1 hour' WHERE environment_id=$1 AND node_id='one'",
+    )
+    .bind(&environment)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(promote()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("staged candidate open"));
+    heartbeat.publish(&pool, None).await.unwrap();
+    promote().await.unwrap();
+    sqlx::query(
+        "INSERT INTO retrieval_node_snapshots(environment_id,node_id,plane,deployment_revision,
+         retrieval_mode,format_min,format_max,admission_state,started_at)
+         VALUES($1,'old','rest','old','datastore',1,1,'ready',now())",
+    )
+    .bind(&environment)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE index_artifact_residency_snapshots SET last_seen_at=now()-interval '1 hour'
+          WHERE environment_id=$1 AND tenant_id=$2",
+    )
+    .bind(&environment)
+    .bind(&f.tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+    heartbeat.publish(&pool, None).await.unwrap();
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT last_seen_at > now()-interval '1 minute'
+          FROM index_artifact_residency_snapshots WHERE environment_id=$1 AND tenant_id=$2"
+    )
+    .bind(&environment)
+    .bind(&f.tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap());
+}

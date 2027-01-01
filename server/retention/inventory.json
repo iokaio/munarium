@@ -2478,14 +2478,17 @@
         "hydrate_queued": "int",
         "build_active": "int",
         "started_at": "timestamptz",
-        "last_seen_at": "timestamptz"
+        "last_seen_at": "timestamptz",
+        "residency_boot": "uuid",
+        "residency_confirmed_at": "timestamptz"
       },
       "content": "Cache/work counters, hashed scope keys and process metadata; no intended source/query text.",
       "json_content": {},
       "owner": "Deployment/environment operator; tenant ids in residency rows remain separately scoped.",
       "policy": "catalog",
       "origins": [
-        "src/munarium-store-pg/migrations/0026_index_artifacts.sql"
+        "src/munarium-store-pg/migrations/0026_index_artifacts.sql",
+        "src/munarium-store-pg/migrations/0157_warmer.sql"
       ]
     },
     "index_artifact_residency_snapshots": {
@@ -2502,14 +2505,16 @@
         "pin_count": "int",
         "last_access_at": "timestamptz",
         "last_verified_at": "timestamptz",
-        "last_seen_at": "timestamptz"
+        "last_seen_at": "timestamptz",
+        "residency_boot": "uuid"
       },
       "content": "Lagging node residency/open/pin metadata; dropping it would not delete files.",
       "json_content": {},
       "owner": "Deployment/environment operator; tenant ids in residency rows remain separately scoped.",
       "policy": "catalog",
       "origins": [
-        "src/munarium-store-pg/migrations/0026_index_artifacts.sql"
+        "src/munarium-store-pg/migrations/0026_index_artifacts.sql",
+        "src/munarium-store-pg/migrations/0157_warmer.sql"
       ]
     },
     "index_artifact_parts": {
