@@ -143,7 +143,7 @@ async fn accept_loop(
                 ) {
                     // As axum does for a plain listener, for example at the
                     // open file limit.
-                    eprintln!("Lens accept failed");
+                    crate::output::diagnostic("Lens accept failed\n");
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
                 continue;

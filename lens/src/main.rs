@@ -33,7 +33,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(not(unix))]
         if tokio::signal::ctrl_c().await.is_err() {
-            eprintln!("shutdown signal unavailable");
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr().lock(), "shutdown signal unavailable");
         }
     })
     .await?;

@@ -172,7 +172,6 @@ pub(crate) async fn http(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    use std::io::Write;
     let context = Context::read(req.headers(), trust);
     let mut response = next.run(req).await;
     context.write(response.headers_mut());
@@ -180,15 +179,14 @@ pub(crate) async fn http(
         .link
         .map(|id| format!(" link.trace_id={id}"))
         .unwrap_or_default();
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "Lens request_id={} trace_id={} span_id={}{} status={}",
+    crate::output::diagnostic(&format!(
+        "Lens request_id={} trace_id={} span_id={}{} status={}\n",
         context.request_id,
         context.trace_id,
         context.span_id,
         link,
         response.status().as_u16()
-    );
+    ));
     response
 }
 

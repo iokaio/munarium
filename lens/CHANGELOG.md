@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Lens writes a request line to standard error with the request ID, trace
+  ID, span ID and status. A slow reader can lose lines from the 1 MiB
+  queue. The oldest waiting lines go first. The service reports the loss
+  on recovery and in `munarium_lens_log_dropped_lines_total` at `GET /metrics`.
+
 - Lens now serves [stage metrics](docs/operations/serving.md#stage-metrics)
   at `GET /metrics`. Scrapers need the service bearer when configured.
   Older Lens versions return 404.

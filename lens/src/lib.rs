@@ -18,6 +18,15 @@ use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
+// Startup errors bypass the request queue. A closed diagnostic stream
+// must not turn a message into a panic.
+macro_rules! startup_line {
+    ($($part:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(io::stderr().lock(), $($part)*);
+    }};
+}
+
 mod admission;
 mod backend;
 mod config;
@@ -26,6 +35,7 @@ mod gte;
 #[cfg(feature = "gte")]
 mod manifest;
 mod metrics;
+mod output;
 mod reference;
 mod service_auth;
 mod tls;
@@ -144,7 +154,7 @@ fn valid_scores(scores: &[f32], count: usize) -> bool {
 /// Log a content-free load failure category for a stage.
 #[cfg(feature = "gte")]
 fn load_failed(stage: &str, error: manifest::ArtifactError) {
-    eprintln!("Lens {stage} stage did not load: {error}");
+    startup_line!("Lens {stage} stage did not load: {error}");
 }
 
 #[cfg(feature = "gte")]
@@ -171,7 +181,7 @@ fn load_gte(config: &Config, embedding: bool, device: Device) -> Option<Arc<gte:
         } else {
             ("cuda", "f16")
         };
-        eprintln!("Lens {stage} stage: {device_name} requires {precision} artifacts");
+        startup_line!("Lens {stage} stage: {device_name} requires {precision} artifacts");
         return None;
     }
     let model = gte::Gte::load(
@@ -183,7 +193,7 @@ fn load_gte(config: &Config, embedding: bool, device: Device) -> Option<Arc<gte:
     )
     .map_err(|error| load_failed(stage, error))
     .ok()?;
-    eprintln!(
+    startup_line!(
         "Lens {stage} precision: {}",
         if device == Device::Cpu { "int8" } else { "f16" }
     );
@@ -200,7 +210,7 @@ impl AppState {
         #[cfg(not(feature = "gte"))]
         let selected_device = config.device.resolve(|| false);
         if selected_device.is_none() {
-            eprintln!("Lens device selection failed");
+            startup_line!("Lens device selection failed");
             return Self {
                 embedding: if config.embedding == StageBackend::Disabled {
                     StageState::Disabled
@@ -216,7 +226,7 @@ impl AppState {
             };
         }
         let selected_device = selected_device.expect("selection was checked above");
-        eprintln!(
+        startup_line!(
             "Lens selected device: {}",
             match selected_device {
                 Device::Cpu => "cpu",
@@ -225,7 +235,7 @@ impl AppState {
             }
         );
         if selected_device == Device::Cuda {
-            eprintln!("Lens CUDA provider verified; ONNX Runtime may place graph nodes on CPU");
+            startup_line!("Lens CUDA provider verified; ONNX Runtime may place graph nodes on CPU");
         }
         #[cfg(feature = "gte")]
         let load_selected_gte = |embedding| load_gte(config, embedding, selected_device);
@@ -746,15 +756,16 @@ pub async fn serve_with_transport(
     }
     match &transport.kind {
         TransportKind::Plain => {
-            eprintln!(
+            startup_line!(
                 "Lens warning: TLS is disabled (LENS_TLS=disabled); the listener serves plain HTTP"
             );
-            eprintln!("Lens listening on {address} over plain HTTP");
+            startup_line!("Lens listening on {address} over plain HTTP");
         }
-        TransportKind::Tls(_) => eprintln!("Lens listening on {address} over TLS"),
+        TransportKind::Tls(_) => startup_line!("Lens listening on {address} over TLS"),
     }
     let owned = config.clone();
     let (publish, loading) = tokio::sync::watch::channel(None);
+    let _drain = output::Drain;
     let app = loading_router(
         loading,
         config.limits.max_body_bytes,
@@ -770,13 +781,14 @@ pub async fn serve_with_transport(
             ("embedding", state.embedding.label()),
             ("reranking", state.reranking.label()),
         ] {
-            eprintln!("Lens {stage} stage: {state}");
+            startup_line!("Lens {stage} stage: {state}");
         }
         for (_, identity) in state.identities() {
             if !identity.retrieval_model {
-                eprintln!(
+                startup_line!(
                     "Lens serves {} from the {} backend, which is not a retrieval model",
-                    identity.model, identity.backend
+                    identity.model,
+                    identity.backend
                 );
             }
         }

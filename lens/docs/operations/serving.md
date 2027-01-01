@@ -38,9 +38,17 @@ reach the listener can scrape it. Keep the listener private. Older Lens
 versions return 404. A missing or invalid bearer returns 401.
 
 Lens serves Prometheus text 0.0.4 without acquiring an execution slot.
-A scrape during model loading can return 200 with no samples. Once probes
-finish, only ready stages appear. The sole label is `stage`, with values
-`embedding` and `reranking`. Counters start at zero and reset on restart.
+The process counter `munarium_lens_log_dropped_lines_total` has no labels
+and is available during model loading. Each completed HTTP request writes
+a line to standard error with its request ID, trace ID, span ID and status.
+If the reader falls behind, the 1 MiB queue discards the oldest waiting
+lines first. A line larger than the queue is dropped whole. The counter
+includes lines lost to write errors. A recovery message reports the gap
+and the cumulative count. Shutdown waits up to 250 ms for queued lines.
+
+Once probes finish, the following counters appear for each ready stage.
+Their sole label is `stage`, with values `embedding` and `reranking`.
+Counters start at zero and reset on restart.
 
 | Counter | What it measures |
 |---|---|

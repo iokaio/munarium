@@ -47,6 +47,14 @@ fn ready_metrics<B: ?Sized>(stage: &StageState<B>) -> Option<&Metrics> {
 
 pub(crate) async fn scrape(State(loading): State<Loading>) -> impl IntoResponse {
     let mut text = String::new();
+    text.push_str("# HELP munarium_lens_log_dropped_lines_total Log lines discarded by the queue or lost on output since process start.\n");
+    text.push_str("# TYPE munarium_lens_log_dropped_lines_total counter\n");
+    writeln!(
+        text,
+        "munarium_lens_log_dropped_lines_total {}",
+        crate::output::dropped()
+    )
+    .unwrap();
     let state = loading.borrow().clone();
     if let Some(state) = state {
         let stages = [

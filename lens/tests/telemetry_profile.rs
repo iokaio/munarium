@@ -57,6 +57,19 @@ async fn requests() {
     let text = &metrics.body;
     assert!([KEY, DOC, QUERY, USER].iter().all(|s| !text.contains(s)));
     let samples: Vec<_> = text.lines().filter(|line| !line.starts_with('#')).collect();
+    assert!(text.contains("# TYPE munarium_lens_log_dropped_lines_total counter\n"));
+    assert_eq!(
+        samples
+            .iter()
+            .filter(|s| s.starts_with("munarium_lens_log_dropped_lines_total"))
+            .count(),
+        1
+    );
+    assert!(samples.contains(&"munarium_lens_log_dropped_lines_total 0"));
+    let samples: Vec<_> = samples
+        .into_iter()
+        .filter(|s| *s != "munarium_lens_log_dropped_lines_total 0")
+        .collect();
     assert!(!samples.is_empty());
     profile::verify(
         "lens",
