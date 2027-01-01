@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Behavior change:** requesting sync of a landing source that names a
+  class-specific credential now returns HTTP 403 `policy_delegation_unavailable`
+  and queues no job. Such a sync used to be accepted and then failed in
+  the worker.
+
 - [Inline seals](docs/guides/mode-b-query.md#raising-the-inline-seal-limit)
   now accept a deployment limit of 1 to 8 MiB of canonical CSV. The
   default stays at 1 MiB. Upgrade Server first. An oversized result

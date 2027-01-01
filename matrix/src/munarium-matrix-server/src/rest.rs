@@ -1521,6 +1521,9 @@ async fn enqueue_sync_inner(
 
     crate::roles::require_single_sync_destination(&source.spec.authorization)?;
     let classes = munarium_matrix_workers::resolve_classes(&source.spec.authorization)?;
+    for class in &classes {
+        crate::runtime::check_landing_principal(&source, class)?;
+    }
     let mut jobs = Vec::new();
     for class in &classes {
         jobs.push(

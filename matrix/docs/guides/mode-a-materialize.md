@@ -74,6 +74,13 @@ lacking the row.
 
 ## Materializing a filesystem export
 
+The [ClearView examples](../../fixtures/clearview/README.md) exercise the
+worker directly. The service cannot bind a landing export to a class
+credential. Even with one class and a read-only mount, requesting sync of
+these assets returns HTTP 403 (`policy_delegation_unavailable`) without
+queueing a job. Do not remove the class or substitute source-native policy.
+For the direct tests, provide the worker with the correct isolated export.
+
 Publish an immutable CSV or JSONL export and its manifest together. Declare
 stable keys, column types, a distinct `snapshotId` for each revision, and a
 SHA-256 for each file. Configure one landing DataSource and one authorization
@@ -83,7 +90,8 @@ Matrix uses the configured export for the whole run. Class labels describe
 the source and destination boundary, and the adapter provides no per-document
 ACL evaluation or synchronization.
 
-Set `MUNARIUM_MATRIX_FILE_ROOT` to the read-only export mount. With
+For service operations that open the adapter, set
+`MUNARIUM_MATRIX_FILE_ROOT` to the read-only export mount. With
 `connection.store: file`, specify `connection.manifest` relative to the root
 and use root-relative paths inside the manifest. For example, a manifest at
 `exports/manifest.json` can name `exports/rows.csv`. File `connection.prefix`

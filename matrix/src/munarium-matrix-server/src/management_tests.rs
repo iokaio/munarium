@@ -643,6 +643,38 @@ async fn remove(store: &MatrixStore, tenants: &[&str]) {
     }
 }
 
+#[tokio::test]
+#[ignore = "needs MUNARIUM_MATRIX_TEST_DATABASE_URL for a disposable PostgreSQL database"]
+async fn landing_class_credential_is_refused_before_enqueue() {
+    let store = store().await;
+    let tenant = format!("landing-{}", uuid::Uuid::new_v4().simple());
+    let state = AppState::new(config(Role::All, tokens(&tenant)), store.clone());
+    let yaml = include_str!("../../../fixtures/clearview/landing/public.source.yaml");
+    let asset = munarium_matrix_types::parse_asset(yaml).unwrap();
+    store.apply_asset(&tenant, &asset, yaml).await.unwrap();
+
+    let req = Request::post("/v1/datasources/allotments-public/sync")
+        .header("authorization", format!("Bearer {RW}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = crate::rest::router(state.clone())
+        .oneshot(req)
+        .await
+        .unwrap();
+    let (status, jobs) = get(state, "/v1/jobs", Some(MGMT)).await;
+    remove(&store, &[&tenant]).await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let bytes = axum::body::to_bytes(response.into_body(), 8192)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["refusal"]["code"], "policy_delegation_unavailable");
+    assert!(body["detail"].as_str().unwrap().contains("landing"));
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(jobs["jobs"], serde_json::json!([]));
+}
+
 /// The jobs list and the reports, for one tenant, with another tenant's rows
 /// in the same tables. Rows are removed whether the body passes or panics:
 /// a queued job left behind would be claimed by another test's worker.

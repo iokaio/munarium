@@ -119,7 +119,7 @@ for history, authorization and immutable-path limits.
 |---|---|
 | `POST /v1/datasources/{name}/probe` | Check reachability using the DataSource principal. A refusal is an **answer** here — `reachable: false` with a typed reason — not a 5xx. |
 | `POST /v1/datasources/{name}/introspect` | Prove the role posture and read the schema as the DataSource principal sees it. Refuses a superuser, an owner, or a role holding DML. Add `?draft=contract` to seed a contract draft from that schema. |
-| `POST /v1/datasources/{name}/sync` | **Enqueue** a materialization run for a single-class source. Multi-class sources are refused when distinct destinations cannot be verified. |
+| `POST /v1/datasources/{name}/sync` | **Enqueue** a materialization run for a single-class source. Multi-class sources are refused when distinct destinations cannot be verified. A landing source with a class-specific credential returns 403 `policy_delegation_unavailable` before enqueue, even if asset registration succeeded. |
 | `POST /v1/datasources/{name}/planner/ask` | Ask a [conversational planner](planner.md). Executes nothing. |
 
 `/healthdata` reports **registration, not connectivity**. Probing every source

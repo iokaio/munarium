@@ -302,7 +302,7 @@ The core runtime opens `adapter: landing` for immutable CSV and JSONL exports.
 For `connection.store: file` (default), give the worker read access to the
 export under `MUNARIUM_MATRIX_FILE_ROOT`. Set `connection.manifest` and the
 manifest's file paths relative to that root. See the
-[filesystem example](../../fixtures/clearview/landing/public.source.yaml).
+[direct worker fixtures](../../fixtures/clearview/README.md).
 
 For `connection.store: az` (also `azure`), set `account`, `container`, optional
 `prefix`, and `manifest` (default `manifest.json`). The Azure manifest and
@@ -324,10 +324,13 @@ generate deletion events for rows missing from it. MySQL and SQL Server
 watermark reads likewise cannot detect deletions. PostgreSQL deletion detection
 requires its CDC path.
 
-Landing supports per-class principals with separate exports and class
-destinations. Source-native policy delegation is unavailable. Filesystem and
-storage permissions govern who can open each export. The adapter has no
-per-document ACL mapping or denial propagation.
+The direct worker tests isolate each class with its own export and
+destination. The service cannot bind a class-specific credential to a file
+mount or Azure process identity. Requesting sync with such a credential
+returns `policy_delegation_unavailable` before enqueue. Registering an asset
+does not check this binding. An export cannot enforce source-native policy,
+so changing the strategy to `source_native` cannot provide that isolation.
+The adapter has no per-document ACL mapping or denial propagation.
 
 The ClearView filesystem scenarios cover the Mode A worker through upload and
 count sealing against a recording peer. They exercise retry after partial

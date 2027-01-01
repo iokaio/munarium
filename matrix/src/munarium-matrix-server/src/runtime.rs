@@ -516,10 +516,25 @@ fn open_cosmos_for_class<E>(
     )
 }
 
+/// Check this before scheduling and again when opening the adapter. An export
+/// mount belongs to the process and cannot select a class-specific identity.
+pub(crate) fn check_landing_principal(
+    source: &DataSourceDoc,
+    class: &munarium_matrix_workers::ResolvedClass,
+) -> Result<(), Refusal> {
+    if source.spec.adapter == AdapterKind::Landing && class.credential_ref.is_some() {
+        return Err(Refusal::policy_delegation_unavailable(
+            "the landing adapter cannot bind a class-specific credential for sync",
+        ));
+    }
+    Ok(())
+}
+
 fn source_for_class(
     source: &DataSourceDoc,
     class: &munarium_matrix_workers::ResolvedClass,
 ) -> Result<DataSourceDoc, Refusal> {
+    check_landing_principal(source, class)?;
     let mut connection_source = source.clone();
     if let Some(reference) = &class.credential_ref {
         match source.spec.adapter {
