@@ -26,6 +26,14 @@ credentials count against the tenant only.
    running. A process that finds active values for tenants outside its
    configuration refuses startup.
 
+If a missing operator prevents startup, restore the operator selection
+on every replica, restart the replicas and clear the affected tenant's
+limits before removing its operator again.
+If the old credential is lost, replace it with a new static management
+credential for the same tenant, select its fingerprint on every replica,
+restart and use the new credential to clear the limits before removing
+the operator.
+
 With no operators configured, admission does no quota SQL. On an enabled
 process each eligible request reads current policy and PostgreSQL time,
 including for tenants without a policy.

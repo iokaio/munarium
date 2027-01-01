@@ -8489,7 +8489,8 @@ async fn grpc_audit(state: &Arc<AppState>, token: &str) -> Result<Value, tonic::
 
 #[tokio::test]
 async fn audit_set_pg_trace_clearance_and_activity() {
-    let Some(url) = database() else {
+    // The quota check below uses the same audit token and recorded turn.
+    let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
         return;
     };
     let tenant = format!("audit-{}", uuid::Uuid::new_v4());

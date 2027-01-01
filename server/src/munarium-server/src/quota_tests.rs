@@ -2,13 +2,23 @@
 use crate::{
     config::{AuthMode, StaticRole},
     providers_api::usage_tests::test_state_with_auth,
+    state::AppState,
 };
 use axum::{
     body::{to_bytes, Body},
     http::{HeaderMap, Request, StatusCode},
 };
 use serde_json::{json, Value};
+use std::sync::Arc;
 use tower::ServiceExt;
+
+// Startup checks all tenants. Keep every policy write off the shared CI
+// database, even while another test starts a server or this test unwinds.
+// Bind the returned guard for the whole test, including any replica restarts.
+pub(crate) async fn isolated_database() -> Option<(impl Drop, String)> {
+    let (db, config) = crate::datastore_jobs::drain_tests::isolated_postgres().await?;
+    Some((db, config.database_url.expect("PostgreSQL fixture")))
+}
 
 pub(crate) async fn request(
     router: &axum::Router,
@@ -41,8 +51,7 @@ pub(crate) async fn request(
 
 #[tokio::test]
 async fn minute_quota_refuses_the_request_above_the_value() {
-    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
-        eprintln!("Quota PostgreSQL test not run. MUNARIUM_TEST_DATABASE_URL is unset.");
+    let Some((_db, url)) = isolated_database().await else {
         return;
     };
     let tenant = format!("quota-{}", uuid::Uuid::new_v4());
@@ -104,11 +113,8 @@ async fn minute_quota_refuses_the_request_above_the_value() {
     );
 }
 
-async fn fixture(replicas: usize) -> Option<(String, Vec<std::sync::Arc<crate::state::AppState>>)> {
-    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
-        eprintln!("Quota PostgreSQL test not run. MUNARIUM_TEST_DATABASE_URL is unset.");
-        return None;
-    };
+async fn fixture(replicas: usize) -> Option<(impl Drop, String, Vec<Arc<AppState>>)> {
+    let (db, url) = isolated_database().await?;
     let tenant = format!("quota-{}", uuid::Uuid::new_v4());
     let mut states = Vec::new();
     for _ in 0..replicas {
@@ -121,7 +127,7 @@ async fn fixture(replicas: usize) -> Option<(String, Vec<std::sync::Arc<crate::s
             crate::providers_api::usage_tests::test_config(Some(url.clone()), auth, false);
         config.replica_count = replicas as _;
         config.source_store = crate::config::SourceStoreConfig::Pg;
-        let state = crate::state::AppState::new(config).await.unwrap();
+        let state = AppState::new(config).await.unwrap();
         state
             .quotas
             .configure(&state.config.auth, &crate::state::request_hash(b"operator"))
@@ -130,10 +136,10 @@ async fn fixture(replicas: usize) -> Option<(String, Vec<std::sync::Arc<crate::s
         crate::replica_fleet::beat(&state).await.unwrap();
         states.push(state);
     }
-    Some((tenant, states))
+    Some((db, tenant, states))
 }
 
-pub(crate) async fn fresh_window(state: &crate::state::AppState, needed: i64) {
+pub(crate) async fn fresh_window(state: &AppState, needed: i64) {
     let remaining: i64 =
         sqlx::query_scalar("SELECT 60-floor(extract(epoch FROM statement_timestamp()))::bigint%60")
             .fetch_one(state.pg_pool().unwrap())
@@ -151,7 +157,7 @@ fn minute(value: i64, revision: i64) -> Value {
 #[tokio::test]
 async fn quotas_never_overissue_between_replicas() {
     for replicas in [1, 2, 3] {
-        let Some((tenant, states)) = fixture(replicas).await else {
+        let Some((_db, tenant, states)) = fixture(replicas).await else {
             return;
         };
         let router = crate::rest::router(states[0].clone());
@@ -193,7 +199,7 @@ async fn quotas_never_overissue_between_replicas() {
 
 #[tokio::test]
 async fn quota_changes_preserve_issued_grants_and_require_current_authority() {
-    let Some((tenant, states)) = fixture(1).await else {
+    let Some((_db, tenant, states)) = fixture(1).await else {
         return;
     };
     let state = &states[0];
@@ -480,17 +486,17 @@ async fn every_registered_operation_has_one_quota_decision() {
 
 #[tokio::test]
 async fn quota_application_grants_follow_a_proved_key_and_issued_token() {
-    if std::env::var("MUNARIUM_TEST_DATABASE_URL").is_err() {
-        eprintln!("Quota PostgreSQL test not run. MUNARIUM_TEST_DATABASE_URL is unset.");
+    let Some((_db, url)) = isolated_database().await else {
         return;
-    }
+    };
     let tenant = format!("app-quota-{}", uuid::Uuid::new_v4());
     let mut cfg = crate::application_tests::configuration(&tenant).unwrap();
+    cfg.database_url = Some(url);
     let AuthMode::Static(entries) = &mut cfg.auth else {
         unreachable!()
     };
     entries.push(("manager".into(), tenant.clone(), StaticRole::Mgmt));
-    let state = crate::state::AppState::new(cfg).await.unwrap();
+    let state = AppState::new(cfg).await.unwrap();
     state
         .quotas
         .configure(&state.config.auth, &crate::state::request_hash(b"admin"))
@@ -647,7 +653,7 @@ async fn quota_bridge_counts_the_outer_call_only_and_typed_rpc_returns_retry_inf
     use munarium_proto::mmp::v1 as pb;
     use prost::Message;
     use tower::Layer;
-    let Some((_, states)) = fixture(1).await else {
+    let Some((_db, _, states)) = fixture(1).await else {
         return;
     };
     let state = &states[0];
@@ -713,7 +719,7 @@ async fn quota_bridge_counts_the_outer_call_only_and_typed_rpc_returns_retry_inf
 
 #[tokio::test]
 async fn quota_activation_requires_all_replicas_and_a_new_process_cannot_ignore_active_values() {
-    let Some((tenant, states)) = fixture(2).await else {
+    let Some((_db, tenant, states)) = fixture(2).await else {
         return;
     };
     let state = &states[0];
@@ -725,25 +731,28 @@ async fn quota_activation_requires_all_replicas_and_a_new_process_cannot_ignore_
     assert!(!set().await.0.is_success());
     crate::replica_fleet::beat(&states[1]).await.unwrap();
     assert_eq!(set().await.0, 200);
-    let restarted = test_state_with_auth(
-        std::env::var("MUNARIUM_TEST_DATABASE_URL").ok(),
+    let restarted =
+        test_state_with_auth(state.config.database_url.clone(), state.config.auth.clone()).await;
+    assert!(crate::quotas::initialize(&restarted, "").await.is_err());
+
+    // A different server can still start on the shared CI database while
+    // this test's policy is active, even before the fixture is dropped.
+    let shared = test_state_with_auth(
+        Some(std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap()),
         state.config.auth.clone(),
     )
     .await;
-    assert!(crate::quotas::initialize(&restarted, "").await.is_err());
+    crate::quotas::initialize(&shared, "").await.unwrap();
 }
 
 #[tokio::test]
 async fn quota_latency_and_policy_read_on_a_quiet_tenant() {
-    let Some((tenant, states)) = fixture(1).await else {
+    let Some((_db, tenant, states)) = fixture(1).await else {
         return;
     };
     let state = &states[0];
-    let unconfigured = test_state_with_auth(
-        std::env::var("MUNARIUM_TEST_DATABASE_URL").ok(),
-        state.config.auth.clone(),
-    )
-    .await;
+    let unconfigured =
+        test_state_with_auth(state.config.database_url.clone(), state.config.auth.clone()).await;
     for (name, server) in [("off", &unconfigured), ("unset", state), ("active", state)] {
         if name == "active" {
             let router = crate::rest::router(state.clone());
@@ -796,7 +805,7 @@ async fn quota_latency_and_policy_read_on_a_quiet_tenant() {
 
 #[tokio::test]
 async fn quota_byte_limits_can_be_set_and_audited() {
-    let Some((_, states)) = fixture(1).await else {
+    let Some((_db, _, states)) = fixture(1).await else {
         return;
     };
     let router = crate::rest::router(states[0].clone());
@@ -859,7 +868,7 @@ async fn put_source(
 #[tokio::test]
 async fn quota_byte_holds_cover_mismatches_duplicates_replacements_and_cleanup() {
     use crate::quotas::{DAY, STORED};
-    let Some((tenant, states)) = fixture(1).await else {
+    let Some((_db, tenant, states)) = fixture(1).await else {
         return;
     };
     let state = &states[0];
@@ -937,7 +946,7 @@ async fn quota_byte_holds_cover_mismatches_duplicates_replacements_and_cleanup()
 
 #[tokio::test]
 async fn quota_byte_first_activation_preserves_existing_content() {
-    let Some((tenant, states)) = fixture(1).await else {
+    let Some((_db, tenant, states)) = fixture(1).await else {
         return;
     };
     let state = &states[0];
@@ -973,7 +982,7 @@ async fn quota_byte_first_activation_preserves_existing_content() {
 #[tokio::test]
 async fn quota_byte_lost_lease_is_fenced_and_a_new_day_keeps_its_allowance() {
     use crate::quotas::{bytes::Upload, DAY, STORED};
-    let Some((tenant, states)) = fixture(2).await else {
+    let Some((_db, tenant, states)) = fixture(2).await else {
         return;
     };
     let state = &states[0];
@@ -1055,7 +1064,7 @@ async fn quota_grant_commit_and_inline_replay_charge_each_artifact_once() {
     use crate::quotas::{DAY, STORED};
     use base64::Engine;
     for inline in [true, false] {
-        let Some((tenant, states)) = fixture(1).await else {
+        let Some((_db, tenant, states)) = fixture(1).await else {
             return;
         };
         let state = &states[0];
@@ -1126,7 +1135,7 @@ async fn quota_native_grpc_stream_refuses_before_retaining_excess_and_releases_c
     use prost::Message;
     use tonic_types::StatusExt;
     use tower::Layer;
-    let Some((tenant, states)) = fixture(1).await else {
+    let Some((_db, tenant, states)) = fixture(1).await else {
         return;
     };
     let state = &states[0];
@@ -1205,7 +1214,7 @@ async fn quota_native_grpc_stream_refuses_before_retaining_excess_and_releases_c
 #[tokio::test]
 async fn quota_stream_retains_admission_when_both_windows_change() {
     use crate::quotas::{DAY, MINUTE, STORED};
-    let Some((tenant, states)) = fixture(2).await else {
+    let Some((_db, tenant, states)) = fixture(2).await else {
         return;
     };
     let state = &states[0];
@@ -1303,7 +1312,7 @@ async fn quota_stream_retains_admission_when_both_windows_change() {
 
 #[tokio::test]
 async fn quota_baseline_timeout_rolls_back_without_activating() {
-    let Some((tenant, states)) = fixture(1).await else {
+    let Some((_db, tenant, states)) = fixture(1).await else {
         return;
     };
     let pool = states[0].pg_pool().unwrap();

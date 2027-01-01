@@ -135,6 +135,18 @@ impl GrantFixture {
     async fn new(issuer: Option<&Issuer>) -> Option<Self> {
         let tenant = format!("delegation-{}", uuid::Uuid::new_v4());
         let cfg = configuration(&tenant)?;
+        Some(Self::build(issuer, tenant, cfg).await)
+    }
+
+    async fn for_quota(issuer: Option<&Issuer>) -> Option<(impl Drop, Self)> {
+        let (db, url) = crate::quota_tests::isolated_database().await?;
+        let tenant = format!("delegation-{}", uuid::Uuid::new_v4());
+        let mut cfg = configuration(&tenant)?;
+        cfg.database_url = Some(url);
+        Some((db, Self::build(issuer, tenant, cfg).await))
+    }
+
+    async fn build(issuer: Option<&Issuer>, tenant: String, cfg: Config) -> Self {
         let first = AppState::new(cfg.clone()).await.unwrap();
         let second = AppState::new(cfg).await.unwrap();
         let mut register = registration();
@@ -168,7 +180,7 @@ impl GrantFixture {
             c["groups"] = json!(["reporting"]);
             request["grant"]["identity_token"] = json!(i.sign(&c, "issuer-key"));
         }
-        Some(Self {
+        Self {
             first,
             second,
             tenant,
@@ -176,7 +188,7 @@ impl GrantFixture {
             key,
             request,
             policy,
-        })
+        }
     }
 }
 
@@ -994,7 +1006,7 @@ async fn quota_counts_grant_actions_and_delegated_tokens_against_both_scopes() {
     use tonic_types::StatusExt;
     use tower::Layer;
 
-    let Some(f) = GrantFixture::new(None).await else {
+    let Some((_db, f)) = GrantFixture::for_quota(None).await else {
         return;
     };
     let state = &f.first;
@@ -1127,7 +1139,7 @@ async fn quota_counts_grant_actions_and_delegated_tokens_against_both_scopes() {
 #[tokio::test]
 async fn quota_checks_a_new_grant_proof_before_charging_or_issuing() {
     let issuer = Issuer::start().await;
-    let Some(f) = GrantFixture::new(Some(&issuer)).await else {
+    let Some((_db, f)) = GrantFixture::for_quota(Some(&issuer)).await else {
         return;
     };
     let state = &f.first;
