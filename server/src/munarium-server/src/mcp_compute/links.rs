@@ -288,11 +288,19 @@ impl Drop for Registration {
 }
 
 impl Link {
-    fn register(&self, reg: Arc<Registry>) -> Result<Registration, ()> {
+    fn register(
+        &self,
+        reg: Arc<Registry>,
+        previous: Option<&Registration>,
+    ) -> Result<Registration, ()> {
         let nonce = Uuid::from_slice(&self.hello.nonce).map_err(|_| ())?;
         let mut sessions = reg.sessions.lock().map_err(|_| ())?;
-        if sessions.contains_key(&self.worker) {
-            return Err(());
+        // A new stream for this same worker replaces the guard under
+        // the sessions lock. Dropping the old guard keeps its sample.
+        if let Some((old, _)) = sessions.get(&self.worker) {
+            if !previous.is_some_and(|p| p.worker == self.worker && p.nonce == *old) {
+                return Err(());
+            }
         }
         sessions.insert(
             self.worker,
@@ -324,7 +332,6 @@ impl Session {
 
 impl Link {
     async fn run(&mut self, reg: Arc<Registry>, cleanups: &mut Cleanups) -> Result<(), ()> {
-        let _registered = self.register(reg.clone())?;
         let me = reg.owner.boot;
         let worker = self.worker;
         let large = self
@@ -422,7 +429,7 @@ impl Link {
                         }
                         Reply::Membership(m)=>{
                             state.membership(m)?;
-                            reg.samples.lock().map_err(|_|())?.remove(&worker);
+                            // Membership invalidates tickets, not worker capacity.
                         }
                         Reply::Pull(p)=>{
                             if let Some(limit)=state.pull(&self.welcome,me,p)? {
@@ -559,6 +566,9 @@ impl Link {
             return;
         };
 
+        let Ok(mut registration) = link.register(reg.clone(), None) else {
+            return;
+        };
         loop {
             let mut cleanups = Cleanups::new();
             let replacement = {
@@ -585,6 +595,10 @@ impl Link {
                     rotate = Instant::now() + Duration::from_millis(500);
                 }
             };
+            let Ok(next) = replacement.0.register(reg.clone(), Some(&registration)) else {
+                return;
+            };
+            registration = next;
             if let Ok(mut tasks) = retired.lock() {
                 while tasks.try_join_next().is_some() {}
                 if !cleanups.is_empty() {
@@ -598,6 +612,17 @@ impl Link {
             (link, rotate) = replacement;
         }
     }
+}
+
+/// A stream held through a DNS change must not stand in for a different
+/// endpoint, even when the old and new address counts are equal.
+fn coverage_size<'a>(
+    addresses: &std::collections::BTreeSet<std::net::SocketAddr>,
+    mut active: impl Iterator<Item = &'a std::net::SocketAddr>,
+) -> Option<(usize, Instant)> {
+    active
+        .all(|addr| addresses.contains(addr))
+        .then(|| (addresses.len(), Instant::now()))
 }
 
 pub(super) async fn discover(reg: Arc<Registry>, config: super::Connection) {
@@ -632,10 +657,16 @@ pub(super) async fn discover(reg: Arc<Registry>, config: super::Connection) {
         )
         .await
         else {
+            if let Ok(mut expected) = reg.expected.lock() {
+                *expected = None;
+            }
             continue;
         };
         let addresses = addresses.collect::<BTreeSet<_>>();
         peers.retain(|_, task| !task.is_finished());
+        if let Ok(mut expected) = reg.expected.lock() {
+            *expected = coverage_size(&addresses, peers.keys());
+        }
         resolved.send_replace(addresses.clone());
         for addr in addresses {
             peers.entry(addr).or_insert_with(|| {

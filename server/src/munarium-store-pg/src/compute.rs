@@ -3,6 +3,7 @@
 use sqlx::{PgConnection, PgPool};
 
 pub mod queue;
+pub mod queue_metrics;
 pub mod registry;
 
 /// A COMMIT can still be in flight when admission times out. A row lock

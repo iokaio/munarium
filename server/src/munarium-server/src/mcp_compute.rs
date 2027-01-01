@@ -3,6 +3,7 @@
 mod contract;
 mod links;
 mod problem;
+pub(crate) mod queue_metrics;
 mod queue_settings;
 mod registry;
 pub(crate) use registry::ActiveOwner;

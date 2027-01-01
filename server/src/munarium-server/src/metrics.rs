@@ -652,6 +652,8 @@ pub fn render_with(
     extra: &[crate::scale_diagnostics::Sample],
 ) -> String {
     let mut out = String::with_capacity(4096);
+    #[cfg(feature = "code-mode")]
+    crate::mcp_compute::queue_metrics::render(state, &mut out);
     let mut emitted: Vec<&'static str> = Vec::new();
 
     help_type_once(&mut out, "munarium_build_info", &mut emitted);

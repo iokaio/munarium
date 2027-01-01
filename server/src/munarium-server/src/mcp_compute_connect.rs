@@ -102,6 +102,7 @@ type Binding = (
 );
 #[derive(Clone)]
 struct QueueProbe {
+    pong: Arc<tokio::sync::Notify>,
     before_welcome: Option<probe_channel::Sender<HelloGate>>,
     controls: OutSender,
     binds: probe_channel::Sender<Binding>,
@@ -164,6 +165,7 @@ impl v2::queue_server::Queue for QueueProbe {
             .await
             .map_err(|_| tonic::Status::unavailable("done"))?;
         let ticket = self.ticket.clone();
+        let pong = self.pong.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_millis(150));
             loop {
@@ -171,6 +173,7 @@ impl v2::queue_server::Queue for QueueProbe {
                     _=tick.tick()=>R::Ping(1),
                     m=rx.message()=>match m {
                         Ok(Some(r))=>match r.frame{
+                            Some(F::Pong(2))=>{pong.notify_one();continue;}
                             Some(F::Demand(d)) if d.waiting=>R::Pull(v2::Pull{
                                 worker:worker.clone(),ticket:ticket.fetch_add(1,Ordering::SeqCst) as u64+1,
                                 revision:1,fits:vec!["standard".into()],lifetime_ms:750,lookup_owner:h.owner.clone()
@@ -231,6 +234,7 @@ async fn idle_control_can_end_before_replacement_welcome() {
         0,
         false,
         Some(QueueProbe {
+            pong: Default::default(),
             before_welcome: Some(gate),
             controls,
             binds,
@@ -272,6 +276,94 @@ async fn idle_control_can_end_before_replacement_welcome() {
 }
 
 #[tokio::test]
+async fn worker_capacity_is_visible_only_while_linked() {
+    let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+        return;
+    };
+    let pong = Arc::new(tokio::sync::Notify::new());
+    let (controls, mut streams) = probe_channel::channel(1);
+    let (binds, _requests) = probe_channel::channel(1);
+    let fake = worker();
+    let mut endpoint = Listener::with_queue(
+        fake.clone(),
+        0,
+        false,
+        Some(QueueProbe {
+            pong: pong.clone(),
+            before_welcome: None,
+            controls,
+            binds,
+            ticket: Default::default(),
+        }),
+    )
+    .await;
+    endpoint.connection.queue.selected = true;
+    let f = example_pool(&url, &fake, 4, |s| {
+        s.compute = Some(endpoint.connection.clone())
+    })
+    .await;
+    let report = v2::Capacity {
+        usable_bytes: 671088640,
+        usable_millicores: 1000,
+        usable_runs: 2,
+        reserved_runs: 1,
+        reserved_bytes: 335544320,
+        reserved_millicores: 500,
+        standard_millicores: 500,
+        large_millicores: 1000,
+        ..Default::default()
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        let tx = streams.recv().await.unwrap();
+        streams.close();
+        loop {
+            tx.send(Ok(v2::ControlReply {
+                frame: Some(v2::control_reply::Frame::Capacity(report)),
+            }))
+            .await
+            .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let text = crate::metrics::render(&f.app);
+            if text.contains("munarium_compute_coverage_complete 1\n") {
+                assert!(text.contains("munarium_compute_desired_workers 1\n"));
+                break;
+            }
+        }
+        // Observe a Pong from the same stream so the assertion cannot
+        // race the Membership change. No newer Capacity has been sent.
+        use v2::control_reply::Frame;
+        for frame in [
+            Frame::Membership(v2::Membership {
+                revision: 2,
+                owners: vec![vec![3; 16]],
+            }),
+            Frame::Ping(2),
+        ] {
+            tx.send(Ok(v2::ControlReply { frame: Some(frame) }))
+                .await
+                .unwrap();
+        }
+        pong.notified().await;
+        let text = crate::metrics::render(&f.app);
+        assert!(text.contains("munarium_compute_coverage_complete 1\n"));
+        assert!(text.contains("munarium_compute_desired_workers 1\n"));
+        tx.send(Err(tonic::Status::unavailable("gone")))
+            .await
+            .unwrap();
+        loop {
+            let text = crate::metrics::render(&f.app);
+            if text.contains("munarium_compute_coverage_complete 0\n") {
+                assert!(!text.contains("munarium_compute_desired_workers"));
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn rotated_control_keeps_cleanup_and_revocation_prevents_open() {
     let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
         return;
@@ -284,6 +376,7 @@ async fn rotated_control_keeps_cleanup_and_revocation_prevents_open() {
         0,
         false,
         Some(QueueProbe {
+            pong: Default::default(),
             before_welcome: None,
             controls,
             binds,

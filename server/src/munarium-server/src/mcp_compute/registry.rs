@@ -16,6 +16,8 @@ type WorkerSamples =
     std::collections::HashMap<Uuid, (munarium_compute_wire::v2::Capacity, Instant)>;
 
 pub(crate) struct Registry {
+    pub(super) expected: std::sync::Mutex<Option<(usize, Instant)>>,
+    pub(super) gauges: super::queue_metrics::Gauges,
     pub(super) samples: std::sync::Mutex<WorkerSamples>,
     pub(super) demand: tokio::sync::watch::Sender<()>,
     pub(super) owner: Owner,
@@ -89,6 +91,8 @@ impl Registry {
             name: policy.name.clone(),
             current: policy.current.clone(),
             sessions: Default::default(),
+            expected: Default::default(),
+            gauges: Default::default(),
             samples: Default::default(),
             demand: tokio::sync::watch::channel(()).0,
             waiters: Default::default(),
@@ -147,6 +151,7 @@ impl Registry {
         loop {
             tokio::select! {
                 _ = self.clone().renew() => {}
+                _ = super::queue_metrics::refresh(self.clone()) => return,
                 _ = self.clone().recover() => return,
                 _ = super::links::discover(self.clone(),connection.clone()) => return,
             }
