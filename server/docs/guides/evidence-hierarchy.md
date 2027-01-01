@@ -97,7 +97,9 @@ A source is a collection name, `matrix:<dataView>`, `facts:<version_id>`, or
 its own reach by naming something new. Server searches a document layer
 only within the collections permitted by both the session's opening
 clearance and the current token. This document filter leaves Matrix
-authorization and fact selection unchanged.
+authorization and fact selection unchanged. For questions over MCP, an operator
+can limit which tool sets read a `facts:` lineage with
+[lineage rules](../ops/mcp.md#rules-for-ledger-lineages).
 
 The model never writes SQL. It selects a pre-declared contract by name, so the
 injection surface is not defended against; it does not exist.

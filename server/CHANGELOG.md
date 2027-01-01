@@ -334,6 +334,12 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.0 (unreleased)
 
+- The policy for MCP tool sets can now limit ledger lineages as well as
+  collections. Version 2 of the file lists the sets that may read the facts
+  of each lineage through a runbook, a stored session or a trace. Version 1
+  files keep their meaning. Upgrade all replicas before using version 2.
+  [Rules for ledger lineages](docs/ops/mcp.md#rules-for-ledger-lineages)
+
 - [Code Mode](docs/ops/code-mode.md) adds an optional worker for computing
   over a sealed CSV table. The `evidence` tool set and the tenant switch
   start off. Server builds include `compute_evidence` by default. This

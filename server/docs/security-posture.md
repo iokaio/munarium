@@ -238,7 +238,9 @@ Its security properties, each covered by a named test in `mcp_tests.rs`:
   bearer and applies tenant, clearance, compartment, resource, runbook and
   retention checks. The `list` tool filters collections and runbooks before
   ordering, counting and paging. The optional [collection policy](ops/mcp.md#collection-policy)
-  narrows each set at collection lookup. During a confirmed mismatch across
+  narrows each set at collection lookup, and its
+  [lineage rules](ops/mcp.md#rules-for-ledger-lineages) narrow the ledger
+  facts that a runbook reads. During a confirmed mismatch across
   replicas only `research` remains available. Each replica still applies
   its own file to `research`, even if membership cannot be read.
   A native turn searches only document collections permitted by both

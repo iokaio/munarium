@@ -98,7 +98,7 @@ audit store (A6).
 | `MUNARIUM_MCP_MAX_CONCURRENCY` | `0` = half the REST ordinary pool, at least 1 | MCP requests in flight per replica. Each MCP request also takes one ordinary REST slot (R7) before its body is read, so MCP can never exceed the REST ceiling or touch the control reserve. **Provisional**: measure against your workload before relying on it. |
 | `MUNARIUM_MCP_PAID_TOOLS` | `disabled` | `enabled` offers new `ask` executions. Generation still needs the policy below (A2). |
 | `MUNARIUM_MCP_EXECUTION` | `enabled` | `recovery-only` limits `search`, `ask` and `close_session` to receipt recovery. `list`, `get_session` and `get_evidence` remain callable. Use it to drain. |
-| `MUNARIUM_MCP_SET_POLICY` | unset | Trusted [collection policy](#collection-policy) for MCP tool sets. |
+| `MUNARIUM_MCP_SET_POLICY` | unset | Trusted [collection and lineage policy](#collection-policy) for MCP tool sets. |
 | `MUNARIUM_MCP_GENERATION_POLICY` | unset | Path to the trusted generation policy file (A2/A8/A9). Unset: no collection may generate over MCP. |
 | `MUNARIUM_MCP_RESULT_MAX_BYTES` | `262144` | Bound on the whole serialized tool response. |
 | `MUNARIUM_MCP_INPUT_MAX_BYTES` | `4194304` | Entire JSON-RPC body in bytes, from 1024 to 4194304. An explicit smaller setting stays in force. See [upgrade order](../api/rest.md#upgrading-request-limits). |
@@ -173,11 +173,13 @@ Version 1 requires exactly the members shown. Each tenant and collection
 must be nonempty with no surrounding whitespace. Server looks up the
 collection ID first, then the name. Use each tenant and collection pair
 once. List distinct, valid set names. Server checks the file at startup
-even when MCP is disabled. Unknown members, including lineage rules, stop
-startup. A set may be named before it is enabled.
+even when MCP is disabled. Unknown members stop startup. A set may be
+named before it is enabled. Use version 2 to add
+[rules for ledger lineages](#rules-for-ledger-lineages).
 
 The credential preview on **Tool sets** shows the active collections allowed
-by policy and clearance for collection tools. A refused collection looks
+by policy and clearance for collection tools. If the file has lineage rules,
+it also shows the named lineages that the set may read. A refused collection looks
 absent, including in counts, runbooks and search errors. A mixed runbook
 uses only the visible collections. Start a fresh listing after changing
 the policy. Server checks receipts and stored session sources against the
@@ -197,6 +199,51 @@ files stays hidden throughout. A collection hidden only by the new file
 is hidden everywhere once every replica has the new digest.
 
 Remove the setting everywhere and restart to restore the prior behavior.
+
+### Rules for ledger lineages
+
+A runbook can read facts from the memory ledger through a
+[`facts:` source](../guides/evidence-hierarchy.md). Version 2 of the policy
+file decides which sets may read which lineages:
+
+```json
+{
+  "version": 2,
+  "collections": [
+    {"tenant": "library", "collection": "manuals", "sets": ["research", "desk"]}
+  ],
+  "lineages": [
+    {"tenant": "library", "lineage": "memv-orders", "sets": ["desk"]}
+  ]
+}
+```
+
+Version 2 requires both lists. Either may be empty. Lineage rules are checked
+as strictly as collection rules, and `lineage` is the ID of a memory version.
+
+- A rule covers that version and every version branched from it, because a
+  branch repeats the facts of its ancestors.
+- If several rules cover a version, each of them must list the set.
+- To open a lineage to a set other than `research`, name its first version.
+  A rule on a later version can only close a branch. It does not open it.
+- Only `research` may read a version that no rule covers.
+
+A hidden lineage looks like one that does not exist. An optional layer is
+skipped with the code `source-unavailable`, and a required layer refuses the
+question. Server also withholds a stored session or a trace that used facts
+from a hidden lineage. Each answer keeps the version that it read, even if
+the runbook changes later. An answer with facts from Server 1.6 or earlier
+does not name its version. A set can read it only if no lineage rule could
+hide it, so only `research` can, and only while every rule of the tenant
+lists `research`. Ask again to get an answer that other sets can read.
+
+A version 1 file has no lineage rules, and every set reads facts as before.
+When you move to version 2, add a rule for each lineage that a set other
+than `research` needs. Replace all replicas with a Server release that reads
+version 2 before you change the file. An older release does not start with it.
+
+The policy does not change the totals in reports for operators, which cover
+the whole tenant. No MCP tool writes to the ledger.
 
 ### Give an auditor access
 
@@ -241,7 +288,8 @@ A memory store cannot confirm admission. Such calls return
 `mcp-audit-unavailable`. The usual 256 KiB reply limit applies.
 
 When a collection policy is active, a trace with any disallowed collection
-returns the same result as an absent turn. The usage report applies the
+returns the same result as an absent turn. With lineage rules, so does a
+trace with facts from a disallowed lineage. The usage report applies the
 policy before it limits and pages results grouped by collection.
 
 ### Give an operations assistant access

@@ -697,6 +697,15 @@ async fn preview_names(
     (names, inventory_unavailable)
 }
 
+/// Does this listing contain one of these tools?
+fn lists(listing: &serde_json::Value, names: &[&str]) -> bool {
+    listing["tools"].as_array().is_some_and(|tools| {
+        tools
+            .iter()
+            .any(|t| t["name"].as_str().is_some_and(|name| names.contains(&name)))
+    })
+}
+
 async fn preview_listing(
     state: &AppState,
     entry: &Result<Caller, PreviewResult>,
@@ -718,18 +727,32 @@ async fn preview_listing(
         Err(refusal) => return refusal.row(&url),
     };
     let mut visibility = None;
+    let mut lineages = None;
     let result = match mcp::resolve_granted_set(state, caller, name, named).await {
         Ok(set) => {
             let raw = crate::mcp_tools::list(state, caller, &set).await;
+            if lists(&raw, &["ask", "get_session", "trace_answer"]) {
+                let tenant = &caller.access.tenant_id;
+                lineages = crate::mcp_set_policy::readable_lineages(state, &set, tenant)
+                    .await
+                    .map(|result| {
+                        let Ok(ids) = result else {
+                            return "unknown".to_string();
+                        };
+                        let ids = ids.iter().map(|id| esc(id)).collect::<Vec<_>>().join(", ");
+                        match (set.name == DEFAULT_MCP_SET, ids.is_empty()) {
+                            (true, true) => "every lineage without a rule".to_string(),
+                            (true, false) => format!("{ids}, every lineage without a rule"),
+                            (false, true) => "none".to_string(),
+                            (false, false) => ids,
+                        }
+                    });
+            }
             if set.policy.is_some()
-                && raw["tools"].as_array().is_some_and(|tools| {
-                    tools.iter().any(|t| {
-                        matches!(
-                            t["name"].as_str(),
-                            Some("list" | "search" | "ask" | "trace_answer" | "usage_report")
-                        )
-                    })
-                })
+                && lists(
+                    &raw,
+                    &["list", "search", "ask", "trace_answer", "usage_report"],
+                )
             {
                 let access = &caller.access;
                 let result = crate::mcp_set_policy::scope(&set, &access.tenant_id, async {
@@ -789,6 +812,9 @@ async fn preview_listing(
         row[2].push_str(&format!(
             "<p>Collections allowed by policy and clearance: {names}</p>"
         ));
+    }
+    if let Some(names) = lineages {
+        row[2].push_str(&format!("<p>Lineages allowed by policy, with every branch that no other rule closes: {names}</p>"));
     }
     row
 }

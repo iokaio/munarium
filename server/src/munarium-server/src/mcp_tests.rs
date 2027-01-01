@@ -10120,6 +10120,10 @@ fn set_policy_rejects_unknown_members_and_early_lineage_rules_at_startup() {
     }
     for bad in [
         json!({"version":2,"collections":[]}),
+        json!({"version":2,"lineages":[]}),
+        json!({"version":2,"collections":[],"lineages":null}),
+        json!({"version":2,"collections":[],"lineages":[],"lineage":[]}),
+        json!({"version":3,"collections":[],"lineages":[]}),
         json!({"version":1,"collections":[],"lineages":[]}),
         json!({"collections":[]}),
     ] {
@@ -10130,6 +10134,66 @@ fn set_policy_rejects_unknown_members_and_early_lineage_rules_at_startup() {
         assert!(duplicate.contains(part), "{duplicate}");
     }
     load_set_policy(json!({"version":1,"collections":[rule]})).unwrap();
+    load_set_policy(json!({"version":2,"collections":[rule],"lineages":[]})).unwrap();
+    let old = load_set_policy(json!({"version":1,"collections":[],"lineages":[]})).unwrap_err();
+    assert!(old.contains("\"version\": 2"), "{old}");
+}
+
+#[test]
+fn set_policy_checks_lineage_rules_as_strictly_as_collection_rules() {
+    let rule = json!({"tenant":"library","lineage":"mv-7","sets":["desk"]});
+    let load =
+        |rules: Value| load_set_policy(json!({"version":2,"collections":[],"lineages":rules}));
+    for (field, value) in [
+        ("collection", json!("alpha")),
+        ("set", json!("desk")),
+        ("sets", json!(["Bad"])),
+        ("sets", json!(["desk", "desk"])),
+        ("sets", Value::Null),
+    ] {
+        let mut entry = rule.clone();
+        entry[field] = value;
+        let error = load(json!([entry])).unwrap_err();
+        for part in [
+            "MUNARIUM_MCP_SET_POLICY",
+            "lineages[0]",
+            "library",
+            "mv-7",
+            field,
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
+    for (field, value) in [
+        ("tenant", ""),
+        ("tenant", " a"),
+        ("lineage", ""),
+        ("lineage", "a "),
+    ] {
+        let mut entry = rule.clone();
+        entry[field] = json!(value);
+        let error = load(json!([entry])).unwrap_err();
+        assert!(
+            error.contains(&format!("{field} must be nonempty")),
+            "{error}"
+        );
+    }
+    for field in ["tenant", "lineage", "sets"] {
+        let mut entry = rule.clone();
+        entry.as_object_mut().unwrap().remove(field);
+        let error = load(json!([entry])).unwrap_err();
+        assert!(
+            error.contains(&format!("missing field `{field}`")),
+            "{error}"
+        );
+    }
+    let duplicate = load(json!([rule, rule])).unwrap_err();
+    for part in ["lineages[1]", "library", "mv-7", "duplicate lineage"] {
+        assert!(duplicate.contains(part), "{duplicate}");
+    }
+    let mut other = rule.clone();
+    other["tenant"] = json!("archive");
+    load(json!([rule, other])).unwrap();
 }
 
 async fn set_policy_fixture() -> Option<(Fixture, String)> {
@@ -10251,6 +10315,308 @@ async fn set_policy_filters_before_counts_paging_and_runbook_resolution() {
             assert!(result.to_string().contains(visible));
             assert!(!result.to_string().contains(hidden));
         }
+    }
+}
+
+/// One `tools/call` in the given protocol revision, on any tool set.
+async fn call_in(
+    router: &axum::Router,
+    revision: &str,
+    path: &str,
+    bearer: &str,
+    name: &str,
+    args: Value,
+) -> Value {
+    let params = json!({"name": name, "arguments": args});
+    let reply = if revision == MODERN {
+        rpc_on(router, path, bearer, "tools/call", params).await
+    } else {
+        let mut headers: Vec<(&str, &str)> = JSON_HEADERS.to_vec();
+        headers.push(("mcp-protocol-version", revision));
+        let body = json!({"jsonrpc":"2.0","id":"l-1","method":"tools/call","params":params});
+        let body = serde_json::to_vec(&body).unwrap();
+        send_at(router, path, "POST", Some(bearer), &headers, body).await
+    };
+    assert_eq!(reply.status, 200, "{name}: {}", reply.body);
+    reply.body["result"].clone()
+}
+
+/// What a caller can tell about a refusal, without the identity of the request.
+fn refusal_text(result: &Value) -> String {
+    assert_eq!(result["isError"], true, "expected a refusal: {result}");
+    let mut shown = result["structuredContent"].clone();
+    for field in ["request_id", "instance"] {
+        shown.as_object_mut().unwrap().remove(field);
+    }
+    shown.to_string()
+}
+
+/// A new question, a stored answer and its trace must agree about a lineage.
+#[tokio::test]
+async fn set_policy_withholds_a_hidden_lineage_from_questions_sessions_and_traces() {
+    use munarium_core::storage::NewClaim;
+    let Some((f, _)) = set_policy_fixture().await else {
+        return;
+    };
+    let scopes = ["mcp", "query", "audit_read"];
+    let sets = ["research", "desk", "audit"];
+    let tok = token_with_sets(&f.tenant, "reader", &scopes, Some(&sets));
+    let store = f.a.store_for(&f.tenant).await.unwrap();
+    let mut versions = Vec::new();
+    // `branch` starts from `root`, and nothing in the file names `free`.
+    for (subject, value, parent) in [
+        ("root", "rootfact", None),
+        ("branch", "branchfact", Some(0)),
+        ("free", "freefact", None),
+    ] {
+        let parent = parent.map(|i: usize| versions[i]);
+        let version: &str = store.create_version(parent, None).await.unwrap().leak();
+        let claim = NewClaim::fact(subject, "approver", value);
+        store.append_claim(version, claim, None).await.unwrap();
+        versions.push(version);
+    }
+    let [root, branch, free] = versions[..] else {
+        unreachable!()
+    };
+    for (name, version, requirement) in [
+        ("root", root, "optional"),
+        ("branch", branch, "optional"),
+        ("free", free, "optional"),
+        ("absent", "no-such-version", "optional"),
+        ("needed", root, "required"),
+        ("needed-absent", "no-such-version", "required"),
+    ] {
+        let yaml = format!(
+            "apiVersion: munarium.ioka.io/v1\nkind: Runbook\nmetadata: {{ name: {name}, version: 1 }}\nspec:\n  collections: [{{ name: alpha, shape: article@1 }}]\n  retrieval:\n    defaultResearchProfile: both\n    researchProfiles:\n      - name: both\n        layers:\n          - {{ name: ledger, sources: [\"facts:{version}\"], role: primary, requirement: {requirement} }}\n          - {{ name: pages, sources: [alpha], role: supporting, requirement: optional }}\n  models: {{ tasks: {{ completion: {{ provider: fixture, tier: fast }} }} }}\n  completion: {{ promptTemplate: \"{{query}}\\n{{context}}\", maxTokens: 64 }}\n  steps: [{{ buildIndex: {{}} }}]\n"
+        );
+        sqlx::query("INSERT INTO runbooks (tenant_id, runbook_ref, yaml) VALUES ($1, $2, $3)")
+            .bind(&f.tenant)
+            .bind(format!("{name}@1"))
+            .bind(yaml)
+            .execute(f.a.pg_pool().unwrap())
+            .await
+            .unwrap();
+    }
+    let collections = json!([
+        {"tenant": f.tenant, "collection": "alpha", "sets": ["research", "desk", "audit"]}
+    ]);
+    let generation = policy(&f.tenant, Some("o"), Some(100_000), Some(100_000_000));
+    let with = |lineages: Value| McpSettings {
+        paid_tools: true,
+        generation: generation.clone(),
+        ..load_set_policy(json!({"version": 2, "collections": collections, "lineages": lineages}))
+            .unwrap()
+    };
+    let rule =
+        |lineage: &str, sets: Value| json!({"tenant": f.tenant, "lineage": lineage, "sets": sets});
+    let (_, closed) = replica(&f, with(json!([rule(root, json!(["desk"]))])), "closed").await;
+    let every = json!(["desk", "research", "audit"]);
+    let (_, open) = replica(&f, with(json!([rule(root, every.clone())])), "open").await;
+    let split = json!([rule(root, every.clone()), rule(branch, json!(["desk"]))]);
+    let (_, split) = replica(&f, with(split), "split").await;
+    let inner = json!([rule(branch, json!(["desk"]))]);
+    let (_, inner) = replica(&f, with(inner), "inner").await;
+    let elsewhere = json!([{"tenant": "another", "lineage": root, "sets": every}]);
+    let (_, elsewhere) = replica(&f, with(elsewhere), "elsewhere").await;
+    let old = McpSettings {
+        paid_tools: true,
+        generation: generation.clone(),
+        ..load_set_policy(json!({"version": 1, "collections": collections})).unwrap()
+    };
+    let (_, old) = replica(&f, old, "old").await;
+
+    for revision in [MODERN, LEGACY] {
+        // The prompt shows what reached the answer.
+        let ask = |router: &axum::Router, path: &'static str, book: &'static str| {
+            let (router, tok, prompt) = (router.clone(), tok.clone(), f.rec.last_prompt.clone());
+            async move {
+                prompt.lock().unwrap().clear();
+                let key = fresh_key();
+                let args = json!({"runbook": book, "query": "orchid", "complete": true,
+                                  "operation_key": key});
+                let result = call_in(&router, revision, path, &tok, "ask", args).await;
+                let prompt = prompt.lock().unwrap().clone();
+                (result, prompt, key)
+            }
+        };
+        // Router, path, runbook, and the facts that must reach the prompt.
+        for (router, path, book, facts) in [
+            (&closed, "/mcp/desk", "root", &["rootfact"][..]),
+            (&closed, "/mcp/desk", "branch", &["rootfact", "branchfact"]),
+            (&closed, "/mcp", "free", &["freefact"]),
+            (&closed, "/mcp", "root", &[]),
+            (&closed, "/mcp", "branch", &[]),
+            (&closed, "/mcp/desk", "free", &[]),
+            (&open, "/mcp", "branch", &["rootfact", "branchfact"]),
+            (&split, "/mcp/desk", "branch", &["rootfact", "branchfact"]),
+            (&split, "/mcp", "root", &["rootfact"]),
+            (&split, "/mcp", "branch", &[]),
+            // A rule on a branch does not open the facts it repeats.
+            (&inner, "/mcp/desk", "branch", &[]),
+            (&inner, "/mcp/desk", "root", &[]),
+            (&inner, "/mcp", "root", &["rootfact"]),
+            (&inner, "/mcp", "branch", &[]),
+            (&elsewhere, "/mcp/desk", "root", &[]),
+            (&old, "/mcp/desk", "root", &["rootfact"]),
+            (&old, "/mcp", "free", &["freefact"]),
+        ] {
+            let at = format!("{revision} {path} {book} {facts:?}");
+            let (result, prompt, _) = ask(router, path, book).await;
+            assert_eq!(result["isError"], false, "{at}: {result}");
+            assert!(prompt.contains("orchid"), "{at}: {prompt}");
+            for fact in ["rootfact", "branchfact", "freefact"] {
+                assert_eq!(
+                    prompt.contains(fact),
+                    facts.contains(&fact),
+                    "{at}: {prompt}"
+                );
+            }
+            if facts.is_empty() {
+                for fact in ["rootfact", "branchfact", "freefact", root, branch, free] {
+                    assert!(!result.to_string().contains(fact), "{at}: {result}");
+                }
+            }
+        }
+
+        // A hidden lineage answers like one that does not exist.
+        let (_, hidden, _) = ask(&closed, "/mcp", "root").await;
+        let (_, absent, _) = ask(&closed, "/mcp", "absent").await;
+        assert_eq!(hidden, absent, "{revision}");
+        let (hidden, hidden_prompt, _) = ask(&closed, "/mcp", "needed").await;
+        let (absent, absent_prompt, _) = ask(&closed, "/mcp", "needed-absent").await;
+        assert_eq!(refusal_text(&hidden), refusal_text(&absent), "{revision}");
+        assert_eq!(
+            (hidden_prompt, absent_prompt),
+            (String::new(), String::new())
+        );
+        let (shown, prompt, _) = ask(&closed, "/mcp/desk", "needed").await;
+        assert_eq!(shown["isError"], false, "{revision}: {shown}");
+        assert!(prompt.contains("rootfact"), "{revision}: {prompt}");
+
+        // The answer that `desk` stored, its receipt and its trace.
+        let (answer, _, key) = ask(&closed, "/mcp/desk", "branch").await;
+        let stored = session_of(&answer);
+        let read = |router: &axum::Router, path: &'static str, name: &'static str, args: Value| {
+            let (router, tok) = (router.clone(), tok.clone());
+            async move { call_in(&router, revision, path, &tok, name, args).await }
+        };
+        let session = json!({"session_id": stored});
+        let missing = json!({"session_id": "no-such-session"});
+        let shown = read(&closed, "/mcp/desk", "get_session", session.clone()).await;
+        assert_eq!(shown["isError"], false, "{revision}: {shown}");
+        for (name, more) in [
+            ("get_session", json!({})),
+            ("ask", json!({"runbook": "branch", "query": "orchid"})),
+        ] {
+            let merge = |base: &Value| {
+                let mut args = base.clone();
+                for (k, v) in more.as_object().unwrap() {
+                    args[k] = v.clone();
+                }
+                if name == "ask" {
+                    args["operation_key"] = json!(fresh_key());
+                }
+                args
+            };
+            let withheld = read(&closed, "/mcp", name, merge(&session)).await;
+            let unknown = read(&closed, "/mcp", name, merge(&missing)).await;
+            assert_eq!(
+                refusal_text(&withheld),
+                refusal_text(&unknown),
+                "{revision} {name}"
+            );
+        }
+        let receipt = json!({"operation_key": key});
+        let shown = read(&closed, "/mcp/desk", "ask", receipt.clone()).await;
+        assert_eq!(shown["structuredContent"]["status"], "completed", "{shown}");
+        let other = read(&closed, "/mcp", "ask", receipt).await;
+        assert_eq!(other["structuredContent"]["status"], "not_found", "{other}");
+
+        let turn = json!({"session_id": stored, "ordinal": 1});
+        let no_turn = json!({"session_id": stored, "ordinal": 9});
+        let withheld = read(&closed, "/mcp/audit", "trace_answer", turn.clone()).await;
+        let unknown = read(&closed, "/mcp/audit", "trace_answer", no_turn).await;
+        assert_eq!(
+            refusal_text(&withheld),
+            refusal_text(&unknown),
+            "{revision}"
+        );
+        for router in [&open, &old] {
+            let shown = read(router, "/mcp/audit", "trace_answer", turn.clone()).await;
+            assert_eq!(shown["isError"], false, "{revision}: {shown}");
+            let shown = read(router, "/mcp", "get_session", session.clone()).await;
+            assert_eq!(shown["isError"], false, "{revision}: {shown}");
+        }
+        let withheld = read(&split, "/mcp/audit", "trace_answer", turn.clone()).await;
+        assert_eq!(
+            refusal_text(&withheld),
+            refusal_text(&unknown),
+            "{revision}"
+        );
+
+        // The stored turn decides, also after its runbook reads another ledger.
+        // A turn from an earlier release names no version. It is withheld from
+        // every set that a rule could hide it from.
+        let point_to = |version: &'static str, old: &'static str| {
+            let (pool, tenant) = (f.a.pg_pool().unwrap().clone(), f.tenant.clone());
+            async move {
+                sqlx::query("UPDATE runbooks SET yaml = replace(yaml, $3, $2), updated_at = now() WHERE tenant_id = $1 AND runbook_ref = 'root@1'")
+                    .bind(tenant).bind(version).bind(old).execute(&pool).await.unwrap();
+            }
+        };
+        let forget = |id: String| {
+            let (pool, tenant) = (f.a.pg_pool().unwrap().clone(), f.tenant.clone());
+            async move {
+                let done = sqlx::query("UPDATE session_turns SET hierarchy = jsonb_set(hierarchy, '{layers,0}', (hierarchy->'layers'->0) - 'memory_version') WHERE tenant_id = $1 AND session_id = $2 AND hierarchy->'layers'->0 ? 'memory_version'")
+                    .bind(tenant).bind(id).execute(&pool).await.unwrap();
+                assert_eq!(done.rows_affected(), 1);
+            }
+        };
+        let (answer, _, _) = ask(&closed, "/mcp/desk", "root").await;
+        let id = session_of(&answer).to_string();
+        let session = json!({"session_id": id});
+        let turn = json!({"session_id": id, "ordinal": 1});
+        let (answer, _, _) = ask(&closed, "/mcp/desk", "root").await;
+        let older_id = session_of(&answer).to_string();
+        let older = json!({"session_id": older_id});
+        forget(older_id.clone()).await;
+        let older_turn = json!({"session_id": older_id, "ordinal": 1});
+        for (router, set, shown) in [
+            (&closed, "/mcp", false),
+            (&closed, "/mcp/desk", false),
+            (&split, "/mcp", false),
+            (&open, "/mcp/desk", false),
+            (&open, "/mcp", true),
+            (&old, "/mcp", true),
+            (&old, "/mcp/desk", true),
+        ] {
+            let result = read(router, set, "get_session", older.clone()).await;
+            assert_eq!(result["isError"], !shown, "{revision} {set}: {result}");
+        }
+        for (router, shown) in [(&closed, false), (&open, false), (&old, true)] {
+            let result = read(router, "/mcp/audit", "trace_answer", older_turn.clone()).await;
+            assert_eq!(result["isError"], !shown, "{revision}: {result}");
+        }
+        point_to(free, root).await;
+        let shown = read(&closed, "/mcp/desk", "get_session", session.clone()).await;
+        assert_eq!(shown["isError"], false, "{revision}: {shown}");
+        for (set, name, args) in [
+            ("/mcp", "get_session", &session),
+            ("/mcp/audit", "trace_answer", &turn),
+        ] {
+            let withheld = read(&closed, set, name, args.clone()).await;
+            assert_eq!(withheld["isError"], true, "{revision} {set}: {withheld}");
+        }
+        point_to(root, free).await;
+
+        // An answer without the hidden facts stays readable.
+        let (answer, _, _) = ask(&closed, "/mcp", "branch").await;
+        let session = json!({"session_id": session_of(&answer)});
+        let shown = read(&closed, "/mcp", "get_session", session.clone()).await;
+        assert_eq!(shown["isError"], false, "{revision}: {shown}");
+        let turn = json!({"session_id": session["session_id"], "ordinal": 1});
+        let shown = read(&closed, "/mcp/audit", "trace_answer", turn).await;
+        assert_eq!(shown["isError"], false, "{revision}: {shown}");
     }
 }
 

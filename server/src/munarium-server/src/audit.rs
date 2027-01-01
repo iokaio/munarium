@@ -210,7 +210,12 @@ async fn trace(state: &AppState, access: &AccessCtx, session: &str, ordinal: i32
                 })
             })
         });
-        if names.is_empty() || !names.iter().all(|n| allowed(n)) || !records_match {
+        if names.is_empty()
+            || !names.iter().all(|n| allowed(n))
+            || !records_match
+            || !crate::mcp_set_policy::recorded_facts_visible(state, tenant, session, Some(ordinal))
+                .await
+        {
             return Err(KernelError::NotFound {
                 kind: "turn",
                 id: "requested".into(),

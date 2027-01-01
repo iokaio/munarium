@@ -1735,7 +1735,10 @@ pub async fn op_turn_covered(
             let plan = crate::evidence_hierarchy::build_plan(profile, intent);
 
             let store = state.store_for(tenant).await?;
-            let fact_provider = crate::evidence_providers::FactProvider { store };
+            let fact_provider = crate::evidence_providers::FactProvider {
+                store,
+                tenant: tenant.to_string(),
+            };
             // Matrix still selects its authorization class from the opening
             // snapshot. The document filter applies only to collection layers.
             let matrix_provider = state.matrix_provider(
@@ -2235,10 +2238,21 @@ pub async fn op_turn_covered(
     // NULL, which reads as "no profile ran" (P15/R32).
     let hits_json = crate::error::to_json(&hits, "turn hits")?;
     let envelopes_json = crate::error::to_json(&envelopes, "turn envelopes")?;
-    let hierarchy_json = hierarchy_dto
+    let mut hierarchy_json = hierarchy_dto
         .as_ref()
         .map(|h| crate::error::to_json(h, "turn hierarchy"))
         .transpose()?;
+    // Only the stored turn names the memory version behind a fact layer. The
+    // runbook can change later, and MCP lineage rules apply to the stored turn.
+    if let (Some(json), Some(hierarchy)) = (&mut hierarchy_json, &hierarchy_dto) {
+        for (i, layer) in hierarchy.layers.iter().enumerate() {
+            if layer.block == "fact_slice" {
+                json["layers"][i]["memory_version"] =
+                    crate::mcp_set_policy::fact_version(&doc, &hierarchy.profile, &layer.layer)
+                        .into();
+            }
+        }
+    }
     // F3: the recorded turn keeps what it skipped and why, so the transcript
     // explains an empty result after the fact. Every skip today is a member
     // with no active index version (`KernelError::NotFound` above).

@@ -271,7 +271,7 @@ applied without change:
 | Deployment | The console's Tool sets page enables or disables each set. A disabled set has no route. A deployment setting can lock the page and load sets from a file instead, for configuration as code. | `research` only, when MCP is enabled |
 | Credential | The broker requests sets when it calls `POST /v1/access-tokens`. The console token form and `/admin/mcp` show them. | No claim, so `research` only |
 | Collection | The [trusted policy](../../server/docs/ops/mcp.md#collection-policy) lists the sets that may read each tenant collection. | Existing access without a file. With a file, only `research` can read unlisted collections. |
-| Lineage | Lineage limits arrive with `memory`. The collection policy rejects lineage rules. | No lineage grants. |
+| Lineage | [Version 2 of the same policy](../../server/docs/ops/mcp.md#rules-for-ledger-lineages) lists the sets that may read each ledger lineage through a runbook. Write limits arrive with `memory`. | Existing access without lineage rules. With them, only `research` can read unlisted lineages. |
 
 The set claim and the new scopes are shared wire semantics. They need a
 shared decision record and a contract export before implementation, as

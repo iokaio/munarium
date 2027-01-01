@@ -4131,7 +4131,32 @@ mod tests {
         cfg.database_url = Some(url);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("policy.json");
-        std::fs::write(&path,serde_json::json!({"version":1,"collections":[{"tenant":tenant,"collection":"private-archive","sets":[]}]}).to_string()).unwrap();
+        let store = AppState::new(cfg.clone())
+            .await
+            .unwrap()
+            .store_for(&tenant)
+            .await
+            .unwrap();
+        let shown = store.create_version(None, None).await.unwrap();
+        let closed = store.create_version(None, None).await.unwrap();
+        // A rule on a branch does not open it while its parent stays closed.
+        let inner = store.create_version(Some(&closed), None).await.unwrap();
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "version": 2,
+                "collections": [{"tenant": tenant, "collection": "private-archive", "sets": []}],
+                "lineages": [
+                    {"tenant": tenant, "lineage": shown, "sets": ["research"]},
+                    {"tenant": tenant, "lineage": closed, "sets": []},
+                    {"tenant": tenant, "lineage": inner, "sets": ["research"]},
+                    {"tenant": tenant, "lineage": "misspelled-lineage", "sets": ["research"]},
+                    {"tenant": "another", "lineage": "foreign-lineage", "sets": ["research"]}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
         let settings = crate::mcp::McpSettings::from_lookup(|key| match key {
             "MUNARIUM_MCP_SET_POLICY" => Some(path.to_string_lossy().into_owned()),
             "MUNARIUM_MCP" => Some("enabled".into()),
@@ -4177,6 +4202,10 @@ mod tests {
         let body = body_string(response).await;
         assert!(body.contains("public-archive"));
         assert!(!body.contains("private-archive") && !body.contains("higher-archive"));
+        assert!(body.contains(&format!("{shown}, every lineage without a rule")));
+        for hidden in [&closed, &inner, "misspelled-lineage", "foreign-lineage"] {
+            assert!(!body.contains(hidden), "{hidden}");
+        }
     }
 
     #[tokio::test]

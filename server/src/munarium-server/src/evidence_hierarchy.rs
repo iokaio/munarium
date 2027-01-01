@@ -884,7 +884,7 @@ fn render_block(
                     .collect(),
             };
             context.model_evidence(json!({
-                "version_id": layer.and_then(|l| l.sources.iter().find_map(|s| s.strip_prefix("facts:"))),
+                "version_id": layer.and_then(|l| crate::evidence_providers::fact_version(&l.sources)),
                 "as_of_seq": Value::Null,
             }))
         }

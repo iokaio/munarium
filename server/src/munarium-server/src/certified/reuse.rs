@@ -134,6 +134,24 @@ impl Question {
                     layer.elapsed_ms = 0
                 }
             }
+            // The source turn also records the memory version of each fact
+            // layer, which the reply does not show.
+            let mut hierarchy: Option<Value> = sqlx::query_scalar(
+                "SELECT hierarchy FROM session_turns
+                  WHERE tenant_id=$1 AND session_id=$2 AND ordinal=1",
+            )
+            .bind(tenant)
+            .bind(&record.session_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(database)?;
+            for layer in hierarchy
+                .iter_mut()
+                .filter_map(|h| h["layers"].as_array_mut())
+                .flatten()
+            {
+                layer["elapsed_ms"] = 0.into();
+            }
             // Never allocate MAX(ordinal)+1 on this path. Even an old replica
             // racing us can win ordinal 1, in which case we answer normally.
             let inserted = sqlx::query(
@@ -153,7 +171,7 @@ impl Question {
             .bind(json!(turn.hits))
             .bind(json!(turn.envelopes))
             .bind(json!(turn.completion))
-            .bind(turn.hierarchy.as_ref().map(|v| json!(v)))
+            .bind(hierarchy)
             .bind(crate::mcp_generation::current().map(|ctx| ctx.invocation_id.clone()))
             .bind(&self.runbook)
             .bind(crate::applications::is_application_token(&a.jti).then_some(&a.jti))

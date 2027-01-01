@@ -313,6 +313,37 @@ async fn facts_require_live_claims_and_static_authority() {
         f.certify(&id, "lee", 200).await;
         let hit = f.turn(&f.session("jo").await, "jo", QUESTION).await;
         assert_eq!(hit["completion"]["certification"]["id"], id);
+        // Both stored turns name the memory version that the facts came from.
+        let recorded: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT hierarchy->'layers'->0->>'memory_version' FROM session_turns
+              WHERE tenant_id=$1 ORDER BY created_at",
+        )
+        .bind(&f.tenant)
+        .fetch_all(f.pool())
+        .await
+        .unwrap();
+        assert_eq!(recorded, [Some(v.clone()), Some(v.clone())]);
+        // MCP accepts only capability tokens. They never reuse an answer with
+        // facts, so its policy for lineages has nothing to check here.
+        let bearer = f.token("jo", 1, true, false).await;
+        let opened = f
+            .call(
+                "POST",
+                "/v1/runbooks/buy/sessions",
+                &bearer,
+                "jo",
+                Value::Null,
+                200,
+            )
+            .await;
+        let path = format!(
+            "/v1/sessions/{}/turns",
+            opened["session_id"].as_str().unwrap()
+        );
+        let ask = json!({"query": QUESTION, "complete": true});
+        let fresh = f.call("POST", &path, &bearer, "jo", ask, 200).await;
+        assert_eq!(fresh["completion"]["text"], TEXT);
+        assert!(fresh["completion"].get("certification").is_none());
         let next = f.session("jo").await;
         let miss = if concurrent {
             // Hold the ledger projection write open to observe the specific

@@ -88,6 +88,12 @@ fn refuse(code: &str, message: impl Into<String>, source: Option<&str>) -> Evide
 /// session must not silently disagree because an ingest landed between them.
 pub struct FactProvider {
     pub store: Arc<dyn munarium_core::storage::StorageBackend>,
+    pub tenant: String,
+}
+
+/// The memory version that a fact layer reads: the first one it names.
+pub(crate) fn fact_version(sources: &[String]) -> Option<&str> {
+    sources.iter().find_map(|s| s.strip_prefix("facts:"))
 }
 
 #[async_trait]
@@ -107,7 +113,7 @@ impl EvidenceProvider for FactProvider {
         //
         // [gap] A session cannot yet pin its own version — sessions carry no
         // version binding — so the pin is per runbook, not per conversation.
-        let Some(version_id) = layer.sources.iter().find_map(|s| s.strip_prefix("facts:")) else {
+        let Some(version_id) = fact_version(&layer.sources) else {
             return Ok(refuse(
                 REFUSAL_UNBOUND,
                 "this layer names no memory version",
@@ -123,9 +129,17 @@ impl EvidenceProvider for FactProvider {
                 .map(|s| s.trim_start_matches("scope:").to_string()),
             ..Default::default()
         };
-        match self.store.slice_facts(version_id, &q).await {
-            Ok(claims) => Ok(EvidenceBlock::FactSlice { claims }),
-            Err(KernelError::NotFound { .. }) => Ok(refuse(
+        // A lineage that the MCP set policy hides answers like an unknown one.
+        let visible =
+            crate::mcp_set_policy::lineage_visible(self.store.as_ref(), &self.tenant, version_id);
+        let claims = match visible.await {
+            Ok(true) => self.store.slice_facts(version_id, &q).await.map(Some),
+            Ok(false) => Ok(None),
+            Err(e) => Err(e),
+        };
+        match claims {
+            Ok(Some(claims)) => Ok(EvidenceBlock::FactSlice { claims }),
+            Ok(None) | Err(KernelError::NotFound { .. }) => Ok(refuse(
                 REFUSAL_UNAVAILABLE,
                 "the pinned memory version is not readable",
                 None,
