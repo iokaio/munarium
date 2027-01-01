@@ -2652,6 +2652,20 @@
         "src/munarium-store-pg/migrations/0038_budget_reconciliation.sql"
       ]
     },
+    "vocabulary_tenant_turns": {
+      "columns": {
+        "tenant_id": "text",
+        "due_at": "timestamptz",
+        "holder": "text"
+      },
+      "content": "The next look at each tenant for automatic vocabulary work, and the random ID of the turn that has it now.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; the database operator controls retained copies.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0149_vocabulary_tenant_turns.sql"
+      ]
+    },
     "token_budget_days": {
       "columns": {
         "tenant_id": "text",

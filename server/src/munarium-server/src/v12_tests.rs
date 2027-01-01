@@ -1362,7 +1362,7 @@ async fn vocabulary_scenario(grpc: bool) {
     sqlx::query("UPDATE collection_sources SET bound_at=now()-interval '2 minutes' WHERE tenant_id=$1 AND collection_id=$2")
         .bind(&tenant).bind(&automatic.id).execute(state.pg_pool().unwrap()).await.unwrap();
     *output.lock().unwrap() = json!({"groups":[["purchase order","PO"]]}).to_string();
-    crate::vocabulary_api::automatic_batch(&state, &tenant)
+    crate::vocabulary_api::automatic_batch(&state, &tenant, None)
         .await
         .unwrap();
     let automatic_result = crate::vocabulary_api::load(&state, &tenant, &automatic.id)
@@ -1457,7 +1457,8 @@ async fn vocabulary_scenario(grpc: bool) {
         let current = state.clone();
         let owner = tenant.clone();
         state.workers.start(async move {
-            let _ = finished.send(crate::vocabulary_api::automatic_batch(&current, &owner).await);
+            let _ =
+                finished.send(crate::vocabulary_api::automatic_batch(&current, &owner, None).await);
         });
         tokio::time::timeout(Duration::from_secs(10), model_entered.notified())
             .await
@@ -1477,12 +1478,12 @@ async fn vocabulary_scenario(grpc: bool) {
         let before = automatic_result.revision;
         assert_eq!(snapshot().await, (before, before, true));
         let next = AppState::new(state.config.clone()).await.unwrap();
-        crate::vocabulary_api::automatic_batch(&next, &tenant)
+        crate::vocabulary_api::automatic_batch(&next, &tenant, None)
             .await
             .unwrap();
         assert_eq!(snapshot().await, (before, before, true));
         expire().await;
-        crate::vocabulary_api::automatic_batch(&next, &tenant)
+        crate::vocabulary_api::automatic_batch(&next, &tenant, None)
             .await
             .unwrap();
         assert_eq!(snapshot().await, (before + 1, before + 1, false));

@@ -15,7 +15,9 @@ use std::{
 use utoipa::ToSchema;
 
 mod index;
+mod turns;
 pub(crate) use index::Expansion;
+pub(crate) use turns::worker;
 
 fn storage(e: sqlx::Error) -> KernelError {
     KernelError::Storage(e.to_string())
@@ -774,25 +776,40 @@ pub async fn refresh(
     Ok(Json(result))
 }
 
+/// How many collections one look at a tenant reads.
+const BATCH: i64 = 50;
+
 /// Process one tenant's bounded batch. Even ineligible/empty samples advance
 /// attempted_at, so a bad source cannot monopolize the front of the queue.
-pub(crate) async fn automatic_batch(state: &AppState, tenant: &str) -> Result<()> {
+/// A turn ends after one generation or when it is lost, so that other tenants
+/// get theirs. Returns whether this tenant can have more to do now.
+pub(crate) async fn automatic_batch(
+    state: &AppState,
+    tenant: &str,
+    turn: Option<&turns::Turn>,
+) -> Result<bool> {
     let pool = crate::runbooks_api::pool(state)?;
-    let candidates: Vec<String> = sqlx::query_scalar("SELECT c.id FROM collections c
-        LEFT JOIN collection_vocabularies v ON v.tenant_id=c.tenant_id AND v.collection_id=c.id
-        LEFT JOIN vocabulary_settings defaults ON defaults.tenant_id=c.tenant_id
-        WHERE c.tenant_id=$1 AND c.status='active'
-        AND EXISTS(SELECT 1 FROM collection_sources cs WHERE cs.tenant_id=c.tenant_id AND cs.collection_id=c.id)
-        AND NOT EXISTS(SELECT 1 FROM collection_sources cs WHERE cs.tenant_id=c.tenant_id AND cs.collection_id=c.id AND cs.bound_at>now()-interval '60 seconds')
-        AND (v.attempted_at IS NULL OR v.attempted_at<now()-interval '10 minutes')
-        AND COALESCE((v.vocabulary->>'enabled')::boolean,true)
-        AND COALESCE((v.vocabulary->>'auto_generate')::boolean,(defaults.settings->>'auto_generate')::boolean,true)
-        AND COALESCE(v.vocabulary->>'origin','none')!='manual'
-        ORDER BY v.attempted_at NULLS FIRST,c.id LIMIT 50")
-        .bind(tenant).fetch_all(pool).await.map_err(storage)?;
-    for collection in candidates {
+    let candidates: Vec<String> = sqlx::query_scalar(
+        "SELECT collection_id FROM vocabulary_candidates($1)
+          ORDER BY attempted_at NULLS FIRST, collection_id LIMIT $2",
+    )
+    .bind(tenant)
+    .bind(BATCH)
+    .fetch_all(pool)
+    .await
+    .map_err(storage)?;
+    let full = candidates.len() as i64 == BATCH;
+    let last = candidates.len();
+    // Without it a tenant whose collections cannot be read would be due again at once.
+    let mut advanced = false;
+    for (position, collection) in candidates.into_iter().enumerate() {
         if state.draining.load(std::sync::atomic::Ordering::Relaxed) {
-            break;
+            return Ok(true);
+        }
+        if let Some(turn) = turn {
+            if !turn.renew(pool).await.map_err(storage)? {
+                return Ok(false);
+            }
         }
         let config = settings(state, tenant).await?;
         let mut value = load(state, tenant, &collection).await?;
@@ -811,6 +828,7 @@ pub(crate) async fn automatic_batch(state: &AppState, tenant: &str) -> Result<()
         }
         sqlx::query("UPDATE collection_vocabularies SET attempted_at=now() WHERE tenant_id=$1 AND collection_id=$2 AND revision=$3")
             .bind(tenant).bind(&collection).bind(value.revision).execute(pool).await.map_err(storage)?;
+        advanced = true;
         if value.origin == "generated"
             && corpus_fingerprint(state, tenant, &collection).await? == value.corpus_fingerprint
         {
@@ -832,36 +850,13 @@ pub(crate) async fn automatic_batch(state: &AppState, tenant: &str) -> Result<()
                 );
             }
         }
-    }
-    Ok(())
-}
-
-/// Resume across restarts and replicas. A short lease claims work; no database
-/// transaction or connection remains open while a model call is in progress.
-pub async fn worker(weak: std::sync::Weak<AppState>, pool: sqlx::PgPool) {
-    loop {
-        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-        let Some(state) = weak.upgrade() else { return };
-
-        if state.draining.load(std::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
-        let tenants: std::result::Result<Vec<String>, _> = sqlx::query_scalar(
-            "SELECT DISTINCT tenant_id FROM collections WHERE status='active' ORDER BY tenant_id",
-        )
-        .fetch_all(&pool)
-        .await;
-        let Ok(tenants) = tenants else {
-            tracing::warn!("vocabulary worker catalog read failed");
-            continue;
-        };
-        for tenant in tenants {
-            if automatic_batch(&state, &tenant).await.is_err() {
-                tracing::warn!("vocabulary worker tenant scan failed");
-            }
+        if turn.is_some() {
+            return Ok(full || position + 1 < last);
         }
     }
+    Ok(full && advanced)
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -889,3 +884,5 @@ mod tests {
 }
 #[cfg(test)]
 mod index_tests;
+#[cfg(test)]
+mod turns_tests;

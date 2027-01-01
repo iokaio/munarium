@@ -64,7 +64,11 @@ Generation invokes that model and may incur provider charges. Set `auto_generate
 to false before ingest if the deployment must not send samples automatically.
 
 The worker observes bound source documents after ingest, debounces new bindings
-for 60 seconds and scans every 30 seconds. It does not block ingest or index building.
+for 60 seconds and looks at each tenant every 30 seconds. It does not block ingest or
+index building. All Servers share this work: a due tenant goes to any one Server, and a
+Server works for several tenants at once, one for each four connections of
+`MUNARIUM_DB_MAX_CONNS`. A tenant with more to do continues after the tenants that wait.
+If a Server is lost, another one continues for its tenants within five minutes.
 It retries failed attempts after ten minutes; a five-minute lease prevents concurrent
 replicas from publishing competing results. Collection settings, defaults and source
 hashes are checked again before a result is committed. A stale generation never

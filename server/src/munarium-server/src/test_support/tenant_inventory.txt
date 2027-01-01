@@ -28,7 +28,7 @@ munarium-server/src/scale_diagnostics.rs read_build_queue index_build_jobs 1: th
 munarium-server/src/state.rs open_platform platform_authority 1: a start asks whether any tenant is enrolled
 munarium-server/src/state.rs start idempotency_keys 1: removes old keys of all tenants by age
 munarium-server/src/state.rs start sessions 1: closes idle sessions of all tenants by age
-munarium-server/src/vocabulary_api.rs worker collections 1: the worker lists the tenants and then works on one at a time
+munarium-server/src/vocabulary_api/turns.rs take vocabulary_tenant_turns 2: the worker takes the next tenants that are due and then works on each by itself
 munarium-store-pg/src/application_workloads.rs use_proof application_workload_proofs 2: removes the use counts of expired tokens of all tenants by age
 munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_candidates 1: a replica checks the files of every tenant it serves
 munarium-store-pg/src/artifact_damage.rs single_replica_candidates_due artifact_integrity_pins 1: joined on the tenant of each candidate
