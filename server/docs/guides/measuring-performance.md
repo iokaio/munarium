@@ -836,6 +836,17 @@ observations. A failed check fails the procedure. Every receipt states that
 the run supplies no capacity number. Check `not_run` for omitted scenarios
 and `unmeasured` for missing signals and the smallest additions needed.
 
+The suite reads the local Matrix ops listener and the Lens service listener
+at the end of the component phase. The local Lens child has no bearer file.
+A configured Lens requires its service bearer for a separate scrape.
+An older Lens can return 404. A missing route or series leaves the
+corresponding entry in `unmeasured`. A measured zero is a sample.
+Server counter snapshots include `signals` on each side of the workload
+and restarts. Compare cumulative counters only within one process.
+Cache and source gauges are snapshots, with coverage limited to the
+labels present in that scrape. Each label has its own gap. For example,
+a DynamoDB pass says nothing about Cosmos DB or document pass sizes.
+
 - **Components.** The suite registers one Matrix DataSource per named
   source. Smoke uses one for this check even though its workload reserves
   zero. A local DynamoDB protocol fixture throttles the first sync through
@@ -843,13 +854,19 @@ and `unmeasured` for missing signals and the smallest additions needed.
   The suite matches job IDs to source, sync run, upload and refusal reports.
   `queued_age_seconds` samples the oldest queued sync while any are waiting.
   `throttling` counts Scan responses from the fixture. One refusal can
-  follow several throttles.
+  follow several throttles. The suite compares the source counter in
+  `matrix.signals` with that independent count when available. A complete
+  DynamoDB scan can report response bytes. This fixture has no modification
+  timestamp for a lag measurement.
 - During that load, each scheduled Server search also submits two reranks
   to one driver worker. Lens must report its reference backend and return
   the expected model, scores, order and token count. `driver_queue_ms`
   measures time waiting for the worker. `service_ms` measures the HTTP call,
-  including transport. Lens exposes neither its internal `queue_ms` nor
-  `execution_ms`. Both stay null.
+  including transport. For the fresh Lens process, `queue_ms` and
+  `execution_ms` are cumulative reranking times across the phase. They
+  come from distinct counters in `lens.signals`. The suite checks batches,
+  items, tokens, admission attempts and expiries against the requests it
+  sent. Each missing time remains null.
 - **Quota.** The suite sets a zero request allowance on the busy tenant,
   verifies typed refusals and compares each neighbor's result with its
   earlier search. It clears the quota at the new revision and checks that
@@ -956,6 +973,6 @@ The Server-only runner uploads documents directly and records Matrix as
 
 | Product | Existing observations | Missing or limited |
 |---|---|---|
-| Server | [Process metrics](#process-metrics-live-per-replica) include `munarium_admission_slots_in_use`, `munarium_admission_shed_total`, `munarium_db_pool_idle`, `munarium_index_build_oldest_pending_seconds`, `munarium_pg_index_build_goodput_chunks_total` when enabled, and `munarium_http_request_duration_seconds`. [Reports](../api/rest.md) include `/v1/reports/budgets` for held and settled tokens. | Pool acquisition wait, database I/O and lock waits need separate instrumentation. HTTP timing includes other work. Recall needs labels. Extraction hits do not give cache residency or hydration time. Staging and retained bytes and reservation wait pressure lack dedicated series. |
-| Matrix | [Management reports](../../../matrix/src/munarium-matrix-server/src/management.rs) expose `/v1/reports/queues` (state, count, oldest_age_seconds), `/v1/jobs` (kind, state, attempts, age_seconds), `/v1/reports/sync-runs` (records_read, records_excluded, watermark, refusal), `/v1/reports/refusals` and `/v1/reports/checkpoints` (updated_at, event_position). | Derive active and completed work by kind from job pages and checkpoint age from timestamps. Attempts and refusals give partial retry and throttle evidence. No uniform source-head lag, store/source connection pressure, bytes per pass or coverage fraction. |
-| Lens | [Admission](../../../lens/src/admission.rs) bounds running and queued work. [Responses](../../../lens/src/lib.rs) expose stage on `overloaded` and `usage.total_tokens`. Count request items at the caller. | Queue depth and running counts by stage, separate queue expiry, tokenization and execution durations, execution batch sizes, model load time, process and device memory and device utilization lack dedicated series. |
+| Server | [Process metrics](#process-metrics-live-per-replica) include `munarium_admission_slots_in_use`, `munarium_admission_shed_total`, `munarium_db_pool_idle`, `munarium_index_build_oldest_pending_seconds`, `munarium_pg_index_build_goodput_chunks_total` when enabled, and `munarium_http_request_duration_seconds`. [Reports](../api/rest.md) include `/v1/reports/budgets` for held and settled tokens. | The suite reads explicit pool checkout waits, evidence and inference admission waits, direct build memory waits and known cache gauges. Implicit checkouts, database I/O and lock waits, hydration, staging and retained bytes remain unmeasured. Recall needs labels. |
+| Matrix | [Management reports](../../../matrix/src/munarium-matrix-server/src/management.rs) expose `/v1/reports/queues` (state, count, oldest_age_seconds), `/v1/jobs` (kind, state, attempts, age_seconds), `/v1/reports/sync-runs` (records_read, records_excluded, watermark, refusal), `/v1/reports/refusals` and `/v1/reports/checkpoints` (updated_at, event_position). | Derive active and completed work by kind from job pages and checkpoint age from timestamps. [Source metrics](../../../matrix/docs/guides/technical/matrix-technical-guide.md) count throttles separately and report known pass bytes and document lag. Connection pressure and coverage fraction remain unmeasured. |
+| Lens | [Admission](../../../lens/src/admission.rs) bounds running and queued work. [Responses](../../../lens/src/lib.rs) expose stage on `overloaded` and `usage.total_tokens`. [Stage metrics](../../../lens/docs/operations/serving.md) report admission wait, expiry, execution time, batches, items and tokens. | Queue depth, tokenization, model load time, process and device memory and device utilization lack dedicated series. |

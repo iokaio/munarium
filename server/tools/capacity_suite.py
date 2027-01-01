@@ -494,11 +494,13 @@ def source(tables):
             if status == 400:
                 self.server.throttles += 1
             elif operation == "DynamoDB_20120810.Scan":
+                self.server.last_scan_bytes = len(raw)
                 self.server.scans.append(table)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
         httpd.throttles = 0
         httpd.scans = []
+        httpd.last_scan_bytes = None
         worker = threading.Thread(target=httpd.serve_forever, daemon=True)
         worker.start()
         try:
@@ -544,6 +546,7 @@ def matrix_load(origin, tokens, tables, fixture, info):
         completed=sum(j["state"] == "done" for j in jobs),
         refusals=sum(r["count"] for r in refusals),
         throttling=fixture.throttles,
+        last_scan_bytes=fixture.last_scan_bytes,
         throttle_observer="loopback source Scan responses",
         attempts=sum(j["attempts"] for j in jobs),
     )
@@ -555,13 +558,38 @@ def matrix_load(origin, tokens, tables, fixture, info):
     check_jobs(accepted, next(iter(accepted)), jobs, runs, refusals)
 
 
+def check_signals(lens, matrix):
+    """The local children are fresh and serve only this component phase."""
+    count = lens["completed"]
+    for field, expected in {
+        "admission_requests": count,
+        "admission_expired": 0,
+        "execution_batches": count,
+        "execution_tokens": 5 * count,
+        "execution_items": 2 * count,
+    }.items():
+        key = f'munarium_lens_{field}_total{{stage="reranking"}}'
+        if key in lens["signals"]:
+            require(lens["signals"][key] == expected, "lens metrics")
+    for field, dest in (("admission_wait", "queue_ms"), ("execution", "execution_ms")):
+        key = f'munarium_lens_{field}_seconds_total{{stage="reranking"}}'
+        seconds = lens["signals"].get(key)
+        lens[dest] = None if seconds is None else seconds * 1000
+    size = matrix["signals"].get('munarium_matrix_source_pass_bytes{kind="dynamodb"}')
+    if size is not None:
+        require(size == matrix["last_scan_bytes"], "matrix bytes")
+    throttles = matrix["signals"].get("munarium_matrix_source_throttles_total")
+    if throttles is not None:
+        require(throttles == matrix["throttling"], "matrix metrics")
+
+
 def components(case, args, root, seal_token, tenant, data):
     data["stage"] = "component startup"
     count = case["matrix_sources"] if case["name"] != "smoke" else 1
     require(0 < count < 200, "matrix sources")
     tables = [f"orchard{i}" for i in range(count)]
     mx_tokens = credentials()
-    mx_http, lens_http = address(), address()
+    mx_http, lens_http, mx_ops = address(), address(), address()
     mx = cap.target("http://" + mx_http, None)
     lens = cap.target("http://" + lens_http, None)
     matrix = Process(
@@ -569,7 +597,7 @@ def components(case, args, root, seal_token, tenant, data):
         root,
         {
             "MUNARIUM_MATRIX_HTTP_ADDR": mx_http,
-            "MUNARIUM_MATRIX_OPS_ADDR": address(),
+            "MUNARIUM_MATRIX_OPS_ADDR": mx_ops,
             "MUNARIUM_MATRIX_GRPC_ADDR": "disabled",
             "MUNARIUM_MATRIX_DATABASE_URL": args.matrix_db,
             "MUNARIUM_MATRIX_TLS": "disabled",
@@ -661,6 +689,11 @@ def components(case, args, root, seal_token, tenant, data):
                 "component reads",
             )
             work.result()
+        info["signals"] = cap.component_signals(lens, "lens")
+        meta["signals"] = cap.component_signals(
+            cap.target("http://" + mx_ops, None), "matrix"
+        )
+        check_signals(info, meta)
         data["checks"].update(matrix="passed", lens="passed")
         data["not_run"].remove("Matrix")
         data["not_run"].remove("Lens")

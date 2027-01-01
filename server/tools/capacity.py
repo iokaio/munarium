@@ -633,17 +633,91 @@ def connect(origin, timeout):
     return cls(origin.hostname, origin.port, timeout=timeout)
 
 
-def counters(origin):
+def metric_lines(origin, *, optional=False):
     with contextlib.closing(connect(origin, 10)) as conn:
         conn.request("GET", "/metrics")
         response = conn.getresponse()
-        lines = response.read().decode().splitlines()
-        require(
-            response.status == 200
-            and any(s.startswith("munarium_build_info{") for s in lines),
-            "metrics",
+        if optional and response.status == 404:
+            return []
+        require(response.status == 200, "metrics")
+        return response.read().decode().splitlines()
+
+
+# Only these exact series may enter a receipt. In particular, keep arbitrary
+# labels out even when an older or unrelated exporter uses a familiar prefix.
+SERIES = {
+    "server": {
+        "munarium_db_pool_requests_total": "explicit pool checkout attempts",
+        "munarium_db_pool_waits_total": "explicit pool waits",
+        "munarium_db_pool_wait_seconds_total": "explicit pool checkout wait",
+        "munarium_direct_build_memory_waits_total": "direct build memory wait count",
+        "munarium_direct_build_memory_wait_seconds_total": "direct build memory wait",
+        **{
+            f'munarium_admission_{field}_total{{queue="{queue}"}}': f"{queue} admission {signal}"
+            for field, signal in (
+                ("requests", "attempts"),
+                ("waits", "wait count"),
+                ("wait_seconds", "wait"),
+            )
+            for queue in ("evidence", "inference")
+        },
+        **{
+            f'munarium_cache_entries{{cache="{cache}"}}': f"{cache} cache entry count"
+            for cache in ("l0", "l1", "evidence", "embedding")
+        },
+        **{
+            f'munarium_cache_bytes{{cache="{cache}"}}': f"{cache} cache payload bytes"
+            for cache in ("l1", "evidence")
+        },
+    },
+    "lens": {
+        f'munarium_lens_{field}_total{{stage="reranking"}}': signal
+        for field, signal in (
+            ("admission_requests", "admission attempts"),
+            ("admission_waits", "wait count"),
+            ("admission_expired", "expiry"),
+            ("admission_wait_seconds", "admission wait"),
+            ("execution_seconds", "execution time"),
+            ("execution_batches", "batch count"),
+            ("execution_items", "batch items"),
+            ("execution_tokens", "batch tokens"),
         )
-    totals = {}
+    },
+    "matrix": {
+        "munarium_matrix_source_throttles_total": "connector throttle count",
+        'munarium_matrix_source_lag_seconds{kind="document"}': "document modification age",
+        **{
+            f'munarium_matrix_source_pass_bytes{{kind="{kind}"}}': f"{kind} pass bytes"
+            for kind in ("dynamodb", "cosmos", "document")
+        },
+    },
+}
+
+
+def signals(product, lines):
+    samples = {}
+    for line in lines:
+        key, _, raw = line.partition(" ")
+        if key not in SERIES[product]:
+            continue
+        require(key not in samples, "metrics")
+        try:
+            value = float(raw) if "_seconds" in key else int(raw)
+        except ValueError:
+            raise Broken("metrics") from None
+        require(0 <= value < math.inf, "metrics")
+        samples[key] = value
+    return samples
+
+
+def component_signals(origin, product):
+    return signals(product, metric_lines(origin, optional=True))
+
+
+def counters(origin):
+    lines = metric_lines(origin)
+    require(any(s.startswith("munarium_build_info{") for s in lines), "metrics")
+    totals = {"signals": signals("server", lines)}
     for name in (
         "interactions_dropped_total",
         "interactions_insert_failures_total",
@@ -803,50 +877,94 @@ def grade(case, data):
     return outcomes
 
 
-def gaps():
-    """Distinguish absent product telemetry from measurements at the driver."""
-    return [
-        {
-            "interface": "Server audit report",
-            "signal": "interactions for early quota, revoked search and overload refusals",
-            "smallest_change": "Assign request IDs and record these pre-capture responses.",
-        },
-        {
-            "interface": "Server metrics",
-            "signal": "pool wait, database I/O and lock wait, reservation wait",
-            "smallest_change": "Time acquisition and reservation, sample database wait statistics.",
-        },
-        {
-            "interface": "Server metrics",
-            "signal": "cache residency, hydration, staging and retained bytes",
-            "smallest_change": "Report cache entries, hydration duration and store sizes.",
-        },
-        {
-            "interface": "Retrieval fixture",
-            "signal": "recall, cold OS and PostgreSQL caches",
-            "smallest_change": "Supply relevance labels and independent cache residency evidence.",
-        },
-        {
-            "interface": "Matrix sync reports",
-            "signal": "source lag, connection pressure, bytes and coverage fraction",
-            "smallest_change": "Include source head, pool waits, bytes and snapshot extent per pass.",
-        },
-        {
-            "interface": "Matrix refusal report",
-            "signal": "connector throttle count",
-            "smallest_change": "Count throttled source responses before retries, separately from refusals.",
-        },
-        {
-            "interface": "Lens metrics",
-            "signal": "stage queue depth, expiry, admission wait, tokenization and execution time",
-            "smallest_change": "Count waits and expiries and time admission and backend work separately.",
-        },
-        {
-            "interface": "Lens metrics",
-            "signal": "batch size, model load time, process and device memory, device utilization",
-            "smallest_change": "Count actual execution items and tokens, time loading and sample resource use.",
-        },
-    ]
+def gaps(data=None):
+    """Drop only the individual observations actually present on a scrape."""
+    data = data or {}
+    missing = []
+
+    def gap(interface, signal, change):
+        missing.append(
+            {"interface": interface, "signal": signal, "smallest_change": change}
+        )
+
+    gap(
+        "Server audit report",
+        "interactions for early quota, revoked search and overload refusals",
+        "Assign request IDs and record these pre-capture responses.",
+    )
+    gap(
+        "Server metrics",
+        "database I/O and lock wait",
+        "Sample database wait statistics.",
+    )
+    gap(
+        "Server metrics",
+        "implicit database checkouts",
+        "Expose wait time inside SQLx query execution.",
+    )
+    gap(
+        "Server metrics",
+        "hydration, staging and retained bytes",
+        "Time hydration and report store sizes.",
+    )
+    gap(
+        "Retrieval fixture",
+        "recall, cold OS and PostgreSQL caches",
+        "Supply relevance labels and independent cache residency evidence.",
+    )
+    gap(
+        "Matrix sync reports",
+        "source lag",
+        "Compare a source head with the consumed position.",
+    )
+    gap(
+        "Matrix sync reports",
+        "connection pressure and coverage fraction",
+        "Report connection waits and snapshot extent per pass.",
+    )
+    gap(
+        "Lens metrics",
+        "stage queue depth, tokenization and model load time",
+        "Report queue length and time tokenization and loading separately.",
+    )
+    gap(
+        "Lens metrics",
+        "process and device memory, device utilization",
+        "Sample resource use.",
+    )
+
+    def check(product, *snapshots):
+        # Share presence, never values, across process lifetimes. An exact
+        # label match matters even for two gauges in the same family.
+        seen = {
+            key
+            for snapshot in snapshots
+            if isinstance(snapshot, dict)
+            for key, value in snapshot.get("signals", {}).items()
+            if value is not None
+        }
+        for key, signal in SERIES[product].items():
+            if key not in seen:
+                gap(
+                    product.title() + " metrics",
+                    signal,
+                    f"Measure the corresponding workload and expose {key}.",
+                )
+
+    restart = data.get("restart", {})
+    check(
+        "server",
+        data.get("counters_before"),
+        data.get("counters_after"),
+        data.get("before_cold_stop"),
+        data.get("cold_counters"),
+        restart.get("before_stop"),
+        restart.get("after_start"),
+        data.get("final_counters"),
+    )
+    check("matrix", data.get("matrix"))
+    check("lens", data.get("lens"))
+    return missing
 
 
 STATEMENT = "this run is not a capacity result"
@@ -903,9 +1021,10 @@ def record(path, case, args, *, runner=None):
             require(
                 data.get("capacity_number", False) is None
                 and data.get("capacity_statement") == STATEMENT
-                and all(gap in data["unmeasured"] for gap in gaps()),
+                and all(gap in data["unmeasured"] for gap in gaps(data)),
                 "measurement limits",
             )
+            data["unmeasured"] = gaps(data)
             data["state"] = "complete"
         except KeyboardInterrupt:
             data["state"] = "interrupted"

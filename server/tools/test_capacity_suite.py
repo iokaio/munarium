@@ -11,6 +11,47 @@ import capacity_suite as suite
 
 
 class LocalOnly(unittest.TestCase):
+    def test_component_totals_are_distinct_and_bound_to_fixture_work(self):
+        def name(field):
+            return f'munarium_lens_{field}_total{{stage="reranking"}}'
+
+        lens = {
+            "completed": 2,
+            "signals": {
+                name("admission_wait_seconds"): 0.003,
+                name("execution_seconds"): 0.011,
+                name("execution_batches"): 2,
+                name("execution_items"): 4,
+                name("execution_tokens"): 10,
+                name("admission_requests"): 2,
+                name("admission_expired"): 0,
+            },
+        }
+        matrix = {
+            "throttling": 4,
+            "last_scan_bytes": 53,
+            "signals": {
+                "munarium_matrix_source_throttles_total": 4,
+                'munarium_matrix_source_pass_bytes{kind="dynamodb"}': 53,
+            },
+        }
+        suite.check_signals(lens, matrix)
+        self.assertEqual((lens["queue_ms"], lens["execution_ms"]), (3, 11))
+        for info in (lens, matrix):
+            for key in info["signals"]:
+                if "seconds" not in key:
+                    with (
+                        self.subTest(key),
+                        patch.dict(info["signals"], {key: 99}),
+                        self.assertRaises(cap.Broken),
+                    ):
+                        suite.check_signals(lens, matrix)
+        lens["signals"] = {}
+        matrix["signals"] = {}
+        suite.check_signals(lens, matrix)
+        self.assertIsNone(lens["queue_ms"])
+        self.assertIsNone(lens["execution_ms"])
+
     def test_child_must_be_new_and_ready(self):
         process = suite.Process(cap.FILE, cap.FILE.parent, {})
         with (
