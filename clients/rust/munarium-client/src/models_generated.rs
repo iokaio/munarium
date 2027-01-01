@@ -1045,6 +1045,8 @@ pub struct ConnectionPlan {
     pub planned_servers: u32,
     pub pool_connections: u32,
     pub pool_source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standby: Option<StandbyPlan>,
     pub through_pooler: bool,
     pub update_connections: u32,
     #[serde(flatten)]
@@ -3526,6 +3528,15 @@ pub struct SourceRetentionRecord {
 pub struct SourceRetentionRequest {
     pub action: String,
     pub path: String,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StandbyPlan {
+    pub planned_connections: u64,
+    pub pool_connections: u32,
+    pub update_connections: u64,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }

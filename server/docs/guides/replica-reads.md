@@ -13,6 +13,17 @@ budget per Server. Its default is the primary pool size. Allow for that many
 additional connections and size admission for every request on the primary.
 Restart Server after changing these settings.
 
+The startup log and `sizing.database.standby` report the standby budget
+separately from the primary. Multiply the pool limit by
+`MUNARIUM_REPLICA_COUNT` for normal operation. During a rolling update
+allow another quarter of the Servers, rounded up. For example, four Servers
+with 20 standby connections each need 80 connections normally and 100 during
+an update. Check the larger total against the standby's usable connections
+after reservations, the database and read role limits, and any pooler
+limits. Allow for other clients. Server opens this pool on demand and
+cannot assume a direct connection to PostgreSQL, so it starts without
+probing the standby. The primary fit check excludes these connections.
+
 Only word candidates for a primary-approved tenant, collection and index
 version can move. The request must have a lexical plan, no semantic leg
 and no source filter. The built-in vector leg stays on the primary. Decisions, rights, retention, provenance and the

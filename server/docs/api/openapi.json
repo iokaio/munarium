@@ -12026,6 +12026,17 @@
             "type": "string",
             "description": "`environment`, `processors`, `database` or `default`."
           },
+          "standby": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StandbyPlan",
+                "description": "Separate from the primary totals and their fit check."
+              }
+            ]
+          },
           "through_pooler": {
             "type": "boolean",
             "description": "Whether Server reaches the database through a transaction pooler."
@@ -19019,6 +19030,35 @@
           }
         },
         "additionalProperties": false
+      },
+      "StandbyPlan": {
+        "type": "object",
+        "description": "Configured ceilings for the separate, lazily opened standby pool.",
+        "required": [
+          "pool_connections",
+          "planned_connections",
+          "update_connections"
+        ],
+        "properties": {
+          "planned_connections": {
+            "type": "integer",
+            "format": "int64",
+            "description": "All planned Servers together.",
+            "minimum": 0
+          },
+          "pool_connections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Connections per Server.",
+            "minimum": 0
+          },
+          "update_connections": {
+            "type": "integer",
+            "format": "int64",
+            "description": "All Servers including overlap during a rolling update.",
+            "minimum": 0
+          }
+        }
       },
       "StatementLimitsDto": {
         "type": "object",

@@ -819,6 +819,7 @@ public sealed record ConnectionPlan
     [JsonPropertyName("planned_servers")] public required uint PlannedServers { get; init; }
     [JsonPropertyName("pool_connections")] public required uint PoolConnections { get; init; }
     [JsonPropertyName("pool_source")] public required string PoolSource { get; init; }
+    [JsonPropertyName("standby")] public StandbyPlan? Standby { get; init; }
     [JsonPropertyName("through_pooler")] public required bool ThroughPooler { get; init; }
     [JsonPropertyName("update_connections")] public required uint UpdateConnections { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
@@ -2792,6 +2793,14 @@ public sealed record SourceRetentionRequest
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record StandbyPlan
+{
+    [JsonPropertyName("planned_connections")] public required ulong PlannedConnections { get; init; }
+    [JsonPropertyName("pool_connections")] public required uint PoolConnections { get; init; }
+    [JsonPropertyName("update_connections")] public required ulong UpdateConnections { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record StatementLimitsDto
 {
     [JsonPropertyName("supported")] public required double Supported { get; init; }
@@ -3486,6 +3495,7 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(SourceRetentionList))]
 [JsonSerializable(typeof(SourceRetentionRecord))]
 [JsonSerializable(typeof(SourceRetentionRequest))]
+[JsonSerializable(typeof(StandbyPlan))]
 [JsonSerializable(typeof(StatementLimitsDto))]
 [JsonSerializable(typeof(StatementResultDto))]
 [JsonSerializable(typeof(StatementSupportDto))]

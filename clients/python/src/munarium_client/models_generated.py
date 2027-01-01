@@ -684,6 +684,7 @@ class ConnectionPlan(_Model):
     planned_servers: UInt32
     pool_connections: UInt32
     pool_source: str
+    standby: StandbyPlan | None = None
     through_pooler: bool
     update_connections: UInt32
 
@@ -2266,6 +2267,12 @@ class SourceRetentionRecord(_Model):
 class SourceRetentionRequest(_Model):
     action: str
     path: str
+
+
+class StandbyPlan(_Model):
+    planned_connections: UInt64
+    pool_connections: UInt32
+    update_connections: UInt64
 
 
 class StatementLimitsDto(_Model):

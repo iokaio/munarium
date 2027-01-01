@@ -827,6 +827,7 @@ public final class OpenApiModels {
             @JsonProperty("planned_servers") Long plannedServers,
             @JsonProperty("pool_connections") Long poolConnections,
             @JsonProperty("pool_source") String poolSource,
+            @JsonProperty("standby") StandbyPlan standby,
             @JsonProperty("through_pooler") Boolean throughPooler,
             @JsonProperty("update_connections") Long updateConnections) {
         public ConnectionPlan {
@@ -2736,6 +2737,18 @@ public final class OpenApiModels {
     public record SourceRetentionRequest(
             @JsonProperty("action") String action,
             @JsonProperty("path") String path) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record StandbyPlan(
+            @JsonProperty("planned_connections") BigInteger plannedConnections,
+            @JsonProperty("pool_connections") Long poolConnections,
+            @JsonProperty("update_connections") BigInteger updateConnections) {
+        public StandbyPlan {
+            checkUnsigned(plannedConnections);
+            checkUnsigned(poolConnections);
+            checkUnsigned(updateConnections);
+        }
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record StatementLimitsDto(

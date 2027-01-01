@@ -29,6 +29,17 @@ pub struct ConnectionUse {
     pub connections: u32,
 }
 
+/// Configured ceilings for the separate, lazily opened standby pool.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct StandbyPlan {
+    /// Connections per Server.
+    pub pool_connections: u32,
+    /// All planned Servers together.
+    pub planned_connections: u64,
+    /// All Servers including overlap during a rolling update.
+    pub update_connections: u64,
+}
+
 /// Connections of the whole installation against what the database permits.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct ConnectionPlan {
@@ -52,6 +63,9 @@ pub struct ConnectionPlan {
     pub update_connections: u32,
     /// Whether `update_connections` is permitted. Null if that is unknown.
     pub fits: Option<bool>,
+    /// Separate from the primary totals and their fit check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standby: Option<StandbyPlan>,
 }
 
 /// How this process was sized at startup.
@@ -83,6 +97,11 @@ struct Inputs {
 /// Servers during a rolling update: a quarter more, as Kubernetes does.
 fn during_update(servers: u32) -> u32 {
     servers.saturating_add(servers.div_ceil(4).max(1))
+}
+
+pub(crate) fn standby_limit(primary: u32) -> u32 {
+    std::env::var(crate::settings::REPLICA_MAX_CONNS.name)
+        .map_or(primary, |v| v.parse().unwrap_or(0))
 }
 
 impl ConnectionPlan {
@@ -132,6 +151,7 @@ impl ConnectionPlan {
             through_pooler: inputs.through_pooler,
             pool_connections: pool,
             pool_source: source,
+            standby: None,
             other_connections: inputs.others,
             planned_servers: inputs.servers,
             planned_connections: inputs.servers.saturating_mul(each(pool)),
@@ -139,6 +159,17 @@ impl ConnectionPlan {
             fits: inputs
                 .permitted
                 .map(|permitted| update_connections <= permitted),
+        }
+    }
+
+    fn plan_standby(&mut self, pool: u32) {
+        if !self.through_pooler && pool > 0 {
+            let total = |servers: u32| u64::from(servers) * u64::from(pool);
+            self.standby = Some(StandbyPlan {
+                pool_connections: pool,
+                planned_connections: total(self.planned_servers),
+                update_connections: total(during_update(self.planned_servers)),
+            });
         }
     }
 
@@ -225,7 +256,7 @@ impl Sizing {
                         connections: export_connections,
                     });
                 }
-                let plan = ConnectionPlan::new(Inputs {
+                let mut plan = ConnectionPlan::new(Inputs {
                     processors,
                     servers: config.replica_count,
                     servers_set: set(crate::settings::REPLICA_COUNT),
@@ -235,6 +266,9 @@ impl Sizing {
                     through_pooler,
                 });
                 config.db_max_conns = plan.pool_connections;
+                if set(crate::settings::REPLICA_URL) {
+                    plan.plan_standby(standby_limit(plan.pool_connections));
+                }
                 Some(plan)
             }
         };
@@ -256,6 +290,14 @@ impl Sizing {
                 .and_then(|d| d.permitted_connections),
             "sized for this machine and database"
         );
+        if let Some(standby) = sizing.database.as_ref().and_then(|d| d.standby.as_ref()) {
+            tracing::info!(
+                standby_pool_connections = standby.pool_connections,
+                standby_planned_connections = standby.planned_connections,
+                standby_update_connections = standby.update_connections,
+                "standby connection budget, check separately against the standby or pooler limit"
+            );
+        }
         if let Some(warning) = sizing.database.as_ref().and_then(ConnectionPlan::warning) {
             tracing::warn!("{warning}");
         }
@@ -350,6 +392,28 @@ mod tests {
     }
 
     #[test]
+    fn standby_connections_are_budgeted_separately() {
+        let mut db = plan(|i| (i.servers, i.pool) = (4, Some(10)));
+        assert_eq!(db.standby, None);
+        db.plan_standby(20);
+        assert_eq!(
+            db.standby,
+            Some(StandbyPlan {
+                pool_connections: 20,
+                planned_connections: 80,
+                update_connections: 100,
+            })
+        );
+        assert_eq!(
+            (db.planned_connections, db.update_connections, db.fits),
+            (48, 60, Some(true))
+        );
+        let mut pooled = plan(|i| i.through_pooler = true);
+        pooled.plan_standby(20);
+        assert_eq!(pooled.standby, None);
+    }
+
+    #[test]
     fn request_slots_follow_processors_within_the_audit_memory() {
         const GIB: u64 = 1 << 30;
         assert_eq!(requests(2, GIB), (512, "default"));
@@ -378,6 +442,8 @@ mod tests {
                 "munarium-server/replica_fleet/operator.rs PgPoolOptions::new",
                 "munarium-server/runbooks_api/runs.rs session::beside",
                 "munarium-store-pg/capacity.rs PgConnection::connect_with",
+                // The lazy read pool counts against the standby alone.
+                "munarium-store-pg/position.rs PgPoolOptions::new",
                 "munarium-store-pg/session.rs PgPoolOptions::new",
                 "munarium-store-pg/session.rs PgPoolOptions::new",
                 "munarium-store-pg/sources/original.rs detach",

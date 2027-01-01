@@ -692,8 +692,7 @@ impl Ledger {
                             .ok()
                             .filter(|url| !url.trim().is_empty())
                         {
-                            let limit = std::env::var(crate::settings::REPLICA_MAX_CONNS.name)
-                                .map_or(config.db_max_conns, |v| v.parse().unwrap_or(0));
+                            let limit = crate::sizing::standby_limit(connections);
                             replicas = Some(munarium_store_pg::position::ReplicaReads::new(
                                 &reader,
                                 &crate::settings::REPLICA_RECEIVER.text(),
