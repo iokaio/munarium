@@ -261,6 +261,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_COMPUTE_KEY_FILE` | file path | unset | file contents | yes | Private key file for the compute client certificate in builds with code-mode. |
 | `MUNARIUM_COMPUTE_LARGE` | choice | disabled | no | yes | Allows Code Mode tables of up to 1,000,000 rows and 256 MiB in builds with code-mode. The worker needs COMPUTE_LARGE=enabled, at least 1600 MiB of memory and 1.25 CPUs at the default connection budget. |
 | `MUNARIUM_COMPUTE_QUEUE` | text | default | no | yes | Worker queue name within this deployment environment. |
+| `MUNARIUM_COMPUTE_POLICY_REVISION` | unsigned integer | 1 | no | yes | Revision of the shared Code Mode queue policy. Raise it to change queue limits or the wait during a rolling update. |
 | `MUNARIUM_COMPUTE_QUEUE_LENGTH` | unsigned integer | 0 | no | yes | Maximum waiting and claimed runs. Zero uses a quarter of MCP request capacity per live Server, at least one per Server. |
 | `MUNARIUM_COMPUTE_QUEUE_TENANT` | unsigned integer | 0 | no | yes | Maximum waiting and claimed runs per tenant. Zero uses a quarter of the queue, at least one. |
 | `MUNARIUM_COMPUTE_TOKEN_RUNS` | unsigned integer | 0 | no | yes | Maximum simultaneous runs per tenant and token, including cleanup. Zero uses a quarter of the tenant share, at least one. |

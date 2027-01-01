@@ -165,12 +165,9 @@ fn call_time(settings: &mcp::McpSettings, seconds: u64) -> Duration {
 
 /// Extra time for waiting when the caller allows the full execution budget.
 /// A shorter call shares its single deadline between the queue and the run.
-fn queue_wait(state: &AppState, seconds: u64) -> Duration {
+fn queue_wait(state: &AppState, seconds: u64, wait_ms: i32) -> Duration {
     let settings = &state.mcp.settings;
-    let Some(c) = settings.compute.as_ref() else {
-        return Duration::ZERO;
-    };
-    Duration::from_millis(c.queue.wait_ms as u64).min(Duration::from_secs(
+    Duration::from_millis(wait_ms as u64).min(Duration::from_secs(
         settings.call_deadline_secs.saturating_sub(seconds),
     ))
 }
@@ -311,8 +308,8 @@ impl Request {
             munarium_store_pg::compute::queue::Owner,
             munarium_store_pg::compute::queue::Admission<'_>,
         )>,
-    ) -> Result<(), mcp_store::AdmissionFailure> {
-        mcp_store::admit_with_queue(&self.state, &self.admission, None, queue)
+    ) -> Result<Option<i32>, mcp_store::AdmissionFailure> {
+        let (_, wait) = mcp_store::admit_with_queue(&self.state, &self.admission, None, queue)
             .await
             .inspect_err(|failure| {
                 self.state.metrics.inc(
@@ -324,7 +321,7 @@ impl Request {
             "munarium_mcp_admissions_total",
             crate::metrics::labels(&[("tool", self.admission.tool), ("form", self.admission.form)]),
         );
-        Ok(())
+        Ok(wait)
     }
 
     async fn dispatch(&self) -> Result<(), Value> {
@@ -470,13 +467,7 @@ pub(crate) async fn call(
             "MUNARIUM_MCP_EXECUTION=recovery-only disables Code Mode runs. Describe is available.")));
     }
     let deadline = Deadline {
-        first: started
-            + call_time(&state.mcp.settings, 15)
-            + if args.program.is_some() {
-                queue_wait(state, 15)
-            } else {
-                Duration::ZERO
-            },
+        first: started + call_time(&state.mcp.settings, 15),
         moved: Default::default(),
     };
     let request = Request {

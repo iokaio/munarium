@@ -68,19 +68,23 @@ impl Owner {
         self,
         tx: &mut Transaction<'_, Postgres>,
         a: Admission<'_>,
-    ) -> sqlx::Result<()> {
-        sqlx::query("SELECT cq_prepare_v2($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(self.queue)
-            .bind(self.boot)
-            .bind(a.invocation)
-            .bind(a.evidence)
-            .bind(a.artifact_hash)
-            .bind(a.program_sha256)
-            .bind(a.program_bytes)
-            .bind(a.remaining_ms)
-            .execute(&mut **tx)
-            .await?;
-        Ok(())
+    ) -> sqlx::Result<i32> {
+        // Take the active wait in the admission snapshot. A Server may still
+        // have an older revision on disk during a rolling change.
+        sqlx::query_scalar(
+            "SELECT wait_ms,cq_prepare_v2($1,$2,$3,$4,$5,$6,$7,$8)
+                            FROM cq_gate WHERE queue_id=$1",
+        )
+        .bind(self.queue)
+        .bind(self.boot)
+        .bind(a.invocation)
+        .bind(a.evidence)
+        .bind(a.artifact_hash)
+        .bind(a.program_sha256)
+        .bind(a.program_bytes)
+        .bind(a.remaining_ms)
+        .fetch_one(&mut **tx)
+        .await
     }
 
     pub async fn enqueue(

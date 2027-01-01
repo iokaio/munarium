@@ -69,7 +69,7 @@ impl Run {
         let invocation = &r.admission.invocation_id;
         let m = &artifact.manifest;
         let duration = if profile == wire::LARGE { 45 } else { 15 };
-        let wait = queue_wait(&r.state, duration);
+        let wait = queue_wait(&r.state, duration, self.wait_ms);
         // A short caller deadline still permits a prompt start. The same
         // absolute deadline bounds staging, admission and execution.
         let end = if wait.is_zero() {

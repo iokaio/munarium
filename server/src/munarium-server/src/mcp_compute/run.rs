@@ -20,6 +20,7 @@ struct Run {
     digest: String,
     progress: worker::Progress,
     admitted: bool,
+    wait_ms: i32,
     registry: Arc<Registry>,
     cleanup: Option<admission::Cleanup>,
 }
@@ -50,6 +51,7 @@ impl Request {
             digest: contract::sha(program.source.as_bytes()),
             progress: Default::default(),
             admitted: false,
+            wait_ms: 0,
         };
         tokio::spawn(run.drive(tx));
         rx.await.unwrap_or_else(|_| Err(problem::audit(None)))
@@ -85,7 +87,9 @@ impl Run {
         let profile = contract::eligible(&artifact.manifest, r.large())
             .inspect_err(contract::record_refusal)?;
         if profile == munarium_compute_wire::LARGE {
-            let end = r.started + call_time(&r.state.mcp.settings, 45) + queue_wait(&r.state, 45);
+            let end = r.started
+                + call_time(&r.state.mcp.settings, 45)
+                + queue_wait(&r.state, 45, self.wait_ms);
             let _ = r.deadline.moved.set(end);
         }
         let budget = r.column_budget(&artifact.manifest)?;
@@ -131,7 +135,7 @@ impl Run {
         &mut self,
         tx: &mut oneshot::Sender<Reply>,
     ) -> Result<(Reply, &'static str), Value> {
-        let deadline = self.request.deadline.clone();
+        let mut deadline = self.request.deadline.clone();
         let queued = Some((
             self.registry.owner,
             QueueAdmission {
@@ -151,8 +155,11 @@ impl Run {
         ));
         let admission = timeout_at(self.request.work_deadline(), self.request.admit(queued)).await;
         let mut reply = match admission {
-            Ok(Ok(())) => {
+            Ok(Ok(wait)) => {
                 self.admitted = true;
+                self.wait_ms = wait.ok_or_else(|| problem::audit(Some(false)))?;
+                self.request.deadline.first += queue_wait(&self.request.state, 15, self.wait_ms);
+                deadline.first = self.request.deadline.first;
                 tokio::select! {
                     biased;
                     _=tx.closed()=>Err(problem::timeout()),

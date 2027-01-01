@@ -3662,7 +3662,8 @@
         "per_server": "integer",
         "waiting_target": "integer",
         "tenant_target": "integer",
-        "token_target": "integer"
+        "token_target": "integer",
+        "policy_revision": "bigint"
       },
       "content": "Operator policy, activation state, shrink grace and current admission limits for one queue.",
       "json_content": {},
@@ -3670,7 +3671,8 @@
       "policy": "mcp",
       "origins": [
         "src/munarium-store-pg/migrations/0135_compute_queue.sql",
-        "src/munarium-store-pg/migrations/0146_compute_queue_policy.sql"
+        "src/munarium-store-pg/migrations/0146_compute_queue_policy.sql",
+        "src/munarium-store-pg/migrations/0158_compute_policy_revision.sql"
       ]
     },
     "cq_place": {

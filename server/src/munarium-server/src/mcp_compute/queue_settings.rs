@@ -5,10 +5,12 @@ use munarium_limits::Limit;
 
 #[derive(Clone)]
 pub(crate) struct QueueSettings {
+    pub(super) revision: i64,
     pub(crate) connections: u32,
     pub(super) inputs: [i32; 3],
     pub(super) per_server: i32,
-    pub(crate) current: tokio::sync::watch::Sender<Option<(i32, i32, i32)>>,
+    pub(crate) current:
+        tokio::sync::watch::Sender<Option<munarium_store_pg::compute::registry::CurrentPolicy>>,
     pub(super) name: String,
     pub(crate) waiting: i32,
     pub(crate) tenant: i32,
@@ -37,7 +39,16 @@ impl QueueSettings {
                     .into(),
             );
         }
+        let revision = match get(COMPUTE_POLICY_REVISION.name) {
+            None => 1,
+            Some(value) => value
+                .parse::<i64>()
+                .ok()
+                .filter(|v| *v > 0)
+                .ok_or("MUNARIUM_COMPUTE_POLICY_REVISION requires a positive 64-bit integer")?,
+        };
         Ok(Self {
+            revision,
             inputs: [0; 3],
             per_server: 1,
             current: tokio::sync::watch::channel(None).0,

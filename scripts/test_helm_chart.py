@@ -575,6 +575,18 @@ class ComputeWorkerTests(unittest.TestCase):
             self.assertNotEqual(out.returncode, 0)
             self.assertIn(reason, out.stderr)
 
+    def test_queue_policy_revision(self):
+        name = "MUNARIUM_COMPUTE_POLICY_REVISION"
+        self.assertIn(f'{name}, value: "1"', deployment(*COMPUTE))
+        option = "compute.queue.policyRevision"
+        maximum = "9223372036854775807"
+        doc = deployment(*COMPUTE, "--set-string", f"{option}={maximum}")
+        self.assertIn(f'{name}, value: "{maximum}"', doc)
+        for invalid in ("0", "9223372036854775808"):
+            out = render(*COMPUTE, "--set-string", f"{option}={invalid}")
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn(option, out.stderr)
+
     def test_queue_peers_discovery_and_drain(self):
         options = COMPUTE
         docs = documents(*options, *BUILDER, "--set", "compute.queue.environment=lab,compute.queue.name=red",

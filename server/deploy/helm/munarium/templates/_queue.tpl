@@ -16,6 +16,11 @@
   {{- end -}}
   {{- $_ := set $q $key $id -}}
 {{- end -}}
+{{- $revision := toString (dig "policyRevision" "1" $v) -}}
+{{- if or (not (regexMatch "^[1-9][0-9]{0,18}$" $revision)) (and (eq (len $revision) 19) (gt $revision "9223372036854775807")) -}}
+  {{- fail "compute.queue.policyRevision must be an integer from 1 through 9223372036854775807 (quote large values)" -}}
+{{- end -}}
+{{- $_ := set $q "policyRevision" $revision -}}
 {{- $numbers := dict "connections" 16 "length" 0 "tenant" 0 "tokenRuns" 0 "waitMs" 30000 "callDeadlineSecs" 300
     "standardMillicores" 500 "largeMillicores" 1000 "excludeTickets" 8 "excludeMs" 3000 -}}
 {{- if ne $v.parallelism nil -}}

@@ -295,7 +295,9 @@ pub async fn admit(
     a: &Admission,
     keyed: Option<KeyedRequest<'_>>,
 ) -> std::result::Result<Admitted, AdmissionFailure> {
-    admit_with_queue(state, a, keyed, None).await
+    admit_with_queue(state, a, keyed, None)
+        .await
+        .map(|(result, _)| result)
 }
 
 /// Install the recovery record in the invocation transaction, before an
@@ -308,7 +310,7 @@ pub(crate) async fn admit_with_queue(
         munarium_store_pg::compute::queue::Owner,
         munarium_store_pg::compute::queue::Admission<'_>,
     )>,
-) -> std::result::Result<Admitted, AdmissionFailure> {
+) -> std::result::Result<(Admitted, Option<i32>), AdmissionFailure> {
     let Some(pool) = state.pg_pool() else {
         return Err(AdmissionFailure::NoStore);
     };
@@ -330,11 +332,12 @@ pub(crate) async fn admit_with_queue(
             .await
             .map_err(|e| AdmissionFailure::Store(e.to_string()))?;
         let st = |e: sqlx::Error| AdmissionFailure::Store(e.to_string());
+        let mut queue_wait = None;
         let outcome = match &keyed {
             None => {
                 insert_admission(&mut tx, a, None).await.map_err(st)?;
                 if let Some((owner, run)) = queue {
-                    owner.prepare(&mut tx, run).await.map_err(st)?;
+                    queue_wait = Some(owner.prepare(&mut tx, run).await.map_err(st)?);
                 }
                 Admitted::Read
             }
@@ -479,7 +482,7 @@ pub(crate) async fn admit_with_queue(
         {
             return Err(AdmissionFailure::LostAck);
         }
-        Ok(outcome)
+        Ok((outcome, queue_wait))
     };
     // A test can expire admission after observing COMMIT at the database.
     // Dropping work here cancels the same future as the real deadline.

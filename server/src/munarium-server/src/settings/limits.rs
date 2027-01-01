@@ -214,7 +214,7 @@ pub(crate) async fn report(state: &AppState, tenant: &str) -> Result<LimitReport
                         }
                         CodeToken => c.queue.current.borrow().map_or(c.queue.token, |v| v.2) as u64,
                         CodeConnections => u64::from(c.queue.connections),
-                        _ => c.queue.wait_ms as u64,
+                        _ => c.queue.current.borrow().map_or(c.queue.wait_ms, |v| v.3) as u64,
                     });
                     #[cfg(not(feature = "code-mode"))]
                     let configured = None;

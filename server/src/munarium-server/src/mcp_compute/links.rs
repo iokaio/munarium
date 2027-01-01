@@ -331,6 +331,7 @@ impl Link {
             },
         );
         drop(sessions);
+        reg.linked.notify_one();
         Ok(Registration {
             registry: reg,
             worker: self.worker,
@@ -362,21 +363,15 @@ impl Link {
         let live = tokio::sync::watch::Sender::new(());
         let me = reg.owner.boot;
         let worker = self.worker;
-        let large = self
-            .welcome
-            .profiles
-            .iter()
-            .any(|p| p.profile == munarium_compute_wire::LARGE);
         let mut state = Session::default();
         let mut demand = reg.demand.subscribe();
         let mut due = false;
         let mut demand_at = Instant::now();
         let mut ping_by = Instant::now() + Duration::from_secs(1);
-        let mut renew = tokio::time::interval(Duration::from_secs(1));
-        renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut refresh_demand = tokio::time::interval(Duration::from_secs(1));
+        refresh_demand.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut jobs = tokio::task::JoinSet::new();
         let mut drain = false;
-        let mut renew_pending = false;
         loop {
             tokio::select! {
                 _=trust.changed()=>return Ok(()),
@@ -391,20 +386,11 @@ impl Link {
                         due=false;
                     }
                 }
-                _=renew.tick(), if !renew_pending=>{
+                _=refresh_demand.tick()=>{
                     if reg.demand_snapshot()?.waiting {due=true;}
-                    renew_pending=true;
-                    let r=reg.clone();
-                    jobs.spawn(async move {
-                        Job::Renewed(tokio::time::timeout(Duration::from_secs(2),r.renew_worker(worker,large)).await.is_ok_and(|v|v.is_ok()))
-                    });
                 }
                 Some(result)=jobs.join_next()=>{
                     match result.map_err(|_|())? {
-                        Job::Renewed(ok)=>{
-                            renew_pending=false;
-                            if !ok {tracing::warn!("Code Mode worker renewal unavailable");}
-                        }
                         Job::Drain(ok)=>{
                             drain=false;
                             self.send(SendFrame::DrainGranted(ok))?;
@@ -517,7 +503,6 @@ impl Link {
 }
 
 enum Job {
-    Renewed(bool),
     Drain(bool),
     Reserved(u64, Option<SendFrame>),
     Claimed(u64, Option<Claim>),

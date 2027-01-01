@@ -141,6 +141,7 @@ spec:
             {{- if $compute }}
             - { name: MUNARIUM_COMPUTE_QUEUE, value: {{ $q.name | quote }} }
             - { name: MUNARIUM_COMPUTE_CONNECTIONS, value: {{ $q.connections | int64 | quote }} }
+            - { name: MUNARIUM_COMPUTE_POLICY_REVISION, value: {{ $q.policyRevision | quote }} }
             - { name: MUNARIUM_COMPUTE_QUEUE_LENGTH, value: {{ $q.length | int64 | quote }} }
             - { name: MUNARIUM_COMPUTE_QUEUE_TENANT, value: {{ $q.tenant | int64 | quote }} }
             - { name: MUNARIUM_COMPUTE_TOKEN_RUNS, value: {{ $q.tokenRuns | int64 | quote }} }

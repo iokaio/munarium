@@ -141,6 +141,8 @@ compute:
     # serving heartbeats from the prior console fleet and node history.
     environment: local
     name: default
+    # Raise with policy changes. Quote to preserve all 64-bit digits.
+    policyRevision: "1"
     # Floor for both endpoints. The chart reserves at least two connections
     # per serving pod at maximum scale including rollout surge.
     connections: 16

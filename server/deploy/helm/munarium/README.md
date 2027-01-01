@@ -539,6 +539,15 @@ must agree. For PostgreSQL originals, half the download disk budget must
 fit the largest table. Allow at least 64 MiB total for standard tables or
 512 MiB for large ones.
 
+**Changing the queue policy.** Set `compute.queue.policyRevision` in Helm
+or `MUNARIUM_COMPUTE_POLICY_REVISION` in Compose. The first revision is 1.
+Increase it when changing the length, tenant share, token limit or wait.
+With automatic length, also increase it when changing the MCP request pool
+size per Server. Roll out the revision and settings together. To restore
+older limits, use a new higher revision. The maximum is 9223372036854775807.
+Quote the decimal value in YAML or use `--set-string` for large revisions
+so Helm preserves every digit.
+
 **Sizing connections.** The chart sets `MUNARIUM_COMPUTE_CONNECTIONS` and
 `COMPUTE_CONNECTIONS` to the larger of `compute.queue.connections` (default
 16) and twice the maximum number of serving pods including rollout surge.

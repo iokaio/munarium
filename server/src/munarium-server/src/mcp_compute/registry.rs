@@ -30,7 +30,8 @@ pub(crate) struct Registry {
     pub(super) pool: PgPool,
     pub(super) environment: String,
     pub(super) name: String,
-    current: tokio::sync::watch::Sender<Option<(i32, i32, i32)>>,
+    current: tokio::sync::watch::Sender<Option<store::CurrentPolicy>>,
+    pub(super) linked: tokio::sync::Notify,
     pub(super) sessions: std::sync::Mutex<std::collections::HashMap<Uuid, LinkedWorker>>,
     pub(super) waiters: std::sync::Mutex<std::collections::HashMap<String, super::links::Waiter>>,
 }
@@ -49,6 +50,7 @@ impl Registry {
             &environment,
             store::Policy {
                 name: &policy.name,
+                revision: policy.revision,
                 waiting: policy.waiting,
                 tenant: policy.tenant,
                 token: policy.token,
@@ -59,7 +61,7 @@ impl Registry {
         )
         .await?;
         let [length, tenant, token] = policy.inputs;
-        let (epoch, wait, length_db, tenant_db, token_db, allowance) = registered;
+        let (revision, epoch, wait, length_db, tenant_db, token_db, allowance) = registered;
         let differences: Vec<_> = [
             (wait != policy.wait_ms, "MUNARIUM_COMPUTE_WAIT_MS"),
             (length_db != Some(length), "MUNARIUM_COMPUTE_QUEUE_LENGTH"),
@@ -73,14 +75,12 @@ impl Registry {
         .into_iter()
         .filter_map(|(different, name)| different.then_some(name))
         .collect();
-        if !differences.is_empty() {
+        if policy.revision == revision && !differences.is_empty() {
             return Err(sqlx::Error::Protocol(format!(
-                "{POLICY_ERROR} {}. See server/docs/ops/code-mode.md#changing-queue-policy",
+                "{POLICY_ERROR} {}. Raise MUNARIUM_COMPUTE_POLICY_REVISION to change them. See server/docs/ops/code-mode.md#changing-queue-policy",
                 differences.join(", ")
             )));
         }
-        // A links-only installation may already have registered the same
-        // policy with its gate dormant. Never change a differing policy.
         store::enable_gate(&mut tx, queue, epoch).await?;
         let owner = Owner {
             queue,
@@ -89,6 +89,13 @@ impl Registry {
         };
         let current = store::register_owner(&mut tx, owner).await?;
         tx.commit().await?;
+        if policy.revision < revision {
+            tracing::warn!(
+                configured_revision = policy.revision,
+                database_revision = revision,
+                "Following the newer Code Mode queue policy in PostgreSQL"
+            );
+        }
         policy.current.send_replace(Some(current));
         Ok(Arc::new(Self {
             owner,
@@ -96,6 +103,7 @@ impl Registry {
             environment,
             name: policy.name.clone(),
             current: policy.current.clone(),
+            linked: Default::default(),
             sessions: Default::default(),
             expected: Default::default(),
             gauges: Default::default(),
@@ -105,8 +113,28 @@ impl Registry {
         }))
     }
 
-    pub(super) async fn renew_worker(&self, worker: Uuid, large: bool) -> sqlx::Result<()> {
-        store::renew_worker(&self.pool, self.owner, worker, large).await
+    // Only the first link needs to wake an idle supervisor. While links
+    // exist, each tick takes one snapshot and makes one round trip.
+    async fn renew_workers(&self) {
+        loop {
+            let workers: Vec<_> = match self.sessions.lock() {
+                Ok(links) => links.iter().map(|(&id, link)| (id, link.large)).collect(),
+                Err(_) => return,
+            };
+            if workers.is_empty() {
+                self.linked.notified().await;
+                continue;
+            }
+            let next = Instant::now() + Duration::from_secs(1);
+            let batch = store::renew_workers(&self.pool, self.owner, &workers);
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(2), batch).await,
+                Ok(Ok(()))
+            ) {
+                tracing::warn!("Code Mode worker renewal unavailable");
+            }
+            tokio::time::sleep_until(next).await;
+        }
     }
 
     async fn sweep(&self, stable: bool) -> sqlx::Result<()> {
@@ -157,6 +185,7 @@ impl Registry {
         loop {
             tokio::select! {
                 _ = self.clone().renew() => {}
+                _ = self.renew_workers() => return,
                 _ = super::queue_metrics::refresh(self.clone()) => return,
                 _ = self.clone().recover() => return,
                 _ = super::links::discover(self.clone(),connection.clone()) => return,
@@ -227,6 +256,125 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_new_policy_keeps_the_old_owner_and_its_occupied_place() -> sqlx::Result<()> {
+        use munarium_store_pg::compute::{
+            queue::{Admission, Enqueue, LockedRun},
+            Completion,
+        };
+        let Some((_guard, url)) = crate::quota_tests::isolated_database().await else {
+            return Ok(());
+        };
+        let store = munarium_store_pg::PgStore::connect(&url, "first")
+            .await
+            .unwrap();
+        let pool = store.pool().clone();
+        sqlx::query("INSERT INTO tenants(id,slug) VALUES ('second','second'),('third','third')")
+            .execute(&pool)
+            .await?;
+        let mut policy = QueueSettings::read(&|_| None).unwrap();
+        policy.resolve(1, 16).unwrap();
+        let env = "rolling".to_owned();
+        let first = Registry::register(&pool, env.clone(), &policy).await?;
+        let prepare = async |owner: Owner, id: &str| {
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO mcp_invocations
+                (invocation_id,tenant_id,uid,token_jti,request_id,tool,protocol_version,form,instance_id)
+                VALUES ($1,$1,'reader','token','req','compute_evidence','v2','compute_run','test')")
+                .bind(id).execute(&mut *tx).await?;
+            let wait = owner
+                .prepare(
+                    &mut tx,
+                    Admission {
+                        invocation: id,
+                        evidence: "e",
+                        artifact_hash: "a",
+                        program_sha256: "p",
+                        program_bytes: 10,
+                        remaining_ms: 30000,
+                    },
+                )
+                .await?;
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(wait)
+        };
+        let enqueue = async |owner: Owner, id: &str| {
+            owner.enqueue(&pool, id, "standard", 64, true, 30000).await
+        };
+        assert_eq!(prepare(first.owner, "first").await?, 30000);
+        assert_eq!(enqueue(first.owner, "first").await?, Enqueue::Waiting);
+
+        let mut smaller = QueueSettings::read(&|_| None).unwrap();
+        smaller.wait_ms = 5000;
+        smaller.resolve(1, 4).unwrap();
+        assert!(
+            matches!(Registry::register(&pool, env.clone(), &smaller).await,
+            Err(sqlx::Error::Protocol(msg)) if msg.contains("MUNARIUM_COMPUTE_WAIT_MS")
+                && msg.contains("MUNARIUM_MCP_MAX_CONCURRENCY")
+                && msg.contains("MUNARIUM_COMPUTE_POLICY_REVISION"))
+        );
+        smaller.revision = 2;
+        let second = Registry::register(&pool, env.clone(), &smaller).await?;
+        assert_eq!(prepare(second.owner, "second").await?, 5000);
+        assert_eq!(enqueue(second.owner, "second").await?, Enqueue::QueueFull);
+        let mut tx = pool.begin().await?;
+        let pending = LockedRun::lock(&mut tx, first.owner, "first").await?;
+        Completion {
+            invocation: "first",
+            tenant: "first",
+            token: "token",
+            evidence: "e",
+            artifact_hash: "a",
+            program_sha256: "p",
+            result_sha256: None,
+            worker: None,
+            fuel: None,
+            peak: None,
+            rows: None,
+            worker_ms: None,
+            elapsed_ms: 1,
+            outcome: "refused",
+            status: 503,
+            program: None,
+            release: false,
+        }
+        .save(&mut tx)
+        .await?;
+        pending.finish(&mut tx, false).await?;
+        tx.commit().await?;
+        assert!(first.owner.heartbeat(&pool).await?);
+        assert_eq!(prepare(first.owner, "third").await?, 5000);
+        assert_eq!(enqueue(first.owner, "third").await?, Enqueue::Waiting);
+        let restarted = Registry::register(&pool, env, &policy).await?;
+        assert_eq!(*restarted.current.borrow(), Some((1, 1, 1, 5000)));
+        check_worker_renewal(&pool, &first).await?;
+        pool.close().await;
+        Ok(())
+    }
+
+    async fn check_worker_renewal(pool: &PgPool, reg: &Registry) -> sqlx::Result<()> {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let gone = Uuid::new_v4();
+        store::renew_workers(pool, reg.owner, &[(a, false), (gone, false)]).await?;
+        sqlx::query(
+            "UPDATE cq_worker SET spent=7,alive_until=now()-interval '1 second' WHERE queue_id=$1",
+        )
+        .bind(reg.owner.queue)
+        .execute(pool)
+        .await?;
+        store::renew_workers(pool, reg.owner, &[(a, true), (b, false)]).await?;
+        let read = async |id: Uuid| {
+            sqlx::query_as::<_,(i64,bool,bool)>(
+            "SELECT spent,alive_until>now(),large_capable FROM cq_worker WHERE queue_id=$1 AND worker=$2")
+            .bind(reg.owner.queue).bind(id).fetch_one(pool).await
+        };
+        assert_eq!(read(a).await?, (7, true, true));
+        assert_eq!(read(b).await?, (0, true, false));
+        assert_eq!(read(gone).await?, (7, false, false));
+        Ok(())
+    }
 
     #[tokio::test]
     #[cfg_attr(
