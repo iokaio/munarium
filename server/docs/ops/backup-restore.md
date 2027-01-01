@@ -106,6 +106,19 @@ Until the outside value matches, a missing, invalid or different witness
 produces `unknown` continuity and a null current epoch. Server continues
 to answer requests. The operator controls isolation and cutover.
 
+## Prepare to verify originals
+
+Record the originals you expect to retain **before the backup**. Keep this
+inventory outside the restore target. For each original save the tenant,
+collection, `source_id`, `index_version` and lowercase SHA-256
+(`source_content_hash`) from the search reference. For governed references
+also save the parent collection, `publication_id` and any `effective_on` date.
+Keep the matching object versions when the bytes live outside PostgreSQL.
+
+Plan to check every retained original. If you can only check a sample,
+list its source IDs and pins in the drill record before you begin. Report
+how many you checked out of the total. The result covers only that sample.
+
 ## The procedure
 
 Source-denial policy and guarded command claims are additional restore gates.
@@ -130,13 +143,12 @@ authoritative journal cannot be treated as evidence that no denial existed.
    secret, so a recovered cell's own secret is the natural source) and start
    a single replica in isolation. Complete the [recovery epoch
    procedure](#installation-identity-and-recovery-epoch) before verification.
-4. **Verify.** `/readyz` answers `ok`; `GET /v1/versions/{id}/facts?as_of_seq=<pin>`
-   returns the pre-restore-point slice; a claim written AFTER the restore
-   point is absent; `SELECT max(tenant_seq) FROM ledger_events` is ≤ the
-   value at the restore time; one runbook run resumes correctly
-   ([clustering.md](clustering.md)'s orphaned-run recovery); and a few
-   `GET /v1/sources/{id}` rows still resolve to bytes — this is the check
-   that catches an object-store container the restore did not move.
+4. **Verify.** Check that `/readyz` answers `ok` and that
+   `GET /v1/versions/{id}/facts?as_of_seq=<pin>` returns the pre-restore-point
+   slice. A claim written after the restore point must be absent and
+   `SELECT max(tenant_seq) FROM ledger_events` must be no greater than the
+   value at the restore time. Confirm that one runbook run
+   [resumes correctly](clustering.md). Then [verify the original bytes](#verify-the-original-bytes).
 5. **Record.** Wall-clock from step 2 to a green step 4 (the measured RTO),
    the restore-point lag you chose (the demonstrated RPO), and every
    surprise, in your own operations record — a procedure that has never
@@ -144,6 +156,34 @@ authoritative journal cannot be treated as evidence that no denial existed.
 6. **Cut over or tear down.** Repoint the release at the restored database
    and scale back up, or delete the drill server and repoint to the
    original.
+
+## Verify the original bytes
+
+`GET /v1/sources/{id}` returns metadata. It can return 200 even when the
+object store is empty. For each entry in your inventory or named sample,
+use an authorized caller in the recorded tenant to
+[download the full original](../api/rest.md#download-an-original).
+Require HTTP 200 and compare the SHA-256 of the complete response body
+with the digest saved before the backup. A range response cannot establish
+that the entire file matches.
+
+For an ordinary collection, run [check_original.py](../../tools/compat/check_original.py)
+from the repository root on the isolated Server host. Set `MUNARIUM_TOKEN`
+through your secret manager for a caller with query access. Use that
+caller's UID and the saved values. This example uses a local TLS listener
+whose certificate covers `127.0.0.1`.
+
+```sh
+python server/tools/compat/check_original.py --port 8080 --ca "$CA_FILE" \
+  --uid "$CALLER_UID" --collection "$COLLECTION_ID" --source "$SOURCE_ID" \
+  --index "$INDEX_VERSION" --sha256 "$SAVED_SHA256"
+```
+
+The check exits 0 only for a matching full download. For governed originals
+use the REST procedure above with the saved parent collection, publication
+and date. Keep the restore isolated on any failure. Check the object version,
+retention decisions and access before retrying. Never undo a denial to pass
+the check.
 
 ## After a restore
 

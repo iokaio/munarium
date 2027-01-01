@@ -1,0 +1,46 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Upgrade Server from 1.6 to 1.7
+
+Schedule a quiet period for the first startup against PostgreSQL. Before
+you start, preserve a [tested backup](../ops/backup-restore.md) of the 1.6
+database and the matching source and artifact stores. Keep the 1.6 image
+and configuration. Rehearse on a restored copy with your data and storage.
+
+## Allow for blocked queries
+
+Two migrations held locks for seconds in a local PostgreSQL 16.15 upgrade
+from migration 0103 through 0120. These measurements describe one run
+with synthetic data. Table size, storage and competing transactions can
+change both the duration and how long callers wait.
+
+- **0116 took 4.3 seconds.** It builds indexes on `runbook_runs`
+  (1,000,001 rows), `index_build_jobs`, `command_receipts` and
+  `mcp_operations` (1,000,000 rows each). Each table blocks writes from
+  the start of its index build until the transaction commits. Writes to
+  those tables waited about 4.3, 3.4, 1.6 and 0.85 seconds respectively.
+  Ordinary reads continued. The migration also alters the replica
+  heartbeat table under an exclusive lock.
+- **0118 took 2.2 seconds.** Adding finding IDs and building the unique
+  index blocked both reads and writes on `gate_findings` (1,000,001 rows)
+  for about 2.2 seconds. A [separate local run](../ops/backup-restore.md#upgrading-and-restoring-gate-findings)
+  took 3.51 seconds.
+
+Allow for shorter interruptions too. For example, 0119 installs audit
+triggers and blocks writes to `interactions`, `console_actions`,
+`mcp_invocations` and `audit_trace_reads`. The migration took 24 ms with
+1,000,112 interactions. Reads of those tables can continue.
+
+## Going back to 1.6
+
+Once migration 0104 has been applied, a fresh 1.6 process refuses to
+start because its migration list lacks 0104. A 1.6 replica that stayed
+up during migration can still serve requests, but it cannot restart on
+that database.
+
+Stop writes and account for changes made since the backup. Follow the
+[MCP rollback steps](../ops/mcp.md#roll-out-and-roll-back-tool-sets)
+and [restore the pre-upgrade backup](../ops/backup-restore.md#the-procedure)
+in isolation before starting 1.6. Do not delete migration records.
+Reconcile later revocations, denials and external effects before admitting
+traffic. If you cannot recover the intervening changes, keep the upgraded
+database and plan a compatible forward fix.

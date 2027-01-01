@@ -40,7 +40,9 @@ and enrollment guide; inference is opt-in and Lens production qualification is p
 
 ## About this repository
 
-Server **1.6.0** is published for Linux AMD64 and ARM64. The
+Server **1.6.0** is published for Linux AMD64 and ARM64. Before upgrading
+from 1.6, see the [1.7 upgrade guide](docs/guides/server-1.7.md) for
+database locks and rollback requirements. The
 [1.6 upgrade guide](docs/guides/server-1.6.md) covers HTTPS defaults, the
 unified operator console, migrations and rollback. The
 [1.5 release and upgrade guide](docs/guides/server-1.5.md) covers opt-in
