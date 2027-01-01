@@ -382,7 +382,7 @@ deploy/
 │   └── envoy-cluster.yaml     # compose `cluster` profile: the same, round-robin over two instances
 ├── helm/munarium/             # one release = a CNPG `Cluster` + the server Deployment (N replicas)
 │                              #   + ServiceAccount + Services; optional GatewayClass/Gateway/
-│                              #   HTTPRoute/GRPCRoute (gateway.enabled) and a LoadBalancer on
+│                              #   HTTPRoute (gateway.enabled) and a LoadBalancer on
 │                              #   :50051 (directGrpc.enabled)
 └── terraform/example-aks/     # resource group, AKS (system + user pool), a user-assigned identity
                                #   federated to the `munarium` ServiceAccount, a keyless storage

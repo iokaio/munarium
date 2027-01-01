@@ -12,8 +12,8 @@ count across both groups, the drain bound and staging volumes. When the
 `v1.4.0` tag is reachable, legacy values must also render byte for byte as
 the v1.4.0 chart renders them, apart from the 1.6.0 transport change: with
 the explicit opt-out `tls.enabled=false`, the only differences are the
-`MUNARIUM_TLS=disabled` entry, the dropped capabilities and the temporary
-disk. The Restricted
+`MUNARIUM_TLS=disabled` entry, the dropped capabilities, the temporary
+disk and the gateway's routes, whose own cases cover them. The Restricted
 cases hold every pod of the chart against the Pod Security Standard of that
 name. The TLS cases cover the 1.6.0 default (the
 certificate Secret, the probes' scheme, the group-readable key, the gateway's
@@ -250,7 +250,7 @@ class BuilderGroupTests(unittest.TestCase):
             self.assertIn("selector: { app: munarium-server }", svc)
             self.assertNotIn("munarium-builder", svc)
         routes = [d for d in docs if "Route\n" in d]
-        self.assertEqual(len(routes), 2)
+        self.assertEqual(len(routes), 1)
         for route in routes:
             self.assertNotIn("munarium-builder", route)
 
@@ -401,8 +401,8 @@ class LegacyUpgradeTests(unittest.TestCase):
             # The v1.4.0 tag predates the published-image default, so pin the tag.
             # 1.6.0 serves TLS by default, on Server and on the gateway; the
             # v1.4 render is reproduced only with both explicit opt-outs. The
-            # only differences are Server's opt-out entry with its comment, and
-            # the dropped capabilities, and the temporary disk.
+            # only differences are Server's opt-out entry with its comment, the
+            # dropped capabilities, the temporary disk and the gateway's routes.
             pinned = ["--set", "image.tag=1.4.0"]
             for extra in (
                 pinned,
@@ -419,7 +419,8 @@ class LegacyUpgradeTests(unittest.TestCase):
                 self.assertEqual(after.returncode, 0, after.stderr)
                 expected = without_dropped_capabilities(without_tls_opt_out(after.stdout))
                 expected = without_temporary_disk(expected)
-                self.assertEqual(expected, before.stdout, extra)
+                expected = without_http2_name(expected)
+                self.assertEqual(without_routes(expected), without_routes(before.stdout), extra)
                 self.assertNotEqual(render(*extra).stdout, before.stdout, "TLS is the default")
 
 
@@ -434,6 +435,20 @@ def without_tls_opt_out(rendered: str) -> str:
             raise AssertionError(f"expected one {line!r} in the render")
         rendered = rendered.replace(line, "", 1)
     return rendered
+
+
+def without_http2_name(rendered: str) -> str:
+    """The render without the name that the gateway needs for gRPC without TLS."""
+    part = ", appProtocol: kubernetes.io/h2c }"
+    if rendered.count(part) != 1:
+        raise AssertionError(f"expected one {part!r} in the render")
+    return rendered.replace(part, " }", 1)
+
+
+def without_routes(rendered: str) -> str:
+    """The render without the gateway's routes and the limit for silent streams."""
+    kinds = re.compile(r"^kind: (HTTPRoute|GRPCRoute|BackendTrafficPolicy)$", re.M)
+    return "---\n".join(d for d in rendered.split("---\n") if not kinds.search(d))
 
 
 def without_dropped_capabilities(rendered: str) -> str:
@@ -1002,6 +1017,103 @@ class GatewayListenerTests(unittest.TestCase):
         # The gateway's opt-out leaves Server's TLS, and its verification, alone.
         docs = documents("--set", "gateway.tls.enabled=false")
         self.assertIsNotNone(named(docs, "BackendTLSPolicy", "munarium-server-backend-tls"))
+
+
+@unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
+class GatewayRouteTests(unittest.TestCase):
+    """What the gateway's route sends where, and when the gateway ends a call.
+
+    Each case fails on the 1.6.0 chart. What Envoy Gateway makes of these
+    objects needs a cluster; the chart README names the tested versions.
+    """
+
+    GRPC_MATCH = (
+        "    - matches:\n"
+        "        - headers:\n"
+        '            - { name: content-type, type: RegularExpression, value: "application/grpc.*" }\n'
+    )
+
+    def rules(self, *args: str) -> list[str]:
+        """The rules of the one route, each as rendered text, in their order."""
+        doc = named(documents(*args), "HTTPRoute", "munarium-rest")
+        self.assertIsNotNone(doc)
+        return ["    - " + rule for rule in doc.split("\n  rules:\n", 1)[1][6:].split("\n    - ")]
+
+    def test_grpc_and_rest_share_one_route(self):
+        # With a GRPCRoute for the same host names and port, Envoy Gateway
+        # sent every gRPC call to the REST port, where it failed.
+        for args in ((), ("--set", "tls.enabled=false"), ("--set", "gateway.tls.enabled=false")):
+            docs = documents(*args)
+            routes = [d for d in docs if re.search(r"^kind: \w+Route$", d, re.M)]
+            self.assertEqual(len(routes), 1, args)
+            self.assertIn("\nkind: HTTPRoute\n", routes[0], args)
+            rules = self.rules(*args)
+            to_grpc = [r for r in rules if "port: 50051" in r]
+            self.assertEqual(len(to_grpc), 1, args)
+            self.assertTrue(to_grpc[0].startswith(self.GRPC_MATCH), to_grpc[0])
+            # Everything else goes to the REST port, by the one rule without a match.
+            rest = [r for r in rules if "matches:" not in r]
+            self.assertEqual(len(rest), 1, args)
+            self.assertIn("port: 8080", rest[0], args)
+
+    def test_every_rule_names_its_time_limit(self):
+        # Without one, Envoy ends the request 15 seconds after it arrived.
+        for args in ((), ("--set", "gateway.requestTimeout=null")):
+            rules = self.rules(*args)
+            self.assertGreaterEqual(len(rules), 2)
+            for rule in rules:
+                self.assertRegex(rule, r'timeouts: \{ request: "[0-9a-z]+" \}', args)
+                self.assertIn('timeouts: { request: "0s" }', rule, args)
+        for rule in self.rules("--set", "gateway.requestTimeout=45m"):
+            self.assertIn('timeouts: { request: "45m" }', rule)
+
+    def test_a_stream_without_traffic_has_its_own_limit(self):
+        def policy(*args: str) -> str:
+            doc = named(documents(*args), "BackendTrafficPolicy", "munarium-stream-idle")
+            self.assertIsNotNone(doc)
+            self.assertIn("kind: HTTPRoute, name: munarium-rest }", doc)
+            return doc
+
+        for args in ((), ("--set", "gateway.streamIdleTimeout=null"), ("--set", "gateway.requestTimeout=45m")):
+            self.assertIn('streamIdleTimeout: "3600s"', policy(*args), args)
+        self.assertIn('streamIdleTimeout: "2h"', policy("--set", "gateway.streamIdleTimeout=2h"))
+
+    def test_a_time_limit_must_be_a_duration(self):
+        for key in ("requestTimeout", "streamIdleTimeout"):
+            for value in ("600", "ten", "-1s", "1d", "1.5h"):
+                out = render("--set-string", f"gateway.{key}={value}")
+                self.assertNotEqual(out.returncode, 0, (key, value))
+                self.assertIn(f'gateway.{key}: "{value}" is not a duration', out.stderr)
+            self.assertNotEqual(render("--set", f"gateway.{key}=600").returncode, 0)
+
+    def test_the_grpc_port_names_http2_only_without_tls(self):
+        # TLS negotiates HTTP/2. Without it the gateway would speak HTTP/1.1.
+        name = "appProtocol: kubernetes.io/h2c"
+        self.assertNotIn(name, named(documents(), "Service", "munarium-server"))
+        plain = named(documents("--set", "tls.enabled=false"), "Service", "munarium-server")
+        self.assertIn("{ name: grpc, port: 50051, targetPort: 50051, " + name + " }", plain)
+        self.assertEqual(plain.count("appProtocol"), 1)
+
+    def test_the_backend_policy_uses_the_released_version(self):
+        policy = named(documents(), "BackendTLSPolicy", "munarium-server-backend-tls")
+        self.assertIn("apiVersion: gateway.networking.k8s.io/v1\n", policy)
+
+    def test_no_gateway_objects_when_the_gateway_is_off(self):
+        out = render("--set", "gateway.enabled=false")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        for kind in ("HTTPRoute", "BackendTrafficPolicy", "BackendTLSPolicy", "Gateway", "GatewayClass"):
+            self.assertNotIn(f"\nkind: {kind}\n", out.stdout)
+
+
+class ComposeGatewayTests(unittest.TestCase):
+    """Compose's Envoy configurations follow the same rules as the chart."""
+
+    def test_every_route_names_its_time_limit(self):
+        for name in ("envoy.yaml", "envoy-cluster.yaml"):
+            text = (ROOT / "server/deploy/envoy" / name).read_text(encoding="utf-8")
+            clusters = re.findall(r"^\s+cluster: (\w+)\n\s+timeout: 0s$", text, re.M)
+            self.assertEqual(clusters, ["munarium_grpc", "munarium_rest"], name)
+            self.assertIn("stream_idle_timeout: 3600s", text, name)
 
 
 if __name__ == "__main__":

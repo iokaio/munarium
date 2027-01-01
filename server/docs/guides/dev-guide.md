@@ -7931,9 +7931,10 @@ The discussion is in
 Three sub-items closed *with* their entries stay visible where they are
 tracked rather than here:
 
-- The Helm chart's workload-identity exchange and gateway plane are
-  unexercised. The chart README's status says so; both need a real cloud
-  cluster, which the kind install that closed entry 8 could not provide.
+- The Helm chart's workload-identity exchange is unexercised. It needs a
+  real cloud cluster, which the kind install that closed entry 8 could not
+  provide. The gateway's routes ran on k3s, not behind a cloud load balancer.
+  The chart README's status says so.
 - Fetch-on-cite re-retrieval is not ported into turn verification. The
   corrective round re-serves what the turn already served; extending it
   is the documented next step (verification.rs header; entry 10).

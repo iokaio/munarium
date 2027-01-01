@@ -323,6 +323,8 @@ Waiting and staging together can take 30 seconds before any success status
 or document bytes can be sent. That can exhaust a 30-second client timeout.
 Set the client request timeout and the reverse proxy's upstream read timeout
 to **at least 60 seconds**. Allow more time for transfer on slow links.
+The Helm chart's gateway [sets no limit](../../deploy/helm/munarium/README.md#time-limits)
+for a whole request.
 The Server returns the connection before delivery. It checks retention and
 authorization again before sending a successful response.
 

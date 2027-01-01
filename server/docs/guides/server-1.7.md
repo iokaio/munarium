@@ -29,6 +29,14 @@ Check that your nodes have that much free disk, and raise the value if clients
 get `overloaded` for `download.disk_bytes`.
 [Details](../../deploy/helm/munarium/README.md#temporary-disk)
 
+## Check the version of Envoy Gateway
+
+The chart's gateway now needs Envoy Gateway 1.8 or later, with its resource
+definitions. Upgrade those first if yours is older. Then upgrade the chart.
+You do not delete a route by hand. If you added your own route or policy
+because gRPC or requests of more than 15 seconds failed in 1.6, remove it
+afterwards. [Gateway](../../deploy/helm/munarium/README.md#gateway)
+
 ## Check database limits and connection poolers
 
 A Server that vanishes without closing its connections now loses its locks

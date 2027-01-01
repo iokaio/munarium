@@ -216,6 +216,20 @@ true
 {{- dig "tls" "secretName" "munarium-gateway-tls" ((.Values.gateway | default dict)) -}}
 {{- end -}}
 
+{{/*
+One time limit of the gateway: dict "key" "value" "default". An absent value
+(`--reuse-values` from an older release) takes the default. The form is the
+Gateway API's duration, checked here because the API server would only refuse
+it in the middle of an upgrade.
+*/}}
+{{- define "munarium.gatewayDuration" -}}
+{{- $v := ternary .default (toString .value) (kindIs "invalid" .value) -}}
+{{- if not (regexMatch "^([0-9]{1,5}(h|m|s|ms)){1,4}$" $v) -}}
+{{- fail (printf "gateway.%s: %q is not a duration such as 3600s, 1h30m or 0s (no limit)" .key $v) -}}
+{{- end -}}
+{{- $v -}}
+{{- end -}}
+
 {{/* The Secret holding Server's certificate and key. */}}
 {{- define "munarium.tlsSecretName" -}}
 {{- dig "secretName" "munarium-server-tls" (.Values.tls | default dict) -}}

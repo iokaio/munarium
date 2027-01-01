@@ -37,6 +37,10 @@ its source. The running record of limitations is the
   are covered by source tests, not by image qualification.
 - Cluster and Azure qualification is deferred.
 - The upgrade and restore rehearsals are synthetic and do not certify a production restore.
+- Do not send gRPC through the chart's gateway in 1.6.0: every call fails. REST requests there end
+  after 15 seconds. Use the direct gRPC port and call the REST Service, or route to both ports through
+  an ingress of your own. Later charts correct both faults
+  ([changelog](../../server/CHANGELOG.md#173-unreleased)).
 - The Helm chart installs and probes on kind. The example AKS Terraform module validates and
   has not been applied end to end.
 

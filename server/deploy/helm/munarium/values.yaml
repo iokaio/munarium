@@ -235,6 +235,19 @@ gateway:
   tls:
     enabled: true
     secretName: munarium-gateway-tls
+  # The longest time for one request or stream through the gateway, counted from
+  # the arrival of the complete request to the end of the answer. "0s" sets no
+  # limit. That is the default because Server has no overall limit for index
+  # builds, batches of uploaded files and session turns, and ends other work
+  # itself. Set a limit here only if no client may wait longer than that.
+  requestTimeout: "0s"
+  # How long a request or stream may stay open while no byte moves in either
+  # direction. This ends calls whose client has gone without closing the
+  # connection. An index build, or a model answer that is not streamed, is silent
+  # until it is finished, so keep this above the longest of them. A REST turn
+  # stream has a comment every 15 seconds. 3600s is the highest value that
+  # MUNARIUM_MCP_CALL_DEADLINE_SECS accepts. "0s" sets no limit.
+  streamIdleTimeout: "3600s"
 
 directGrpc:
   enabled: true

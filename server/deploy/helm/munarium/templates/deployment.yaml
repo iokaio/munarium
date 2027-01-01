@@ -198,7 +198,13 @@ spec:
   selector: { app: munarium-server }
   ports:
     - { name: rest, port: 8080, targetPort: 8080 }
+{{- if include "munarium.tlsEnabled" . }}
     - { name: grpc, port: 50051, targetPort: 50051 }
+{{- else }}
+{{- /* Without TLS nothing negotiates HTTP/2, so the port says it. The gateway
+would otherwise call the gRPC port with HTTP/1.1. */}}
+    - { name: grpc, port: 50051, targetPort: 50051, appProtocol: kubernetes.io/h2c }
+{{- end }}
 {{- if .Values.directGrpc.enabled }}
 ---
 # Plane 3: the direct raw-gRPC TCP port, publicly reachable via LoadBalancer.

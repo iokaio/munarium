@@ -17,8 +17,9 @@ For an upgrade to Server 1.3, follow the
 
 - A cluster you can `helm install` into, with the **CNPG operator** present
   (the chart declares a `postgresql.cnpg.io/v1 Cluster`; nothing installs
-  the operator for you), and **Gateway API CRDs + Envoy Gateway** if you keep
-  `gateway.enabled=true`.
+  the operator for you), and **Gateway API CRDs + Envoy Gateway 1.8 or later**
+  if you keep `gateway.enabled=true`
+  ([tested version](../../deploy/helm/munarium/README.md#gateway)).
 - A registry the cluster can pull from; publishing your own build also needs push credentials.
 - Docker (BuildKit), the pinned Rust toolchain and PowerShell 7 on the build machine — or
   a released image, pinned by digest, in which case skip §2.

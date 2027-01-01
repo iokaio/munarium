@@ -18,6 +18,10 @@ static_resources:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: munarium_gateway
                 codec_type: AUTO
+                # Envoy ends a request after 15 s unless its route says otherwise,
+                # and a silent stream after 5 min. Server limits its own work, so
+                # the routes below set no time. This ends what has gone silent.
+                stream_idle_timeout: 3600s
                 http2_protocol_options: {}
                 route_config:
                   name: munarium
@@ -34,7 +38,9 @@ static_resources:
                             cluster: munarium_grpc
                             timeout: 0s
                         - match: { prefix: "/" }
-                          route: { cluster: munarium_rest }
+                          route:
+                            cluster: munarium_rest
+                            timeout: 0s
                 http_filters:
                   - name: envoy.filters.http.router
                     typed_config:

@@ -7,8 +7,8 @@ The chart defaults to the published 1.6.0 image. For a 1.5 to 1.6 upgrade, follo
 the [1.6 upgrade guide](../../../docs/guides/server-1.6.md). Create the listener TLS
 Secret in the release namespace before installing or upgrading. See `tls.secretName` below.
 
-**Status: first install validated on kind; identity exchange and gateway
-plane still unexercised.** The chart's first `helm install` ran against a
+**Status: first install validated on kind; gateway routes tested on k3s;
+identity exchange still unexercised.** The chart's first `helm install` ran against a
 kind v1.33.4 cluster with the CNPG 1.25.1 operator and a locally built
 image (`gateway.enabled=false`, `directGrpc.enabled=false` —
 no Gateway API CRDs and no LB on kind): the CNPG cell came up 2/2 with
@@ -29,10 +29,8 @@ non-root"; the pod securityContext now pins `runAsUser/runAsGroup: 65532`).
 exchange (needs a real Azure cluster; the
 [example AKS module](../../terraform/example-aks/README.md) that wires it is
 authored and syntax-checked, not yet applied end to end) and the gateway
-plane (since 1.6.0 the listener is templated as HTTPS :443 with the
-`gateway.tls.secretName` certificate, provisioned out-of-band; HTTP :80 only
-with the explicit `gateway.tls.enabled: false` opt-out; neither has run
-against a live Envoy Gateway). The install / upgrade / verify / rollback
+behind a cloud load balancer. The gateway's routes, its TLS and its time
+limits ran on k3s in front of a test service ([Gateway](#gateway)). The install / upgrade / verify / rollback
 procedure is
 [../../../docs/ops/deployment-runbook.md](../../../docs/ops/deployment-runbook.md);
 the server is N-replica-correct
@@ -43,7 +41,8 @@ the kind install ran `replicas: 2` against one cell for real.
 
 - The **CNPG operator** (the chart declares a `postgresql.cnpg.io/v1
   Cluster`; nothing installs the operator for you).
-- **Gateway API CRDs + Envoy Gateway**, if `gateway.enabled` (default true).
+- **Gateway API CRDs + Envoy Gateway 1.8 or later**, if `gateway.enabled`
+  (default true). See [Gateway](#gateway) for the tested version.
 - A cluster that can pull `iokaio/munarium` or your own Server image.
   `image.repository` is empty by default and must be supplied explicitly.
 
@@ -118,6 +117,8 @@ digest value; use a Helm post-renderer to replace the image with
 | `gateway.enabled` | `true` | Envoy Gateway resources |
 | `gateway.tls.enabled` | `true` | 1.6.0: the Gateway's listener serves HTTPS on 443, terminating TLS with the Secret below. Values without `gateway.tls` (as reused from a 1.5 release) render HTTPS too. `false` is the explicit plaintext opt-out, the same rule as `tls.enabled`: an HTTP listener on 80, only for TLS that ends at a load balancer in front of the gateway |
 | `gateway.tls.secretName` | `munarium-gateway-tls` | a `kubernetes.io/tls` Secret in the release namespace holding the Gateway's certificate and key, for the names clients use. **Create it before installing** (`kubectl create secret tls munarium-gateway-tls --cert <cert> --key <key>`); the install notes repeat this. Empty fails the render |
+| `gateway.requestTimeout` | `0s` | the longest time for one request or stream through the gateway; `0s` is no limit. [Time limits](#time-limits) |
+| `gateway.streamIdleTimeout` | `3600s` | how long a request or stream may stay open while no byte moves; `0s` is no limit. [Time limits](#time-limits) |
 | `directGrpc.enabled` / `directGrpc.port` | `true` / `50051` | plane 3: LoadBalancer straight to the gRPC port |
 
 For a split-role Matrix deployment, set `MUNARIUM_MATRIX_CONTROL_URL` to the
@@ -133,6 +134,52 @@ Since 1.6.0 the direct gRPC LoadBalancer reaches Server's TLS listener; clients
 trust the CA that signed `tls.secretName`. With `tls.enabled=false` it exposes a
 plaintext listener: terminate TLS at a configured ingress/proxy and disable the
 direct LoadBalancer with `directGrpc.enabled=false` if it is not needed.
+
+## Gateway
+
+With `gateway.enabled`, one `HTTPRoute` takes REST and gRPC on the same port.
+Requests whose content type starts with `application/grpc` go to Server's port
+50051, all others to 8080. TLS on both sides is the default. gRPC also works
+with either plaintext choice, `tls.enabled: false` or
+`gateway.tls.enabled: false`.
+
+The chart was tested with Envoy Gateway 1.10.1 on k3s. It needs 1.8 or later,
+because the resource definitions of 1.7 lack the limit for silent streams.
+Those of 1.8.0, 1.8.6 and 1.9.5 have every field the chart uses, but the chart
+has not run on these versions.
+
+Before you upgrade an existing release to this chart, check the version of
+Envoy Gateway and upgrade it first if it is older than 1.8. `helm upgrade` of
+Envoy Gateway does not update its resource definitions. Apply those as its own
+upgrade notes describe. Then upgrade this chart as usual. Helm changes the route
+`munarium-rest` in place and removes the earlier `munarium-grpc` route.
+
+### Time limits
+
+Without a limit in the route, Envoy ends a request 15 seconds after it has
+arrived. The chart sets none for the whole request, because Server has no
+overall limit for index builds, runbook steps, batches of files and session
+turns. Server ends other work itself:
+
+| Work | Server's limit |
+|---|---|
+| Raw evidence upload | 60 seconds without data, 540 seconds in all |
+| One model request | 300 seconds, and more for retries; a turn can make several |
+| Extraction of one PDF | 120 seconds of waiting and 600 seconds of work, adjustable; a batch can hold 500 files |
+| MCP tool call | `MUNARIUM_MCP_CALL_DEADLINE_SECS`, 300 seconds by default and at most 3,600 |
+| Code Mode | 15 seconds, or 45 seconds for large tables |
+
+`gateway.streamIdleTimeout` ends a call on which no byte has moved for an hour.
+That covers clients that disappeared without closing their connection. A
+request that waits for its answer counts as silent, so the value must be
+longer than your longest index build, or model answer that is not streamed.
+For builds of several hours, raise it or use
+[build jobs](../../../docs/guides/datastore.md). Server sends a
+comment every 15 seconds on a REST turn stream, so those are never silent.
+
+Set `gateway.requestTimeout` only if no caller may wait longer, for example
+`45m`. It also ends streams and downloads that are still moving. A proxy or load
+balancer in front of the gateway has its own limits.
 
 ## Proxy sign-on
 

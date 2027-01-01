@@ -7,6 +7,14 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- Fixed the gateway of the [Helm chart](deploy/helm/munarium/README.md#gateway).
+  In 1.6.0, every gRPC call through it failed, because Envoy Gateway sent it
+  to the REST port. A REST request that took longer than 15 seconds ended
+  with 504, or broke off if it was a stream. gRPC and REST now share one route, and
+  two new values, `gateway.requestTimeout` and `gateway.streamIdleTimeout`,
+  set the time limits. The chart now needs Envoy Gateway 1.8 or later. The
+  Envoy files for Compose had the same limit of 15 seconds for REST.
+
 - Evidence tables now load side by side. Previously one slow read held up the
   first page of every other table in the process, and verifying a large table
   held up unrelated requests. Readers of the same table share one load and its

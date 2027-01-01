@@ -38,6 +38,15 @@ gateway. Rendered exactly as the v1.4 chart rendered it. */}}
       allowedRoutes: { namespaces: { from: Same } }
 {{- end }}
 ---
+{{- $gateway := .Values.gateway | default dict }}
+{{- $requestTimeout := include "munarium.gatewayDuration" (dict "key" "requestTimeout" "value" (index $gateway "requestTimeout") "default" "0s") }}
+{{- $streamIdleTimeout := include "munarium.gatewayDuration" (dict "key" "streamIdleTimeout" "value" (index $gateway "streamIdleTimeout") "default" "3600s") }}
+# One route for REST and gRPC, which share the host names and the port. A
+# GRPCRoute beside an HTTPRoute for the same host names is not permitted by the
+# Gateway API, and Envoy Gateway then sends gRPC calls to the REST port. The
+# first rule takes gRPC by its content type; the last takes everything else.
+# Every rule names its time limit, because without one Envoy ends a request
+# 15 seconds after it arrived.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -45,16 +54,26 @@ metadata:
 spec:
   parentRefs: [{ name: munarium-gateway }]
   rules:
-    - backendRefs: [{ name: munarium-server, port: 8080 }]
+    - matches:
+        - headers:
+            - { name: content-type, type: RegularExpression, value: "application/grpc.*" }
+      timeouts: { request: {{ $requestTimeout | quote }} }
+      backendRefs: [{ name: munarium-server, port: 50051 }]
+    - timeouts: { request: {{ $requestTimeout | quote }} }
+      backendRefs: [{ name: munarium-server, port: 8080 }]
 ---
-apiVersion: gateway.networking.k8s.io/v1
-kind: GRPCRoute
+# The Gateway API has no limit for a stream on which nothing moves, so this one
+# is Envoy Gateway's own. It covers every rule of the route.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
 metadata:
-  name: munarium-grpc
+  name: munarium-stream-idle
 spec:
-  parentRefs: [{ name: munarium-gateway }]
-  rules:
-    - backendRefs: [{ name: munarium-server, port: 50051 }]
+  targetRefs:
+    - { group: gateway.networking.k8s.io, kind: HTTPRoute, name: munarium-rest }
+  timeout:
+    http:
+      streamIdleTimeout: {{ $streamIdleTimeout | quote }}
 {{- if include "munarium.tlsEnabled" . }}
 {{- $tlsValues := .Values.tls | default dict }}
 {{- $ca := dig "backend" "caConfigMap" "munarium-server-ca" $tlsValues }}
@@ -64,7 +83,7 @@ spec:
 # certificate against the CA in this ConfigMap (key ca.crt) and this host
 # name, which the certificate must list. Without verification the hop would
 # be encrypted but unauthenticated; there is no skip-verification setting.
-apiVersion: gateway.networking.k8s.io/v1alpha3
+apiVersion: gateway.networking.k8s.io/v1
 kind: BackendTLSPolicy
 metadata:
   name: munarium-server-backend-tls

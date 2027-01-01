@@ -432,7 +432,7 @@ runs.
 - **Images become public on Azure** through Microsoft's registry, even for
   private plans.
 - **No cloud qualification exists.** The AKS example has never been applied,
-  the gateway plane is unexercised and the Matrix chart has run only on kind.
+  the gateway has run only on k3s and the Matrix chart only on kind.
 - **Licences inside Lens.** The CUDA base image licence and the pending
   training-data review of the models could block the Lens component.
 - **Support expectations.** Google expects enterprise readiness and AWS
