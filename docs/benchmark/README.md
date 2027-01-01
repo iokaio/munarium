@@ -325,3 +325,319 @@ From `server/`, run
 `cargo test --locked -p munarium-server --lib frozen_multi_collection_answers`.
 This offline check exercises [attribution and quotation verification](../../server/docs/guides/multi-collection.md).
 It does not measure conflict detection by a real model.
+
+## Code Mode accuracy fixtures
+
+The [43 questions](codemode/questions.json) concern four fictional lantern
+depot exports. They cover the [six uses of Code Mode](../roadmap/codemode.md#uses-the-design-already-supports)
+and six questions the export cannot answer. These public cases measure this
+particular workload. Anyone who has seen the keys can reproduce the answers.
+
+Run the offline checks from the repository root with Python 3.10 or later
+and SQLite with JSON functions.
+
+```console
+python scripts/qa1_benchmark.py cm-check
+python -m unittest discover -s scripts -p "test_qa1_codemode*.py"
+```
+
+[The generator](../../scripts/qa1_tables.py) uses seed 170007 and emits
+240, 5,000 and 100,000 shipping rows, plus 27 warehouse shifts. It quotes every non-null cell, including empty
+text. The shipping line identifies a row. Lot codes repeat. `fill %` is
+non-additive. A mean weighted by units is possible (cm05), but total capacity
+utilization needs the missing capacities (cm37). An absent exclusion count
+means unknown (cm38). Keep the generated CSV bytes unchanged when sealing.
+[Fixture identities](codemode/fixtures.json) bind the bytes, schemas and questions.
+
+The shift export has 300 columns. Each of 48 bays has six counts. The depot
+and the number of cases loaded are far apart. The filter combines a shift,
+a release decision and two bay counts. Pallets returned and cases returned
+are different fields. The free-only `wide_limit()` fixture extends these same
+rows to 32 MiB, with spaces at the end of the last shift note. The paid
+schedule never uses this larger export.
+
+`cm-check` regenerates the tables, compares the [key](answer-keys/codemode.json)
+with [Python](../../scripts/qa1_oracle.py) and [SQLite](../../scripts/qa1_sql.py)
+using separate CSV decoders and exact money arithmetic, then grades each
+reference and likely mistake. For missing facts both methods check the
+available fields or dates. The interpretation of a missing fact still depends
+on the question author. The first and last 1,000 rows alone must give a
+different answer for each answerable medium and large case except cm23,
+which asks about a specific range. Exit 0 reports the identities and counts.
+Exit 2 reports a missing input or disagreement. This runs no model.
+
+The [grader](../../scripts/qa1_codemode.py) accepts one JSON object, optionally
+in one Markdown code fence. Its only fields are `standing` and `value`.
+An `answered` or `uncertain` value must be non-null. A `cannot_answer`
+refusal or an `unanswered` attempt must carry null. Uncertainty survives
+even when the value is right. A wrong uncertain value and a wrong confident
+value count separately. A refusal is correct only on a missing-fact case.
+The grader keeps unreadable finals separate, including duplicate fields,
+non-finite literals and extra prose. It compares arrays in order, objects
+by key and booleans strictly. Plain decimal strings and equivalent numbers
+match. Money is exact. Rounded shares and means allow half a unit of the
+last requested place. No unit or thousands separator is inferred.
+
+Keep the key and both reference implementations outside all model inputs,
+mounts and searchable paths. Only CSV and its manifest go to Server.
+
+### Code Mode evaluation plan
+
+[The paired runner](../../scripts/qa1_run.py) measures the
+[QA1 evidence client](../../scripts/qa1_mcp.py) version 1 with each
+provider's direct text API. It says nothing about presentation in Claude Code,
+Codex or another product. The client passes the name, description and input
+schema from `tools/list` as JSON in the prompt. It interprets a single call
+object or a final answer each turn. It supplies no vendor-native tools, file
+access, web search, shell or earlier sessions.
+
+Run this rehearsal without credentials or a network from the repository root.
+Each output directory must be new, private, outside every checkout and outside
+all mounts, uploads and searchable prefixes.
+
+```console
+python scripts/qa1_benchmark.py cm-check
+python scripts/qa1_benchmark.py cm-plan ../cm-offline
+python scripts/qa1_benchmark.py cm-run ../cm-offline
+python scripts/qa1_benchmark.py cm-grade ../cm-offline
+```
+
+The scripted client asks for the row count or two pages, checks the replies
+and returns `unanswered`. Neither this rehearsal nor the live Server trial
+can produce an accuracy pass. Use the same code, settings, artifacts and
+question bytes for the trial and the paid evaluation.
+
+#### Order and decision
+
+There are 344 trials. Run the 43 questions on each model once with MCP
+`2026-07-28` and once with `2025-11-25`. Run modern then legacy, and Haiku
+then Luna within each revision. Run this order first on the original 40 and
+then on the three shift questions. Within each group sort by the SHA-256 of the compact
+JSON array of seed, revision, model and question ID. Pair the two arms
+immediately and alternate which goes first, starting with compute. The plan
+pins this sequence, settings, script identities, tables, keys and candidate.
+
+* **Compute** starts with `describe`. The model supplies the program,
+  evidence ID and returned hash. The client allows another distinct program
+  after a result or a program error. It waits one second and repeats once
+  unchanged only after `compute-timeout`, `compute-unavailable` or `overloaded`.
+  Other refusals end tool use. Each attempt is recorded. The client checks
+  the derived marking and identifies the cited table and hash when rendering
+  a computation. It preserves the model's standing and complete final text.
+* **Paging** starts with the manifest from `get_evidence` on the same seal,
+  using a grant without `evidence_code`. The model chooses cursors, sizes and
+  when to answer. Each page has at most 120 rows, or 16 for shifts. The allowance is 240 rows
+  delivered, repeats included, at any offsets. Every small row fits. Medium
+  and large trials can read at most 4.8% and 0.24% respectively. For compact
+  delivery, the client sends every cell in column order with a header.
+  It retains the original tool reply privately. At the limit the client asks
+  for a final answer. A guess is graded as given. An unanswered trial adds
+  nothing to the confident error count, which favors paging. Report the
+  number unanswered alongside the verdict.
+
+The shift manifest is presented once, as ordered column names with shared
+types and exceptions, the key and nullability. Repeating this header for
+each page would displace cells. The scripted sizing check with the tool
+listing fit 27 shifts. The 28th caused a page to be withheld at the input
+bound. Before a paid run require all 27 rows and zero replacements in each
+of the 12 wide paging rehearsals. The 16-row page cap also keeps the
+duplicated structured and text reply within the default MCP response limit.
+
+Each trial allows eight requests, including corrections, 196,608 input tokens
+in total and 2,048 output tokens per request. Reserve one input token per
+serialized UTF-8 byte plus 4,096 for framing, at most 65,536 per request.
+Debit actual usage after each reply. Ask for a final answer before another
+turn would exceed the allowance. If the latest reply cannot fit, give an
+explicit allowance notice and keep the full reply in the trace. Report the
+number of replacements in each arm. Row allowances and successful runs count
+what the client received, including any reply that the model did not see.
+
+Each arm sees instructions for its own tool. The client accepts one whole
+JSON object, optionally in a single Markdown code fence, for either a call
+or a final answer. An unavailable tool or malformed call gets a local refusal
+and consumes a request. An unreadable nonempty reply gets a neutral request
+for the expected format if another turn is available. Never ask again after
+a readable final answer. Empty replies, output cut at the limit and tool
+requests on the final turn count as unreadable. This can count against
+compute under the decision rule below.
+
+[Decision D31](../../server/docs/design/code-mode-decision.md#before-the-tool-may-be-switched-on-in-a-release)
+uses the grand total. **Any higher total of wrong answers presented as right
+with Code Mode holds it back.** Also require the comparison to pass counting
+every unreadable compute final as confidently wrong and no unreadable paging
+final as wrong. A truncated or empty model final is unreadable. Missing
+pairs or successful computations in fewer than 80% of answerable compute
+trials leave the evaluation incomplete. Report per-model, revision, size and
+use counts separately. The `wide` section shows the shift trials, including
+unanswered paging trials, replaced replies, final requests forced by the input
+limit (`input_limited`) and attempts using eight requests (`request_limit`).
+`without_wide` reports the
+decision on the original 40 for comparison. Only the grand total decides
+the result. This comparison
+does not establish statistical significance or clear other release checks.
+
+#### Cost and stop rules
+
+Prices checked on 1 January 2027 UTC in USD per million tokens. The rate
+columns are input, output, cache read and the two cache write lifetimes.
+
+| Direct API model | Input tokens per request | Input | Output | Read | Short write | Long write |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| [claude-haiku-5-5](https://platform.claude.com/docs/en/models/overview) | through 100,000 | 0.10 | 0.50 | 0.01 | 0.125 | 0.20 |
+| Same | above 100,000 | 0.50 | 2.50 | 0.05 | 0.625 | 1.00 |
+| [gpt-6-luna](https://developers.openai.com/api/docs/models/gpt-6-luna) | through 272,000 | 0.10 | 0.50 | 0.01 | 0.125 | 0.25 |
+| Same | above 272,000 | 0.20 | 0.75 | 0.02 | 0.25 | 0.50 |
+
+[Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing.md)
+uses 5 minutes and 1 hour. [OpenAI standard pricing](https://developers.openai.com/api/docs/pricing)
+uses 30 minutes and 12 hours. Use standard global processing only, no
+surcharges. Use Messages with thinking disabled for Haiku and Responses with
+reasoning effort none for Luna. [Accounting](../../scripts/qa1_model.py)
+uses integer billionths of USD (`nusd`). It uses the reported cache breakdown
+and the [default OpenAI write lifetime](https://developers.openai.com/api/docs/guides/prompt-caching)
+when no extended lifetime is requested.
+
+Each model and arm has 86 trials, at most 688 requests, 16,908,288 input
+and 1,409,024 output tokens. At the most expensive short-context input rate
+for every token, including retries, the estimate is an upper bound.
+
+| Model | Calculation per arm, USD | Both arms, USD |
+| --- | --- | ---: |
+| Haiku | 16.908288 × 0.20 + 1.409024 × 0.50 = 4.0861696 | 8.1723392 |
+| Luna | 16.908288 × 0.25 + 1.409024 × 0.50 = 4.9315840 | 9.8631680 |
+
+Reserve **USD 18.0355072** for the 344 comparison trials.
+The price check expires at the end of the UTC day. Recheck both sources on
+the start date. A price or tier change requires a new reviewed plan before
+starting. An estimate is no authority to call a provider.
+
+#### Local candidate and qualification
+
+Use one disposable loopback Server built with `code-mode`, its isolated
+PostgreSQL and the standard worker. Enable MCP and its tool sets. For the
+test tenant, enable both the `evidence` set and its separate
+`compute_evidence` switch. Both are off by default. Obtain the Server revision and
+Server and worker SHA-256 identities from the build. Use only fictional data.
+Set `CM5_URL` to the HTTP origin on 127.0.0.1 with its port. Give
+`CM5_READ_TOKEN` the evidence set, `mcp` and `evidence_read`, and
+`CM5_CODE_TOKEN` the same grants plus `evidence_code`. Keep all credentials
+in the process environment. Set `CM5_EVIDENCE_ID` to the seal of the
+[worked example](../roadmap/codemode.md#one-worked-example). For seeding
+only, give `CM7_SEAL_TOKEN` the `evidence` scope and UID `cm7-sealer`.
+
+```console
+python scripts/qa1_benchmark.py cm-qualify ../cm-example
+python scripts/qa1_benchmark.py cm-seed ../candidate.json --tenant lantern --revision <commit> --server <sha256:digest> --worker <sha256:digest>
+python scripts/qa1_benchmark.py cm-plan ../cm-trial --mode trial --candidate ../candidate.json
+python scripts/qa1_benchmark.py cm-run ../cm-trial
+python scripts/qa1_benchmark.py cm-grade ../cm-trial
+```
+
+Qualification checks discovery or initialization, listings for both grants,
+the example digests, two pages and the displayed result. Keep the four
+private transcripts with the candidate. The [scripted tests](../../scripts/test_qa1_codemode_run.py)
+check repeats and failures on both revisions. The broader
+[MCP client checks](../../server/docs/ops/mcp-client-qualification.md)
+remain separate. A fake worker proves only the client and protocol path.
+
+#### Native tool check before the comparison
+
+First verify that the candidate includes the reviewed plain-object schemas
+for the evidence set. Check the form of every other tool schema on the same
+build separately, including `ask` and `usage_report` when their updates are
+present. Only the two evidence tools are sent to providers. The comparison
+sends definitions as text and cannot establish native tool acceptance.
+
+The [native check](../../scripts/qa1_native.py) uses the four-row qualification
+example and the code grant. The local planning step compares the name,
+description and input schema of each actual tool on both revisions. It
+freezes the listings, the initial requests, the candidate, the example
+identity and the source identities. Require review of the frozen plan and
+the following request rules. Keep the example sealed on the same Server.
+
+```console
+python scripts/qa1_benchmark.py cm-native-plan ../cm-native --candidate ../candidate.json
+```
+
+Use one conversation per provider in the order Haiku, Luna. Replace
+`{id}` with the example evidence ID in this question.
+
+> Use the compute_evidence tool to count the rows with the state queued or ready for each dome in the sealed table {id}. Answer in one short sentence.
+
+Map the two definitions in Server order to [Messages tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)
+with `input_schema` or [Responses functions](https://developers.openai.com/api/docs/guides/function-calling/)
+with `parameters` and `strict: false`. Keep the schemas intact. Use automatic
+selection and disable parallel calls. Pass at most one `describe`, then
+one `run` on that example to Server. Return the exact MCP text with the
+matching call ID, retaining the provider's preceding output. The third
+reply ends the conversation even if it contains a tool call. An answer
+without a call is a recorded outcome. Never retry or change the question.
+
+For each provider allow three requests of at most 65,536 input and 2,048
+output tokens. At the rates above the maxima are 0.196608 × 0.20 +
+0.006144 × 0.50 = USD 0.0423936 for Haiku and 0.196608 × 0.25 +
+0.006144 × 0.50 = USD 0.052224 for Luna. Reserve **USD 0.0946176** for
+this batch alone. The combined maximum is USD 18.1301248, below USD 18.14.
+A call with an unknown charge consumes its full reservation.
+
+Obtain a separate reservation and explicit start for this plan. Use the
+start fields below with its own plan ID, reference and `reserved_nusd` of
+94617600. A start for one batch cannot start the other. Only then run
+
+```console
+python scripts/qa1_benchmark.py cm-native-run ../cm-native --start ../native-start.json
+```
+
+Keep the private trace and report. A schema rejection retains the screened
+HTTP 400 reply and ends that conversation. The other provider still runs.
+A provider policy stop ends the whole batch immediately. Other failures,
+including HTTP 401, 429, 5xx and timeouts, end the whole batch as unknown.
+Do not retry. If an accepted response contains parallel calls, malformed
+arguments or a cut-off reply, record its usage and the reason, skip dispatch
+and continue with the other provider. The comparison records the native
+report ID at each start and in each raw receipt. Require two accepted responses for the same candidate
+before starting the comparison. Acceptance means the provider processed
+the requests. Report the calls made and answer separately. This check
+does not enter the accuracy score.
+
+#### Paid run and records
+
+After the joined candidate passes the free trial, freeze the paid plan with
+`cm-plan ../cm-paid --mode paid --candidate ../candidate.json`. Obtain a
+separate budget reservation and explicit start from the coordinator for that
+plan. Record the decision in a private JSON object with exactly these fields.
+
+| Field | Required value |
+| --- | --- |
+| `plan` | The printed plan ID |
+| `action`, `previous` | `"start"`, null initially. On authorized continuation use `"resume"` and the last raw receipt ID |
+| `reference` | The decision ID, using letters, digits, underscore or hyphen |
+| `date_utc`, `prices_checked` | The current UTC date as YYYY-MM-DD and true after checking both price pages |
+| `reserved_nusd` | 18035507200 for the combined evaluation |
+
+The record binds the run to a decision. Its authenticity is checked by the
+operator. Only now supply `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` and run
+`cm-run ../cm-paid --native ../cm-native --start ../start.json`. Never put credentials in files
+or command arguments. Run `cm-grade ../cm-paid` separately.
+
+The runner reserves each request before sending it and stops before spending
+beyond the reservation. Unknown usage costs the full request reservation.
+A provider refusal, unexpected provider response, changed identity or
+accounting failure stops the run. Preserve the trace and report the trial
+and reason. Never retry a provider policy error. A transport interruption
+or HTTP 429, 500, 502, 503, 504 or 529 leaves a named incomplete trial. With
+a new decision for that receipt, use `cm-run` with `--native ../cm-native --resume --start` and
+the new record. One restart of that trial is allowed within its remaining
+limits. If the trial has no requests or input left, or is interrupted twice,
+the next authorized continuation records it as closed and incomplete and
+moves to the next trial. The missing pair keeps the evaluation incomplete.
+Earlier costs stand and completed trials never run again. A hard
+crash without a receipt needs manual reconciliation. Never delete a start
+record to continue.
+
+Retain the plan, start records, JSONL traces, raw receipts and linked grades
+in private storage. They contain program text, tool replies and model output.
+Only the local grader opens the answer key. A command returns 0 on success,
+1 for a hold, 2 for invalid input or 3 for interrupted or incomplete work.
+A rehearsal is always labelled separately. No release decision follows
+from a scripted result.

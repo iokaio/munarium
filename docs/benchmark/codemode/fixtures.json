@@ -1,0 +1,23 @@
+{
+  "seed": 170007,
+  "questions": "sha256:27dd1e07f21b1a22e4c8308c8ce2ad34853125867b961721c813344837bed2d5",
+  "columns": "sha256:4f2424e0e17cecaf03453df32ae54a22974e7cafe5baa785bcdca56c2d70e901",
+  "tables": {
+    "small": {
+      "artifact_hash": "sha256:5639a66ea4b2a27a2acbca413497e50f52e84d9a163e0d091792250625754740",
+      "bytes_len": 38730
+    },
+    "medium": {
+      "artifact_hash": "sha256:306b2fcd3d7911a2ca9d5824bab25c3abe2f2e43afc118a52a2338cbb9654e29",
+      "bytes_len": 629207
+    },
+    "large": {
+      "artifact_hash": "sha256:ecd6e2182a80cf4522786dbc2322c82dbab55ad583b5241df3c9f6da4816b134",
+      "bytes_len": 12518414
+    },
+    "wide": {
+      "artifact_hash": "sha256:ec2c8365e497a7922256c21af58d0b129fa3e5c9bc343deb4951be31ce17979a",
+      "bytes_len": 40816
+    }
+  }
+}

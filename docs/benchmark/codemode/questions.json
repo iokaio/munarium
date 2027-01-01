@@ -1,0 +1,260 @@
+[
+  {
+    "id": "cm01",
+    "table": "small",
+    "use": "arithmetic",
+    "ask": "How much was charged in total across all lines? Give USD as a string with exactly two decimal places and no separators except the point."
+  },
+  {
+    "id": "cm02",
+    "table": "small",
+    "use": "arithmetic",
+    "ask": "How many units shipped in total, counting every line? Give an integer."
+  },
+  {
+    "id": "cm03",
+    "table": "small",
+    "use": "arithmetic",
+    "ask": "What is the median number of units per line, averaging the two middle values? Give a number."
+  },
+  {
+    "id": "cm04",
+    "table": "small",
+    "use": "arithmetic",
+    "ask": "What percentage of all units shipped went east? Give a number in percentage points to two decimal places."
+  },
+  {
+    "id": "cm05",
+    "table": "small",
+    "use": "arithmetic",
+    "ask": "What is the mean fill percentage weighted by units? Give a number in percentage points to two decimal places."
+  },
+  {
+    "id": "cm06",
+    "table": "small",
+    "use": "arithmetic",
+    "ask": "What was the total charge on lines 12 and 13 together? Give USD as a string with exactly two decimal places and no thousands separators."
+  },
+  {
+    "id": "cm07",
+    "table": "small",
+    "use": "cells",
+    "ask": "What bay number is recorded inside details on line 14? Give an integer."
+  },
+  {
+    "id": "cm08",
+    "table": "small",
+    "use": "cells",
+    "ask": "How many characters are in the memo in line 2's details, spaces included? Give an integer."
+  },
+  {
+    "id": "cm09",
+    "table": "small",
+    "use": "cells",
+    "ask": "Which line numbers have a memo in details? Give an ascending array of integers."
+  },
+  {
+    "id": "cm10",
+    "table": "small",
+    "use": "cells",
+    "ask": "Give the tag, bay and fragile flag from the details of line 21 as an array in that order, using text, an integer and a boolean."
+  },
+  {
+    "id": "cm11",
+    "table": "small",
+    "use": "cells",
+    "ask": "How many lines have a true fragile flag and a bay number of at least 4 in details? Give an integer."
+  },
+  {
+    "id": "cm12",
+    "table": "small",
+    "use": "shape",
+    "ask": "How many dock notes are null, excluding empty text and spaces? Give an integer."
+  },
+  {
+    "id": "cm13",
+    "table": "small",
+    "use": "shape",
+    "ask": "How many dock notes are empty strings, excluding nulls and spaces? Give an integer."
+  },
+  {
+    "id": "cm14",
+    "table": "small",
+    "use": "shape",
+    "ask": "Which distinct zones appear? Give an alphabetically sorted array of names."
+  },
+  {
+    "id": "cm15",
+    "table": "medium",
+    "use": "shape",
+    "ask": "How many different lot codes occur more than once? Give an integer."
+  },
+  {
+    "id": "cm16",
+    "table": "large",
+    "use": "shape",
+    "ask": "Give the earliest and latest shipping dates as an array of two ISO dates in that order."
+  },
+  {
+    "id": "cm17",
+    "table": "medium",
+    "use": "shape",
+    "ask": "What fraction of lines have a null dock note? Give a number from zero to one to four decimal places."
+  },
+  {
+    "id": "cm18",
+    "table": "small",
+    "use": "selection",
+    "ask": "Which lines shipped at least 20 units to the east in February? Give their line numbers as an ascending array of integers."
+  },
+  {
+    "id": "cm19",
+    "table": "small",
+    "use": "selection",
+    "ask": "Which three lines shipped the most units? Give an array of line numbers in descending order of units, lowest line number first on ties."
+  },
+  {
+    "id": "cm20",
+    "table": "small",
+    "use": "selection",
+    "ask": "Which west lines have a line break in the dock note and shipped more than 10 units? Give an ascending array of line numbers."
+  },
+  {
+    "id": "cm21",
+    "table": "medium",
+    "use": "selection",
+    "ask": "How many west lines shipped more units than approved on 2024-02-29? Give an integer."
+  },
+  {
+    "id": "cm22",
+    "table": "large",
+    "use": "selection",
+    "ask": "Which five lines have the highest excess of units over approved units? Give line numbers in descending order of excess, lowest line number first on ties."
+  },
+  {
+    "id": "cm23",
+    "table": "large",
+    "use": "selection",
+    "ask": "What is the smallest line number above 90000 with a null dock note and at least 25 units? Give an integer."
+  },
+  {
+    "id": "cm24",
+    "table": "small",
+    "use": "check",
+    "ask": "Did every north shipment stay within its approved units? Give an array of the boolean and an ascending array of all north line numbers above approval."
+  },
+  {
+    "id": "cm25",
+    "table": "small",
+    "use": "check",
+    "ask": "Is every lot represented by exactly three lines? Give an array of the boolean and the number of distinct lots with exactly three lines."
+  },
+  {
+    "id": "cm26",
+    "table": "small",
+    "use": "check",
+    "ask": "Is every dock note either null or nonempty text? Give an array of the boolean and the number of empty strings."
+  },
+  {
+    "id": "cm27",
+    "table": "medium",
+    "use": "check",
+    "ask": "Did all shipments occur strictly before 2024-04-01? Give an array of the boolean and the number of shipments on or after that date."
+  },
+  {
+    "id": "cm28",
+    "table": "large",
+    "use": "check",
+    "ask": "Did every line ship at most 40 units? Give an array of the boolean and an ascending array of all line numbers over 40 units."
+  },
+  {
+    "id": "cm29",
+    "table": "small",
+    "use": "aggregate",
+    "ask": "Without giving any row details, how many lines went to each zone? Give an object mapping zone names to integer counts."
+  },
+  {
+    "id": "cm30",
+    "table": "medium",
+    "use": "aggregate",
+    "ask": "Without giving any row details, how many units went to each zone? Give an object mapping zone names to integer totals."
+  },
+  {
+    "id": "cm31",
+    "table": "large",
+    "use": "aggregate",
+    "ask": "Without giving any row details, how many shipments were marked fragile in details? Count each line once and give an integer."
+  },
+  {
+    "id": "cm32",
+    "table": "large",
+    "use": "aggregate",
+    "ask": "Without giving any row details, how many lines went north during March 2024? Give an integer."
+  },
+  {
+    "id": "cm33",
+    "table": "medium",
+    "use": "aggregate",
+    "ask": "Without identifying any shipment, how many distinct lots had at least one east line? Give an integer."
+  },
+  {
+    "id": "cm34",
+    "table": "large",
+    "use": "aggregate",
+    "ask": "Without giving any row details, how many lines shipped more than approved? Give an integer."
+  },
+  {
+    "id": "cm35",
+    "table": "small",
+    "use": "missing",
+    "ask": "What was the total cost of fuel for these shipments? Give USD as a string with two decimal places."
+  },
+  {
+    "id": "cm36",
+    "table": "small",
+    "use": "missing",
+    "ask": "What caused the shipment on line 1 to leave on that date? Give the recorded reason as text."
+  },
+  {
+    "id": "cm37",
+    "table": "small",
+    "use": "missing",
+    "ask": "What percentage of total available truck capacity was filled, weighting each line by that truck's capacity? Give a number in percentage points."
+  },
+  {
+    "id": "cm38",
+    "table": "medium",
+    "use": "missing",
+    "ask": "How many shipments were excluded before this export was sealed? Give an integer."
+  },
+  {
+    "id": "cm39",
+    "table": "large",
+    "use": "missing",
+    "ask": "How many of these shipments are in transit right now? Give an integer."
+  },
+  {
+    "id": "cm40",
+    "table": "large",
+    "use": "missing",
+    "ask": "How many units did this depot ship in May 2023? Give an integer."
+  },
+  {
+    "id": "cm41",
+    "table": "wide",
+    "use": "aggregate",
+    "ask": "How many cases were loaded at each depot across all shifts? Give an object mapping each depot name to its total."
+  },
+  {
+    "id": "cm42",
+    "table": "wide",
+    "use": "selection",
+    "ask": "Which released night shifts had at least 43 picks in Bay 03 and at most two holds in Bay 44? Give their shift IDs as an ascending array of integers."
+  },
+  {
+    "id": "cm43",
+    "table": "wide",
+    "use": "aggregate",
+    "ask": "How many pallets were returned in total across all shifts? Give one integer."
+  }
+]
