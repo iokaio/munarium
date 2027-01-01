@@ -409,13 +409,26 @@ pub(crate) async fn check_report_access(
     let mut names = BTreeSet::new();
     let mut reviews = BTreeSet::new();
     for turn in turns {
+        // A turn keeps its merged hits and the provenance from each search.
+        // A collection can supply a passage that drops out of the merge.
+        // An empty search still has an envelope but no passage to protect.
+        for hit in turn.hits.as_array().ok_or_else(denied)? {
+            names.insert(hit["collection"].as_str().ok_or_else(denied)?.to_owned());
+        }
+        for entry in turn.envelope.as_array().ok_or_else(denied)? {
+            let envelope = &entry["envelope"];
+            let chunks = envelope["chunk_ids"].as_array().ok_or_else(denied)?;
+            let sources = envelope["source_ids"].as_array().ok_or_else(denied)?;
+            if !chunks.is_empty() || !sources.is_empty() {
+                names.insert(entry["collection"].as_str().ok_or_else(denied)?.to_owned());
+            }
+        }
         if let Some(mark) = turn
             .completion
             .as_ref()
             .and_then(|v| v.get("certification"))
         {
             reviews.insert(mark["id"].as_i64().ok_or_else(denied)?);
-            names.extend(turn.collections_searched.iter().cloned());
         }
     }
     if !reviews.is_empty() {

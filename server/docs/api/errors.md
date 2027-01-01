@@ -250,6 +250,17 @@ and HTTP statuses, with a `Bearer` challenge on 401.
 | `mcp-allowance-exhausted`<a id="problem-mcp-allowance-exhausted"></a> | 429 | `RESOURCE_EXHAUSTED` | the next physical model attempt does not fit the call's request allowance or a contributor's UTC-day allowance, also when the recorded spend is above 9223372036854775807. Refused before dispatch with nothing reserved. Earlier stages of the same call may have run and been charged. |
 | `mcp-accounting-unavailable`<a id="problem-mcp-accounting-unavailable"></a> | 503 | `UNAVAILABLE` | the generation accounting store could not read the spend or reserve the attempt, so no model call was made. Spend that is known to be too high is `mcp-allowance-exhausted`. |
 
+## Session transcripts
+
+An access token must still permit every collection that supplied a stored
+passage, including for ordinary turns. Otherwise a transcript read returns
+`forbidden` (403, gRPC `PERMISSION_DENIED`) and withholds all turns. The
+reply identifies neither the collection nor the failed check.
+
+A close can return the same refusal before the write or after the session
+has been closed and the transcript withheld. Repeating the close is safe.
+Restoring permission makes the original turns readable again.
+
 ## Review queue
 
 [Certified answers](rest.md#certified-answers) use existing problem types.

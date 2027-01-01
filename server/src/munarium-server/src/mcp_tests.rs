@@ -23,6 +23,9 @@ use tower::ServiceExt;
 const SECRET: &[u8] = b"mcp-test-secret-0123456789abcdef";
 const RW: &str = "mcp-test-rw";
 
+#[path = "transcript_access_tests.rs"]
+mod transcript_access;
+
 fn config(database_url: Option<String>, tenant: &str, instance: &str) -> Config {
     Config {
         http_addr: "127.0.0.1:0".into(),
@@ -2483,7 +2486,17 @@ async fn check_comparison_history(level: i32, compartments: Vec<&str>, name: &st
         .await;
         assert_eq!(problem_slug(&projection), "forbidden", "{projection}");
         assert!(!projection.to_string().contains("beta"));
-        assert_eq!(f.native("GET", &old, &reader, uid, None).await.0, 200);
+        assert_eq!(f.native("GET", &old, &reader, uid, None).await.0, 403);
+        // Close now succeeds before disclosure is refused. Only state
+        // changes in the subsequent static and restored reads.
+        let mut expected: munarium_api_types::SessionResponse =
+            serde_json::from_slice(&original).unwrap();
+        expected.state = "closed".into();
+        let original = serde_json::to_vec(&expected).unwrap();
+        let mut expected_rpc =
+            munarium_proto::mmp::v1::GetSessionResponse::decode(original_grpc.as_slice()).unwrap();
+        expected_rpc.state = "closed".into();
+        let original_grpc = expected_rpc.encode_to_vec();
         assert_eq!(f.native("GET", &path, RW, uid, None).await.1, original);
         if level > 0 {
             let manager = AppState::new_with_mcp(

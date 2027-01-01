@@ -310,6 +310,17 @@ async fn application_lifecycle() {
             .status(),
         403
     );
+    let still_open: bool =
+        sqlx::query_scalar("SELECT state='open' FROM sessions WHERE tenant_id=$1 AND id=$2")
+            .bind(&tenant)
+            .bind(&session_id)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert!(
+        still_open,
+        "the application snapshot check precedes the close"
+    );
     let last_used = |pool: sqlx::PgPool| {
         let id = issued["key_id"].as_str().unwrap().to_owned();
         async move {

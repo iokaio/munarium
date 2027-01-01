@@ -447,14 +447,9 @@ impl pb::session_service_server::SessionService for SessionSvc {
                 let access =
                     data_plane_access(&self.state, req.metadata(), munarium_access::SCOPE_QUERY)
                         .await?;
-                crate::sessions_api::authorized_history(
-                    &self.state,
-                    &tenant,
-                    &inner_id,
-                    Some(&access),
-                )
-                .await
-                .map_err(|e| to_status(&e))?;
+                crate::sessions_api::authorize_close(&self.state, &access, &inner_id)
+                    .await
+                    .map_err(|e| to_status(&e))?;
             }
             _ => {}
         }

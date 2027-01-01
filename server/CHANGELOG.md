@@ -7,6 +7,12 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- **Changed transcript access.** Access tokens must still permit every
+  collection that supplied a stored passage, even for ordinary turns.
+  If access is missing, Server withholds the whole transcript. A 403 or
+  gRPC `PERMISSION_DENIED` on close can mean the session is closed and the
+  turns were withheld. Repeating the close is safe. See
+  [session transcripts](docs/api/rest.md#session-transcripts).
 - [`ServerApiService`](docs/api/grpc.md#services) is the canonical gRPC surface.
   The eight older services retain their methods and fields.
 

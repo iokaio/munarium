@@ -93,7 +93,8 @@ async fn history_survives_retirement_under_the_same_retention_rules() {
         for sid in [&ordinary, &reused] {
             let expected = match event {
                 "deny" | "purge" => 410,
-                "narrow" | "collection" if sid == &reused => 403,
+                "narrow" if sid == &reused => 403,
+                "collection" => 403,
                 _ => 200,
             };
             let path = format!("/v1/sessions/{sid}");

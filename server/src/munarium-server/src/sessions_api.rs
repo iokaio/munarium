@@ -2354,6 +2354,22 @@ pub(crate) fn skipped_records(skipped: &[String]) -> Vec<dto::SkippedCollectionD
         .collect()
 }
 
+/// Authorize the close itself without requiring disclosure of stored turns.
+/// The response still needs the history check after the idempotent write.
+pub(crate) async fn authorize_close(state: &AppState, access: &AccessCtx, id: &str) -> Result<()> {
+    let session = load_session(state, &access.tenant_id, id).await?;
+    if access.uid != session.uid {
+        return Err(crate::multi_collection::denied());
+    }
+    require_snapshot(
+        access,
+        session.access_level,
+        &session.compartments,
+        &session.runbook_ref,
+    )
+    .map_err(|_| crate::multi_collection::denied())
+}
+
 /// Only load history after the transport has verified the live grant.
 pub(crate) async fn authorized_history(
     state: &AppState,
@@ -2763,7 +2779,7 @@ pub async fn close_session(
         }
         crate::state::Principal::Access(_) => {
             let access = auth_query(&state, &headers, &uid_of(uid.as_ref())).await?;
-            authorized_history(&state, &tenant, &id, Some(&access)).await?;
+            authorize_close(&state, &access, &id).await?;
         }
         _ => {}
     }

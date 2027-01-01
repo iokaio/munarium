@@ -153,6 +153,20 @@ Existing scopes and static roles grant no report access. See the
 [report fields and catalogue](capabilities.md) for version handling,
 status reasons, freshness and recovery continuity.
 
+## Session transcripts
+
+For an access token, `GET /v1/sessions/{id}` checks current permission for
+each collection that contributed a stored passage, including hits and
+provenance envelopes. A search that returned no passage adds no requirement.
+The same check applies to ordinary turns, reports and the MCP session page.
+If any required permission is missing, the entire read returns 403 without
+naming the collection. Restoring access makes the stored turns readable
+again. Static control and management credentials keep their existing access.
+
+`POST /v1/sessions/{id}/close` checks the caller before closing, then checks
+whether the transcript may be returned. A 403 can mean that the session is
+closed and the turns were withheld. Repeating the close is safe.
+
 ## Idempotency
 
 Every **core command** request (the version/claim/event/promise/anchor/counter writes under

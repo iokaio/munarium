@@ -106,6 +106,19 @@ from the JSON reply. REST and the named RPCs accept each other's cursors.
 as REST. The gRPC message allows another 65,536 bytes for parameters and
 protobuf framing. This allowance does not increase the JSON limit.
 
+## Session transcripts
+
+`GetSession` checks the access token's present permission for every
+collection with stored passages, including hits and provenance envelopes
+on ordinary turns. A search with no passages adds no requirement. If access
+is missing, the whole read returns `PERMISSION_DENIED` without identifying
+the collection. Restoring access restores the original turns. Static control
+and management credentials keep their existing access.
+
+`CloseSession` checks the caller before closing and checks the transcript
+afterwards. A `PERMISSION_DENIED` reply can mean the session is closed and
+the turns were withheld. Repeating the close is safe.
+
 ## Certified answers
 
 `ServerApiService` exposes `SetCertifiedAnswers`, `ListCertifiedAnswers`,
