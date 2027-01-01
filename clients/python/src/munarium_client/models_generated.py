@@ -159,6 +159,8 @@ class ApplicationCommand(_Model):
     registration: Registration | None = None
     revision: int | None = None
     state: str | None = None
+    workload: WorkloadBinding | None = None
+    workload_id: str | None = None
 
 
 class ApplicationExchange(_Model):
@@ -2535,6 +2537,14 @@ class VocabularyUpdate(_Model):
 
 class WithdrawAnswer(_Model):
     reason: str
+
+
+class WorkloadBinding(_Model):
+    authorized_party: str | None = None
+    expires_at: int
+    issuer: str
+    stable_id: str
+    subject: str
 
 
 for _model in _Model.__subclasses__():

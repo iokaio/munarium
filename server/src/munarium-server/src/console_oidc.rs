@@ -14,7 +14,9 @@ use tokio::{sync::Mutex, time::Instant};
 
 mod direct;
 mod dns;
+mod workload;
 pub(crate) use direct::{new_attempt, redeem};
+pub(crate) use workload::{claimed_identity, WorkloadIssuer, WorkloadToken};
 
 pub(crate) const CALLBACK: &str = "/admin/oidc/callback";
 
@@ -372,35 +374,38 @@ impl Verifier {
     }
 
     async fn verify_token(&self, token: &str, grant: bool) -> Result<Claims, Refusal> {
-        if token.len() > MAX_TOKEN {
-            return Err(Refusal::Invalid);
-        }
-        if !munarium_access::token_crypto::ready() {
-            tracing::error!("another token signature provider is installed in this process");
-            return Err(Refusal::KeysUnavailable);
-        }
         let direct = grant || self.direct_discovery.is_some();
-        let algorithm_error = if direct {
-            Refusal::Algorithm
-        } else {
-            Refusal::Invalid
-        };
-        let token = SignedToken::parse(token).ok_or(algorithm_error)?;
-        let alg = token.algorithm();
-        if matches!(alg, Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512) {
-            return Err(algorithm_error);
-        }
-        let kid = token
-            .key_id()
-            .filter(|kid| !kid.is_empty())
-            .ok_or(Refusal::Invalid)?;
+        let (token, alg, kid) = read_token(token, direct)?;
         let key = if grant {
             let keys = self.fetch_keys(true).await?;
-            Self::matching_key(&keys, kid, alg, true)?
+            Self::matching_key(&keys, &kid, alg, true)?
         } else {
-            self.key(kid, alg).await?
+            self.key(&kid, alg).await?
         };
-        let mut validation = Validation::new(alg);
+        let claims: Claims = self.signed_claims(&token, &key, direct)?;
+        if claims.sub.trim().is_empty()
+            || claims.azp.as_ref().is_some_and(|azp| azp != &self.audience)
+        {
+            return Err(Refusal::Invalid);
+        }
+        if grant {
+            if sole_audience(&claims.aud) != Some(self.audience.as_str()) {
+                return Err(Refusal::Audience);
+            }
+            claims.check_grant_clock(chrono::Utc::now().timestamp())?;
+        }
+        Ok(claims)
+    }
+
+    /// Verifies the signature first, so that every other refusal is only
+    /// reported for a token that this issuer has signed.
+    fn signed_claims<T: DeserializeOwned>(
+        &self,
+        token: &SignedToken<'_>,
+        key: &DecodingKey,
+        direct: bool,
+    ) -> Result<T, Refusal> {
+        let mut validation = Validation::new(token.algorithm());
         validation.set_issuer(&[&self.issuer]);
         validation.set_audience(&[&self.audience]);
         validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
@@ -408,34 +413,48 @@ impl Verifier {
         // several issuers omit it. When present it must be a number.
         validation.validate_nbf = true;
         validation.leeway = 60;
-        let claims: Claims = token
-            .claims(&key, validation)
+        token
+            .claims(key, validation)
             .map_err(|err| match err.kind() {
                 ErrorKind::ExpiredSignature => Refusal::Expired,
                 ErrorKind::InvalidIssuer if direct => Refusal::Issuer,
                 ErrorKind::InvalidAudience if direct => Refusal::Audience,
                 _ => Refusal::Invalid,
-            })?;
-        if claims.sub.trim().is_empty()
-            || claims.azp.as_ref().is_some_and(|azp| azp != &self.audience)
-        {
-            return Err(Refusal::Invalid);
-        }
-        if grant {
-            let audience = claims.aud.as_str().or_else(|| {
-                let list = claims.aud.as_array()?;
-                if list.len() == 1 {
-                    list[0].as_str()
-                } else {
-                    None
-                }
-            });
-            if audience != Some(self.audience.as_str()) {
-                return Err(Refusal::Audience);
-            }
-            claims.check_grant_clock(chrono::Utc::now().timestamp())?;
-        }
-        Ok(claims)
+            })
+    }
+}
+
+/// The checks that need no key: size, form, algorithm and key ID.
+fn read_token(token: &str, direct: bool) -> Result<(SignedToken<'_>, Algorithm, String), Refusal> {
+    if token.len() > MAX_TOKEN {
+        return Err(Refusal::Invalid);
+    }
+    if !munarium_access::token_crypto::ready() {
+        tracing::error!("another token signature provider is installed in this process");
+        return Err(Refusal::KeysUnavailable);
+    }
+    let algorithm_error = if direct {
+        Refusal::Algorithm
+    } else {
+        Refusal::Invalid
+    };
+    let token = SignedToken::parse(token).ok_or(algorithm_error)?;
+    let alg = token.algorithm();
+    if matches!(alg, Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512) {
+        return Err(algorithm_error);
+    }
+    let kid = token
+        .key_id()
+        .filter(|kid| !kid.is_empty())
+        .ok_or(Refusal::Invalid)?
+        .to_owned();
+    Ok((token, alg, kid))
+}
+
+fn sole_audience(aud: &serde_json::Value) -> Option<&str> {
+    match aud {
+        serde_json::Value::Array(list) if list.len() == 1 => list[0].as_str(),
+        other => other.as_str(),
     }
 }
 

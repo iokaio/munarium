@@ -190,7 +190,7 @@ the command's `action` unless the table describes a wrapper.
 | `token.issue` | `request` contains the access-token issue body. |
 | `token.revoke` | `jti` identifies the token. This also gates application management and application-grant revocation of the same token. |
 | `console-session.revoke` | `session_id` is the public ID for administrative revocation. Personal sign-out remains available. |
-| `application.register`, `application.replace`, `application.set-state`, `application.issue-key`, `application.revoke-key` | Use `{"action":"application","request":{...}}` with the existing application management body. Its inner `action` is `register`, `replace`, `set_state`, `issue_key` or `revoke_key`. The inner `revoke_token` command uses `token.revoke`. |
+| `application.register`, `application.replace`, `application.set-state`, `application.issue-key`, `application.revoke-key` | Use `{"action":"application","request":{...}}` with the existing application management body. Its inner `action` is `register`, `replace`, `set_state`, `issue_key` or `revoke_key`. `bind_workload` needs `application.issue-key` and `unbind_workload` needs `application.revoke-key`. The inner `revoke_token` command uses `token.revoke`. |
 
 To change a shape index under `shape.index.activate`, first build it with
 `POST /v1/indexes/{shape_ref}/build?activate=false`. The reply contains

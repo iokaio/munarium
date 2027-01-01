@@ -227,7 +227,9 @@ impl Command {
                 App::Replace { application_id, .. }
                 | App::SetState { application_id, .. }
                 | App::IssueKey { application_id, .. }
-                | App::RevokeKey { application_id, .. } => Target::Application(application_id),
+                | App::RevokeKey { application_id, .. }
+                | App::BindWorkload { application_id, .. }
+                | App::UnbindWorkload { application_id, .. } => Target::Application(application_id),
                 App::RevokeToken {
                     application_id,
                     jti,

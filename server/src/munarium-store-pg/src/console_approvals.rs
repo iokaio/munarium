@@ -321,7 +321,17 @@ pub async fn version(
             .fetch_all(&mut **tx)
             .await
             .map_err(storage_err)?;
-            json!([revision, keys])
+            let workloads: Vec<(String, bool)> = tenant_query(
+                "SELECT workload_id,unbound_at IS NULL FROM application_workloads",
+                tenant,
+            )
+            .push(" AND application_id=$2 ORDER BY workload_id FOR UPDATE")
+            .build_query_as()
+            .bind(app)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(storage_err)?;
+            json!([revision, keys, workloads])
         }
     })
 }

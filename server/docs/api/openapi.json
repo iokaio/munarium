@@ -9544,6 +9544,59 @@
                 "type": "string"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Let one cloud workload act as this application without a key. Binding\nthe same workload again replaces its earlier binding.",
+            "required": [
+              "operation_id",
+              "application_id",
+              "workload",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "bind_workload"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "workload": {
+                "$ref": "#/components/schemas/WorkloadBinding"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation_id",
+              "application_id",
+              "workload_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "unbind_workload"
+                ]
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "workload_id": {
+                "type": "string"
+              }
+            }
           }
         ]
       },
@@ -20484,6 +20537,42 @@
         "properties": {
           "reason": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkloadBinding": {
+        "type": "object",
+        "required": [
+          "issuer",
+          "subject",
+          "stable_id",
+          "expires_at"
+        ],
+        "properties": {
+          "authorized_party": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `azp` claim when the platform sets one."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds, not later than the review deadline."
+          },
+          "issuer": {
+            "type": "string",
+            "description": "Issuer of the identity token, as in the tenant's workload settings."
+          },
+          "stable_id": {
+            "type": "string",
+            "description": "The ID that the platform never gives to a second workload, taken from\nthe claim that the workload settings name."
+          },
+          "subject": {
+            "type": "string",
+            "description": "Exact `sub` of the token. There are no patterns."
           }
         },
         "additionalProperties": false

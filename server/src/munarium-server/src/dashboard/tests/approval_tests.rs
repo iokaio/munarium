@@ -159,6 +159,17 @@ async fn two_person_static_writes_are_refused() {
         (
             "/v1/applications",
             "m",
+            json!({"action":"bind_workload","operation_id":"bind","application_id":"app","workload":{
+                "issuer":"https://issuer.example","subject":"job","stable_id":"job","expires_at":123}}),
+        ),
+        (
+            "/v1/applications",
+            "m",
+            json!({"action":"unbind_workload","operation_id":"unbind","application_id":"app","workload_id":"workload"}),
+        ),
+        (
+            "/v1/applications",
+            "m",
             json!({"action":"revoke_token","operation_id":"cancel","application_id":"app","jti":"example"}),
         ),
     ] {

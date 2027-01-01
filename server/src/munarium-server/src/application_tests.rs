@@ -47,6 +47,7 @@ pub(crate) fn configuration(tenant: &str) -> Option<Config> {
 }
 
 mod grants;
+mod workloads;
 
 const MANAGE: &str = "/v1/applications";
 const EXCHANGE: &str = "/v1/application-tokens";

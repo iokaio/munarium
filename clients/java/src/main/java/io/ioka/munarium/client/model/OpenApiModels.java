@@ -178,7 +178,9 @@ public final class OpenApiModels {
             @JsonProperty("operation_id") String operationId,
             @JsonProperty("registration") Registration registration,
             @JsonProperty("revision") Long revision,
-            @JsonProperty("state") String state) {}
+            @JsonProperty("state") String state,
+            @JsonProperty("workload") WorkloadBinding workload,
+            @JsonProperty("workload_id") String workloadId) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record ApplicationExchange(
@@ -3038,4 +3040,12 @@ public final class OpenApiModels {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record WithdrawAnswer(
             @JsonProperty("reason") String reason) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record WorkloadBinding(
+            @JsonProperty("authorized_party") String authorizedParty,
+            @JsonProperty("expires_at") Long expiresAt,
+            @JsonProperty("issuer") String issuer,
+            @JsonProperty("stable_id") String stableId,
+            @JsonProperty("subject") String subject) {}
 }

@@ -164,6 +164,8 @@ public sealed record ApplicationCommand
     [JsonPropertyName("registration")] public Registration? Registration { get; init; }
     [JsonPropertyName("revision")] public long? Revision { get; init; }
     [JsonPropertyName("state")] public string? State { get; init; }
+    [JsonPropertyName("workload")] public WorkloadBinding? Workload { get; init; }
+    [JsonPropertyName("workload_id")] public string? WorkloadId { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
@@ -3125,6 +3127,16 @@ public sealed record WithdrawAnswer
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record WorkloadBinding
+{
+    [JsonPropertyName("authorized_party")] public string? AuthorizedParty { get; init; }
+    [JsonPropertyName("expires_at")] public required long ExpiresAt { get; init; }
+    [JsonPropertyName("issuer")] public required string Issuer { get; init; }
+    [JsonPropertyName("stable_id")] public required string StableId { get; init; }
+    [JsonPropertyName("subject")] public required string Subject { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, GenerationMode = JsonSourceGenerationMode.Metadata)]
 [JsonSerializable(typeof(AccessModelRoute))]
 [JsonSerializable(typeof(Action))]
@@ -3433,4 +3445,5 @@ public sealed record WithdrawAnswer
 [JsonSerializable(typeof(VocabularySettings))]
 [JsonSerializable(typeof(VocabularyUpdate))]
 [JsonSerializable(typeof(WithdrawAnswer))]
+[JsonSerializable(typeof(WorkloadBinding))]
 public partial class OpenApiJsonContext : JsonSerializerContext { }

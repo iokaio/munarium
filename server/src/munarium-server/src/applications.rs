@@ -4,7 +4,9 @@
 mod grant;
 mod policy;
 mod rights;
+mod workload;
 pub(crate) use policy::Policies;
+pub use workload::WorkloadBinding;
 pub mod management;
 
 pub(crate) fn is_application_token(jti: &str) -> bool {
@@ -206,6 +208,18 @@ pub enum ApplicationCommand {
         application_id: String,
         expires_at: i64,
     },
+    /// Let one cloud workload act as this application without a key. Binding
+    /// the same workload again replaces its earlier binding.
+    BindWorkload {
+        operation_id: String,
+        application_id: String,
+        workload: WorkloadBinding,
+    },
+    UnbindWorkload {
+        operation_id: String,
+        application_id: String,
+        workload_id: String,
+    },
 }
 
 impl ApplicationCommand {
@@ -215,8 +229,8 @@ impl ApplicationCommand {
             Self::Register { .. } => "application.register",
             Self::Replace { .. } => "application.replace",
             Self::SetState { .. } => "application.set-state",
-            Self::IssueKey { .. } => "application.issue-key",
-            Self::RevokeKey { .. } => "application.revoke-key",
+            Self::IssueKey { .. } | Self::BindWorkload { .. } => "application.issue-key",
+            Self::RevokeKey { .. } | Self::UnbindWorkload { .. } => "application.revoke-key",
             Self::RevokeToken { .. } => "token.revoke",
         })
     }
@@ -328,7 +342,7 @@ impl Operation<'_> {
         sqlx::query("INSERT INTO application_audit(tenant_id,application_id,revision,actor,event,operation_id,key_id,jti,signing_id)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind(self.tenant).bind(app).bind(revision).bind(self.actor).bind(event).bind(self.operation)
-            .bind(receipt["key_id"].as_str()).bind(receipt["jti"].as_str()).bind(receipt["signing_id"].as_str())
+            .bind(receipt["key_id"].as_str().or(receipt["workload_id"].as_str())).bind(receipt["jti"].as_str()).bind(receipt["signing_id"].as_str())
             .execute(db).await.map_err(storage("audit_operation"))?;
         Ok(())
     }
@@ -398,6 +412,16 @@ pub(crate) async fn manage_in(
             operation_id,
             application_id,
             ..
+        }
+        | ApplicationCommand::BindWorkload {
+            operation_id,
+            application_id,
+            ..
+        }
+        | ApplicationCommand::UnbindWorkload {
+            operation_id,
+            application_id,
+            ..
         } => (operation_id, application_id.clone()),
         ApplicationCommand::Describe { application_id } => {
             let row = lock_registration(tx, tenant, application_id).await?;
@@ -405,8 +429,12 @@ pub(crate) async fn manage_in(
                 'last_used_at',last_used_at,'revoked_at',revoked_at) FROM application_keys
                 WHERE tenant_id=$1 AND application_id=$2 ORDER BY key_id")
                 .bind(tenant).bind(application_id).fetch_all(&mut **tx).await.map_err(storage("list_keys"))?;
+            let workloads =
+                munarium_store_pg::application_workloads::list(&mut **tx, tenant, application_id)
+                    .await
+                    .map_err(storage("list_workloads"))?;
             return Ok(
-                json!({"application_id":application_id,"revision":row.revision,"state":row.state,"registration":row.registration.0,"keys":keys}),
+                json!({"application_id":application_id,"revision":row.revision,"state":row.state,"registration":row.registration.0,"keys":keys,"workloads":workloads}),
             );
         }
     };
@@ -484,6 +512,32 @@ pub(crate) async fn manage_in(
                 }
                 receipt["key_id"] = json!(key_id);
                 (row.revision, "key_revoked")
+            }
+            ApplicationCommand::BindWorkload { workload, .. } => {
+                row.active().map_err(rest::promote_auth_error)?;
+                let (workload_id, replaced) =
+                    workload.bind(tx, tenant, app, &row.registration).await?;
+                receipt["workload_id"] = json!(workload_id);
+                receipt["expires_at"] = json!(workload.expires_at());
+                if let Some(replaced) = replaced {
+                    receipt["replaced"] = json!(replaced);
+                }
+                (row.revision, "workload_bound")
+            }
+            ApplicationCommand::UnbindWorkload { workload_id, .. } => {
+                if !munarium_store_pg::application_workloads::unbind(
+                    &mut **tx,
+                    tenant,
+                    Some(app),
+                    workload_id,
+                )
+                .await
+                .map_err(storage("unbind_workload"))?
+                {
+                    return Err(missing().into());
+                }
+                receipt["workload_id"] = json!(workload_id);
+                (row.revision, "workload_unbound")
             }
             ApplicationCommand::RevokeToken { jti, .. } => {
                 let (key_id,signing_id,issued_at_revision):(String,String,i64)=sqlx::query_as("UPDATE access_tokens SET revoked_at=COALESCE(revoked_at,clock_timestamp())
@@ -614,20 +668,41 @@ async fn count_key_refusal<'e>(
     Ok(())
 }
 
+enum Credential<'a> {
+    /// The digest of an application key.
+    Key(String),
+    Workload(workload::Proof<'a>),
+}
+
+fn refusal_event(error: &KernelError) -> &'static str {
+    match error {
+        KernelError::Unauthenticated(reason) if reason == TOKEN_EXPIRED_DETAIL => {
+            "exchange_refused_expired"
+        }
+        KernelError::Unauthenticated(reason)
+            if reason == crate::state::APPLICATION_SUSPENDED_DETAIL =>
+        {
+            "exchange_refused_suspended"
+        }
+        _ => "exchange_refused_revoked",
+    }
+}
+
 // A plain read comes first, including for receipt and revocation requests.
 // No transaction or database connection is held across an issuer request.
 struct VerifiedKey<'a> {
     tenant: &'a str,
     app: &'a str,
-    key_id: &'a str,
-    digest: String,
+    /// The public ID of the key or of the workload binding.
+    key_id: std::borrow::Cow<'a, str>,
+    credential: Credential<'a>,
     mode: Option<String>,
     revision: i64,
 }
 
 impl<'a> VerifiedKey<'a> {
     async fn read(
-        state: &AppState,
+        state: &'a AppState,
         headers: &'a HeaderMap,
         tenant: &'a str,
         app: &'a str,
@@ -636,6 +711,9 @@ impl<'a> VerifiedKey<'a> {
             return Err(refused().into());
         }
         let key = rest::bearer(headers).ok_or_else(refused)?;
+        if let Some(workload) = workload::read(state, key, tenant, app).await? {
+            return Ok(workload);
+        }
         let (key_id, _) = key.split_once('.').ok_or_else(refused)?;
         let db = pool(state)?;
         let row = sqlx::query(
@@ -670,8 +748,8 @@ impl<'a> VerifiedKey<'a> {
         let checked = Self {
             tenant,
             app,
-            key_id,
-            digest,
+            key_id: key_id.into(),
+            credential: Credential::Key(digest),
             mode: row.get("mode"),
             revision,
         };
@@ -693,24 +771,13 @@ impl<'a> VerifiedKey<'a> {
         revision: i64,
         error: &KernelError,
     ) -> Result<()> {
-        let event = match error {
-            KernelError::Unauthenticated(reason) if reason == TOKEN_EXPIRED_DETAIL => {
-                "exchange_refused_expired"
-            }
-            KernelError::Unauthenticated(reason)
-                if reason == crate::state::APPLICATION_SUSPENDED_DETAIL =>
-            {
-                "exchange_refused_suspended"
-            }
-            _ => "exchange_refused_revoked",
-        };
         count_key_refusal(
             db,
             self.tenant,
             self.app,
             revision,
-            event,
-            Some(self.key_id),
+            refusal_event(error),
+            Some(&self.key_id),
         )
         .await
     }
@@ -731,20 +798,30 @@ impl<'a> VerifiedKey<'a> {
             Err(KernelError::NotFound { .. }) => return Err(refused().into()),
             other => other?,
         };
-        let (current_digest, is_revoked, is_expired): (String, bool, bool) = sqlx::query_as(
-            "SELECT digest, revoked_at IS NOT NULL, expires_at<=clock_timestamp()
-            FROM application_keys WHERE tenant_id=$1 AND application_id=$2 AND key_id=$3",
-        )
-        .bind(self.tenant)
-        .bind(self.app)
-        .bind(self.key_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(storage("recheck_application_key"))?
-        .ok_or_else(refused)?;
-        if !crate::state::constant_time_eq(&current_digest, &self.digest) {
-            return Err(refused().into());
-        }
+        let (is_revoked, is_expired) = match &self.credential {
+            Credential::Key(digest) => {
+                let (current_digest, is_revoked, is_expired): (String, bool, bool) =
+                    sqlx::query_as(
+                        "SELECT digest, revoked_at IS NOT NULL, expires_at<=clock_timestamp()
+                        FROM application_keys WHERE tenant_id=$1 AND application_id=$2 AND key_id=$3",
+                    )
+                    .bind(self.tenant)
+                    .bind(self.app)
+                    .bind(&*self.key_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(storage("recheck_application_key"))?
+                    .ok_or_else(refused)?;
+                if !crate::state::constant_time_eq(&current_digest, digest) {
+                    return Err(refused().into());
+                }
+                (is_revoked, is_expired)
+            }
+            Credential::Workload(proof) => proof
+                .recheck(&mut tx, self.tenant, &self.key_id)
+                .await
+                .map_err(crate::quotas::Refusal::Failure)?,
+        };
         if let Err(error) = active(is_revoked, is_expired, &row.state, row.expired) {
             self.count(&mut *tx, row.revision, &error).await?;
             tx.commit().await.map_err(storage("commit_key_refusal"))?;
@@ -797,7 +874,7 @@ pub async fn exchange_application_key(
     let app = &req.application_id;
     let key = VerifiedKey::read(&state, &headers, tenant, app).await?;
     let db = pool(&state)?;
-    let key_id = key.key_id;
+    let key_id = &*key.key_id;
     let op = Operation {
         tenant,
         actor: if req.grant.is_some() { app } else { key_id },
@@ -894,6 +971,24 @@ pub async fn exchange_application_key(
             KernelError::Forbidden("request exceeds the application registration".into()).into(),
         );
     }
+    // A user grant uses up the identity token of the user. In the other two
+    // cases the workload token is the only proof and is used up here.
+    if let Credential::Workload(proof) = &key.credential {
+        let user_proof = grant.as_ref().is_some_and(|g| g.proof.is_some());
+        if !user_proof && !proof.consume(&mut tx, tenant, key_id).await? {
+            count_key_refusal(
+                &mut *tx,
+                tenant,
+                app,
+                row.revision,
+                "workload_refused_reuse",
+                Some(key_id),
+            )
+            .await?;
+            tx.commit().await.map_err(storage("commit_proof_reuse"))?;
+            return Err(KernelError::Unauthenticated("identity proof already used".into()).into());
+        }
+    }
     let keys = &state.config.token_keys;
     let signing_id = keys.signing_id().ok_or_else(|| {
         KernelError::InvalidInput("application exchange requires an Ed25519 signing key".into())
@@ -939,16 +1034,22 @@ pub async fn exchange_application_key(
         tx.commit().await.map_err(storage("commit_proof_reuse"))?;
         return Err(KernelError::Unauthenticated("identity proof already used".into()).into());
     }
-    sqlx::query(
-        "UPDATE application_keys SET last_used_at=clock_timestamp()
-        WHERE tenant_id=$1 AND application_id=$2 AND key_id=$3 AND
-        (last_used_at IS NULL OR last_used_at<=clock_timestamp()-interval '5 minutes')",
-    )
-    .bind(tenant)
-    .bind(app)
-    .bind(key_id)
-    .execute(&mut *tx)
-    .await
+    match &key.credential {
+        Credential::Key(_) => sqlx::query(
+            "UPDATE application_keys SET last_used_at=clock_timestamp()
+            WHERE tenant_id=$1 AND application_id=$2 AND key_id=$3 AND
+            (last_used_at IS NULL OR last_used_at<=clock_timestamp()-interval '5 minutes')",
+        )
+        .bind(tenant)
+        .bind(app)
+        .bind(key_id)
+        .execute(&mut *tx)
+        .await
+        .map(|_| ()),
+        Credential::Workload(_) => {
+            munarium_store_pg::application_workloads::record_use(&mut *tx, tenant, key_id).await
+        }
+    }
     .map_err(storage("record_key_use"))?;
     receipt["jti"] = json!(claims.jti);
     receipt["signing_id"] = json!(signing_id);

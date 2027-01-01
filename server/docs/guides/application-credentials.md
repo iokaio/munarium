@@ -2,7 +2,8 @@
 
 A registered application can act as itself or request [read grants for a user
 or a scheduled service](#read-grants-for-a-user-or-a-scheduled-service).
-In the default mode its key exchanges for a short-lived capability token. Server assigns the
+A cloud workload can [sign in without a key](#sign-in-of-cloud-workloads).
+In the default mode the key exchanges for a short-lived capability token. Server assigns the
 application ID and uses it as the token subject. An accountable owner names
 the person or team responsible for review. The owner is never the subject.
 
@@ -79,6 +80,8 @@ to the next required review if it comes first. The maximum lifetime is 1 to
 | `revoke_key` | `operation_id`, `key_id` | Stop new exchanges with that key. |
 | `revoke_token` | `operation_id`, `jti` | Refuse the issued token at its next use. |
 | `replace` | `operation_id`, current `revision`, complete `registration` | Replace the ceiling and advance its revision. |
+| `bind_workload` | `operation_id`, `workload` | Let one [cloud workload](#sign-in-of-cloud-workloads) act as this application without a key. Returns `workload_id`. |
+| `unbind_workload` | `operation_id`, `workload_id` | Stop new exchanges of that workload. |
 | `set_state` | `operation_id`, current `revision`, `state` | Set `active`, `suspended` or permanent `revoked` and advance the revision. |
 
 Store the returned key in the application's secret store. Server retains a
@@ -300,9 +303,125 @@ omit request bodies from interaction history and redact responses.
 
 Before serving a restored database, reconcile revocations, policy revisions,
 registrations, key state and consumed proofs with the latest authoritative
-records. A missing grant row fails closed. A stale backup alone cannot
+records, including workload bindings and used workload tokens. A missing grant row fails closed. A stale backup alone cannot
 show events after the backup. If current records are unavailable, keep the
 deployment offline, retire affected keys and grants, advance policy revisions
 and wait out outstanding proofs before enabling fresh exchanges.
 
-Cloud workload identity and console administration are outside this API.
+## Sign-in of cloud workloads
+
+A workload that has an identity token from its platform can use it in the
+place of an application key. The token must be a signed OpenID Connect
+token of an issuer you configure. Server exchanges it for the same
+short-lived capability token, with the same limits, receipts, quota and
+audit. This is off until you configure an issuer and bind a workload.
+Update all replicas first. Migration 0133 adds the tables, and an older
+Server does not start with the new settings.
+
+### Configure the issuer
+
+Add `workloads` to the tenant's entry in `MUNARIUM_GRANT_POLICY_FILE` and
+increase its revision. `rules` stays required and may be empty.
+
+```json
+[
+  {
+    "tenant": "example",
+    "revision": 2,
+    "rules": [],
+    "workloads": [
+      {
+        "issuer": "https://cluster-issuer.example",
+        "audience": "munarium/6a0c0e0e-8a6f-4f0e-9c0e-2f4b7f0d6f11",
+        "stable_id": "/kubernetes.io/serviceaccount/uid"
+      }
+    ]
+  }
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `issuer` | Exact `iss` of the token. Each issuer appears once per tenant. |
+| `audience` | The only audience the token may have. It must contain the installation ID of this database, which `munarium-server recovery-epoch show` prints. Otherwise Server does not start. No rule for users may have the same audience. |
+| `jwks_url` | Optional key address. Without it Server uses the discovery document of the issuer. Server must be able to read the address without signing in. |
+| `stable_id` | The claim with an ID that the platform never gives to a second workload, as a JSON pointer. Use `sub` only if the subject itself is never given again. |
+| `max_age_secs` | Accepted time since `iat`, 60 to 3,600 seconds. The default is 600. |
+| `uses_per_token` | How many credentials one token may obtain, 1 to 5. The default is 1. |
+
+Two databases cannot see each other's used tokens. The installation ID in
+the audience keeps a token for one installation out of the other. After
+`recovery-epoch clone` the new installation needs a new audience.
+Do not use the audience of the console sign-in for workloads.
+
+### Bind a workload
+
+```json
+{
+  "action": "bind_workload",
+  "operation_id": "bind-reader-1",
+  "application_id": "<returned application ID>",
+  "workload": {
+    "issuer": "https://cluster-issuer.example",
+    "subject": "system:serviceaccount:reports:reader",
+    "stable_id": "0d3f1c52-5b0b-4f0c-8d4f-1f5f2f0c7a10",
+    "expires_at": 1924992000
+  }
+}
+```
+
+Every value is compared exactly and no pattern is accepted. Add
+`authorized_party` if the platform sets an `azp` claim other than the
+audience. The end must not be later than the review deadline. An identity
+acts for one application of a tenant, and an application has at most two
+bound workloads. If a workload is deleted and created again under the same
+name, it has a new ID and is refused. Bind it again with the new ID. That
+replaces the earlier binding in the same step. `describe` lists the bindings.
+
+With [two-person approval](console-proxy-sign-on.md#two-person-approval),
+`application.issue-key` also covers binding and `application.revoke-key`
+also covers removal.
+
+### Exchange
+
+Send the identity token as the bearer on `POST /v1/application-tokens` or
+`ServerApiService.ExchangeApplicationKey`, with the body of a self exchange
+or of a [grant](#exchange). The listing, receipt and revocation calls
+accept it too. In each client, pass the token where you would pass the key.
+
+- **One token, one credential.** For a self exchange or a service grant the
+  identity token is the proof and is used up, on all replicas. A second
+  request returns `unauthenticated`. A repeated request with the same
+  operation ID returns its receipt without a credential. For a user grant
+  the identity token of the user is used up, and the workload may send its
+  own token again while that is young enough.
+- **Keys of the issuer.** Server uses keys that are at most ten seconds old.
+  A new or removed key therefore counts after ten seconds at the latest. If
+  the issuer cannot be reached, nothing is issued and the answer is
+  `issuer-keys-unavailable`. Credentials already issued continue to work.
+- **Suspension, review date and revocation** work as for keys. Removing a
+  binding stops new exchanges. Revoke the token or suspend the application
+  to stop credentials that are already issued.
+
+A container that restarts finds the same token file and may have to wait
+until the platform renews it, up to about eight minutes for a token of ten
+minutes. If a workload cannot wait or request a new token, raise
+`uses_per_token` for its issuer. The cost is that somebody who obtains one
+identity token can use it that often within its age. All workloads of the
+issuer share the value.
+
+### What each platform can present
+
+| Platform | Use |
+| --- | --- |
+| Kubernetes, also on AKS, EKS and GKE | A projected service account token with this audience and an `expirationSeconds` of 600. `stable_id` is `/kubernetes.io/serviceaccount/uid`. |
+| Google Compute Engine | The identity token of the metadata server for this audience. Its subject is the unique ID of the service account, so `stable_id` is `sub`. It sets `azp`. |
+| AWS | On EKS, the cluster's own token as above. Elsewhere a token of `sts:GetWebIdentityToken`, if the account has enabled it. Its subject is the role's ARN, which a new role with the same name receives again. Set `stable_id` to a fixed tag of the role, for example `/https:~1~1sts.amazonaws.com~1/principal_tags/munarium-id`, and give each role its own random value. Tags from `request_tags` are refused because the caller chooses them. |
+| Azure virtual machines and App Service | The token of a managed identity is kept by Azure for about 24 hours and is refused as too old. Use a user-assigned managed identity as the federated credential of an Entra application and request a token for this Server as that application. Define an application ID URI of the form `api://<tenant ID>/<installation ID>` for this Server and request a version 1 token, whose audience can be that URI. `stable_id` is `/oid`. Request a new token for each exchange and do not take one from the library's cache. |
+
+AWS access keys, a signed `GetCallerIdentity` request and an instance
+identity document are not OpenID Connect tokens and cannot be used. Such an
+application needs a key.
+
+The table follows the public documentation of the platforms. Server was
+tested with an issuer of its own and not with a cloud account.

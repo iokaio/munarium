@@ -3939,6 +3939,43 @@
         "src/munarium-store-pg/migrations/0109_application_credentials.sql"
       ]
     },
+    "application_workloads": {
+      "columns": {
+        "tenant_id": "text",
+        "workload_id": "text",
+        "application_id": "text",
+        "issuer": "text",
+        "subject": "text",
+        "stable_id": "text",
+        "authorized_party": "text",
+        "expires_at": "timestamptz",
+        "unbound_at": "timestamptz",
+        "last_used_at": "timestamptz"
+      },
+      "content": "Exact issuer, subject and platform ID of each workload bound to an application, with expiration, last use and removal. No credential.",
+      "json_content": {},
+      "owner": "Tenant credential administrator and database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0133_application_workloads.sql"
+      ]
+    },
+    "application_workload_proofs": {
+      "columns": {
+        "proof_digest": "text",
+        "tenant_id": "text",
+        "workload_id": "text",
+        "uses": "integer",
+        "expires_at": "timestamptz"
+      },
+      "content": "Digest and use count of identity tokens that have issued a credential. Rows older than one day after the last accepted age are removed by later exchanges. No token.",
+      "json_content": {},
+      "owner": "Tenant credential administrator and database operator.",
+      "policy": "interactions",
+      "origins": [
+        "src/munarium-store-pg/migrations/0133_application_workloads.sql"
+      ]
+    },
     "application_operations": {
       "columns": {
         "tenant_id": "text",

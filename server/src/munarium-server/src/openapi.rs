@@ -408,6 +408,7 @@ impl Modify for SecurityAddon {
         crate::applications::ApplicationExchange,
         crate::applications::ApplicationCommand,
         crate::applications::Registration,
+        crate::applications::WorkloadBinding,
         crate::applications::GrantKind,
         crate::applications::management::GrantCommand,
         crate::applications::management::Action,

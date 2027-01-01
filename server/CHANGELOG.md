@@ -181,6 +181,12 @@ for registry availability, digests and public signing instructions. The detailed
   requires two people for the activation and refuses the one-call form. Update
   all replicas before using either.
 
+- A cloud workload can exchange a signed identity token of its platform for
+  a capability token, in the place of an application key. It is off until an
+  operator [configures an issuer and binds a workload](docs/guides/application-credentials.md#sign-in-of-cloud-workloads).
+  Migration 0133 adds the tables. An older Server does not start with a
+  grant policy file that lists workload issuers.
+
 - Inference and evidence reports take their default end from the PostgreSQL
   clock. A Server clock behind the database no longer hides the newest entries.
 

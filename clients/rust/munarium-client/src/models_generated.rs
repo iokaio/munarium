@@ -220,6 +220,10 @@ pub struct ApplicationCommand {
     pub revision: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workload: Option<WorkloadBinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workload_id: Option<String>,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }
@@ -3982,6 +3986,18 @@ pub struct VocabularyUpdate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WithdrawAnswer {
     pub reason: String,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkloadBinding {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorized_party: Option<String>,
+    pub expires_at: i64,
+    pub issuer: String,
+    pub stable_id: String,
+    pub subject: String,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }

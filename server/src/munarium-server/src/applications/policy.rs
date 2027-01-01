@@ -2,9 +2,9 @@
 //! Validated issuer mappings and service identities. Replicas share the active
 //! revision. Reading local policy alone is never sufficient to issue or use.
 use super::*;
-use crate::console_oidc::{Claims, Verifier};
+use crate::console_oidc::{Claims, Verifier, WorkloadIssuer};
 use munarium_providers::outbound::OutboundPolicy;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,6 +12,55 @@ struct Tenant {
     tenant: String,
     revision: i64,
     rules: Vec<Value>,
+    #[serde(default)]
+    workloads: Vec<WorkloadRule>,
+}
+
+/// One issuer whose tokens can take the place of an application key. The
+/// binding of a workload to an application is a separate management action.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkloadRule {
+    issuer: String,
+    /// Must contain the installation ID of this database.
+    audience: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jwks_url: Option<String>,
+    /// `sub`, or a JSON pointer to a signed claim that is never given to a
+    /// second workload.
+    stable_id: String,
+    #[serde(default = "ten_minutes")]
+    max_age_secs: i64,
+    #[serde(default = "one")]
+    uses_per_token: i32,
+}
+/// No setting accepts an older token. Used proofs are kept for as long.
+pub(super) const MAX_WORKLOAD_AGE: i64 = 3600;
+fn ten_minutes() -> i64 {
+    600
+}
+fn one() -> i32 {
+    1
+}
+
+impl WorkloadRule {
+    fn valid(&self) -> bool {
+        // The caller of the AWS token service chooses `request_tags`.
+        let chosen_by_caller = self.stable_id.split('/').any(|part| part == "request_tags");
+        text(&self.audience)
+            && text(&self.stable_id)
+            && (self.stable_id == "sub" || self.stable_id.starts_with('/'))
+            && !chosen_by_caller
+            && (60..=MAX_WORKLOAD_AGE).contains(&self.max_age_secs)
+            && (1..=5).contains(&self.uses_per_token)
+    }
+}
+
+pub(super) struct Workloads {
+    pub issuer: Arc<WorkloadIssuer>,
+    pub stable_id: String,
+    pub max_age: i64,
+    pub uses: i32,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +146,7 @@ pub(super) struct Policy {
     pub digest: String,
     pub rules: BTreeMap<String, Rule>,
     pub issuers: BTreeMap<String, Verifier>,
+    pub workloads: BTreeMap<String, Workloads>,
 }
 
 #[derive(Default)]
@@ -131,6 +181,7 @@ impl Policies {
             serde_json::from_str(source).map_err(|_| "invalid MUNARIUM_GRANT_POLICY_FILE")?;
         let mut policies = Self::default();
         let mut bindings = BTreeMap::new();
+        let mut workload_audiences = BTreeSet::new();
         for t in tenants {
             let tenant = label(&t.tenant);
             let diagnostic = crate::logging::tenant(tenant).unwrap_or_else(|| "<redacted>".into());
@@ -141,11 +192,18 @@ impl Policies {
             }
             let mut policy = Policy {
                 revision: t.revision,
+                // A file without workloads keeps the digest it always had.
                 digest: request_hash(
-                    &serde_json::to_vec(&t.rules).map_err(|_| "invalid grant rules")?,
+                    &if t.workloads.is_empty() {
+                        serde_json::to_vec(&t.rules)
+                    } else {
+                        serde_json::to_vec(&json!({"rules":t.rules,"workloads":t.workloads}))
+                    }
+                    .map_err(|_| "invalid grant rules")?,
                 ),
                 rules: BTreeMap::new(),
                 issuers: BTreeMap::new(),
+                workloads: BTreeMap::new(),
             };
             for (i, value) in t.rules.into_iter().enumerate() {
                 let id = label(value["id"].as_str().unwrap_or(""));
@@ -222,13 +280,62 @@ impl Policies {
                 }
                 policy.rules.insert(rule.id.clone(), rule);
             }
+            for (i, w) in t.workloads.into_iter().enumerate() {
+                let error = format!("invalid workload issuer for tenant {diagnostic} at index {i}");
+                let audience = (w.issuer.clone(), w.audience.clone());
+                if !w.valid()
+                    || policy.workloads.contains_key(&w.issuer)
+                    || !workload_audiences.insert(audience)
+                {
+                    return Err(error);
+                }
+                let verifier = Verifier::new(w.issuer.clone(), w.audience, w.jwks_url, outbound)
+                    .map_err(|_| error.clone())?;
+                verifier.require_secure_transport().map_err(|_| error)?;
+                policy.workloads.insert(
+                    w.issuer,
+                    Workloads {
+                        issuer: WorkloadIssuer::new(verifier),
+                        stable_id: w.stable_id,
+                        max_age: w.max_age_secs,
+                        uses: w.uses_per_token,
+                    },
+                );
+            }
             policies.0.insert(t.tenant, policy);
+        }
+        // A token for a person must never pass for a workload, or the reverse.
+        if let Some((_, audience)) = workload_audiences.iter().find(|a| bindings.contains_key(a)) {
+            return Err(format!(
+                "audience {} is used for people and for workloads",
+                label(audience)
+            ));
         }
         Ok(policies)
     }
 
     pub(crate) async fn activate(&self, db: &sqlx::PgPool) -> Result<()> {
         let mut tx = db.begin().await.map_err(storage("begin_policy"))?;
+        if self.0.values().any(|p| !p.workloads.is_empty()) {
+            // Two databases cannot see each other's used tokens. An audience
+            // that names this one cannot belong to another installation.
+            let installation = munarium_store_pg::application_workloads::installation(&mut *tx)
+                .await
+                .map_err(storage("read_installation"))?
+                .to_string();
+            for (tenant, p) in &self.0 {
+                if let Some(issuer) = p
+                    .workloads
+                    .values()
+                    .position(|w| !w.issuer.audience().contains(&installation))
+                {
+                    return Err(KernelError::InvalidInput(format!(
+                        "workload issuer {issuer} (in alphabetical order) of tenant {} needs an audience that contains the installation ID {installation}",
+                        crate::logging::tenant(tenant).as_deref().unwrap_or("<redacted>")
+                    )));
+                }
+            }
+        }
         for (tenant, p) in &self.0 {
             let changed=sqlx::query("INSERT INTO application_grant_policies(tenant_id,revision,digest)
                 VALUES($1,$2,$3) ON CONFLICT (tenant_id) DO UPDATE SET revision=EXCLUDED.revision,digest=EXCLUDED.digest

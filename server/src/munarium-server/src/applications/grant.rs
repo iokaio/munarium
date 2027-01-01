@@ -10,7 +10,7 @@ type ApiResult<T> = std::result::Result<T, ApiError>;
 fn denied() -> KernelError {
     KernelError::Forbidden("no matching application grant authority".into())
 }
-fn proof_error(reason: Refusal) -> ApiError {
+pub(super) fn proof_error(reason: Refusal) -> ApiError {
     if reason == Refusal::KeysUnavailable {
         return ApiError::Custom(crate::error::CustomError {
             slug: "issuer-keys-unavailable",
@@ -32,6 +32,20 @@ fn principal_id(
 ) -> String {
     let bytes = json!([tenant, app, kind, issuer, subject]).to_string();
     format!("principal-{}", request_hash(bytes.as_bytes()))
+}
+
+/// One digest per token: its issuer and ID, or its signed input without one.
+pub(super) fn proof_digest(issuer: &str, jti: &Value, raw: &str) -> Result<String> {
+    let identity = match jti {
+        Value::String(s) if text(s) => json!([issuer, "jti", s]),
+        Value::Null => json!([
+            issuer,
+            "signed",
+            raw.rsplit_once('.').ok_or_else(refused)?.0
+        ]),
+        _ => return Err(refused()),
+    };
+    Ok(request_hash(identity.to_string().as_bytes()))
 }
 
 pub(super) struct Grant<'a> {
@@ -72,16 +86,7 @@ impl<'a> Grant<'a> {
                 if !text(&c.sub) {
                     return Err(refused().into());
                 }
-                let identity = match &c.jti {
-                    Value::String(s) if text(s) => json!([issuer, "jti", s]),
-                    Value::Null => json!([
-                        issuer,
-                        "signed",
-                        raw.rsplit_once('.').ok_or_else(refused)?.0
-                    ]),
-                    _ => return Err(refused().into()),
-                };
-                let proof = request_hash(identity.to_string().as_bytes());
+                let proof = proof_digest(issuer, &c.jti, raw)?;
                 (
                     "user",
                     c.sub.clone(),
