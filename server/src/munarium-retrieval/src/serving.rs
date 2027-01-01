@@ -98,10 +98,29 @@ impl ServingPlane {
         watermark: u64,
         prepared: &Arc<PreparedSearchQuery>,
     ) -> Result<(SearchResult, crate::shadow::PhaseLatency)> {
-        self.search_in(pg, scope, index_version_id, watermark, prepared, None)
+        self.search_in(pg, scope, index_version_id, watermark, prepared, None, None)
             .await
     }
 
+    /// Whether the serving artifact of this version holds learned vectors of
+    /// `space`.
+    pub(crate) async fn holds_space(&self, index_version_id: &str, space: &str) -> Result<bool> {
+        let catalog = &self.executor.catalog;
+        let Some(bound) = catalog
+            .binding(index_version_id, BindingSlot::Serving)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let row = catalog
+            .artifact(index_version_id, &bound.artifact_id)
+            .await?;
+        Ok(row.is_some_and(|a| a.vector_space.as_deref() == Some(space)))
+    }
+
+    /// `space` is the embedding space and the number of dimensions of a
+    /// learned query vector. Without it the vector is a hash vector.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn search_in(
         &self,
         pg: &PgRetrieval,
@@ -110,6 +129,7 @@ impl ServingPlane {
         watermark: u64,
         prepared: &Arc<PreparedSearchQuery>,
         filter: Option<&munarium_retrieval_pg::SourceFilter>,
+        space: Option<(&str, usize)>,
     ) -> Result<(SearchResult, crate::shadow::PhaseLatency)> {
         let unavailable = |reason: &str| {
             KernelError::DatastoreUnavailable(format!(
@@ -134,9 +154,11 @@ impl ServingPlane {
                 Residency::ServingRequired,
                 TextPayload::Served,
                 prepared,
-                restriction
-                    .clone()
-                    .map(|facts| Selection { facts, sources }),
+                Selection {
+                    facts: restriction.clone(),
+                    sources,
+                    space: space.map(|(id, _)| id.to_string()),
+                },
             )
         };
         let mut outcome = execute(None).await;
@@ -233,11 +255,14 @@ impl ServingPlane {
                     event_watermark: watermark,
                     // The embedder that produced the artifact's vectors — the
                     // same one the prepared query's vector came from.
-                    provider_fingerprint: Some(format!(
-                        "local/{}/{}",
-                        munarium_retrieval_pg::LOCAL_EMBEDDER,
-                        munarium_retrieval_pg::EMBED_DIMS
-                    )),
+                    provider_fingerprint: Some(match space {
+                        Some((id, dims)) => format!("endpoint/{id}/{dims}"),
+                        None => format!(
+                            "local/{}/{}",
+                            munarium_retrieval_pg::LOCAL_EMBEDDER,
+                            munarium_retrieval_pg::EMBED_DIMS
+                        ),
+                    }),
                 },
                 hits,
             },

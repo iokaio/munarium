@@ -87,7 +87,7 @@ on malformed input. Environment changes require container recreation.
 | `MUNARIUM_DATASTORE_ARTIFACT_PREFIX` | `v1` | Object-key prefix for published artifacts; keep consistent across readers and builders |
 | `MUNARIUM_DATASTORE_ARTIFACT_ROOT` | `<LOCAL_ROOT>/l2` | Durable directory for the `file` artifact store; explicit value allows a separate volume |
 | `MUNARIUM_DATASTORE_STAGING_ROOT` | `<LOCAL_ROOT>/staging` | Build workspace; explicit value allows separate temporary storage |
-| `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` | `4096` | Direct builds with vectors select DiskANN when the chunk count is **at least** this threshold and `vector-diskann` is compiled in. `off` forces exact vectors; numeric values are clamped to at least 1; malformed values warn and select exact. Does not change already sealed artifacts or the mirror build's physical plan |
+| `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` | `4096` | Direct builds and copies of PostgreSQL indexes (backfill, rebuild) with vectors select DiskANN when the chunk count is **at least** this threshold and `vector-diskann` is compiled in. `off` forces exact vectors; numeric values are clamped to at least 1; malformed values warn and select exact. Does not change already sealed artifacts. A version that already has an exact copy keeps it |
 
 The `file` artifact store is a useful single-machine choice. Keep L2 separate
 from `<LOCAL_ROOT>/l1`; do not point durable artifacts at an eviction directory.
@@ -510,7 +510,7 @@ idle sessions, a twenty-four-hour horizon and forty-eight-hour retention. The
 derived minimum is fourteen hours, so both lifetime constraints hold. The
 five-minute hydration deadline accommodates a larger cold cache; size it from
 measured downloads rather than treating a larger deadline as a repair for failed
-storage access. Direct builds may use approximate vectors at 8192 chunks;
+storage access. Builds may use approximate vectors at 8192 chunks;
 validate recall before promoting those artifacts. Shadow mode samples 1 in 100
 eligible turns, up to four concurrent comparisons with a ten-second deadline.
 
@@ -1242,7 +1242,7 @@ Size disk for durable artifacts, hydrated active/historical versions and peak
 concurrent build workspace. L1 watermarks do not cap L2 or staging growth. Size
 open-shard capacity from the working set and memory/file-handle measurements;
 increasing it blindly can trade disk thrashing for memory pressure. Changing the
-approximate-vector threshold only affects eligible future direct builds. Validate
+approximate-vector threshold only affects eligible future builds. Validate
 recall and ranking on held-out queries before promoting their physical artifacts.
 
 ### Mixed-version builders: drain before switching

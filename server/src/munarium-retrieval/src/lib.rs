@@ -939,6 +939,17 @@ impl Retrieval {
                     .await?
                     .map(|r| r.state == munarium_store_pg::artifacts::ArtifactState::Verified)
                     .unwrap_or(false);
+                let semantic = match scope_kind {
+                    "collection" => self.pg.semantic_identity(index_id).await?,
+                    _ => None,
+                };
+                if let Some((space, _)) = semantic {
+                    if !plane.holds_space(index_id, &space).await? {
+                        return Err(munarium_core::KernelError::InvalidInput(format!(
+                            "{scope_kind} {scope_id} is datastore-served and version {index_id}'s serving-bound artifact holds no vectors of {space}; build its artifact again and promote it before activating"
+                        )));
+                    }
+                }
                 if verified {
                     Ok(())
                 } else {

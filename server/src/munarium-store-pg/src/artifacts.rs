@@ -99,6 +99,9 @@ pub struct ArtifactRow {
     pub artifact_plan_sha256: String,
     pub bytes_len: i64,
     pub file_count: i32,
+    /// The embedding space of learned vectors, as the plan names it. `None`
+    /// for an artifact with local hash vectors or without vectors.
+    pub vector_space: Option<String>,
 }
 
 /// What a caller supplies to catalog a freshly sealed artifact.
@@ -253,10 +256,13 @@ impl ArtifactCatalog {
         artifact_id: &str,
     ) -> Result<Option<ArtifactRow>> {
         let row = sqlx::query(
-            "SELECT index_version_id, artifact_id, engine_id, state, format_version,
-                    artifact_uri, artifact_plan_sha256, bytes_len, file_count
+            r#"SELECT index_version_id, artifact_id, engine_id, state, format_version,
+                    artifact_uri, artifact_plan_sha256, bytes_len, file_count,
+                    jsonb_path_query_first(artifact_plan,
+                        '$.shaper.decisions[*] ? (@.setting == "vector.space").chosen'
+                    ) #>> '{}' AS vector_space
                FROM index_artifacts
-              WHERE tenant_id = $1 AND index_version_id = $2 AND artifact_id = $3",
+              WHERE tenant_id = $1 AND index_version_id = $2 AND artifact_id = $3"#,
         )
         .bind(&self.tenant_id)
         .bind(index_version_id)
@@ -284,11 +290,14 @@ impl ArtifactCatalog {
 
     pub async fn artifacts_for_version(&self, index_version_id: &str) -> Result<Vec<ArtifactRow>> {
         let rows = sqlx::query(
-            "SELECT index_version_id, artifact_id, engine_id, state, format_version,
-                    artifact_uri, artifact_plan_sha256, bytes_len, file_count
+            r#"SELECT index_version_id, artifact_id, engine_id, state, format_version,
+                    artifact_uri, artifact_plan_sha256, bytes_len, file_count,
+                    jsonb_path_query_first(artifact_plan,
+                        '$.shaper.decisions[*] ? (@.setting == "vector.space").chosen'
+                    ) #>> '{}' AS vector_space
                FROM index_artifacts
               WHERE tenant_id = $1 AND index_version_id = $2
-              ORDER BY artifact_id",
+              ORDER BY artifact_id"#,
         )
         .bind(&self.tenant_id)
         .bind(index_version_id)
@@ -340,6 +349,7 @@ impl ArtifactCatalog {
             artifact_uri: row.get("artifact_uri"),
             artifact_plan_sha256: row.get("artifact_plan_sha256"),
             bytes_len: row.get("bytes_len"),
+            vector_space: row.get("vector_space"),
             file_count: row.get("file_count"),
         })
     }

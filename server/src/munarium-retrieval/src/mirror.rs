@@ -1564,7 +1564,7 @@ async fn bind_staged_fenced(
         .await?
     {
         FencedBind::Bound(_) => Ok(true),
-        FencedBind::Occupied => Ok(false),
+        FencedBind::Occupied => replace_other_space(ctx, index_version_id, artifact_id).await,
         FencedBind::Superseded => {
             tracing::warn!(
                 artifact_id = %artifact_id,
@@ -1573,6 +1573,47 @@ async fn bind_staged_fenced(
             Ok(false)
         }
     }
+}
+
+/// Put `artifact_id` into an occupied `staged` slot if the occupant holds
+/// vectors of another space.
+///
+/// A copy of a semantic index that an earlier release built holds hash
+/// vectors. A search of that index can never use it, and the slot would keep
+/// the usable artifact out. Any builder may do this: both artifacts belong to
+/// the same version, and the compare-and-swap lets one of them win.
+async fn replace_other_space(
+    ctx: &MirrorContext,
+    index_version_id: &str,
+    artifact_id: &str,
+) -> Result<bool> {
+    let bound = ctx
+        .catalog
+        .binding(index_version_id, BindingSlot::Staged)
+        .await?;
+    let Some(bound) = bound.filter(|b| b.artifact_id != artifact_id) else {
+        return Ok(false);
+    };
+    let old = ctx
+        .catalog
+        .artifact(index_version_id, &bound.artifact_id)
+        .await?;
+    let new = ctx.catalog.artifact(index_version_id, artifact_id).await?;
+    let space = new.and_then(|a| a.vector_space);
+    if space.is_none() || old.and_then(|a| a.vector_space) == space {
+        return Ok(false);
+    }
+    ctx.catalog
+        .rebind(
+            index_version_id,
+            BindingSlot::Staged,
+            artifact_id,
+            bound.generation,
+            &ctx.node_id,
+            Some("the earlier copy holds no vectors of this semantic index"),
+        )
+        .await?;
+    Ok(true)
 }
 
 /// Record a version's disposition for a queued build, best effort: the
@@ -1628,7 +1669,7 @@ async fn bind_staged_if_empty(
         .binding(index_version_id, BindingSlot::Staged)
         .await?
     {
-        Some(_) => Ok(false),
+        Some(_) => replace_other_space(ctx, index_version_id, artifact_id).await,
         None => {
             ctx.catalog
                 .bind_new(
@@ -2206,7 +2247,7 @@ impl VectorPolicy {
         }
     }
 
-    fn wants_approximate(&self, chunk_count: u64) -> bool {
+    pub(crate) fn wants_approximate(&self, chunk_count: u64) -> bool {
         // Without the engine compiled in, the answer is no REGARDLESS of the
         // threshold: a plan naming an engine the binary lacks would refuse to
         // seal, so it must never be produced here.
@@ -2272,12 +2313,11 @@ pub fn direct_plan(
 
 /// The default physical plan for a mirror build.
 ///
-/// Takes no corpus size, and that is not an omission. The plan's hash is the
-/// single-flight key, so the plan must be fixed BEFORE a single chunk is
-/// streamed — which means the chunk count is genuinely unknown here. The shaper
-/// decision below records `observed: None` rather than a number, because an
-/// `observed` value in a hashed, auditable document is a claim about what the
-/// builder actually saw, and a placeholder there would be a false one.
+/// Takes no corpus size, so that every version below the approximate
+/// threshold has the same plan and a repeated backfill finds its artifact by
+/// the plan's hash. The shaper decision below records `observed: None` rather
+/// than a number, because an `observed` value in a hashed, auditable document
+/// is a claim about what the builder actually saw.
 pub fn mirror_plan(has_vectors: bool) -> ArtifactBuildPlan {
     ArtifactBuildPlan {
         plan_version: 1,

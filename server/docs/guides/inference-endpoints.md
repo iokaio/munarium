@@ -607,13 +607,20 @@ queries on an enrolled index. Only matching passages reach the reranker.
 A filtered read skips the shadow comparison because the shadow index can
 hold a different set of source versions.
 
-- Semantic dimensions range from 64 through 4,096. The vector leg performs an
-  exact scan of one index version; cost grows with dimension and chunk count.
-  An approximate index awaits I3 measurements.
-- Semantic indexes are served from PostgreSQL only. In `datastore` retrieval
-  mode, collections that the rollout selector leaves on PostgreSQL are searched
-  as usual. For a collection that the selector routes to the datastore, an
-  enrolled semantic read reports `unconfigured` (`engine_unsupported`).
+- Semantic dimensions range from 64 through 4,096. In PostgreSQL the vector leg
+  performs an exact scan of one index version; cost grows with dimension and
+  chunk count.
+- In `datastore` retrieval mode, collections that the rollout selector leaves on
+  PostgreSQL are searched there. To serve a semantic index from the datastore,
+  finish its vectors, run a rebuild job for its index version, promote the
+  artifact and then route the collection. The artifact holds the learned
+  vectors, and above `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` chunks it gets
+  an approximate index. An artifact that an earlier release built has no learned
+  vectors. Until it is rebuilt and promoted, a semantic read reports
+  `unconfigured` (`engine_unsupported`), and the index cannot be activated.
+- After you remove the semantic binding of a collection that the datastore
+  serves, activate its hash index. An artifact with learned vectors refuses a
+  hash query vector.
 - A turn with collection selection searches its probe and its deep search
   with different query formulations, so each phase has its own query
   embedding. The receipt disclosed for a member is the one of the result

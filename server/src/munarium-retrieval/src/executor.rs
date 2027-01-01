@@ -167,13 +167,16 @@ pub enum TextPayload {
     Served,
 }
 
-/// The documents that one search may return.
-#[derive(Debug, Clone)]
+/// What one search may return, and what its vector means.
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Selection {
-    pub facts: DocumentRestriction,
+    /// `None` permits every document.
+    pub facts: Option<DocumentRestriction>,
     /// The ids of the matching documents, for an artifact without a table of
     /// documents.
     pub sources: Option<std::collections::HashSet<String>>,
+    /// The embedding space of the query vector. `None` for a hash vector.
+    pub space: Option<String>,
 }
 
 /// What an execution produced.
@@ -226,7 +229,8 @@ impl ArtifactExecutor {
         payload: TextPayload,
         prepared: &Arc<PreparedSearchQuery>,
     ) -> ExecutionOutcome {
-        self.execute_in(index_version_id, slot, residency, payload, prepared, None)
+        let plain = Selection::default();
+        self.execute_in(index_version_id, slot, residency, payload, prepared, plain)
             .await
             .unwrap_or_else(|| ExecutionOutcome::Failed("no document list was given".into()))
     }
@@ -240,7 +244,7 @@ impl ArtifactExecutor {
         residency: Residency,
         payload: TextPayload,
         prepared: &Arc<PreparedSearchQuery>,
-        selection: Option<Selection>,
+        selection: Selection,
     ) -> Option<ExecutionOutcome> {
         let total = Instant::now();
 
@@ -278,6 +282,21 @@ impl ArtifactExecutor {
                 "artifact {} is {}, not verified",
                 row.artifact_id,
                 row.state.as_str()
+            )));
+        }
+
+        // Vectors of two spaces can have the same length. Comparing them gives
+        // a ranking without meaning, so the plan decides, not the length.
+        if prepared.embedding.is_some() && row.vector_space != selection.space {
+            let name = |space: &Option<String>| match space {
+                Some(id) => format!("vectors of {id}"),
+                None => "hash vectors".to_string(),
+            };
+            return Some(ExecutionOutcome::Refused(format!(
+                "artifact {} holds {}, and the question has {}",
+                row.artifact_id,
+                name(&row.vector_space),
+                name(&selection.space)
             )));
         }
 
@@ -344,7 +363,7 @@ impl ArtifactExecutor {
                 &reader,
                 &limits,
                 &prepared,
-                selection.as_ref(),
+                &selection,
                 engine,
                 artifact_id,
                 residency,
@@ -404,7 +423,7 @@ fn run_blocking(
     reader: &ReaderCapabilities,
     limits: &Limits,
     prepared: &PreparedSearchQuery,
-    selection: Option<&Selection>,
+    selection: &Selection,
     engine: String,
     artifact_id: String,
     residency: Residency,
@@ -463,9 +482,9 @@ fn run_blocking(
         }
     };
 
-    let allowed = match selection {
+    let allowed = match &selection.facts {
         None => None,
-        Some(s) => match (shard.select(&s.facts), &s.sources) {
+        Some(facts) => match (shard.select(facts), &selection.sources) {
             (Some(rows), _) => Some(Arc::new(rows)),
             (None, Some(ids)) => Some(Arc::new(shard.rows_of(ids))),
             (None, None) => {

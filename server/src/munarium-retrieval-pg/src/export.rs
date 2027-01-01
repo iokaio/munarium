@@ -91,6 +91,38 @@ impl PgRetrieval {
     {
         self.assert_collection_version_readable(collection_id, index_version_id)
             .await?;
+        // A semantic index is searched by its learned vectors, so these go
+        // into the artifact. Its hash vectors stay behind.
+        let table = match self.semantic_identity(index_version_id).await? {
+            None => None,
+            Some((_, crate::semantic::SEMANTIC_DIMS)) => Some("semantic_chunk_vectors"),
+            Some(_) => Some("semantic_chunk_vectors_any"),
+        };
+        let (embedding, vectors) = match table {
+            None => ("c.embedding", String::new()),
+            Some(table) => (
+                "v.embedding",
+                format!(
+                    "LEFT JOIN {table} v
+                       ON v.tenant_id = c.tenant_id AND v.collection_id = c.collection_id
+                      AND v.index_version_id = c.index_version_id AND v.chunk_id = c.chunk_id"
+                ),
+            ),
+        };
+        let page = format!(
+            "SELECT c.chunk_id, c.source_id, c.source_hash, c.ordinal, c.text,
+                    {embedding} AS embedding,
+                    COALESCE(p.source_path, s.filename, c.source_id) AS source_path, p.metadata
+               FROM collection_chunks c
+               LEFT JOIN chunk_provenance p ON p.tenant_id=c.tenant_id AND p.index_version_id=c.index_version_id AND p.chunk_id=c.chunk_id
+               LEFT JOIN sources s
+                 ON s.tenant_id = c.tenant_id AND s.source_id = c.source_id
+               {vectors}
+              WHERE c.tenant_id = $1 AND c.collection_id = $2
+                AND c.index_version_id = $3 AND c.chunk_id > $4
+              ORDER BY c.chunk_id
+              LIMIT $5"
+        );
         let mut after = String::new();
         let mut stats = ExportStats {
             chunks: 0,
@@ -106,27 +138,16 @@ impl PgRetrieval {
             // would silently shrink the artifact relative to the index it
             // mirrors. The path falls back to the source id, which is at least
             // a true statement about where the text came from.
-            let rows = sqlx::query(
-                "SELECT c.chunk_id, c.source_id, c.source_hash, c.ordinal, c.text,
-                        c.embedding,
-                        COALESCE(p.source_path, s.filename, c.source_id) AS source_path, p.metadata
-                   FROM collection_chunks c
-                   LEFT JOIN chunk_provenance p ON p.tenant_id=c.tenant_id AND p.index_version_id=c.index_version_id AND p.chunk_id=c.chunk_id
-                   LEFT JOIN sources s
-                     ON s.tenant_id = c.tenant_id AND s.source_id = c.source_id
-                  WHERE c.tenant_id = $1 AND c.collection_id = $2
-                    AND c.index_version_id = $3 AND c.chunk_id > $4
-                  ORDER BY c.chunk_id
-                  LIMIT $5",
-            )
-            .persistent(false).bind(&self.tenant_id)
-            .bind(collection_id)
-            .bind(index_version_id)
-            .bind(&after)
-            .bind(EXPORT_PAGE)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(storage_err)?;
+            let rows = sqlx::query(&page)
+                .persistent(false)
+                .bind(&self.tenant_id)
+                .bind(collection_id)
+                .bind(index_version_id)
+                .bind(&after)
+                .bind(EXPORT_PAGE)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(storage_err)?;
 
             if rows.is_empty() {
                 break;
@@ -422,6 +443,9 @@ pub struct VersionFacts {
     /// know before it starts: a writer declaring vectors refuses the first
     /// chunk that has none, and one declaring none refuses the first that has.
     pub embedded: bool,
+    pub chunks: u64,
+    /// The embedding space and its dimensions, for a semantic index.
+    pub semantic: Option<(String, usize)>,
     /// `None` for a legacy shape-scoped version.
     pub collection_id: Option<String>,
 }
@@ -468,11 +492,10 @@ impl PgRetrieval {
         let collection_id: Option<String> = row.get("collection_id");
         let watermark: i64 = row.get("watermark_seq");
 
-        let embedded: bool = match &collection_id {
-            Some(cid) => sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM collection_chunks
-                                WHERE tenant_id = $1 AND collection_id = $2
-                                  AND index_version_id = $3 AND embedding IS NOT NULL)",
+        let (chunks, embedded): (i64, bool) = match &collection_id {
+            Some(cid) => sqlx::query_as(
+                "SELECT count(*), count(embedding) > 0 FROM collection_chunks
+                  WHERE tenant_id = $1 AND collection_id = $2 AND index_version_id = $3",
             )
             .persistent(false)
             .bind(&self.tenant_id)
@@ -481,10 +504,9 @@ impl PgRetrieval {
             .fetch_one(&self.pool)
             .await
             .map_err(storage_err)?,
-            None => sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM index_chunks
-                                WHERE tenant_id = $1 AND index_version_id = $2
-                                  AND embedding IS NOT NULL)",
+            None => sqlx::query_as(
+                "SELECT count(*), count(embedding) > 0 FROM index_chunks
+                  WHERE tenant_id = $1 AND index_version_id = $2",
             )
             .bind(&self.tenant_id)
             .bind(index_version_id)
@@ -505,6 +527,8 @@ impl PgRetrieval {
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
             embedded,
+            chunks: chunks.max(0) as u64,
+            semantic: self.semantic_identity(index_version_id).await?,
             collection_id,
         })
     }

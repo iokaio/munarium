@@ -2790,13 +2790,20 @@ async fn metadata_filter_precedes_semantic_candidates_and_reranking() {
 
 /// In datastore mode a semantic collection that the selector leaves on
 /// PostgreSQL is searched there, alone and with others. One that it routes to
-/// the datastore is refused, and nothing is sent to the endpoint.
+/// the datastore is refused, and nothing is sent to the endpoint, until a copy
+/// with the learned vectors serves. Then it gives the same ranking.
 #[tokio::test]
-async fn datastore_mode_searches_semantic_collections_left_on_postgresql() {
+async fn datastore_mode_searches_semantic_collections_on_both_engines() {
     use munarium_datastore::hydrate::{CacheBudget, L1Cache};
+    use munarium_retrieval::backfill::backfill_one;
     use munarium_retrieval::damage::{DamageGuard, DamageMode};
     use munarium_retrieval::inference::FanOutRead;
-    use munarium_retrieval::{mirror::LocalStoreFactory, Retrieval, RetrievalMode};
+    use munarium_retrieval::mirror::{
+        LocalStoreFactory, MirrorContext, MirrorOutcome, MirrorTarget, VectorPolicy,
+    };
+    use munarium_retrieval::{Retrieval, RetrievalMode};
+    use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot};
+    use munarium_store_pg::attempts::BuildAttempts;
     use munarium_store_pg::rollout::{RolloutChange, RolloutSelector};
 
     let Some(url) = db_url("datastore_mode_semantic") else {
@@ -2869,4 +2876,134 @@ async fn datastore_mode_searches_semantic_collections_left_on_postgresql() {
         "{refused}"
     );
     assert_eq!(stub.calls().inference(), before + 1, "nothing was sent");
+
+    let (version, _) = pg
+        .reference()
+        .resolve_index_version(col, None)
+        .await
+        .unwrap();
+    let mut ctx = MirrorContext {
+        catalog: ArtifactCatalog::new(pool.clone(), &h.tenant),
+        attempts: BuildAttempts::new(pool.clone(), &h.tenant),
+        stores: Arc::new(LocalStoreFactory::new(dir.path())),
+        node_id: "test".into(),
+        staging_root: dir.path().join("staging"),
+        artifact_prefix: "v1".into(),
+        tenant_path_hash: "t0000".into(),
+        faults: None,
+        observer: None,
+        vector_policy: VectorPolicy {
+            approx_threshold: None,
+        },
+        job_fence: None,
+        job_signal: None,
+        publication_damage: None,
+    };
+    let target = MirrorTarget::Collection { collection_id: col };
+    backfill_one(&ctx, pg.reference(), target, &version)
+        .await
+        .unwrap();
+    let catalog = ctx.catalog.clone();
+    let staged = || catalog.binding(&version, BindingSlot::Staged);
+    let older = staged().await.unwrap().unwrap();
+    // A copy of an earlier release names no space. It never answers, and the
+    // next build takes its place.
+    sqlx::query(
+        "UPDATE index_artifacts SET artifact_plan_sha256='earlier release',
+                artifact_plan=jsonb_set(artifact_plan, '{shaper,decisions}', '[]')
+          WHERE index_version_id=$1 AND artifact_id=$2",
+    )
+    .bind(&version)
+    .bind(&older.artifact_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    ctx.catalog
+        .promote_staged(&version, older.generation, 0, "test", None)
+        .await
+        .unwrap();
+    let refused = service
+        .search_documents(col, &prepared, None, None, None)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("engine_unsupported"));
+    let refused = service
+        .activate_collection_index(col, &version)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("holds no vectors of sem-"));
+    ctx.catalog
+        .bind_new(
+            &version,
+            BindingSlot::Staged,
+            &older.artifact_id,
+            "test",
+            None,
+        )
+        .await
+        .unwrap();
+    backfill_one(&ctx, pg.reference(), target, &version)
+        .await
+        .unwrap();
+    let newer = staged().await.unwrap().unwrap();
+    assert_ne!(newer.artifact_id, older.artifact_id);
+    let plan: Value = sqlx::query_scalar(
+        "SELECT artifact_plan FROM index_artifacts WHERE index_version_id=$1 AND artifact_id=$2",
+    )
+    .bind(&version)
+    .bind(&newer.artifact_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(plan["shaper"]["decisions"][1]["chosen"]
+        .as_str()
+        .unwrap()
+        .starts_with("sem-"));
+    // Another threshold does not build a second copy.
+    ctx.vector_policy.approx_threshold = Some(1);
+    let again = backfill_one(&ctx, pg.reference(), target, &version)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&again, MirrorOutcome::AlreadyBuilt { artifact_id } if *artifact_id == newer.artifact_id),
+        "{again:?}"
+    );
+    ctx.catalog
+        .promote_staged(&version, newer.generation, 1, "test", None)
+        .await
+        .unwrap();
+
+    assert_eq!(stub.calls().inference(), before + 1, "nothing was sent");
+    let (copied, execution) = service
+        .search_documents(col, &prepared, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(execution.engine, "datastore");
+    assert!(execution.stages[0].applied, "{:?}", execution.stages);
+    let ranks = |r: &munarium_core::retrieval::SearchResult| {
+        let hits = r.hits.iter();
+        hits.map(|h| (h.chunk_id.clone(), h.vector_rank))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(ranks(&copied), ranks(&found));
+    assert_eq!(
+        copied.envelope.provider_fingerprint,
+        found.envelope.provider_fingerprint
+    );
+    let read = FanOutRead::default();
+    let sent = stub.calls().inference();
+    service
+        .prepare_fan_out(&read, &[(col, None, &prepared)])
+        .await;
+    assert_eq!(stub.calls().inference(), sent + 1);
+    let only = munarium_retrieval::inference::DocumentFilter {
+        prefixes: vec!["tables".into()],
+        ..Default::default()
+    };
+    let (filtered, _) = service
+        .search_documents(col, &prepared, None, None, Some(&only))
+        .await
+        .unwrap();
+    assert!(!filtered.hits.is_empty());
+    assert!(filtered.hits.iter().all(|h| h.source_path == "tables.txt"));
 }

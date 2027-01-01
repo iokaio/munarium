@@ -621,6 +621,7 @@ impl crate::Retrieval {
                         watermark as u64,
                         &prepared,
                         Some(sources),
+                        None,
                     )
                     .await
                     .map(|(result, work)| (result, crate::SearchExecution::datastore(&work)));
@@ -692,7 +693,7 @@ impl crate::Retrieval {
                 .await;
         };
         let revision = plan.policy_revision;
-        let (index_id, _) = self
+        let (index_id, watermark) = self
             .pg
             .resolve_index_version(collection_id, index_version)
             .await?;
@@ -721,13 +722,22 @@ impl crate::Retrieval {
                     .map(|s| s.policy)
                     .unwrap_or_default();
                 let mut query_shortened = false;
-                // A Datastore artifact holds no semantic vectors. Collections
-                // the selector leaves on PostgreSQL are read there.
-                let on_datastore = self
+                // The selector decides which engine answers. An artifact that
+                // an earlier release built holds no semantic vectors, and
+                // nothing is sent to the endpoint for it.
+                let plane = match self
                     .scope_is_datastore_served("collection", collection_id)
-                    .await?;
+                    .await?
+                {
+                    true => self.serving.as_ref(),
+                    false => None,
+                };
+                let searchable = match plane {
+                    Some(plane) => plane.holds_space(&index_id, &identity).await?,
+                    None => true,
+                };
                 let embedded = match &plan.embedding {
-                    _ if on_datastore => {
+                    _ if !searchable => {
                         Err(failed(FailureKind::Unconfigured, "engine_unsupported"))
                     }
                     None => Err(failed(FailureKind::Unconfigured, "stage_not_bound")),
@@ -770,16 +780,37 @@ impl crate::Retrieval {
                             vector,
                             fingerprint: format!("endpoint/{identity}/{dims}"),
                         };
-                        let result = self
-                            .pg
-                            .search_restricted(
-                                collection_id,
-                                prepared,
-                                &index_id,
-                                Some(&query),
-                                sources,
-                            )
-                            .await?;
+                        let (result, execution) = match plane {
+                            Some(plane) => {
+                                let mut learned = prepared.clone();
+                                learned.embedding = Some(query.vector.into());
+                                let (result, work) = plane
+                                    .search_in(
+                                        &self.pg,
+                                        ("collection", collection_id),
+                                        &index_id,
+                                        watermark as u64,
+                                        &Arc::new(learned),
+                                        sources,
+                                        Some((&identity, dims)),
+                                    )
+                                    .await?;
+                                (result, crate::SearchExecution::datastore(&work))
+                            }
+                            None => {
+                                let result = self
+                                    .pg
+                                    .search_restricted(
+                                        collection_id,
+                                        prepared,
+                                        &index_id,
+                                        Some(&query),
+                                        sources,
+                                    )
+                                    .await?;
+                                (result, crate::SearchExecution::postgres(prepared))
+                            }
+                        };
                         stages.push(StageReceipt {
                             query_shortened,
                             stage: Stage::Embedding,
@@ -793,7 +824,7 @@ impl crate::Retrieval {
                             scored: None,
                             collection: None,
                         });
-                        (result, crate::SearchExecution::postgres(prepared))
+                        (result, execution)
                     }
                     Err(failure) => {
                         self.stage_not_applied(
@@ -808,10 +839,35 @@ impl crate::Retrieval {
                         // same index. The vector leg is absent, not faked.
                         let mut lexical = prepared.clone();
                         lexical.embedding = None;
-                        let result = self
-                            .pg
-                            .search_restricted(collection_id, &lexical, &index_id, None, sources)
-                            .await?;
+                        let (result, execution) = match plane {
+                            Some(plane) => {
+                                let (result, work) = plane
+                                    .search_in(
+                                        &self.pg,
+                                        ("collection", collection_id),
+                                        &index_id,
+                                        watermark as u64,
+                                        &Arc::new(lexical),
+                                        sources,
+                                        None,
+                                    )
+                                    .await?;
+                                (result, crate::SearchExecution::datastore(&work))
+                            }
+                            None => {
+                                let result = self
+                                    .pg
+                                    .search_restricted(
+                                        collection_id,
+                                        &lexical,
+                                        &index_id,
+                                        None,
+                                        sources,
+                                    )
+                                    .await?;
+                                (result, crate::SearchExecution::postgres(&lexical))
+                            }
+                        };
                         stages.push(StageReceipt {
                             query_shortened,
                             stage: Stage::Embedding,
@@ -825,7 +881,7 @@ impl crate::Retrieval {
                             scored: None,
                             collection: None,
                         });
-                        (result, crate::SearchExecution::postgres(&lexical))
+                        (result, execution)
                     }
                 }
             }
@@ -1518,20 +1574,29 @@ impl crate::Retrieval {
             let Ok(endpoint) = &stage.endpoint else {
                 continue;
             };
-            // Nothing is sent for a collection whose search will refuse it.
-            if !matches!(
-                self.scope_is_datastore_served("collection", collection_id)
-                    .await,
-                Ok(false)
-            ) {
-                continue;
-            }
             let Ok((index_id, _)) = self.pg.resolve_index_version(collection_id, pin).await else {
                 continue;
             };
             let Ok(Some((identity, dims))) = self.pg.semantic_identity(&index_id).await else {
                 continue;
             };
+            // Nothing is sent for a collection whose search will refuse it.
+            let searchable = match self
+                .scope_is_datastore_served("collection", collection_id)
+                .await
+            {
+                Ok(false) => true,
+                Ok(true) => match self.serving.as_ref() {
+                    Some(plane) => {
+                        matches!(plane.holds_space(&index_id, &identity).await, Ok(true))
+                    }
+                    None => false,
+                },
+                Err(_) => false,
+            };
+            if !searchable {
+                continue;
+            }
             if stage.space.identity != identity || stage.space.dimensions != dims {
                 continue;
             }

@@ -90,8 +90,10 @@ async fn filters_agree(older_artifact: bool) {
         tenant_path_hash: "t0000".into(),
         faults: None,
         observer: None,
+        // The new artifact is a copy with the approximate index, if this
+        // build has the engine. The older one is exact.
         vector_policy: VectorPolicy {
-            approx_threshold: None,
+            approx_threshold: (!older_artifact).then_some(1),
         },
         job_fence: None,
         job_signal: None,
@@ -124,6 +126,15 @@ async fn filters_agree(older_artifact: bool) {
     if older_artifact {
         recorded(digest).await.unwrap();
     }
+    let kind: String = sqlx::query_scalar(
+        "SELECT artifact_plan->'vector'->>'kind' FROM index_artifacts WHERE index_version_id=$1",
+    )
+    .bind(&pin)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let approximate = !older_artifact && cfg!(feature = "vector-diskann");
+    assert_eq!(kind == "approximate", approximate, "{kind}");
     let staged = ctx
         .catalog
         .binding(&pin, BindingSlot::Staged)

@@ -26,8 +26,7 @@ for registry availability, digests and public signing instructions. The detailed
 
 - Semantic search now works in `datastore` retrieval mode for collections that
   the rollout selector leaves on PostgreSQL. Previously it was refused for all
-  collections in this mode. It is still refused for collections routed to the
-  datastore.
+  collections in this mode.
 
 - Document filters now work with an approximate vector index in the datastore.
   Previously such a search was refused. Existing artifacts need no rebuild.
@@ -37,6 +36,18 @@ for registry availability, digests and public signing instructions. The detailed
   PostgreSQL no longer sends a list of all matching documents for each search.
   Older artifacts still work with that list. Build them again to gain the
   speed. Servers of 1.6.0 can read the new artifacts.
+
+- The datastore now serves semantic indexes. A backfill or rebuild of a
+  semantic index copies its learned vectors, without a call to the embedding
+  endpoint. Promote the artifact before you route the collection to the
+  datastore. Artifacts of semantic indexes from earlier releases must be built
+  again. If the endpoint fails and the policy permits an answer by words only,
+  the datastore gives that answer too.
+
+- A copy of a PostgreSQL index in the datastore now gets an approximate vector
+  index from `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` chunks on, as direct
+  builds do. Set it to `off` to keep exact vectors. Existing copies stay as
+  they are.
 
 - The OpenAPI document now describes the body of `PUT /v1/quotas`
   correctly, as `QuotaChange`. It showed the fields of a review decision
