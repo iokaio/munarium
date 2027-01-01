@@ -4,11 +4,21 @@
 //! handle is already scoped to one tenant when it reaches the kernel; no
 //! method takes a tenant parameter, so no call can forget the predicate.
 
+use crate::gates::GateNeed;
 use crate::ledger::FactQuery;
 use crate::types::*;
 use crate::Result;
 use async_trait::async_trait;
 use std::collections::BTreeMap;
+
+/// The facts and anchors that decide the gates of one append.
+#[derive(Debug)]
+pub struct GateView {
+    pub snapshot: Result<MeshSnapshot>,
+    /// Whether the whole view and the read by key agree, if both were read.
+    /// `snapshot` is the whole view then.
+    pub compared: Option<bool>,
+}
 
 /// Input for a new claim append (id and seq are allocated by the backend).
 #[derive(Debug, Clone)]
@@ -140,6 +150,18 @@ pub trait StorageBackend: Send + Sync {
     /// Lineage read with pin-aware supersession resolution
     /// (`ledger::resolve_slice` is the reference semantics).
     async fn slice_facts(&self, version_id: &str, q: &FactQuery) -> Result<Vec<Claim>>;
+
+    /// What the gates of an append read at `pin`, without the rest of the
+    /// view. `None` if this backend does not read it by key, or not now: the
+    /// caller loads the whole view then.
+    async fn gate_view(
+        &self,
+        _version_id: &str,
+        _pin: Seq,
+        _need: &GateNeed,
+    ) -> Result<Option<GateView>> {
+        Ok(None)
+    }
 
     async fn get_claim(&self, claim_id: &str) -> Result<Option<Claim>>;
 

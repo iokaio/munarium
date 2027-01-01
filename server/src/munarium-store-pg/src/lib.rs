@@ -53,6 +53,8 @@ mod crash_recovery;
 #[cfg(test)]
 mod fact_reads;
 #[cfg(test)]
+mod gate_reads_tests;
+#[cfg(test)]
 mod integer_boundaries;
 #[cfg(test)]
 mod own_database;
@@ -75,6 +77,7 @@ pub mod document_defaults;
 pub mod evidence;
 pub mod fleet;
 pub mod form_key;
+pub mod gate_reads;
 pub mod job_failure;
 pub mod jobs;
 pub mod max_tokens;
@@ -188,6 +191,7 @@ async fn migrate(pool: &PgPool) -> Result<()> {
 pub struct PgStore {
     pool: PgPool,
     tenant_id: String,
+    gate_reads: gate_reads::GateReads,
 }
 
 impl PgStore {
@@ -265,7 +269,15 @@ impl PgStore {
         Ok(Self {
             pool,
             tenant_id: tenant_id.to_string(),
+            gate_reads: Default::default(),
         })
+    }
+
+    /// How appends over this handle, and over those made from it, read for
+    /// their gates.
+    pub fn with_gate_reads(mut self, reads: gate_reads::GateReads) -> Self {
+        self.gate_reads = reads;
+        self
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -281,6 +293,7 @@ impl PgStore {
         Self {
             pool: self.pool.clone(),
             tenant_id: tenant_id.to_string(),
+            gate_reads: self.gate_reads,
         }
     }
 
@@ -768,6 +781,55 @@ async fn part_of_claims(
     })
 }
 
+/// The locked anchors of a checked chain, or those of `keys`, in one
+/// statement. Ordered root to leaf and then by seq, so that the later version
+/// wins by overwriting.
+pub(crate) async fn locked_anchors(
+    db: impl sqlx::PgExecutor<'_>,
+    tenant: &str,
+    chain: &[String],
+    pin: Option<Seq>,
+    keys: Option<&[&String]>,
+) -> Result<BTreeMap<String, Anchor>> {
+    let query = match keys {
+        None => sqlx::query(
+            "SELECT * FROM anchors
+              WHERE tenant_id = $1 AND version_id = ANY($2) AND status = 'locked'
+                AND ($3::bigint IS NULL OR seq <= $3)
+              ORDER BY array_position($2, version_id), seq",
+        ),
+        Some(_) => sqlx::query(
+            "SELECT a.* FROM unnest($2::text[]) AS v(id) CROSS JOIN unnest($4::text[]) AS w(name)
+              CROSS JOIN LATERAL (
+                 SELECT * FROM anchors a
+                  WHERE a.tenant_id = $1 AND a.version_id = v.id AND a.status = 'locked'
+                    AND hashtextextended(a.detail_key, 0) = hashtextextended(w.name, 0)
+                    AND a.detail_key = w.name AND ($3::bigint IS NULL OR a.seq <= $3)
+                  ORDER BY a.seq DESC LIMIT 1) a
+              ORDER BY array_position($2, a.version_id), a.seq",
+        ),
+    };
+    let mut query = query.bind(tenant).bind(chain).bind(pg_pin(pin));
+    if let Some(keys) = keys {
+        query = query.bind(keys);
+    }
+    let mut out = BTreeMap::new();
+    for r in query.fetch_all(db).await.map_err(storage_err)? {
+        let a = Anchor {
+            id: r.get("id"),
+            version_id: r.get("version_id"),
+            detail_key: r.get("detail_key"),
+            locked_value: r.get("locked_value"),
+            locked_at_scope: r.get("locked_at_scope"),
+            status: AnchorStatus::Locked,
+            seq: unsigned_bigint(r.get("seq"), "seq")?,
+            evidence: r.get("evidence"),
+        };
+        out.insert(a.detail_key.clone(), a);
+    }
+    Ok(out)
+}
+
 /// The values that this accepts are those of `claim_values`. Read there what
 /// another value needs.
 fn row_to_claim(row: &sqlx::postgres::PgRow) -> Result<Claim> {
@@ -1034,6 +1096,15 @@ impl StorageBackend for PgStore {
         visible_claims(&mut db, &self.tenant_id, &chain, q).await
     }
 
+    async fn gate_view(
+        &self,
+        version_id: &str,
+        pin: Seq,
+        need: &munarium_core::gates::GateNeed,
+    ) -> Result<Option<munarium_core::storage::GateView>> {
+        gate_reads::gate_view(self, version_id, pin, need).await
+    }
+
     async fn get_claim(&self, claim_id: &str) -> Result<Option<Claim>> {
         let row = sqlx::query("SELECT * FROM claims WHERE tenant_id = $1 AND id = $2")
             .bind(&self.tenant_id)
@@ -1126,38 +1197,7 @@ impl StorageBackend for PgStore {
         as_of_seq: Option<Seq>,
     ) -> Result<BTreeMap<String, Anchor>> {
         let chain = self.lineage(version_id).await?;
-        let mut out = BTreeMap::new();
-        // One query over the whole chain (`promises`, `digests` and
-        // `counter_totals` already read this way), ordered root -> leaf by
-        // the chain's own position and then by seq, so the later version
-        // still wins by overwriting — the same order the per-version loop
-        // produced, without one round trip per version in the lineage.
-        let rows = sqlx::query(
-            "SELECT * FROM anchors
-              WHERE tenant_id = $1 AND version_id = ANY($2) AND status = 'locked'
-                AND ($3::bigint IS NULL OR seq <= $3)
-              ORDER BY array_position($2, version_id), seq",
-        )
-        .bind(&self.tenant_id)
-        .bind(&chain)
-        .bind(pg_pin(as_of_seq))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(storage_err)?;
-        for r in rows {
-            let a = Anchor {
-                id: r.get("id"),
-                version_id: r.get("version_id"),
-                detail_key: r.get("detail_key"),
-                locked_value: r.get("locked_value"),
-                locked_at_scope: r.get("locked_at_scope"),
-                status: AnchorStatus::Locked,
-                seq: unsigned_bigint(r.get("seq"), "seq")?,
-                evidence: r.get("evidence"),
-            };
-            out.insert(a.detail_key.clone(), a);
-        }
-        Ok(out)
+        locked_anchors(&self.pool, &self.tenant_id, &chain, as_of_seq, None).await
     }
 
     async fn register_promise(

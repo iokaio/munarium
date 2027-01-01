@@ -15,6 +15,7 @@ use munarium_core::ledger::FactQuery;
 use munarium_core::storage::{load_snapshot, NewClaim, StorageBackend};
 use munarium_core::types::*;
 use munarium_core::{KernelError, Result};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct CommandOutcome {
     pub claims: Vec<Claim>,
@@ -79,6 +80,51 @@ fn shape_findings(
     findings
 }
 
+/// How the gates of this process have read since its start: `keyed`, `whole`,
+/// and both with an `equal` or a `different` result.
+pub(crate) static GATE_READS: [(&str, AtomicU64); 4] = [
+    ("keyed", AtomicU64::new(0)),
+    ("whole", AtomicU64::new(0)),
+    ("equal", AtomicU64::new(0)),
+    ("different", AtomicU64::new(0)),
+];
+
+/// What the gates see of the lineage at `pin`. The chronology gate resolves its
+/// timeline over all subjects, so a version with such rules reads everything.
+async fn gate_snapshot(
+    store: &dyn StorageBackend,
+    version_id: &str,
+    pin: Seq,
+    candidate: &Candidate,
+    chronology: Option<&munarium_core::chrono_gate::ChronologyRules>,
+) -> Result<MeshSnapshot> {
+    let view = match chronology {
+        Some(_) => None,
+        None => {
+            let need = munarium_core::gates::GateNeed::of(candidate);
+            store.gate_view(version_id, pin, &need).await?
+        }
+    };
+    let read = match view.as_ref().map(|view| view.compared) {
+        Some(None) => 0,
+        None => 1,
+        Some(Some(true)) => 2,
+        Some(Some(false)) => 3,
+    };
+    GATE_READS[read].1.fetch_add(1, Ordering::Relaxed);
+    if read == 3 {
+        tracing::warn!(
+            version = version_id,
+            seq = pin,
+            "the gates read by key differ from the whole view, which decides"
+        );
+    }
+    match view {
+        Some(view) => view.snapshot,
+        None => load_snapshot(store, version_id, None, None, Some(pin)).await,
+    }
+}
+
 /// Gate + append a batch as ONE candidate unit (ProposeClaim is a batch of 1).
 pub async fn append_events(
     store: &dyn StorageBackend,
@@ -116,11 +162,6 @@ pub async fn append_events(
         }
 
         let scope = claims.iter().find_map(|c| c.scope_path.clone());
-        let snapshot = load_snapshot(store, version_id, None, None, Some(head_now)).await?;
-        let metadata = store.version_metadata(version_id).await?;
-        let policy =
-            munarium_core::governance::GovernancePolicy::from_stored_metadata(metadata.as_ref())?;
-        let comparisons = policy.comparisons()?;
         let mut candidate = Candidate {
             scope_path: scope,
             text: candidate_text.unwrap_or_default().to_string(),
@@ -139,6 +180,12 @@ pub async fn append_events(
                 _ => candidate.claims.push(p),
             }
         }
+
+        let snapshot = gate_snapshot(store, version_id, head_now, &candidate, chronology).await?;
+        let metadata = store.version_metadata(version_id).await?;
+        let policy =
+            munarium_core::governance::GovernancePolicy::from_stored_metadata(metadata.as_ref())?;
+        let comparisons = policy.comparisons()?;
 
         let mut findings = run_gates_with_policies(&snapshot, &candidate, &comparisons);
         // The sixth gate (2026-08-17, §13 entry 13): runs only when the

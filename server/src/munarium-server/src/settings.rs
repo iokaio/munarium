@@ -223,6 +223,7 @@ impl<T> Setting<T> {
     }
 }
 
+/// Also for a choice whose error names the values.
 fn parse_number<T: FromStr>(spec: Spec, input: &str) -> Result<T, String>
 where
     T::Err: fmt::Display,
@@ -288,6 +289,10 @@ pub(crate) mod values {
         TOKEN_TTL_SECS: u64,
     }
 
+    pub(crate) const GATE_READS: Setting<munarium_store_pg::gate_reads::GateReads> = Setting {
+        spec: catalog::GATE_READS,
+        parse: parse_number,
+    };
     pub(crate) const REQUIRE_UID: Setting<bool> = Setting {
         spec: catalog::REQUIRE_UID,
         parse: parse_bool,

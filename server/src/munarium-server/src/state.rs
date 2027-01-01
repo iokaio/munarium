@@ -664,9 +664,12 @@ impl Ledger {
                         "MUNARIUM_STORE=postgres requires MUNARIUM_DATABASE_URL".into(),
                     )
                 })?;
+                let reads = crate::settings::values::GATE_READS
+                    .read()
+                    .map_err(KernelError::InvalidInput)?;
                 let (tenant, connections) =
                     (munarium_store_pg::DEFAULT_TENANT, config.db_max_conns);
-                StoreRegistry::Pg(match crate::settings::direct_database_url() {
+                let store = match crate::settings::direct_database_url() {
                     None => {
                         if let Some(reader) = std::env::var(crate::settings::REPLICA_URL.name)
                             .ok()
@@ -691,7 +694,8 @@ impl Ledger {
                     Some(direct) => {
                         PgStore::connect_through_pooler(&url, &direct, tenant, connections).await?
                     }
-                })
+                };
+                StoreRegistry::Pg(store.with_gate_reads(reads))
             }
         };
         let upkeep = match &stores {

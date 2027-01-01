@@ -229,12 +229,54 @@ they grow:
 - a fact read without `limit` and `scope_prefix`;
 - a context with `as_of_seq`, or for a version without stored digests;
 - the facts layer of a turn without a scope;
-- every claim or event that you append, because its checks use all facts;
+- every claim or event that you append, unless you change
+  [how its checks read](#append-checks-on-large-versions);
 - platform records and activations.
 
 Example with 50 facts from 100,000 claims on one idle PostgreSQL: the newest 50
 took 1 to 2 ms, a scope without any fact 41 ms. The transfer of all claims alone
 took about 270 ms. Measure with your own data.
+
+## Append checks on large versions
+
+Each append checks the proposed claims against the facts and anchors of the
+version and its parents. By default Server reads all claims for that, so an
+append takes longer as they grow. `MUNARIUM_GATE_READS` changes it:
+
+| Value | What an append reads |
+|---|---|
+| `full` | All claims. The default |
+| `compare` | All claims, and then by key. The result of `full` counts. Server counts each difference in `munarium_gate_reads_total{read="different"}` and logs the version |
+| `keyed` | Only the claims and anchors with the proposed keys, and for a correction a claim with its subject |
+
+With `compare` or `keyed`, one Server builds three indexes in the background:
+`claims_newest_of_key`, `claims_newest_of_subject` and `anchors_of_key`. Reads
+and writes go on meanwhile. Plan for the disk space and the load of the builds: in
+a test the two indexes on claims took 35 percent of the size of the table. Each
+later append writes them too. Do not upgrade Server during a build: a migration
+that changes `claims` would wait for its end, and all writes behind it.
+
+Appends go on reading all claims until the indexes are valid and the
+[stored claims are checked](../guides/server-1.7.md#check-that-stored-claims-can-be-read).
+They always do so for versions with chronology rules.
+`munarium_gate_reads_total{read="whole"}` counts these appends.
+
+If the database role of Server does not own the tables, the log has a warning. Then
+run these statements as the owner, each outside a transaction. If one is
+interrupted, drop its index and run it again.
+
+```sql
+CREATE INDEX CONCURRENTLY claims_newest_of_key ON claims
+    (tenant_id, version_id, hashtextextended(subject || '.' || key, 0), seq);
+CREATE INDEX CONCURRENTLY claims_newest_of_subject ON claims
+    (tenant_id, version_id, hashtextextended(subject, 0), seq);
+CREATE INDEX CONCURRENTLY anchors_of_key ON anchors
+    (tenant_id, version_id, hashtextextended(detail_key, 0), seq);
+```
+
+Use `compare` first, until the count of `different` has stayed at 0 under your own
+load. Then set `keyed`. To go back, set `full`. You can then drop the three
+indexes. Keep the constraint, which fact reads use.
 
 ## Document filters
 

@@ -14,6 +14,11 @@ for registry availability, digests and public signing instructions. The detailed
   [checks the stored claims](docs/guides/server-1.7.md#check-that-stored-claims-can-be-read)
   in the background. PostgreSQL then refuses a claim that Server cannot read.
 
+- The new setting `MUNARIUM_GATE_READS` lets the checks of an append read only the
+  claims with the proposed keys, so that the time of an append no longer grows with
+  the version. The default `full` keeps the present reads. See
+  [append checks on large versions](docs/api/rest.md#append-checks-on-large-versions).
+
 - Facts of a parent and a child version with the same sequence number now have a
   fixed order, by claim ID. Before, their order was not stable: a read with the
   same `as_of_seq` could give another order after a later append.

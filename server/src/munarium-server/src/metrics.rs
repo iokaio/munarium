@@ -47,6 +47,7 @@ const METRICS_META: &[(&str, &str, &str)] = &[
     ("munarium_db_pool_waits_total", "counter", "Explicit checkouts pending at pool saturation."),
     ("munarium_db_pool_wait_seconds_total", "counter", "Elapsed seconds pending on saturated explicit checkouts."),
     ("munarium_claims_checked", "gauge", "1 while every stored claim is known to be readable, so that fact reads with a limit or a scope read only their part."),
+    ("munarium_gate_reads_total", "counter", "Reads of a lineage for the checks of an append, by what was read."),
     ("munarium_admission_requests_total", "counter", "Permit requests at the evidence and inference queues."),
     ("munarium_admission_waits_total", "counter", "Permit requests that had to wait."),
     ("munarium_admission_wait_seconds_total", "counter", "Elapsed seconds waiting for evidence or inference admission."),
@@ -704,6 +705,14 @@ pub fn render_with(
                 limit.notices()
             ));
         }
+    }
+
+    help_type_once(&mut out, "munarium_gate_reads_total", &mut emitted);
+    for (read, count) in &crate::service::GATE_READS {
+        out.push_str(&format!(
+            "munarium_gate_reads_total{{read=\"{read}\"}} {}\n",
+            count.load(Ordering::Relaxed)
+        ));
     }
 
     if let Some(pool) = state.pg_pool() {

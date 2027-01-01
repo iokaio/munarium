@@ -234,6 +234,7 @@ All `MUNARIUM_`-prefixed. The contract is stable; unset-but-required vars fail c
 | `MUNARIUM_DATABASE_URL` | — | Postgres connection string |
 | `MUNARIUM_DATABASE_DIRECT_URL` | — | Address of Postgres itself if the line above names [PgBouncer](docs/ops/connection-pooler.md) |
 | `MUNARIUM_DB_MAX_CONNS` | `10`, or from the processors and the database if `MUNARIUM_REPLICA_COUNT` is set ([pool math](docs/ops/clustering.md#pool-math)) | sqlx pool size per instance (floor 2). Each instance uses one more connection for its heartbeat, and one to renew all leases while a run executes |
+| `MUNARIUM_GATE_READS` | `full` | how the checks of an append read the lineage: `full`, `compare` or `keyed`. See [append checks on large versions](docs/api/rest.md#append-checks-on-large-versions) |
 | `MUNARIUM_AUTH_MODE` | `static` | `static` \| `disabled` for the API planes. Browser proxy sign-on is configured separately. See the [security posture](docs/security-posture.md). |
 | `MUNARIUM_STATIC_TOKENS` | — | `token:tenant:role,...` (or `MUNARIUM_STATIC_TOKEN_FILE`); role ∈ `rw` \| `ro` \| `mgmt` |
 | `MUNARIUM_TOKEN_SECRET` | — | HS256 secret (≥ 32 bytes) for capability JWTs (or `MUNARIUM_TOKEN_SECRET_FILE`); retain for legacy tokens |

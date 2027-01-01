@@ -84,6 +84,8 @@ mod evidence_providers;
 mod evidence_reads;
 mod evidence_routes;
 mod evidence_tables;
+#[cfg(test)]
+mod gate_reads_tests;
 mod governance_api;
 #[cfg(test)]
 mod governance_baseline;
@@ -646,6 +648,8 @@ impl Listeners {
                 .workers
                 .start(vocabulary_api::worker(Arc::downgrade(state), pool.clone()));
             audit_export::spawn_cleanup(&state.workers, pool);
+            let gates = settings::values::GATE_READS.read()?;
+            let indexes = gates != munarium_store_pg::gate_reads::GateReads::Full;
             let direct = settings::direct_database_url()
                 .map(|url| {
                     url.parse()
@@ -654,7 +658,7 @@ impl Listeners {
                 .transpose()?;
             state
                 .workers
-                .start(check_claim_values(pool.clone(), direct));
+                .start(check_claim_values(pool.clone(), direct, indexes));
         }
         if let Some(export) = export {
             export.start(state)?;
@@ -856,12 +860,21 @@ impl Listeners {
     }
 }
 
-/// Lets reads of a part of the facts be fast, once for each database. It looks
-/// again every ten minutes, and logs only what has changed.
-async fn check_claim_values(pool: sqlx::PgPool, direct: Option<sqlx::postgres::PgConnectOptions>) {
-    use munarium_store_pg::claim_values::{prepare, Check};
+/// Lets reads of a part of the facts be fast, and with `indexes` also the checks
+/// of an append, once for each database. It looks again every ten minutes, and
+/// logs only what has changed.
+async fn check_claim_values(
+    pool: sqlx::PgPool,
+    direct: Option<sqlx::postgres::PgConnectOptions>,
+    indexes: bool,
+) {
+    use munarium_store_pg::{
+        claim_values::{prepare, Check},
+        gate_reads,
+    };
     const GUIDE: &str = "server/docs/guides/server-1.7.md#check-that-stored-claims-can-be-read";
     let mut before = None;
+    let mut built_before = None;
     loop {
         let found = prepare(&pool, direct.as_ref())
             .await
@@ -893,6 +906,26 @@ async fn check_claim_values(pool: sqlx::PgPool, direct: Option<sqlx::postgres::P
                 ),
             }
             before = Some(found);
+        }
+        // This can take hours on large tables.
+        if indexes {
+            let built = gate_reads::prepare(&pool, direct.as_ref())
+                .await
+                .map_err(|e| e.to_string());
+            if built_before.as_ref() != Some(&built) {
+                match &built {
+                    Ok(true) => tracing::info!("the indexes for append checks by key are ready"),
+                    Ok(false) => {
+                        tracing::info!("another Server builds the indexes for append checks by key")
+                    }
+                    Err(error) => tracing::warn!(
+                        %error,
+                        guide = "server/docs/api/rest.md#append-checks-on-large-versions",
+                        "the indexes for append checks by key are missing; each append reads all claims"
+                    ),
+                }
+                built_before = Some(built);
+            }
         }
         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
     }

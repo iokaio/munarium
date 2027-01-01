@@ -12,9 +12,9 @@
 use crate::chrono_gate::{evaluate, parse_when, ChronoEvent, ChronologyRules};
 use crate::ledger::{values_equivalent_with_policy, ComparisonPolicy};
 use crate::similarity::similarity_ratio;
-use crate::types::{Candidate, GateFinding, MeshSnapshot, Severity};
+use crate::types::{Candidate, Claim, GateFinding, MeshSnapshot, Severity};
 use serde_json::json;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Effective policies for the existing canonical `subject.key` identities.
 /// Missing bindings retain legacy semantics. Construction rejects conflicting
@@ -397,6 +397,60 @@ pub fn run_gates_with_policies(
     findings
 }
 
+/// What gates 1 to 5 read of a view for one candidate. Chronology is not
+/// covered: it resolves its timeline over all subjects.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GateNeed {
+    /// Claim keys (`subject.key`): their anchor and their newest visible fact.
+    pub keys: BTreeSet<String>,
+    /// Subjects of which the gates ask whether any visible fact exists.
+    pub subjects: BTreeSet<String>,
+}
+
+impl GateNeed {
+    pub fn of(candidate: &Candidate) -> Self {
+        let all = candidate.claims.iter().chain(&candidate.corrections);
+        Self {
+            keys: all.map(|p| p.claim_key()).collect(),
+            subjects: candidate
+                .corrections
+                .iter()
+                .map(|p| p.subject.clone())
+                .collect(),
+        }
+    }
+
+    /// The part of `view` that decides: the newest fact of each key and of
+    /// each subject, in the order of the view, and the anchors of the keys.
+    /// Gates 1 to 5 find the same in it as in the whole view.
+    pub fn part_of(&self, view: &MeshSnapshot) -> MeshSnapshot {
+        let (mut keys, mut subjects) = (HashSet::new(), HashSet::new());
+        let mut facts: Vec<Claim> = Vec::new();
+        for fact in view.facts.iter().rev() {
+            let key = fact.claim_key();
+            let of_key = self.keys.contains(&key) && keys.insert(key);
+            let of_subject =
+                self.subjects.contains(&fact.subject) && subjects.insert(&fact.subject);
+            if of_key || of_subject {
+                facts.push(fact.clone());
+            }
+        }
+        facts.reverse();
+        MeshSnapshot {
+            version_id: view.version_id.clone(),
+            facts,
+            anchors: view
+                .anchors
+                .iter()
+                .filter(|(key, _)| self.keys.contains(*key))
+                .map(|(key, anchor)| (key.clone(), anchor.clone()))
+                .collect(),
+            as_of_seq: view.as_of_seq,
+            ..Default::default()
+        }
+    }
+}
+
 /// Backfill mode: contradiction blocks downgrade to warns (conflicts in an
 /// existing corpus are surfaced, never blocking). Mirrors `mesh/recon.py`.
 pub fn downgrade_blocks(findings: &mut [GateFinding]) {
@@ -478,6 +532,81 @@ mod tests {
             seq: 1,
             evidence: None,
         }
+    }
+
+    /// Many small lineages and candidates from few names, so that keys meet.
+    /// `a.b` + `c` and `a` + `b.c` have one claim key and two subjects.
+    #[test]
+    fn the_part_that_decides_gives_the_findings_of_the_whole_view() {
+        const SUBJECTS: [&str; 5] = ["a", "a.b", "A", "", "d"];
+        const KEYS: [&str; 4] = ["c", "b.c", "C", ""];
+        let mut state = 7u64;
+        let mut pick = |n: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % n
+        };
+        let (mut findings, mut smaller) = (0, 0);
+        for _ in 0..20_000 {
+            let claims: Vec<Claim> = (1..=pick(9) as u64)
+                .map(|seq| {
+                    let (subject, key) = (SUBJECTS[pick(5)], KEYS[pick(4)]);
+                    let mut claim = fact(&seq.to_string(), seq, subject, key, ["1", "2"][pick(2)]);
+                    if pick(3) == 0 {
+                        // Also by a disputed claim, and by one after the pin.
+                        claim.supersedes_id = Some((1 + pick(9)).to_string());
+                    }
+                    if pick(5) == 0 {
+                        claim.status = ClaimStatus::Disputed;
+                    }
+                    claim
+                })
+                .collect();
+            let pin = pick(10) as u64;
+            let facts = crate::ledger::resolve_slice(
+                claims,
+                &crate::ledger::FactQuery {
+                    as_of_seq: Some(pin),
+                    ..Default::default()
+                },
+            );
+            let anchors = (0..pick(3))
+                .map(|_| {
+                    anchor(
+                        &format!("{}.{}", SUBJECTS[pick(5)], KEYS[pick(4)]),
+                        ["1", "2"][pick(2)],
+                    )
+                })
+                .collect();
+            let view = snapshot_with(facts, anchors);
+            let mut propose = |claim_type| -> Vec<ProposedClaim> {
+                (0..pick(3))
+                    .map(|_| {
+                        let (subject, key) = (SUBJECTS[pick(5)], KEYS[pick(4)]);
+                        let mut p = proposed(claim_type, subject, key, ["1", "2"][pick(2)]);
+                        p.supersedes_id = (pick(4) == 0).then(|| "1".into());
+                        p
+                    })
+                    .collect()
+            };
+            let candidate = Candidate {
+                claims: propose(ClaimType::Fact),
+                corrections: propose(ClaimType::Correction),
+                text: "lorem ipsum".into(),
+                ..Default::default()
+            };
+            let part = GateNeed::of(&candidate).part_of(&view);
+            let expected = run_gates(&view, &candidate);
+            assert_eq!(
+                run_gates(&part, &candidate),
+                expected,
+                "{view:?} {candidate:?}"
+            );
+            findings += expected.len() - 1;
+            smaller += usize::from(part.facts.len() < view.facts.len());
+        }
+        assert!(findings > 1_000 && smaller > 1_000, "{findings} {smaller}");
     }
 
     #[test]

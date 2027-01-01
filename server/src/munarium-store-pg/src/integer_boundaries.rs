@@ -11,6 +11,7 @@ fn offline_store() -> PgStore {
             .connect_lazy("postgres://test:test@127.0.0.1:1/test")
             .unwrap(),
         tenant_id: "integer-boundary".into(),
+        gate_reads: Default::default(),
     }
 }
 
