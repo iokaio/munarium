@@ -882,13 +882,19 @@ async fn application_unavailable_store_is_distinct_from_missing_issuance() {
         .unwrap();
     assert_eq!(
         (rest.status().as_u16(), grpc.code(), mcp.status().as_u16()),
-        (500, tonic::Code::Internal, 500)
+        (503, tonic::Code::Internal, 500)
     );
-    for reply in [rest, mcp] {
+    // The audited GET cannot confirm its result. The direct access check
+    // and the MCP transport still report the underlying store failure.
+    assert_eq!(rest.headers()["retry-after"], "1");
+    for (reply, problem) in [(rest, "overloaded"), (mcp, "storage-error")] {
         assert!(!reply.headers().contains_key("www-authenticate"));
         let body: Value =
             serde_json::from_slice(&to_bytes(reply.into_body(), 65536).await.unwrap()).unwrap();
-        assert!(body["type"].as_str().unwrap().ends_with("storage-error"));
+        assert_eq!(
+            body["type"],
+            format!("https://munarium.ioka.io/problems/{problem}")
+        );
     }
     sqlx::query("DELETE FROM access_tokens WHERE tenant_id=$1 AND jti=$2")
         .bind(&f.tenant)
