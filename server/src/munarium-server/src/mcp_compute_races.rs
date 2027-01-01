@@ -400,27 +400,61 @@ async fn file_set_and_live_switch_gate_release_on_one_connection() {
     }
 }
 
+async fn advisory_waiter(db: &mut sqlx::PgConnection, holder: i32) -> i32 {
+    loop {
+        if let Some(pid) = sqlx::query_scalar(
+            "SELECT pid FROM pg_locks WHERE locktype = 'advisory'
+             AND NOT granted AND $1 = ANY(pg_blocking_pids(pid))",
+        )
+        .bind(holder)
+        .fetch_optional(&mut *db)
+        .await
+        .unwrap()
+        {
+            return pid;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
 async fn admission_still_committing_gets_one_completion_before_reply() {
     let Some((_db, url)) = crate::quota_tests::isolated_database().await else {
         return;
     };
     let fake = worker();
-    let f = example_pool(&url, &fake, 3, |s| s.audit_deadline_ms = 100).await;
-    // Do not rely on checkout of the first connection to wait for COMMIT.
-    let first = f.pool().acquire().await.unwrap();
-    let second = f.pool().acquire().await.unwrap();
-    drop((first, second));
+    let f = example_pool(&url, &fake, 3, |s| s.audit_deadline_ms = 30_000).await;
+    // This two-integer test lock is separate from the single-key run lock.
     sqlx::raw_sql(
         "CREATE FUNCTION delay_admission() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-        PERFORM pg_sleep(0.3); RETURN NULL; END $$;
+        PERFORM pg_advisory_xact_lock(152, 1); RETURN NULL; END $$;
         CREATE CONSTRAINT TRIGGER delay_admission AFTER INSERT ON mcp_invocations
         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION delay_admission();",
     )
     .execute(f.pool())
     .await
     .unwrap();
-    assert_eq!(problem_slug(&f.run().await), "mcp-audit-unavailable");
+    let mut gate = f.pool().begin().await.unwrap();
+    let holder: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM pg_advisory_xact_lock(152, 1)")
+            .fetch_one(&mut *gate)
+            .await
+            .unwrap();
+    let run = f.run();
+    tokio::pin!(run);
+    let observe = async {
+        // First the deferred trigger blocks in COMMIT. Then recovery must
+        // wait for that backend before reading the invocation.
+        let committing = advisory_waiter(&mut gate, holder).await;
+        f.app.mcp.faults.expire_run_admission.notify_one();
+        advisory_waiter(&mut gate, committing).await;
+    };
+    tokio::select! {
+        _ = &mut run => panic!("replied before admission committed"),
+        seen = tokio::time::timeout(Duration::from_secs(30), observe) => seen.expect("admission and recovery lock waits"),
+    }
+    gate.commit().await.unwrap();
+    assert_eq!(problem_slug(&run.await), "mcp-audit-unavailable");
     assert_eq!(fake.table_bytes(), 0);
     let n:i64=sqlx::query_scalar("SELECT count(*) FROM mcp_invocations i
         JOIN mcp_compute_completions c USING(tenant_id, invocation_id)

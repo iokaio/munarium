@@ -28,6 +28,8 @@ pub struct Faults {
     #[cfg(feature = "code-mode")]
     pub panic_compute: std::sync::atomic::AtomicBool,
     #[cfg(feature = "code-mode")]
+    pub expire_run_admission: tokio::sync::Notify,
+    #[cfg(feature = "code-mode")]
     pub fail_compute_fallback: std::sync::atomic::AtomicBool,
     #[cfg(feature = "code-mode")]
     pub stall_compute_fallback: std::sync::atomic::AtomicBool,
@@ -461,6 +463,17 @@ pub async fn admit(
             return Err(AdmissionFailure::LostAck);
         }
         Ok(outcome)
+    };
+    // A test can expire admission after observing COMMIT at the database.
+    // Dropping work here cancels the same future as the real deadline.
+    #[cfg(all(test, feature = "code-mode"))]
+    let work = async {
+        tokio::select! {
+            result = work => result,
+            _ = state.mcp.faults.expire_run_admission.notified(), if a.form == "compute_run" => {
+                Err(AdmissionFailure::Deadline)
+            }
+        }
     };
     match tokio::time::timeout(deadline, work).await {
         Ok(r) => r,
