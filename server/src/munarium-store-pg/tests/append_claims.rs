@@ -117,7 +117,6 @@ async fn check(options: PgConnectOptions, url: String) {
     let write = |version: String| {
         let store = store.with_tenant("lake");
         async move {
-            let store = store.await.unwrap();
             let mut numbers = Vec::new();
             for _ in 0..10 {
                 let pair = vec![NewClaim::fact("s", "l", "1"), NewClaim::fact("s", "l", "2")];
@@ -262,7 +261,7 @@ async fn policy_changes_during_the_append(store: &PgStore, pool: &PgPool) {
             .execute(&mut *change)
             .await
             .unwrap();
-        let writer = store.with_tenant("lake").await.unwrap();
+        let writer = store.with_tenant("lake");
         let evaluated = findings.is_some();
         let append = tokio::spawn(async move {
             let claim = vec![NewClaim::fact("s", "k", "late")];
