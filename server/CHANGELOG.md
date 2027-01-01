@@ -18,6 +18,11 @@ for registry availability, digests and public signing instructions. The detailed
   ledger is running, the sweep now gives up at once and tries again after five
   minutes.
 
+- Semantic search now works in `datastore` retrieval mode for collections that
+  the rollout selector leaves on PostgreSQL. Previously it was refused for all
+  collections in this mode. It is still refused for collections routed to the
+  datastore.
+
 - The OpenAPI document now describes the body of `PUT /v1/quotas`
   correctly, as `QuotaChange`. It showed the fields of a review decision
   instead, which Server refuses with 422. The body of `POST /v1/reviews/{id}`

@@ -725,8 +725,13 @@ impl crate::Retrieval {
                     .map(|s| s.policy)
                     .unwrap_or_default();
                 let mut query_shortened = false;
+                // A Datastore artifact holds no semantic vectors. Collections
+                // the selector leaves on PostgreSQL are read there.
+                let on_datastore = self
+                    .scope_is_datastore_served("collection", collection_id)
+                    .await?;
                 let embedded = match &plan.embedding {
-                    _ if self.mode == crate::RetrievalMode::Datastore => {
+                    _ if on_datastore => {
                         Err(failed(FailureKind::Unconfigured, "engine_unsupported"))
                     }
                     None => Err(failed(FailureKind::Unconfigured, "stage_not_bound")),
@@ -1517,7 +1522,12 @@ impl crate::Retrieval {
             let Ok(endpoint) = &stage.endpoint else {
                 continue;
             };
-            if self.mode == crate::RetrievalMode::Datastore {
+            // Nothing is sent for a collection whose search will refuse it.
+            if !matches!(
+                self.scope_is_datastore_served("collection", collection_id)
+                    .await,
+                Ok(false)
+            ) {
                 continue;
             }
             let Ok((index_id, _)) = self.pg.resolve_index_version(collection_id, pin).await else {

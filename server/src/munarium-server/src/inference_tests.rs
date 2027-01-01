@@ -2787,3 +2787,86 @@ async fn metadata_filter_precedes_semantic_candidates_and_reranking() {
     assert_eq!(out["hits"][0]["source_path"], "b.txt");
     assert_eq!(out["hits"][1]["source_path"], "c.txt");
 }
+
+/// In datastore mode a semantic collection that the selector leaves on
+/// PostgreSQL is searched there, alone and with others. One that it routes to
+/// the datastore is refused, and nothing is sent to the endpoint.
+#[tokio::test]
+async fn datastore_mode_searches_semantic_collections_left_on_postgresql() {
+    use munarium_datastore::hydrate::{CacheBudget, L1Cache};
+    use munarium_retrieval::damage::{DamageGuard, DamageMode};
+    use munarium_retrieval::inference::FanOutRead;
+    use munarium_retrieval::{mirror::LocalStoreFactory, Retrieval, RetrievalMode};
+    use munarium_store_pg::rollout::{RolloutChange, RolloutSelector};
+
+    let Some(url) = db_url("datastore_mode_semantic") else {
+        return;
+    };
+    let h = harness(url, true).await;
+    let (stub, _) = enrolled(&h, None).await;
+    let pool = h.state.pg_pool().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let budget = CacheBudget::new(64 * 1024 * 1024, 32 * 1024 * 1024).unwrap();
+    let parts = crate::datastore_serving::DatastoreParts::from_parts(
+        Arc::new(L1Cache::new(dir.path().join("l1"), budget).unwrap()),
+        Arc::new(LocalStoreFactory::new(dir.path())),
+        1,
+        Arc::new(DamageGuard::new(DamageMode::Off, "test")),
+    );
+    let pg = h.state.retrieval_for(&h.tenant).unwrap();
+    let service = Retrieval::new(pg.reference().clone(), RetrievalMode::Datastore)
+        .with_serving(parts.serving_plane(pool, &h.tenant))
+        .with_inference(Arc::new(crate::inference::Governor {
+            runtime: h.state.inference.clone(),
+            tenant: h.tenant.clone(),
+        }));
+    let prepared = service.prepare_query("orchid nebula", &Default::default());
+    let col = h.collection.as_str();
+
+    let (found, execution) = service
+        .search_documents(col, &prepared, None, None, None)
+        .await
+        .unwrap();
+    assert!(!found.hits.is_empty());
+    assert_eq!(execution.engine, "postgresql");
+    assert!(execution.stages[0].applied, "{:?}", execution.stages);
+    let read = FanOutRead::default();
+    let before = stub.calls().inference();
+    service
+        .prepare_fan_out(&read, &[(col, None, &prepared)])
+        .await;
+    assert_eq!(stub.calls().inference(), before + 1);
+    let (found, _) = service
+        .search_fan_out(&read, col, &prepared, None)
+        .await
+        .unwrap();
+    assert!(!found.hits.is_empty());
+    assert_eq!(stub.calls().inference(), before + 1, "the vector is reused");
+
+    RolloutSelector::new(pool.clone(), &h.tenant)
+        .create(
+            "collection",
+            col,
+            RolloutChange {
+                serving: "datastore",
+                prewarm_staged: false,
+                changed_by: "test",
+                reason: None,
+            },
+        )
+        .await
+        .unwrap();
+    let read = FanOutRead::default();
+    service
+        .prepare_fan_out(&read, &[(col, None, &prepared)])
+        .await;
+    let refused = service
+        .search_documents(col, &prepared, None, None, None)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("engine_unsupported"),
+        "{refused}"
+    );
+    assert_eq!(stub.calls().inference(), before + 1, "nothing was sent");
+}

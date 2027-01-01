@@ -869,7 +869,7 @@ impl Retrieval {
         }
         let Some(plane) = &self.serving else {
             return Err(munarium_core::KernelError::DatastoreUnavailable(
-                "this replica is in datastore mode with no datastore plane; activation cannot verify the serving binding it requires"
+                "this replica is in datastore mode with no datastore plane and cannot tell which engine serves this scope"
                     .into(),
             ));
         };

@@ -611,7 +611,9 @@ hold a different set of source versions.
   exact scan of one index version; cost grows with dimension and chunk count.
   An approximate index awaits I3 measurements.
 - Semantic indexes are served from PostgreSQL only. In `datastore` retrieval
-  mode an enrolled semantic read reports `unconfigured` (`engine_unsupported`).
+  mode, collections that the rollout selector leaves on PostgreSQL are searched
+  as usual. For a collection that the selector routes to the datastore, an
+  enrolled semantic read reports `unconfigured` (`engine_unsupported`).
 - A turn with collection selection searches its probe and its deep search
   with different query formulations, so each phase has its own query
   embedding. The receipt disclosed for a member is the one of the result
