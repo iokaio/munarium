@@ -292,9 +292,20 @@ pub async fn cleanup_one(pool: &PgPool, tenant: &str, id: &str) -> Result<bool> 
     .fetch_one(&mut *tx)
     .await
     .map_err(storage_err)?;
-    if hold || owners > 1 {
+    let pending = sqlx::query(
+        "UPDATE original_move_locations SET purge_requested_at=coalesce(purge_requested_at,now())
+         WHERE tenant_id=$1 AND kind='source' AND object_id=$2 AND retired_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(storage_err)?
+    .rows_affected()
+        > 0;
+    if hold || owners > 1 || pending {
         sqlx::query("UPDATE source_retention SET cleanup_blocked=$3, updated_at=now() WHERE tenant_id=$1 AND source_id=$2")
-            .bind(tenant).bind(id).bind(if hold {"hold"} else {"shared-source"}).execute(&mut *tx).await.map_err(storage_err)?;
+            .bind(tenant).bind(id).bind(if hold {"hold"} else if owners>1 {"shared-source"} else {"move-cleanup-pending"}).execute(&mut *tx).await.map_err(storage_err)?;
         tx.commit().await.map_err(storage_err)?;
         return Ok(false);
     }

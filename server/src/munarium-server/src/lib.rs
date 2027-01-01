@@ -134,6 +134,7 @@ mod multi_collection;
 mod openapi;
 mod ops;
 mod original_api;
+mod original_move;
 #[cfg(test)]
 mod original_tests;
 #[cfg(test)]
@@ -287,6 +288,11 @@ async fn serve() {
             None => print!("{markdown}"),
         }
         return;
+    }
+
+    if std::env::args().nth(1).as_deref() == Some("originals") {
+        let args: Vec<_> = std::env::args().skip(2).collect();
+        std::process::exit(original_move::run(&args).await);
     }
 
     // The operator needs the database settings and a clean JSON stream.

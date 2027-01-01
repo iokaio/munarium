@@ -728,6 +728,17 @@ pub async fn purge_once(state: &AppState, limit: usize) -> ApiResult<usize> {
                 continue;
             }
         };
+        if let Some(pool) = state.pg_pool() {
+            if munarium_store_pg::evidence::move_purge_pending(
+                pool,
+                &artifact.tenant,
+                &artifact.evidence_id,
+            )
+            .await?
+            {
+                continue;
+            }
+        }
         if let Err(e) = state.source_store().delete(&key).await {
             tracing::warn!(
                 evidence_id = %artifact.evidence_id,
@@ -793,6 +804,13 @@ pub async fn op_purge(state: &AppState, tenant: &str, evidence_id: &str) -> ApiR
         trim_hash(&artifact.manifest.artifact_hash),
     )
     .map_err(ApiError::Mesh)?;
+    if let Some(pool) = state.pg_pool() {
+        if munarium_store_pg::evidence::move_purge_pending(pool, tenant, evidence_id).await? {
+            return Err(ApiError::Mesh(KernelError::Storage(
+                "evidence cleanup pending at multiple locations".into(),
+            )));
+        }
+    }
     state.source_store().delete(&key).await?;
     state.evidence_tables.discard(&key);
     Ok(state

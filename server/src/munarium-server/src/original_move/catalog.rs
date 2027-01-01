@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Only the isolated operator command scans the installation across tenants.
+//! The serving read path never consults these receipts.
+use super::*;
+
+const DB: &str = "move catalog unavailable or incompatible";
+pub(super) async fn isolated(pool: &PgPool) -> Result<()> {
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM server_replica_heartbeats
+        WHERE expires_at>statement_timestamp()-make_interval(secs=>$1::double precision))",
+    )
+    .bind(crate::replica_fleet::UNCONFIRMED_SECS as f64)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| DB)?;
+    if busy {
+        Err("live or unconfirmed Server in catalog")
+    } else {
+        Ok(())
+    }
+}
+
+impl Pass {
+    pub(super) async fn initialize(&self, source: String, target: String) -> Result<String> {
+        if self.copy {
+            sqlx::query(
+                "INSERT INTO original_moves(move_id,source_identity,target_identity)
+              VALUES($1,$2,$3) ON CONFLICT (move_id) DO NOTHING",
+            )
+            .bind(self.id)
+            .bind(&source)
+            .bind(&target)
+            .execute(&self.pool)
+            .await
+            .map_err(|_| "destination already assigned or catalog unavailable")?;
+        }
+        let (marker,initialized):(Uuid,bool)=sqlx::query_as(
+            "SELECT marker, initialized FROM original_moves WHERE move_id=$1 AND source_identity=$2 AND target_identity=$3")
+            .bind(self.id).bind(&source).bind(&target).fetch_one(&self.pool).await.map_err(|_|"unknown move or changed stores")?;
+        let token = format!("{}:{marker}", self.id);
+        self.phase(if self.copy { "copying" } else { "verifying" })
+            .await?;
+        self.target
+            .check_move_target(&token, self.copy && !initialized)
+            .await
+            .map_err(|_| "destination must be empty on creation or carry this move's marker")?;
+        sqlx::query("UPDATE original_moves SET initialized=true WHERE move_id=$1")
+            .bind(self.id)
+            .execute(&self.pool)
+            .await
+            .map_err(|_| DB)?;
+        Ok(token)
+    }
+
+    pub(super) async fn phase(&self, value: &str) -> Result<()> {
+        sqlx::query("UPDATE original_moves SET phase=$2,updated_at=now() WHERE move_id=$1")
+            .bind(self.id)
+            .bind(value)
+            .execute(&self.pool)
+            .await
+            .map_err(|_| DB)?;
+        Ok(())
+    }
+
+    pub(super) async fn page(&self, kind: &str, after: &(String, String)) -> Result<Vec<Item>> {
+        let sql = if kind == "source" {
+            "SELECT s.tenant_id tenant,s.source_id id,'source' kind,s.filename path,s.content_hash hash,
+               s.media_type media,s.bytes_len len,s.storage_backend backend,coalesce(r.denied,false) denied,
+               coalesce(r.hold,false) held,coalesce(r.cleanup_state='completed',false) purged,
+               false expired,false pending,false spent
+             FROM sources s LEFT JOIN source_retention r USING(tenant_id,source_id)
+             WHERE (s.tenant_id,s.source_id)>($1,$2) ORDER BY s.tenant_id,s.source_id LIMIT 256"
+        } else {
+            "SELECT e.tenant_id tenant,e.evidence_id id,'evidence' kind,e.blob_path path,
+               regexp_replace(e.artifact_hash,'^sha256:','') hash,e.media_type media,e.bytes_len len,
+               $3::text backend,false denied,e.legal_hold held,e.purged_at IS NOT NULL OR e.state='purged' purged,
+               coalesce(e.expires_at<=statement_timestamp(),false) expired,e.state='pending' pending,
+               e.state='pending' AND EXISTS(SELECT FROM evidence_grants g WHERE g.tenant_id=e.tenant_id
+                  AND g.evidence_id=e.evidence_id AND g.used_at IS NOT NULL) spent
+             FROM evidence_artifacts e WHERE (e.tenant_id,e.evidence_id)>($1,$2)
+             ORDER BY e.tenant_id,e.evidence_id LIMIT 256"
+        };
+        let mut query = sqlx::query_as(sql).bind(&after.0).bind(&after.1);
+        if kind == "evidence" {
+            query = query.bind(self.source.backend_id())
+        }
+        query.fetch_all(&self.pool).await.map_err(|_| DB)
+    }
+
+    // Both obligations and the loss of any old proof commit BEFORE a PUT,
+    // including one whose outcome is unknown to this process.
+    pub(super) async fn intent(&self, item: &Item) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(|_| DB)?;
+        let n=sqlx::query("INSERT INTO original_move_locations AS m
+            (move_id,tenant_id,kind,object_id,location,path,bytes_len,sha256,media_type)
+            SELECT $1,$2,$3,$4,place,$5,$6,$7,$8 FROM (VALUES ('source'),('target')) AS pair(place)
+            ON CONFLICT (move_id,tenant_id,kind,object_id,location)
+            DO UPDATE SET bytes_len=excluded.bytes_len,sha256=excluded.sha256,media_type=excluded.media_type,
+               verified_pass=NULL WHERE m.path=excluded.path AND m.retired_at IS NULL AND m.purge_requested_at IS NULL")
+            .bind(self.id).bind(&item.tenant).bind(&item.kind).bind(&item.id).bind(&item.path)
+            .bind(item.len).bind(&item.hash).bind(&item.media).execute(&mut *tx).await.map_err(|_|DB)?.rows_affected();
+        if n != 2 {
+            return Err("path changed or cleanup pending");
+        }
+        tx.commit().await.map_err(|_| DB)
+    }
+
+    pub(super) async fn receipt(&self, item: &Item) -> Result<()> {
+        let n=sqlx::query("UPDATE original_move_locations SET verified_pass=$1
+            WHERE move_id=$2 AND tenant_id=$3 AND kind=$4 AND object_id=$5 AND path=$6
+            AND bytes_len=$7 AND sha256=$8 AND media_type=$9 AND retired_at IS NULL AND purge_requested_at IS NULL")
+            .bind(self.pass).bind(self.id).bind(&item.tenant).bind(&item.kind).bind(&item.id)
+            .bind(&item.path).bind(item.len).bind(&item.hash).bind(&item.media)
+            .execute(&self.pool).await.map_err(|_|DB)?.rows_affected();
+        if n != 2 {
+            return Err("both obligations required");
+        }
+        Ok(())
+    }
+
+    pub(super) async fn extra(&self, keys: Vec<String>) -> Result<i64> {
+        sqlx::query_scalar("SELECT count(*) FROM unnest($1::text[]) AS listed(key)
+          WHERE NOT EXISTS (SELECT FROM original_move_locations WHERE move_id=$2 AND location='target'
+             AND tenant_id=split_part(key,'/',1) AND path=substr(key,strpos(key,'/')+1)
+             AND strpos(key,'/')>0 AND verified_pass=$3 AND retired_at IS NULL AND purge_requested_at IS NULL)")
+            .bind(keys).bind(self.id).bind(self.pass).fetch_one(&self.pool).await.map_err(|_|DB)
+    }
+
+    pub(super) async fn outstanding(&self) -> Result<(i64, i64, i64)> {
+        sqlx::query_as(
+            "SELECT count(*),count(*) FILTER (WHERE purge_requested_at IS NOT NULL),
+            count(*) FILTER (WHERE verified_pass IS DISTINCT FROM $2)
+            FROM original_move_locations WHERE move_id=$1 AND retired_at IS NULL",
+        )
+        .bind(self.id)
+        .bind(self.pass)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| DB)
+    }
+}

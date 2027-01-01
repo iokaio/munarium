@@ -122,6 +122,79 @@ air-gapped evaluation and the wrong answer the moment a second replica exists.
   control-plane Owner/Contributor does not grant blob reads. Storage Blob
   Data **Reader** on the source account is the minimum.
 
+## Rehearse a copy to object storage
+
+Use `munarium-server originals` **only on an isolated database copy and
+exclusive test stores**. Restore the source files with the catalog if you
+use a file store. Apply migrations through 0155 to that copy first. Use
+data authorized for the rehearsal. Never attach the rehearsal target to
+a serving installation. An upgrade starts no copy.
+
+Stop all processes that can reach the copies. The command rejects live
+or unconfirmed Server heartbeats in any environment, takes a transaction
+lock to exclude a second copier and holds shared table locks against
+catalog changes. A process without a heartbeat or one writing files
+directly cannot be detected reliably. The operator confirms isolation
+with `--isolated yes`. The command starts no listener or background sweep.
+
+Set `MUNARIUM_STORE=postgres` and point `MUNARIUM_DATABASE_URL` at the
+isolated copy. Set `MUNARIUM_SOURCE_STORE=pg` or use `file` with an
+existing `MUNARIUM_FILE_ROOT`. Evidence has no per-row backend. It must
+reside in the selected source store. Use a new empty bucket or container
+and grant exclusive access for the entire rehearsal, including retries.
+The command lists and reads it, creates an identifying marker and may
+write or replace tenant objects. It never deletes objects.
+
+Set `MUNARIUM_MOVE_BUCKET` and choose the destination with
+`MUNARIUM_MOVE_STORE`. The following option names share the
+`MUNARIUM_MOVE_` prefix. Set these in the command environment only.
+Use secret references for credentials. The client libraries also read
+ambient cloud settings and identities in that process.
+
+| Store | Destination settings |
+|---|---|
+| `s3` | Set `ENDPOINT` and `REGION`. Use path-style addressing. Supply `ACCESS_KEY_ID` and `SECRET_KEY_REF` together or use the ambient chain. |
+| `az` | Set `ACCOUNT` and `ENDPOINT`. Use managed identity with optional `CLIENT_ID`, or set `SAS_REF`. |
+| `gcs` | Use ambient Google credentials or set `CREDENTIALS_REF`. |
+
+Use one fresh UUID for the move. For example, with two transfers,
+a 512 MiB payload budget and 50 MiB/s of logical input, run
+
+```sh
+munarium-server originals copy --isolated yes --move "$move_id" \
+  --parallelism 2 --memory-bytes 536870912 --bytes-per-second 52428800
+munarium-server originals verify --isolated yes --move "$move_id" \
+  --parallelism 2 --memory-bytes 536870912 --bytes-per-second 52428800
+```
+
+The budget reserves two copies of each payload. Allow extra memory for
+runtime and transport buffers. The command spaces object starts by
+declared length. A single transfer can burst above that rate. Use the
+same ID and stores to resume. It reads both sides, checks byte counts
+and SHA-256 against the catalog, and skips matching bytes. Verification
+updates the catalog receipts without writing destination objects.
+It also lists the target to find unexpected keys. Each pass starts
+a fresh comparison. A failed process leaves its obligations in place.
+
+Check the exit status and final counts. A nonzero exit requires
+investigation. Denied originals remain at their old location. Retained
+held bytes must match. Pending uploads with bytes are included. An
+unspent grant without bytes is counted as unstaged. A spent grant
+without bytes, any unexpected object, inconsistent revision, backend
+mismatch or pending purge blocks verification. Reported errors omit
+filenames and contents.
+
+Even successful verification **does not authorize removal of the
+old store**. Before writing, the command records both locations in
+`original_move_locations`. Denial remains effective and legal holds
+still apply. Cleanup stays pending while a location is outstanding,
+including after an interrupted write. Keep the catalog and both stores
+until an authorized cleanup accounts for every location. This command
+offers no retirement or live switch. In particular, never change a
+cloud account or endpoint under a cloud index artifact store. That
+client reuses the source account. The rehearsal leaves the index
+configuration unchanged.
+
 ## Deleting data
 
 There is no delete API, deliberately. Physical removal of index data is the

@@ -38,6 +38,22 @@ pub struct PgEvidenceStore {
     pool: PgPool,
 }
 
+/// Make a second location visible to the operator before any byte deletion.
+/// A pending request is not proof of erasure and does not lift a hold.
+pub async fn move_purge_pending(pool: &sqlx::PgPool, tenant: &str, id: &str) -> Result<bool> {
+    let changed = sqlx::query(
+        "UPDATE original_move_locations
+        SET purge_requested_at=coalesce(purge_requested_at,now())
+        WHERE tenant_id=$1 AND kind='evidence' AND object_id=$2 AND retired_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(id)
+    .execute(pool)
+    .await
+    .map_err(storage_err)?;
+    Ok(changed.rows_affected() > 0)
+}
+
 impl PgEvidenceStore {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -431,6 +447,10 @@ impl EvidenceStore for PgEvidenceStore {
                 AND legal_hold = FALSE
                 AND expires_at IS NOT NULL
                 AND expires_at <= $1::timestamptz
+                AND NOT EXISTS (SELECT FROM original_move_locations m
+                    WHERE m.tenant_id=evidence_artifacts.tenant_id AND m.kind='evidence'
+                      AND m.object_id=evidence_artifacts.evidence_id AND m.retired_at IS NULL
+                      AND m.purge_requested_at IS NOT NULL)
               ORDER BY expires_at
               LIMIT $2"
         ))

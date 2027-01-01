@@ -22,6 +22,14 @@ munarium-server/src/mcp_store.rs prune_keys mcp_operations 1: removes expired ke
 munarium-server/src/mcp_store.rs record_opened_session mcp_operations 1: the invocation ID is one that Server created for this call
 munarium-server/src/mcp_store.rs record_outcome mcp_invocations 1: the ID is a primary key that Server created for this call
 munarium-server/src/mcp_store.rs record_outcome mcp_operations 1: the invocation ID is one that Server created for this call
+munarium-server/src/original_move.rs compare evidence_artifacts 1: offline originals comparison covers all tenants in the isolated catalog
+munarium-server/src/original_move.rs compare source_retention 1: offline originals comparison covers all tenants in the isolated catalog
+munarium-server/src/original_move/catalog.rs extra original_move_locations 1: offline originals comparison covers all tenants in the isolated catalog
+munarium-server/src/original_move/catalog.rs outstanding original_move_locations 1: offline originals comparison covers all tenants in the isolated catalog
+munarium-server/src/original_move/catalog.rs page evidence_artifacts 1: offline originals comparison covers all tenants in the isolated catalog
+munarium-server/src/original_move/catalog.rs page evidence_grants 1: offline originals comparison covers all tenants in the isolated catalog
+munarium-server/src/original_move/catalog.rs page source_retention 1: offline originals comparison covers all tenants in the isolated catalog
+munarium-server/src/original_move/catalog.rs page sources 1: offline originals comparison covers all tenants in the isolated catalog
 munarium-server/src/reports_api.rs usage_page sessions 1: joined on the tenant of the turns, in the other part of the statement
 munarium-server/src/scale_diagnostics.rs read_build_queue index_build_jobs 1: the operator metric counts all tenants, a tenant report passes its tenant
 munarium-server/src/state.rs open_platform platform_authority 1: a start asks whether any tenant is enrolled
@@ -48,6 +56,7 @@ munarium-store-pg/src/document_defaults/adoption.rs impact source_retention 2: j
 munarium-store-pg/src/document_defaults/adoption.rs impact sources 2: the preview for the database operator counts the sources of all tenants
 munarium-store-pg/src/document_defaults/adoption.rs snapshot index_build_jobs 1: the change for the whole Server waits for the running jobs of all tenants
 munarium-store-pg/src/evidence.rs purge_due evidence_artifacts 1: retention removes expired evidence of all tenants by age
+munarium-store-pg/src/evidence.rs purge_due original_move_locations 1: join pending cleanup by tenant and evidence ID across the retention sweep
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_jobs 2: a builder takes the next job of any tenant
 munarium-store-pg/src/jobs.rs claim_next_with_memory index_build_tenant_turns 1: joined on the tenant of each job
 munarium-store-pg/src/jobs.rs fail_expired_final_claims index_build_jobs 2: ends abandoned jobs of all tenants by age

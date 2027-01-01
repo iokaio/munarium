@@ -46,6 +46,8 @@
 pub mod artifacts;
 pub use artifacts::ObjectArtifactStore;
 
+pub mod move_target;
+
 use async_trait::async_trait;
 use munarium_core::sources::{
     SourceDigest, SourceHasher, SourceKey, SourceReadError, SourceReadResult, SourceReceiver,

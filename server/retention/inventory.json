@@ -1391,6 +1391,47 @@
         "src/munarium-store-pg/migrations/0132_document_dates.sql"
       ]
     },
+    "original_moves": {
+      "columns": {
+        "move_id": "uuid",
+        "source_identity": "text",
+        "target_identity": "text",
+        "marker": "uuid",
+        "initialized": "boolean",
+        "phase": "text",
+        "updated_at": "timestamptz"
+      },
+      "content": "Store identity hashes, installation marker and operator verification phase.",
+      "json_content": {},
+      "owner": "Storage operator and tenant retention owner.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0155_original_moves.sql"
+      ]
+    },
+    "original_move_locations": {
+      "columns": {
+        "move_id": "uuid",
+        "tenant_id": "text",
+        "kind": "text",
+        "object_id": "text",
+        "location": "text",
+        "path": "text",
+        "bytes_len": "bigint",
+        "sha256": "text",
+        "media_type": "text",
+        "verified_pass": "uuid",
+        "purge_requested_at": "timestamptz",
+        "retired_at": "timestamptz"
+      },
+      "content": "Tenant original and evidence paths, digest receipts and outstanding obligations at both stores.",
+      "json_content": {},
+      "owner": "Storage operator and tenant retention owner.",
+      "policy": "retained",
+      "origins": [
+        "src/munarium-store-pg/migrations/0155_original_moves.sql"
+      ]
+    },
     "source_blobs": {
       "columns": {
         "tenant_id": "text",
