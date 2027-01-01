@@ -212,12 +212,17 @@ fleet and database observations. That run needs a cluster.
 
 ## Diagnosing a crash-orphaned run
 
-Symptom: `GET /v1/runs/{run_id}` shows `state: "running"` with a stale
-newest `updated_at`, and no instance logs progress. What happened: the
-executing instance died; its connection dropped, so PostgreSQL released
-the advisory lock — the run is UNLOCKED but nothing auto-resumes it (by
-design: silent auto-resume of half-done index builds is how surprises
-ship). A pending `awaiting_approval` step can be approved through the existing
+If `GET /v1/runs/{run_id}` shows `state: "running"` with a stale
+`updated_at` and no instance logs progress, check whether the executor died.
+Normally the executor explicitly releases the advisory lock after its last
+checkpoint and before replying, including when it fails or pauses for approval.
+If unlock fails, the executor closes the detached connection and preserves
+the run result. In that case, or after a crash, PostgreSQL releases the lock
+when it detects the disconnect. Until then a second caller can still receive
+`run-locked`.
+
+Nothing automatically resumes the run. A pending `awaiting_approval` step
+can be approved through the existing
 approval endpoint. There is no general public resume endpoint: starting the
 runbook again creates a **new run**, not a continuation of the old run. Inspect
 persisted step details and actual index state before deciding how to proceed;

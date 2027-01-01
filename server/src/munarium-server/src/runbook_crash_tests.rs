@@ -4,10 +4,10 @@
 use super::*;
 use crate::crash_recovery::{available, harness, state};
 
-async fn acquire_released_run_lock(state: &AppState, tenant: &str, run: &str) -> RunLock {
-    // A completed API call or dead child has dropped its guard, but PostgreSQL
-    // may still be processing the socket close. Retry only that contention;
-    // database errors and a lock that remains held must still fail the test.
+async fn acquire_after_crash(state: &AppState, tenant: &str, run: &str) -> RunLock {
+    // Only a killed writer relies on disconnect. Count actual lock refusals
+    // so a stalled connection attempt is distinguishable from contention.
+    let mut refusals = 0;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             match acquire_run_lock(state, tenant, run).await {
@@ -15,6 +15,7 @@ async fn acquire_released_run_lock(state: &AppState, tenant: &str, run: &str) ->
                 Err(KernelError::InvalidInput(message))
                     if message.starts_with(crate::error::RUN_LOCKED_PREFIX) =>
                 {
+                    refusals += 1;
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
                 Err(error) => panic!("run lock acquisition failed: {error}"),
@@ -22,12 +23,14 @@ async fn acquire_released_run_lock(state: &AppState, tenant: &str, run: &str) ->
         }
     })
     .await
-    .expect("completed executor must release its run lock")
+    .unwrap_or_else(|_| {
+        panic!("timed out acquiring dead writer's run lock after {refusals} refusals")
+    })
 }
 
 async fn drop_run_lock_and_wait(state: &AppState, mut lock: RunLock) {
     let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut lock._conn)
+        .fetch_one(&mut lock.conn)
         .await
         .unwrap();
     drop(lock);
@@ -265,7 +268,7 @@ async fn work() {
         assert!(
             matches!(
                 acquire_run_lock(&state, &tenant, &run).await,
-                Err(KernelError::InvalidInput(_))
+                Err(KernelError::InvalidInput(s)) if s.starts_with(crate::error::RUN_LOCKED_PREFIX)
             ),
             "live executor owns the advisory lock"
         );
@@ -286,7 +289,11 @@ async fn work() {
     }
     let doc = load_runbook(&state, &tenant, "recovery@1").await.unwrap();
     let next = {
-        let lock = acquire_released_run_lock(&state, &tenant, &run).await;
+        let lock = if interrupted {
+            acquire_after_crash(&state, &tenant, &run).await
+        } else {
+            acquire_run_lock(&state, &tenant, &run).await.unwrap()
+        };
         let next = execute(&state, &tenant, &run, &doc, Some(&version), None)
             .await
             .unwrap();
@@ -473,6 +480,53 @@ async fn checkpoint_process_recovery_rollback_and_legacy() {
     }).await.expect("bounded checkpoint regression");
 }
 
+async fn assert_run_unlocked(state: &AppState, tenant: &str, run: &str) {
+    // Use a separate transaction so the check itself leaves no session lock.
+    let free: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1), hashtext($2))")
+            .bind(tenant)
+            .bind(run)
+            .fetch_one(pool(state).unwrap())
+            .await
+            .unwrap();
+    assert!(free, "run lock still held after the call returned");
+}
+
+#[tokio::test]
+async fn failed_run_releases_its_lock() {
+    if !available() {
+        return;
+    }
+    let tenant = format!("p08-failed-{}", uuid::Uuid::new_v4().simple());
+    let state = state(&tenant).await;
+    op_apply_runbook(&state, &tenant, BOOK).await.unwrap();
+    // With no sources the build fails after the run plan has committed.
+    let result = op_run_runbook(&state, &tenant, "recovery@1", None).await;
+    assert!(matches!(result, Err(KernelError::InvalidInput(s)) if s.contains("no sources bound")));
+    let run = run_id(&state, &tenant).await;
+    assert_run_unlocked(&state, &tenant, &run).await;
+    let status = op_get_run(&state, &tenant, &run).await.unwrap();
+    assert_eq!(status.state, "failed");
+    assert_eq!(status.steps[1].state, "failed");
+}
+
+#[tokio::test]
+async fn missing_approval_step_releases_its_lock() {
+    if !available() {
+        return;
+    }
+    let tenant = format!("p08-missing-{}", uuid::Uuid::new_v4().simple());
+    let state = state(&tenant).await;
+    let run = "missing-step";
+    sqlx::query("INSERT INTO runbook_runs (tenant_id,id,runbook_ref,state) VALUES ($1,$2,'recovery@1','running')")
+        .bind(&tenant).bind(run).execute(pool(&state).unwrap()).await.unwrap();
+    assert!(matches!(
+        op_approve_step(&state, &tenant, run, 0).await,
+        Err(KernelError::NotFound { kind: "step", .. })
+    ));
+    assert_run_unlocked(&state, &tenant, run).await;
+}
+
 #[tokio::test]
 async fn approval_process_recovery_two_instances() {
     if !available() {
@@ -493,15 +547,19 @@ async fn approval_process_recovery_two_instances() {
         op_apply_runbook(&first, &tenant, BOOK).await.unwrap();
         let (run, status) = op_run_runbook(&first, &tenant, "recovery@1", Some(&version)).await.unwrap();
         assert_eq!(status, "awaiting_approval");
-        let lock = acquire_released_run_lock(&first, &tenant, &run).await;
-        assert!(op_approve_step(&second, &tenant, &run, 3).await.is_err());
+        let lock = acquire_run_lock(&first, &tenant, &run).await.unwrap();
+        assert!(matches!(op_approve_step(&second, &tenant, &run, 3).await,
+            Err(KernelError::InvalidInput(s)) if s.starts_with(crate::error::RUN_LOCKED_PREFIX)));
         assert_eq!(op_get_run(&first, &tenant, &run).await.unwrap().steps[3].state, "awaiting_approval");
         drop_run_lock_and_wait(&first, lock).await;
         // Independent pools represent two replicas racing the same approval.
         let (a, b) = tokio::join!(op_approve_step(&first, &tenant, &run, 3), op_approve_step(&second, &tenant, &run, 3));
         assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+        assert_run_unlocked(&first, &tenant, &run).await;
         let before = store.head(&version).await.unwrap();
-        assert!(op_approve_step(&second, &tenant, &run, 3).await.is_err());
+        assert!(matches!(op_approve_step(&second, &tenant, &run, 3).await,
+            Err(KernelError::InvalidInput(s)) if s.contains("not awaiting_approval")));
+        assert_run_unlocked(&first, &tenant, &run).await;
         assert_eq!(store.head(&version).await.unwrap(), before);
         let running: i64 = sqlx::query_scalar("SELECT count(*) FROM claims WHERE tenant_id=$1 AND key='step-3-cutover-running'")
             .bind(&tenant).fetch_one(pool(&first).unwrap()).await.unwrap();

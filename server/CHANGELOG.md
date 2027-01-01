@@ -7,6 +7,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- Runbook starts and approvals now release the PostgreSQL run lock before
+  replying. An immediate approval no longer has to wait for PostgreSQL to
+  notice a closed connection. Concurrent executors still receive `run-locked`.
+
 - PostgreSQL deployments can [export audit metadata](docs/ops/audit-export.md)
   to HTTPS and OTLP receivers. Migration 0119 copies no history. Capture
   starts at registration. The index expires after 30 days. A receiver

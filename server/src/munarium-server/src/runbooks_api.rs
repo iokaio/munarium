@@ -865,18 +865,11 @@ pub async fn op_apply_runbook(state: &AppState, tenant: &str, yaml: &str) -> Res
     Ok(doc.runbook_ref())
 }
 
-/// Cross-instance execution lock for one run: a session advisory lock held
-/// on a DETACHED connection, so the lock's lifetime is the TCP connection's
-/// lifetime — a pooled connection can never be returned still holding it
-/// (the classic sqlx advisory-lock footgun). Dropping the guard closes the
-/// connection, which releases the lock. Crash story: the process dying
-/// drops the connection, Postgres releases the lock, and `execute` resumes
-/// from the first non-done step — recovery, not a hazard
-/// (docs/ops/clustering.md has the diagnosis walk). Cost: one real
-/// connection OUTSIDE the pool per in-flight run execution — bounded by
-/// concurrent runs, which are operator-initiated.
+/// One detached session per executing run. Even on cancellation, panic or
+/// unlock failure, the connection closes instead of returning to the pool
+/// with a lock. PostgreSQL releases it when it observes the disconnect.
 struct RunLock {
-    _conn: sqlx::postgres::PgConnection,
+    conn: sqlx::postgres::PgConnection,
 }
 
 async fn acquire_run_lock(state: &AppState, tenant: &str, run_id: &str) -> Result<RunLock> {
@@ -900,7 +893,31 @@ async fn acquire_run_lock(state: &AppState, tenant: &str, run_id: &str) -> Resul
             crate::error::RUN_LOCKED_PREFIX
         )));
     }
-    Ok(RunLock { _conn: conn })
+    Ok(RunLock { conn })
+}
+
+async fn with_run_lock<T>(
+    state: &AppState,
+    tenant: &str,
+    run_id: &str,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let mut lock = acquire_run_lock(state, tenant, run_id).await?;
+    // Wait for all checkpoints and the run summary, including failure paths.
+    // The next caller may arrive before PostgreSQL sees a closed socket.
+    let result = work.await;
+    let unlock =
+        sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock(hashtext($1), hashtext($2))")
+            .bind(tenant)
+            .bind(run_id)
+            .fetch_one(&mut lock.conn);
+    if !matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), unlock).await,
+        Ok(Ok(true))
+    ) {
+        tracing::warn!("could not confirm run lock release, closing the detached connection");
+    }
+    result
 }
 
 pub async fn op_run_runbook(
@@ -944,8 +961,13 @@ pub async fn op_run_runbook(
     tx.commit()
         .await
         .map_err(|e| KernelError::Storage(e.to_string()))?;
-    let _lock = acquire_run_lock(state, tenant, &run_id).await?;
-    let state_now = execute(state, tenant, &run_id, &doc, version_id, None).await?;
+    let state_now = with_run_lock(
+        state,
+        tenant,
+        &run_id,
+        execute(state, tenant, &run_id, &doc, version_id, None),
+    )
+    .await?;
     Ok((run_id, state_now))
 }
 
@@ -1020,40 +1042,42 @@ pub async fn op_approve_step(
     })?;
     // Validate approval state while holding the same lock as execution. A
     // concurrent approval may have completed while this caller was arriving.
-    let _lock = acquire_run_lock(state, tenant, run_id).await?;
-    let current: Option<(String,)> = sqlx::query_as(
-        "SELECT state FROM runbook_steps WHERE tenant_id = $1 AND run_id = $2 AND ordinal = $3",
-    )
-    .bind(tenant)
-    .bind(run_id)
-    .bind(stored_ordinal)
-    .fetch_optional(pool(state)?)
-    .await
-    .map_err(|e| KernelError::Storage(e.to_string()))?;
-    match current {
-        Some((s,)) if s == "awaiting_approval" => {}
-        Some((s,)) => {
-            return Err(KernelError::InvalidInput(format!(
-                "step {ordinal} is '{s}', not awaiting_approval"
-            )))
+    with_run_lock(state, tenant, run_id, async {
+        let current: Option<(String,)> = sqlx::query_as(
+            "SELECT state FROM runbook_steps WHERE tenant_id = $1 AND run_id = $2 AND ordinal = $3",
+        )
+        .bind(tenant)
+        .bind(run_id)
+        .bind(stored_ordinal)
+        .fetch_optional(pool(state)?)
+        .await
+        .map_err(|e| KernelError::Storage(e.to_string()))?;
+        match current {
+            Some((s,)) if s == "awaiting_approval" => {}
+            Some((s,)) => {
+                return Err(KernelError::InvalidInput(format!(
+                    "step {ordinal} is '{s}', not awaiting_approval"
+                )))
+            }
+            None => {
+                return Err(KernelError::NotFound {
+                    kind: "step",
+                    id: ordinal.to_string(),
+                })
+            }
         }
-        None => {
-            return Err(KernelError::NotFound {
-                kind: "step",
-                id: ordinal.to_string(),
-            })
-        }
-    }
-    let doc = load_runbook(state, tenant, &runbook_ref).await?;
-    set_run_state(state, tenant, run_id, "running").await?;
-    execute(
-        state,
-        tenant,
-        run_id,
-        &doc,
-        version_id.as_deref(),
-        Some(ordinal),
-    )
+        let doc = load_runbook(state, tenant, &runbook_ref).await?;
+        set_run_state(state, tenant, run_id, "running").await?;
+        execute(
+            state,
+            tenant,
+            run_id,
+            &doc,
+            version_id.as_deref(),
+            Some(ordinal),
+        )
+        .await
+    })
     .await
 }
 
