@@ -13,6 +13,34 @@ pub const PROTOCOL_VERSION: u32 = 2;
 pub const TICKET_LIFETIME_MS: u32 = 750;
 pub const READY_LIFETIME_MS: u32 = 1000;
 
+/// Minimum reservations per active run, after the supervisor's own reserves.
+/// The worker can charge more and remains the sole judge of available room.
+pub const STANDARD_RESERVATION_BYTES: u64 = 320 << 20;
+pub const STANDARD_MIN_MILLICORES: u64 = 500;
+pub const LARGE_RESERVATION_BYTES: u64 = 1344 << 20;
+pub const LARGE_MIN_MILLICORES: u64 = 1000;
+
+impl v2::Capacity {
+    /// Backlog protection only. Subtracting reservations here would charge
+    /// bound runs twice. A quarantined worker can report a newly reduced
+    /// budget below its current usage but cannot make a Pull.
+    pub fn unsealed_limit(&self) -> Result<i64, Failure> {
+        let places = (self.usable_bytes / STANDARD_RESERVATION_BYTES)
+            .min(self.usable_millicores / STANDARD_MIN_MILLICORES);
+        if self.quarantined
+            || self.draining
+            || self.reserved_bytes > self.usable_bytes
+            || self.reserved_millicores > self.usable_millicores
+            || self.usable_bytes > i64::MAX as u64
+            || self.usable_millicores > i64::MAX as u64
+            || places == 0
+        {
+            return Err(incompatible());
+        }
+        i64::try_from(places * 2).map_err(|_| incompatible())
+    }
+}
+
 fn id(bytes: &[u8]) -> bool {
     bytes.len() == 16 && bytes.iter().any(|&b| b != 0)
 }

@@ -8,6 +8,44 @@ use munarium_compute_wire::{
 use prost::Message;
 use sha2::{Digest, Sha256};
 
+#[test]
+fn backlog_is_based_on_both_total_budgets_and_never_authorizes_a_run() {
+    let mut c = Capacity {
+        usable_bytes: 3 * queue::STANDARD_RESERVATION_BYTES,
+        reserved_bytes: queue::STANDARD_RESERVATION_BYTES,
+        usable_millicores: 2 * queue::STANDARD_MIN_MILLICORES,
+        reserved_millicores: queue::STANDARD_MIN_MILLICORES,
+        ..Capacity::default()
+    };
+    assert_eq!(c.unsealed_limit(), Ok(4));
+    c.usable_bytes = queue::STANDARD_RESERVATION_BYTES;
+    assert_eq!(c.unsealed_limit(), Ok(2));
+    c.reserved_bytes = 0;
+    c.reserved_millicores = 0;
+    let mut bad = c;
+    bad.quarantined = true;
+    assert!(bad.unsealed_limit().is_err());
+    bad = c;
+    bad.draining = true;
+    assert!(bad.unsealed_limit().is_err());
+    for value in [c.usable_bytes - 1, u64::MAX] {
+        bad = c;
+        bad.usable_bytes = value;
+        assert!(bad.unsealed_limit().is_err());
+    }
+    for value in [queue::STANDARD_MIN_MILLICORES - 1, u64::MAX] {
+        bad = c;
+        bad.usable_millicores = value;
+        assert!(bad.unsealed_limit().is_err());
+    }
+    bad = c;
+    bad.reserved_bytes = c.usable_bytes + 1;
+    assert!(bad.unsealed_limit().is_err());
+    bad = c;
+    bad.reserved_millicores = c.usable_millicores + 1;
+    assert!(bad.unsealed_limit().is_err());
+}
+
 fn hello() -> Hello {
     Hello {
         protocol_version: 2,
