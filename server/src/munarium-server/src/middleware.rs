@@ -1523,6 +1523,61 @@ mod tests {
 
     #[tokio::test]
     #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn audit_bodies_unrepresentable_in_jsonb() {
+        let (_db, cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        let state = AppState::new(cfg).await.unwrap();
+        let app = Router::new()
+            .route(
+                "/v1/sessions/{id}/turns",
+                axum::routing::post(|body: bytes::Bytes| async move { body }),
+            )
+            .layer(axum::middleware::from_fn_with_state(state.clone(), capture));
+        let bodies: [&'static [u8]; 3] = [
+            br#"{"text":"before"}"#,
+            br#"{"text":["a\u0000b"]}"#,
+            br#"{"text":"\\u0000"}"#,
+        ];
+        let send = |body| {
+            app.clone().oneshot(
+                axum::http::Request::post("/v1/sessions/check/turns")
+                    .header("x-munarium-uid", "capture-test")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        let (a, b, c) = tokio::join!(send(bodies[0]), send(bodies[1]), send(bodies[2]));
+        for (i, result) in [a, b, c].into_iter().enumerate() {
+            let reply = result.unwrap();
+            assert_eq!(reply.status(), 200);
+            let id = reply.headers()["x-munarium-request-id"]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let bytes = axum::body::to_bytes(reply.into_body(), 1024).await.unwrap();
+            assert_eq!(bytes.as_ref(), bodies[i]);
+            let (request, response): (serde_json::Value,serde_json::Value) = sqlx::query_as(
+                "SELECT request,response FROM interactions WHERE uid='capture-test' AND request_id=$1 AND status=200",
+            ).bind(id).fetch_one(state.pg_pool().unwrap()).await.unwrap();
+            let expected = if i == 1 {
+                serde_json::json!({"sha256": crate::state::request_hash(bodies[i]), "bytes_len":bodies[i].len()})
+            } else {
+                serde_json::from_slice(bodies[i]).unwrap()
+            };
+            assert_eq!(request, expected);
+            assert_eq!(response, expected);
+        }
+        let key = br#"{"\u0000":1}"#;
+        assert_eq!(
+            interactions::body_json(key, 1024).unwrap()["sha256"],
+            crate::state::request_hash(key)
+        );
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
     async fn rest_commits_audit_before_reply_and_admits_before_effect() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let (_db, cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()

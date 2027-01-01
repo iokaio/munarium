@@ -18,6 +18,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
+// Check decoded strings, including object keys. A literal backslash in
+// the original JSON can otherwise look like a character escape.
+fn fits_jsonb(v: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match v {
+        Value::String(text) => !text.contains('\0'),
+        Value::Array(items) => items.iter().all(fits_jsonb),
+        Value::Object(fields) => fields
+            .iter()
+            .all(|(key, item)| !key.contains('\0') && fits_jsonb(item)),
+        _ => true,
+    }
+}
+
 /// Body capture cap comes from MUNARIUM_INTERACTION_BODY_MAX; bodies above it
 /// (or non-JSON bodies) are stored as a {sha256, bytes_len} summary.
 pub fn body_json(body: &[u8], cap: usize) -> Option<serde_json::Value> {
@@ -26,7 +40,9 @@ pub fn body_json(body: &[u8], cap: usize) -> Option<serde_json::Value> {
     }
     if body.len() <= cap {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) {
-            return Some(v);
+            if fits_jsonb(&v) {
+                return Some(v);
+            }
         }
     }
     Some(json!({
@@ -315,22 +331,29 @@ pub fn spawn_writer(
                 !expired
             });
             if rows.is_empty(){continue}
-            let result = persist(pool,&instance_id,&rows,&available).await;
-            let isolate=rows.len()>1 && result.is_err();
-            for mut item in rows.drain(..) {
-                let ok=if isolate {
-                    persist(pool,&instance_id,std::slice::from_ref(&item),&available).await.is_ok()
-                } else {result.is_ok()};
-                if !ok {
-                    metrics.export.loss(&item.row.tenant_id,true);
-                    metrics.inc("munarium_interactions_insert_failures_total",String::new());
-                    tracing::warn!(event.name = crate::logging::AUDIT_WRITE, "interaction write unconfirmed");
+            // A rejected statement rolls back the whole group. Keep each
+            // good half together and acknowledge in submission order.
+            let mut later = Vec::new();
+            loop {
+                let ok = persist(pool, &instance_id, &rows, &available).await.is_ok();
+                if !ok && rows.len() > 1 {
+                    later.push(rows.split_off(rows.len() / 2));
+                    continue;
                 }
-                if ok || !rx.is_closed() { outstanding.fetch_sub(1,Ordering::Relaxed); }
-                if let Some(done)=item.done.take(){
-                    drop(item);
-                    let _=done.send(ok);
+                for mut item in rows.drain(..) {
+                    if !ok {
+                        metrics.export.loss(&item.row.tenant_id,true);
+                        metrics.inc("munarium_interactions_insert_failures_total",String::new());
+                        tracing::warn!(event.name = crate::logging::AUDIT_WRITE, "interaction write unconfirmed");
+                    }
+                    if ok || !rx.is_closed() { outstanding.fetch_sub(1,Ordering::Relaxed); }
+                    if let Some(done)=item.done.take(){
+                        drop(item);
+                        let _=done.send(ok);
+                    }
                 }
+                let Some(next) = later.pop() else { break };
+                rows = next;
             }
         }
     });
@@ -346,7 +369,7 @@ pub fn spawn_writer(
 
 // Ambiguous connection loss must never mint a second identity. No connection
 // is checked out while backing off. A rejected statement with a definite
-// data error can instead be retried one row at a time.
+// data error is split by the writer.
 async fn persist(
     pool: &sqlx::PgPool,
     instance: &str,
@@ -495,7 +518,9 @@ async fn interaction_writer_batches_ready_rows_before_shutdown() {
     let mut invalid = row(100);
     invalid.uid.push('\0');
     record(&state, invalid);
-    record(&state, row(101));
+    for n in 101..108 {
+        record(&state, row(n));
+    }
     drained().await;
     assert_eq!(
         state
@@ -512,6 +537,14 @@ async fn interaction_writer_batches_ready_rows_before_shutdown() {
         .unwrap(),
         1
     );
+    let groups: Vec<i64> = sqlx::query_scalar(
+        "SELECT count(*) FROM interactions WHERE tenant_id='batch' AND request_id IN
+         ('r101','r102','r103','r104','r105','r106','r107') GROUP BY xmin::text ORDER BY count(*)",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(groups, [1, 2, 4]);
     state.interactions_tx.flush(&state.metrics).await;
     assert_eq!(
         state
