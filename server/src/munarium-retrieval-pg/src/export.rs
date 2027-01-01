@@ -104,7 +104,7 @@ impl PgRetrieval {
                 "v.embedding",
                 format!(
                     "LEFT JOIN {table} v
-                       ON v.tenant_id = c.tenant_id AND v.collection_id = c.collection_id
+                       ON v.tenant_id = $1 AND v.collection_id = c.collection_id
                       AND v.index_version_id = c.index_version_id AND v.chunk_id = c.chunk_id"
                 ),
             ),
