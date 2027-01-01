@@ -557,8 +557,16 @@ pub async fn capture(
         let span = tracing::info_span!("http", %request_id, tenant_id = tenant.as_deref(), method = %http_method, path = %route);
         let call = next.run(req).instrument(span);
         let response = match upload {
-            Some(upload) => upload.run(call).await,
-            None => call.await,
+            Some(upload) => Some(upload.run(call).await),
+            None if read => interactions::client::read(call).await,
+            None => Some(call.await),
+        };
+        let response = if interactions::client::cancelled() {
+            axum::http::StatusCode::from_u16(499)
+                .unwrap_or(axum::http::StatusCode::REQUEST_TIMEOUT)
+                .into_response()
+        } else {
+            response.unwrap_or_else(|| audit_failure(read))
         };
         let cap = state.config.interaction_body_max;
 
@@ -737,9 +745,22 @@ pub async fn capture(
     };
     if durable {
         // The task owns admission and capture even after a client disconnect.
-        tokio::spawn(dispatch_task(dispatch))
+        let (client, watcher) = interactions::client::channel();
+        let response = tokio::spawn(dispatch_task(watcher.scope(dispatch)))
             .await
-            .unwrap_or_else(|_| audit_failure(read))
+            .unwrap_or_else(|_| audit_failure(read));
+        if is_event_stream(&response) {
+            use tokio_stream::StreamExt;
+            // Keep the client alive for the lifetime of the returned body.
+            response.map(|body| {
+                Body::from_stream(body.into_data_stream().map(move |chunk| {
+                    let _ = &client;
+                    chunk
+                }))
+            })
+        } else {
+            response
+        }
     } else {
         dispatch.await
     }
@@ -1241,8 +1262,15 @@ where
                 let _admission = _permit;
                 let call = inner.call(req).instrument(span);
                 let response = match upload {
-                    Some(upload) => upload.run(call).await?,
-                    None => call.await?,
+                    Some(upload) => Some(upload.run(call).await?),
+                    None if read => interactions::client::read(call).await.transpose()?,
+                    None => Some(call.await?),
+                };
+                let response = if interactions::client::cancelled() {
+                    tonic::Status::cancelled("client disconnected").into_http()
+                } else {
+                    response
+                        .unwrap_or_else(|| tonic::Status::internal("missing response").into_http())
                 };
                 // Session/runbook attribution rides the response extensions —
                 // the same channel the REST handlers use (the gRPC session
@@ -1304,7 +1332,8 @@ where
                 Ok(axum::http::Response::from_parts(parts, body))
             };
             if durable {
-                tokio::spawn(dispatch_task(dispatch))
+                let (_client, watcher) = interactions::client::channel();
+                tokio::spawn(dispatch_task(watcher.scope(dispatch)))
                     .await
                     .unwrap_or_else(|_| Ok(grpc_audit_failure(read).into_http()))
             } else {

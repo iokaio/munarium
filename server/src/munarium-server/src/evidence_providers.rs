@@ -324,6 +324,20 @@ impl EvidenceProvider for MatrixProvider {
     /// property that makes SQL injection structurally impossible here rather
     /// than merely defended against.
     async fn fetch(&self, layer: &EvidenceLayer, intent: &QueryIntent) -> Result<EvidenceBlock> {
+        // Wait only as long as the requesting client. Dropping the
+        // HTTP future also cancels an in-progress response body.
+        crate::interactions::client::read(self.fetch_matrix(layer, intent))
+            .await
+            .ok_or_else(|| KernelError::Storage("Matrix request cancelled".into()))?
+    }
+}
+
+impl MatrixProvider {
+    async fn fetch_matrix(
+        &self,
+        layer: &EvidenceLayer,
+        intent: &QueryIntent,
+    ) -> Result<EvidenceBlock> {
         let Some((view_name, view)) = layer.sources.iter().find_map(|s| {
             s.strip_prefix("matrix:")
                 .and_then(|v| self.views.get(v).map(|b| (v, b)))
@@ -1253,6 +1267,102 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[cfg_attr(not(munarium_test_database), ignore = "PostgreSQL required")]
+    async fn disconnect_cancels_matrix_wait_and_commits_one_outcome() {
+        use tokio::io::AsyncReadExt;
+        use tower::ServiceExt;
+        let (_db, cfg) = crate::datastore_jobs::drain_tests::isolated_postgres()
+            .await
+            .unwrap();
+        let state = crate::AppState::new(cfg).await.unwrap();
+        let memory = || {
+            (
+                state.memory.current.load(Ordering::Relaxed),
+                state.audit_memory.current.load(Ordering::Relaxed),
+            )
+        };
+        let baseline = memory();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = Arc::new(MatrixProvider {
+            memory: state.memory.clone(),
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            token: None,
+            auth: test_auth(),
+            views: test_views(),
+            breaker: Arc::new(CircuitBreaker::default()),
+            metrics: state.metrics.clone(),
+        });
+        let handler = move || async move {
+            let layer = EvidenceLayer {
+                name: "register".into(),
+                sources: vec!["matrix:revenue_by_region".into()],
+                requirement: munarium_core::hierarchy::LayerRequirement::Required,
+                role: munarium_core::hierarchy::AnswerRole::Controlling,
+                context_char_budget: None,
+                preserve_complete_result: false,
+                deadline_ms: Some(60000),
+            };
+            let intent = QueryIntent {
+                question: "q".into(),
+                kind: None,
+                explicit: true,
+                selections: Default::default(),
+            };
+            let _ = provider.fetch(&layer, &intent).await;
+            "finished"
+        };
+        let app = axum::Router::new()
+            .route("/v1/sessions/{id}/turns", axum::routing::post(handler))
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                crate::middleware::capture,
+            ));
+        let request = axum::http::Request::post("/v1/sessions/ses-test/turns")
+            .header("content-type", "application/json")
+            .header("x-munarium-uid", "matrix-reader")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        let mut pending = tokio::spawn(app.oneshot(request));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (mut socket, _) = tokio::select! {
+                result=&mut pending=>panic!("dispatch ended before Matrix with {}",result.unwrap().unwrap().status()),
+                accepted=listener.accept()=>accepted.unwrap(),
+            };
+            let mut buf = [0u8; 2048];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            pending.abort();
+            let _ = pending.await;
+            loop {
+                match socket.read(&mut buf).await {
+                    Ok(0) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+                    Err(e) => panic!("Matrix socket: {e}"),
+                    Ok(_) => {}
+                }
+            }
+            while memory() != baseline
+                || state
+                    .admission
+                    .rest
+                    .usage()
+                    .iter()
+                    .any(|(_, _, used)| *used != 0)
+            {
+                tokio::task::yield_now().await;
+            }
+            let rows: Vec<Option<i32>> = sqlx::query_scalar(
+                "SELECT status FROM audit_interactions WHERE uid='matrix-reader'",
+            )
+            .fetch_all(state.pg_pool().unwrap())
+            .await
+            .unwrap();
+            assert_eq!(rows, vec![Some(499)]);
+        })
+        .await
+        .unwrap();
+    }
     #[tokio::test]
     async fn an_open_circuit_refuses_without_a_call() {
         let breaker = Arc::new(CircuitBreaker::new(1, Duration::from_secs(60)));

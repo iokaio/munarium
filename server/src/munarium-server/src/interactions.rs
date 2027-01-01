@@ -6,6 +6,7 @@
 //! Other callers still use best-effort enqueue until their adapters migrate.
 //! The memory store logs and discards records.
 
+pub(crate) mod client;
 mod durable;
 mod refusals;
 pub(crate) use durable::{unavailable, writer_space, Ticket};
@@ -365,8 +366,10 @@ async fn persist(
                 return Err(e);
             }
             Err(e) if rows.iter().all(|r| r.done.is_none()) => return Err(e),
-            Err(e) if matches!(&e,sqlx::Error::Database(d) if d.code().is_some_and(|c| c.starts_with("42"))) => {
-                return Err(e)
+            Err(e) if matches!(&e,sqlx::Error::Database(d) if d.code().is_some_and(|c| c.starts_with("42"))) =>
+            {
+                online.store(true, Ordering::Release);
+                return Err(e);
             }
             Err(_) => {
                 if online.swap(false, Ordering::AcqRel) {

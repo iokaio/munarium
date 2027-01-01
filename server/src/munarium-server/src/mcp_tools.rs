@@ -1320,6 +1320,11 @@ impl<'a> Record<'a> {
         status: i32,
         session_id: Option<String>,
     ) -> bool {
+        let status = if crate::interactions::client::cancelled() {
+            499
+        } else {
+            status
+        };
         let row = self.row(invocation_id, status, session_id);
         let ticket = self.audit.lock().unwrap_or_else(|e| e.into_inner()).take();
         match ticket {
@@ -1368,8 +1373,9 @@ pub async fn call(
     {
         let (service, caller, set) = (service.clone(), caller.clone(), set.clone());
         let (rpc_id, request_id, params) = (rpc_id.clone(), request_id.to_owned(), params.clone());
+        let (_client, watcher) = crate::interactions::client::for_tool();
         return tokio::spawn(munarium_providers::request_context::inherit(
-            crate::limit_notice::inherit(async move {
+            crate::limit_notice::inherit(watcher.scope(async move {
                 crate::mcp_set_policy::scope(
                     &set,
                     &caller.access.tenant_id,
@@ -1384,7 +1390,7 @@ pub async fn call(
                     ),
                 )
                 .await
-            }),
+            })),
         ))
         .await
         .unwrap_or_else(|_| Ok(withheld()));
@@ -1876,9 +1882,15 @@ async fn execute(
         .and_then(Value::as_str)
         .map(String::from);
     let dispatch = dispatch_action(service, caller, invocation_id, plan, args, &mut session);
-    let outcome = tokio::time::timeout_at(deadline, dispatch)
-        .await
-        .unwrap_or(Dispatched::Unknown);
+    let execution = tokio::time::timeout_at(deadline, dispatch);
+    let outcome = if spec.read_only && !spec.paid {
+        crate::interactions::client::read(execution)
+            .await
+            .and_then(Result::ok)
+    } else {
+        execution.await.ok()
+    }
+    .unwrap_or(Dispatched::Unknown);
     finish_execution(state, spec, invocation_id, keyed, session, outcome, rec).await
 }
 
