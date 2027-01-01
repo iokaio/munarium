@@ -6,6 +6,7 @@ use crate::config::Device;
 use crate::metrics::Metrics;
 use std::sync::Weak;
 mod batch;
+mod turns;
 use crate::manifest::{self, ArtifactError, Expected};
 use batch::Request;
 use ort::{environment::Environment, session::Session, value::Tensor};
@@ -98,6 +99,7 @@ pub(crate) struct Gte {
     identity: ServedIdentity,
     tokenizer: Tokenizer,
     model: Mutex<Session>,
+    turns: turns::Turns,
     pad: Option<i64>,
 }
 
@@ -206,6 +208,7 @@ impl Gte {
         directory: &Path,
         digest: &[u8; 32],
         limits: &crate::Limits,
+        threads: usize,
         embedding: bool,
         device: Device,
     ) -> Result<Self, ArtifactError> {
@@ -252,7 +255,11 @@ impl Gte {
         }
         let tokenizer = parse_tokenizer(&verified.take("tokenizer.json")?)?;
         let data = verified.take(onnx)?;
-        let builder = Session::builder(environment()?).map_err(|_| ArtifactError::LoadFailed)?;
+        let builder = Session::builder(environment()?)
+            .map_err(|_| ArtifactError::LoadFailed)?
+            .with_intra_threads(threads)
+            .map_err(|_| ArtifactError::LoadFailed)?;
+        startup_line!("Lens {stage} model threads {threads}");
         #[cfg(feature = "cuda")]
         let builder = if device == Device::Cuda {
             builder
@@ -292,6 +299,7 @@ impl Gte {
         };
         Ok(Self {
             pad,
+            turns: turns::Turns::default(),
             identity: ServedIdentity {
                 model: verified.served_model,
                 backend: "gte",
@@ -326,16 +334,27 @@ impl EmbeddingBackend for Gte {
     fn embed(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>, BackendError> {
         self.vectors(inputs, None)
     }
-    fn embed_request(
+    fn prepare_inputs(
         &self,
         inputs: &[String],
+        limits: &crate::Limits,
+    ) -> Result<crate::backend::Prepared, crate::Refusal> {
+        batch::prepare(inputs, limits, |input| self.encode(input, None))
+    }
+    fn embed_request(
+        &self,
+        _inputs: &[String],
+        prepared: crate::backend::Prepared,
         caller: &Weak<()>,
         metrics: &Metrics,
         limit: usize,
     ) -> Result<Vec<Vec<f32>>, BackendError> {
-        self.vectors(
-            inputs,
+        batch::execute(
+            &self.model,
+            self.pad,
+            &prepared.rows,
             Some(Request {
+                turns: Some(&self.turns),
                 caller,
                 metrics,
                 limit,
@@ -353,18 +372,29 @@ impl RerankingBackend for Gte {
     fn score(&self, q: &str, docs: &[String]) -> Result<Vec<f32>, BackendError> {
         self.scores(q, docs, None)
     }
-    fn score_request(
+    fn prepare_pairs(
         &self,
         q: &str,
         docs: &[String],
+        limits: &crate::Limits,
+    ) -> Result<crate::backend::Prepared, crate::Refusal> {
+        batch::prepare(docs, limits, |doc| self.encode(q, Some(doc)))
+    }
+    fn score_request(
+        &self,
+        _q: &str,
+        _docs: &[String],
+        prepared: crate::backend::Prepared,
         caller: &Weak<()>,
         metrics: &Metrics,
         limit: usize,
     ) -> Result<Vec<f32>, BackendError> {
-        self.scores(
-            q,
-            docs,
+        batch::execute(
+            &self.model,
+            self.pad,
+            &prepared.rows,
             Some(Request {
+                turns: Some(&self.turns),
                 caller,
                 metrics,
                 limit,
@@ -458,6 +488,7 @@ mod tests {
             Path::new("not-used"),
             &[0; 32],
             &crate::Limits::default(),
+            1,
             true,
             Device::Cpu,
         );
@@ -504,6 +535,7 @@ mod tests {
                 },
                 tokenizer,
                 pad: None,
+                turns: turns::Turns::default(),
                 model: Mutex::new(model),
             };
             let config = std::fs::read(directory.join("config.json")).unwrap();
@@ -566,6 +598,7 @@ mod tests {
             &embedding,
             &manifest::sha256(&manifest),
             &crate::Limits::default(),
+            1,
             true,
             Device::Cpu,
         )
@@ -587,6 +620,7 @@ mod tests {
             &reranker,
             &manifest::sha256(&manifest),
             &crate::Limits::default(),
+            1,
             false,
             Device::Cpu,
         )

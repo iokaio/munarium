@@ -112,6 +112,8 @@ pub struct Config {
     pub reranking: StageBackend,
     /// Requested execution device.
     pub device: Device,
+    /// Processor threads available to each configured model session.
+    pub model_threads: usize,
     /// Dimension of the reference embedding backend.
     pub reference_dimensions: usize,
     /// Artifacts of a model-backed embedding stage.
@@ -133,6 +135,7 @@ impl Default for Config {
             embedding: StageBackend::Disabled,
             reranking: StageBackend::Disabled,
             device: Device::Auto,
+            model_threads: 1,
             reference_dimensions: 1024,
             embedding_artifacts: None,
             reranking_artifacts: None,
@@ -385,7 +388,20 @@ impl Config {
         };
         let embedding = backend(&default_backend, "LENS_EMBEDDING_BACKEND")?;
         let reranking = backend(&default_backend, "LENS_RERANKING_BACKEND")?;
+        let sessions = [embedding, reranking]
+            .into_iter()
+            .filter(|s| is_model_backed(*s))
+            .count();
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
         Ok(Self {
+            model_threads: number(
+                &get,
+                "LENS_MODEL_THREADS",
+                1,
+                1024,
+                "an integer from 1 to 1024",
+                threads.checked_div(sessions).unwrap_or(1).clamp(1, 1024),
+            )?,
             // The range check above keeps the port within u16.
             listen: SocketAddr::new(host, port as u16),
             tls,
@@ -491,6 +507,23 @@ mod tests {
         let mut pairs = pairs.to_vec();
         pairs.push(("LENS_TLS", "disabled"));
         lookup_exact(&pairs)
+    }
+
+    #[test]
+    fn model_threads_are_positive_and_bounded() {
+        assert!(lookup(&[]).unwrap().model_threads >= 1);
+        assert_eq!(
+            lookup(&[("LENS_MODEL_THREADS", "3")])
+                .unwrap()
+                .model_threads,
+            3
+        );
+        for n in ["0", "1025"] {
+            assert_eq!(
+                lookup(&[("LENS_MODEL_THREADS", n)]).unwrap_err().variable,
+                "LENS_MODEL_THREADS"
+            );
+        }
     }
 
     #[test]

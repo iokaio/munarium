@@ -155,6 +155,11 @@ with JSON bodies. The first failed check determines the response.
 | 10 | 503 `overloaded` with `Retry-After: 1` | No execution slot and the bounded queue is full, or the queue wait exceeded its timeout. Refused before dispatch. |
 | 11 | 500 `inference_failed` or 503 `inference_unavailable` | During execution, an unavailable backend gives 503. A panic, wrong count, wrong dimension or non-finite value gives 500. No partial result is sent. |
 
+After the item count check, a request can wait up to the queue timeout for
+a tokenizer. If that wait expires, Lens returns 503 `overloaded` with
+`Retry-After: 1` before it can check the token limits. Once tokenized,
+the execution queue has its own wait of up to the same duration.
+
 Wait for readiness to change before retrying either form of `inference_unavailable`.
 
 Example with more than one failure: a request naming another model with too

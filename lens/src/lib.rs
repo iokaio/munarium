@@ -188,6 +188,7 @@ fn load_gte(config: &Config, embedding: bool, device: Device) -> Option<Arc<gte:
         &artifacts.directory,
         &artifacts.manifest_sha256,
         &config.limits,
+        config.model_threads,
         embedding,
         device,
     )
@@ -239,8 +240,6 @@ impl AppState {
         }
         #[cfg(feature = "gte")]
         let load_selected_gte = |embedding| load_gte(config, embedding, selected_device);
-        let admission =
-            || Admission::new(limits.max_in_flight, limits.max_queue, limits.queue_timeout);
         let embedding: Option<Arc<dyn EmbeddingBackend>> = match config.embedding {
             StageBackend::Disabled => None,
             StageBackend::Reference => Some(Arc::new(reference::ReferenceEmbedding::new(
@@ -252,8 +251,8 @@ impl AppState {
         let embedding = match (config.embedding, embedding) {
             (StageBackend::Disabled, _) => StageState::Disabled,
             (_, Some(backend)) if probe_embedding(backend.as_ref()) => StageState::Ready {
+                admission: Admission::for_stage(&limits, backend.identity().retrieval_model),
                 backend,
-                admission: admission(),
             },
             _ => StageState::Failed,
         };
@@ -266,8 +265,8 @@ impl AppState {
         let reranking = match (config.reranking, reranking) {
             (StageBackend::Disabled, _) => StageState::Disabled,
             (_, Some(backend)) if probe_reranking(backend.as_ref()) => StageState::Ready {
+                admission: Admission::for_stage(&limits, false),
                 backend,
-                admission: admission(),
             },
             _ => StageState::Failed,
         };
@@ -490,19 +489,25 @@ async fn embed(
     if request.input.len() > state.limits.max_items {
         return problem(StatusCode::PAYLOAD_TOO_LARGE, "too_many_items", Some(stage));
     }
-    let counts: Vec<usize> = request
-        .input
-        .iter()
-        .map(|input| backend.count_tokens(input))
-        .collect();
-    let total = match check_tokens(&counts, &state.limits) {
-        Ok(total) => total,
+    let count = request.input.len();
+    let tokenizer = Arc::clone(backend);
+    let limits = state.limits.clone();
+    let (request, prepared) = match admission
+        .prepare(count, move || {
+            let result = tokenizer.prepare_inputs(&request.input, &limits);
+            (request, result)
+        })
+        .await
+    {
+        Ok((request, Ok(prepared))) => (request, prepared),
+        Ok((_, Err(refusal))) => return refuse(refusal, stage),
+        Err((_, "overloaded")) => return overloaded(stage),
         Err(refusal) => return refuse(refusal, stage),
     };
-    let Ok(permit) = admission.admit().await else {
+    let total = prepared.total;
+    let Ok(permit) = admission.admit_for(count).await else {
         return overloaded(stage);
     };
-    let count = request.input.len();
     let metrics = Arc::clone(&admission.metrics);
     let worker = Arc::clone(backend);
     let limit = state.limits.max_call_tokens;
@@ -513,7 +518,7 @@ async fn embed(
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         metrics.execute(count, total, || {
-            worker.embed_request(&request.input, &caller, &metrics, limit)
+            worker.embed_request(&request.input, prepared, &caller, &metrics, limit)
         })
     })
     .await;
@@ -570,19 +575,25 @@ async fn rerank(
     if request.documents.len() > state.limits.max_items {
         return problem(StatusCode::PAYLOAD_TOO_LARGE, "too_many_items", Some(stage));
     }
-    let counts: Vec<usize> = request
-        .documents
-        .iter()
-        .map(|document| backend.count_pair_tokens(&request.query, document))
-        .collect();
-    let total = match check_tokens(&counts, &state.limits) {
-        Ok(total) => total,
+    let count = request.documents.len();
+    let tokenizer = Arc::clone(backend);
+    let limits = state.limits.clone();
+    let (request, prepared) = match admission
+        .prepare(count, move || {
+            let result = tokenizer.prepare_pairs(&request.query, &request.documents, &limits);
+            (request, result)
+        })
+        .await
+    {
+        Ok((request, Ok(prepared))) => (request, prepared),
+        Ok((_, Err(refusal))) => return refuse(refusal, stage),
+        Err((_, "overloaded")) => return overloaded(stage),
         Err(refusal) => return refuse(refusal, stage),
     };
-    let Ok(permit) = admission.admit().await else {
+    let total = prepared.total;
+    let Ok(permit) = admission.admit_for(count).await else {
         return overloaded(stage);
     };
-    let count = request.documents.len();
     let metrics = Arc::clone(&admission.metrics);
     let worker = Arc::clone(backend);
     let limit = state.limits.max_call_tokens;
@@ -593,7 +604,14 @@ async fn rerank(
     let outcome = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         metrics.execute(count, total, || {
-            worker.score_request(&request.query, &request.documents, &caller, &metrics, limit)
+            worker.score_request(
+                &request.query,
+                &request.documents,
+                prepared,
+                &caller,
+                &metrics,
+                limit,
+            )
         })
     })
     .await;

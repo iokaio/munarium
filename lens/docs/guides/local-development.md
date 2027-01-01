@@ -92,6 +92,7 @@ lists every refusal code and the order of checks.
 | `LENS_MAX_INPUT_TOKENS` | `512` | Most tokens per input or per query and document pair. |
 | `LENS_MAX_BATCH_TOKENS` | `16384` | Most tokens per request. |
 | `LENS_MAX_CALL_TOKENS` | Smaller of the input and request token limits (normally 512) | Most positions including padding per model call. |
+| `LENS_MODEL_THREADS` | Available processors divided among configured GTE stages, at least one | ONNX Runtime intra-operation threads per stage. |
 | `LENS_MAX_IN_FLIGHT`, `LENS_MAX_QUEUE`, `LENS_QUEUE_TIMEOUT_MS` | `4`, `16`, `1000` | Per-stage execution slots, queue places and queue wait before `overloaded`. |
 
 The defaults are placeholders for local checks, not measured capacity. An

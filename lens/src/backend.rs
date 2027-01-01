@@ -38,6 +38,22 @@ pub(crate) enum BackendError {
     Unavailable,
 }
 
+pub(crate) struct Prepared {
+    pub total: usize,
+    #[cfg(feature = "gte")]
+    pub rows: Vec<Vec<i64>>,
+}
+
+impl Prepared {
+    fn counts(counts: Vec<usize>, limits: &crate::Limits) -> Result<Self, crate::Refusal> {
+        Ok(Self {
+            total: crate::check_tokens(&counts, limits)?,
+            #[cfg(feature = "gte")]
+            rows: Vec::new(),
+        })
+    }
+}
+
 pub(crate) trait EmbeddingBackend: Send + Sync {
     fn identity(&self) -> &ServedIdentity;
     /// Count the tokens of the exact effective input, as the backend
@@ -45,9 +61,23 @@ pub(crate) trait EmbeddingBackend: Send + Sync {
     fn count_tokens(&self, input: &str) -> usize;
     /// Return one vector per input, in input order.
     fn embed(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>, BackendError>;
+    fn prepare_inputs(
+        &self,
+        inputs: &[String],
+        limits: &crate::Limits,
+    ) -> Result<Prepared, crate::Refusal> {
+        Prepared::counts(
+            inputs
+                .iter()
+                .map(|input| self.count_tokens(input))
+                .collect(),
+            limits,
+        )
+    }
     fn embed_request(
         &self,
         inputs: &[String],
+        _prepared: Prepared,
         _caller: &Weak<()>,
         _metrics: &Metrics,
         _limit: usize,
@@ -64,10 +94,24 @@ pub(crate) trait RerankingBackend: Send + Sync {
     /// Return one relevance score per document, in input order. The server
     /// builds the permutation, so a backend cannot drop or repeat an index.
     fn score(&self, query: &str, documents: &[String]) -> Result<Vec<f32>, BackendError>;
+    fn prepare_pairs(
+        &self,
+        query: &str,
+        docs: &[String],
+        limits: &crate::Limits,
+    ) -> Result<Prepared, crate::Refusal> {
+        Prepared::counts(
+            docs.iter()
+                .map(|doc| self.count_pair_tokens(query, doc))
+                .collect(),
+            limits,
+        )
+    }
     fn score_request(
         &self,
         query: &str,
         documents: &[String],
+        _prepared: Prepared,
         _caller: &Weak<()>,
         _metrics: &Metrics,
         _limit: usize,

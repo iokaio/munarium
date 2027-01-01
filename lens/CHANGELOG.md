@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- GTE embedding stages with multiple execution slots reserve capacity for small
+  requests. Lens reuses the token IDs from validation and allows operators
+  to set `LENS_MODEL_THREADS` for each model session.
+
 - Lens can group compatible FP16 inputs within a request. Set
   `LENS_MAX_CALL_TOKENS` to bound padded positions per model call. The new
   [stage counters](docs/operations/serving.md#stage-metrics) report model

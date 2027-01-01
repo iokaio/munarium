@@ -58,6 +58,33 @@ workspace. Each embedding position also requires 16 bytes for the two
 inputs and 3,072 bytes for output. Check peak memory on the target hardware.
 The request limits and token usage count actual tokens before padding.
 
+## Scheduling and processor threads
+
+Lens tokenizes on blocking threads. A GTE request keeps the checked token IDs
+through admission and reuses them for inference. Each stage limits concurrent
+preparation to its execution slot count. A busy tokenizer has a FIFO wait
+bounded by the queue timeout. Execution admission follows token validation
+and has its own timeout. Preparation time falls outside the execution counters.
+
+The GTE embedding stage with at least two execution slots reserves one for requests with
+one or two items. It also reserves one preparation slot and one queue place
+when queueing is enabled. Small requests can use unreserved capacity too.
+Reranking shares all slots. The item count is local to Lens. A short tail of an index build receives
+the same treatment as a question. With one slot, requests run serially.
+Keep at least two slots when questions share a stage with builds.
+
+The session finishes each running model call. When both classes are waiting
+for the session, they alternate after each group, in arrival order within
+each class. A waiting small request therefore follows a running bulk group.
+Tokenization and queueing can still add latency.
+
+`LENS_MODEL_THREADS` sets ONNX Runtime intra-operation threads for each model
+session. The default divides the available processor count reported to Lens
+by the number of configured GTE stages, rounding down with a minimum of one
+and a maximum of 1024. Budget separately for tokenization, the runtime and
+other processes in the container. An idle stage keeps its share. When stages rarely overlap, measure a higher override before deploying it. Check actual CPU use under your quota.
+See [routing and drain](scaling.md#several-copies-at-one-address).
+
 ## Stage metrics
 
 Scrape `GET /metrics` on the service listener with the same TLS settings
@@ -80,6 +107,7 @@ Counters start at zero and reset on restart.
 
 | Counter | What it measures |
 |---|---|
+| `munarium_lens_preparation_expired_total` | Waits for a tokenizer that reached the timeout. |
 | `munarium_lens_admission_requests_total` | Validated requests reaching admission, including immediate refusals. |
 | `munarium_lens_admission_waits_total` | Requests entering the bounded queue. Immediate admission and a full queue add no wait. |
 | `munarium_lens_admission_wait_seconds_total` | Total time in completed queue waits, including timeouts. Immediate admission contributes zero. |
@@ -89,7 +117,7 @@ Counters start at zero and reset on restart.
 | `munarium_lens_padded_positions_total` | Total input positions submitted in those model calls, including padding. |
 | `munarium_lens_execution_items_total` | Actual inputs or query-document pairs submitted in those batches. |
 | `munarium_lens_execution_tokens_total` | Tokens in those inputs, counting the query once per pair as in request validation. |
-| `munarium_lens_execution_seconds_total` | Time inside those backend calls, including any backend tokenization and device waits. |
+| `munarium_lens_execution_seconds_total` | Time inside those backend calls, including waits for a model turn and device execution. |
 
 Subtract two scrapes from the same process to measure an interval.
 Use the change in batch count as the denominator for mean batch size.

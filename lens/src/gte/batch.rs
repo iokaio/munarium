@@ -7,6 +7,7 @@ use crate::metrics::Metrics;
 use std::sync::Weak;
 
 pub(super) struct Request<'a> {
+    pub turns: Option<&'a turns::Turns>,
     pub caller: &'a Weak<()>,
     pub metrics: &'a Metrics,
     pub limit: usize,
@@ -57,7 +58,7 @@ impl Model for Session {
     }
 }
 
-trait Row: Default {
+pub(super) trait Row: Default {
     fn stride(width: usize) -> Option<usize>;
     fn valid_shape(shape: &[i64], rows: i64, width: i64) -> bool;
     fn decode(values: &[f32]) -> Result<Self, BackendError>;
@@ -95,7 +96,32 @@ impl Row for f32 {
     }
 }
 
-fn execute<T: Row>(
+pub(super) fn prepare(
+    inputs: &[String],
+    limits: &crate::Limits,
+    mut encode: impl FnMut(&str) -> Result<Vec<i64>, BackendError>,
+) -> Result<crate::backend::Prepared, crate::Refusal> {
+    let mut rows = allocate(inputs.len()).map_err(|_| crate::INFERENCE_FAILED)?;
+    let mut total = 0usize;
+    for input in inputs {
+        let row =
+            encode(input).map_err(|_| (crate::StatusCode::PAYLOAD_TOO_LARGE, "input_too_long"))?;
+        if row.len() > limits.max_input_tokens {
+            return Err((crate::StatusCode::PAYLOAD_TOO_LARGE, "input_too_long"));
+        }
+        total = total.saturating_add(row.len());
+        // Preserve input_too_long precedence without retaining excess work.
+        if total <= limits.max_batch_tokens {
+            rows.push(row);
+        }
+    }
+    if total > limits.max_batch_tokens {
+        return Err((crate::StatusCode::PAYLOAD_TOO_LARGE, "batch_too_large"));
+    }
+    Ok(crate::backend::Prepared { rows, total })
+}
+
+pub(super) fn execute<T: Row>(
     model: &Mutex<impl Model>,
     pad: Option<i64>,
     rows: &[Vec<i64>],
@@ -134,6 +160,11 @@ fn execute<T: Row>(
         }
         let (group, rest) = left.split_at(count);
         left = rest;
+        let _turn = request
+            .as_ref()
+            .and_then(|r| r.turns)
+            .map(|turns| turns.enter(rows.len() <= 2))
+            .transpose()?;
         let mut session = model.lock().map_err(|_| Unavailable)?;
         if request
             .as_ref()
@@ -244,6 +275,7 @@ fn compare<T: Row>(
         Some(pad),
         rows,
         Some(Request {
+            turns: None,
             caller: &caller,
             metrics: &metrics,
             limit,
@@ -326,12 +358,45 @@ mod tests {
     }
 
     #[test]
+    fn prepared_pairs_are_used_once_and_oversize_rows_take_precedence() {
+        let limits = crate::Limits {
+            max_input_tokens: 3,
+            max_batch_tokens: 4,
+            ..Default::default()
+        };
+        let mut encodes = 0;
+        let mut encode = |input: &str| {
+            encodes += 1;
+            Ok(vec![input.len() as i64; input.len()])
+        };
+        let inputs = ["a".into(), "bb".into(), "cc".into(), "dddd".into()];
+        let prepared = prepare(&inputs[..2], &limits, &mut encode).unwrap();
+        assert_eq!(prepared.total, 3);
+        let model = Mutex::new(Double::default());
+        assert_eq!(
+            execute::<f32>(&model, None, &prepared.rows, None).unwrap(),
+            [1., 2.]
+        );
+        assert_eq!(encodes, 2);
+        let encode = |s: &str| Ok(vec![1; s.len()]);
+        assert_eq!(
+            prepare(&inputs[..3], &limits, encode).err().unwrap().1,
+            "batch_too_large"
+        );
+        assert_eq!(
+            prepare(&inputs, &limits, encode).err().unwrap().1,
+            "input_too_long"
+        );
+    }
+
+    #[test]
     fn startup_compares_both_rows_with_the_padded_call() {
         let model = Mutex::new(Double::default());
         let rows = [vec![1, 2], vec![3, 4, 5]];
         assert!(compare::<f32>(&model, &rows, 0, 6, |a, b| a == b).unwrap());
         assert_eq!(model.lock().unwrap().calls.len(), 3);
         assert_eq!(model.lock().unwrap().calls[2].shape, [2, 3]);
+        assert!(!compare::<f32>(&model, &rows, 0, 6, |_, _| false).unwrap());
         model.lock().unwrap().malformed = true;
         assert!(compare::<f32>(&model, &rows, 0, 6, |a, b| a == b).is_err());
     }
@@ -347,6 +412,7 @@ mod tests {
         let caller = Arc::downgrade(&live);
         let request = || {
             Some(Request {
+                turns: None,
                 caller: &caller,
                 metrics: &metrics,
                 limit: 6,
@@ -385,6 +451,7 @@ mod tests {
         let caller = Arc::downgrade(&live);
         let rows = [vec![1], vec![2], vec![3; 8]];
         let request = Some(Request {
+            turns: None,
             caller: &caller,
             metrics: &metrics,
             limit: 24,
@@ -412,6 +479,7 @@ mod tests {
             }
             let rows = [vec![1, 2], vec![2, 3], vec![3; 4]];
             let request = Some(Request {
+                turns: None,
                 caller: &caller,
                 metrics: &metrics,
                 limit: 4,

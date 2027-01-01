@@ -18,6 +18,7 @@ pub(crate) struct Metrics {
     pub(crate) waits: AtomicU64,
     pub(crate) wait_ns: AtomicU64,
     pub(crate) expired: AtomicU64,
+    pub(crate) preparation_expired: AtomicU64,
     batches: AtomicU64,
     model_calls: AtomicU64,
     padded_positions: AtomicU64,
@@ -101,6 +102,11 @@ pub(crate) async fn scrape(State(loading): State<Loading>) -> impl IntoResponse 
                 }
             }
         };
+        counter(
+            "preparation_expired_total",
+            "Waits that expired before tokenization.",
+            |m| &m.preparation_expired,
+        );
         counter(
             "admission_requests_total",
             "Requests reaching stage admission.",

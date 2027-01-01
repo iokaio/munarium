@@ -5,6 +5,30 @@ Publish tested replica counts, device and driver revisions, profile digests,
 workload limits and outcome in the candidate's
 [qualification record](../design/qualification.md).
 
+## Several copies at one address
+
+Configure a single approved service address for each pool. Give every copy
+a certificate valid for that address, the same TLS and bearer policy, stage
+identities, manifests, request limits and explicit `LENS_DEVICE`. Keep INT8
+copies on one qualified processor family. Server owns placement, admission
+budgets, retries and authorization.
+
+Use authenticated `GET /readyz` on each copy. Check the required stages,
+served names, manifest digests, embedding dimension and limits against
+the binding before routing to it. Exclude unhealthy and mismatched copies.
+`/healthz` checks only liveness. Balance individual requests by outstanding
+work even when HTTP/1.1 connections persist. Keep request bodies opaque to
+the balancer. Never replay a POST on another copy after an uncertain outcome.
+Drain a copy before stopping it.
+
+Set `LENS_MAX_ITEMS` on each reranking copy to at least the largest candidate
+count requested by any binding it serves. The default of 64 covers 50
+candidates. Check the total token limit too, counting the query for each
+candidate. A smaller [model call](serving.md#model-calls-within-one-request)
+can split accepted work into several groups without raising request limits.
+
+## Qualification procedure
+
 1. **Measure.** On the approved deployment with one ready worker per stage,
    run authorized interactive queries and a background rebuild. Record offered
    load, verified queries/s and builds/hour, p95/p99 latency, queue age, batch
