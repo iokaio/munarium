@@ -781,7 +781,7 @@ async fn authenticate_console_request(
     use crate::{
         console_identity::MappingRefusal,
         console_oidc::Refusal,
-        console_sessions::{proxy_reentry, SessionCreation},
+        console_sessions::{proxy_reentry, refusal_code, SessionCreation},
     };
     let headers = request.headers();
     let path = request.uri().path();
@@ -960,7 +960,7 @@ async fn authenticate_console_request(
                         state,
                         &tenant,
                         Some(&operator),
-                        reentry.refusal_code(),
+                        refusal_code(&reentry),
                         response,
                     )
                     .await;
@@ -1048,7 +1048,7 @@ async fn authenticate_console_request(
                     Ok(SessionCreation::Blocked(reentry)) => {
                         let (reason, mut response) = match reentry {
                             Some(reentry) => {
-                                (reentry.refusal_code(), ended_proxy_sign_in(&reentry, page))
+                                (refusal_code(&reentry), ended_proxy_sign_in(&reentry, page))
                             }
                             None => (
                                 "session_required",

@@ -5,10 +5,6 @@ munarium-server/src/audit_export/store.rs flush audit_export_events 1: a record 
 munarium-server/src/audit_export/store.rs prepare audit_export_events 1: the export sends the audit records of all tenants to the operator
 munarium-server/src/audit_export/store.rs register audit_export_events 1: the record of a configuration change belongs to no tenant
 munarium-server/src/audit_export/store.rs sweep audit_export_events 2: removes sent records of all tenants by age
-munarium-server/src/console_sessions.rs create_bound console_sessions 1: removes expired sessions of all tenants by age
-munarium-server/src/console_sessions.rs end_in console_sessions 2: the target names the tenant, or the secret session handle at sign-out
-munarium-server/src/console_sessions.rs resolve_bound console_sessions 2: the secret session handle finds the tenant, a proxy session must match its tenant too
-munarium-server/src/console_sessions.rs resolve_direct console_sessions 1: the secret session handle finds the session, its tenant is checked afterwards
 munarium-server/src/interactions.rs insert access_tokens 1: joined on the tenant of each row to insert, in the other part of the statement
 munarium-server/src/interactions.rs insert interaction_admissions 1: delete matches the original tenant, id and timestamp bound for that row in the input values
 munarium-server/src/mcp_generation.rs admit_attempt mcp_token_attempts 1: joined on its primary key to a scope row that has the tenant
@@ -38,6 +34,10 @@ munarium-store-pg/src/cleanup.rs remove {table} 2: removes old records of all te
 munarium-store-pg/src/compute/queue.rs lock cq_run 1: the queue and owning process lock the globally unique invocation before checking tenant authority and recording its completion
 munarium-store-pg/src/compute/queue_metrics.rs load cq_run 1: worker scaling counts all tenants of one queue by profile and worker without returning tenant data
 munarium-store-pg/src/console_approvals.rs observe console_sessions 1: the secret session handle finds the session, the tenant is not known here
+munarium-store-pg/src/console_sessions.rs create console_sessions 1: removes expired sessions of all tenants by age
+munarium-store-pg/src/console_sessions.rs end_in console_sessions 2: the target names the tenant, or the secret session handle at sign-out
+munarium-store-pg/src/console_sessions.rs mapping_inputs console_sessions 1: the secret session handle finds the session, its tenant is checked afterwards
+munarium-store-pg/src/console_sessions.rs resolve console_sessions 2: the secret session handle finds the tenant, a proxy session must match its tenant too
 munarium-store-pg/src/console_sign_in.rs changes console_sign_in_changes 1: the offline command of the database operator reads the changes of every tenant, the console passes its tenant
 munarium-store-pg/src/console_sign_in.rs end console_sign_in_changes 1: the offline command ends the settings of the whole environment and keeps the tenant of its last decision
 munarium-store-pg/src/document_defaults/adoption.rs impact collection_sources 2: the preview for the database operator counts the sources of all tenants

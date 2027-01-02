@@ -15,7 +15,6 @@ collections_api.rs 1
 command_recovery.rs 10
 console_bootstrap.rs 3
 console_oidc/direct.rs 4
-console_sessions.rs 12
 curation/review_storage.rs 5
 curation/store.rs 15
 dashboard/attention.rs 3
