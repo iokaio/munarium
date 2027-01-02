@@ -343,7 +343,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a disposable PostgreSQL using MUNARIUM_TEST_DATABASE_URL"]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
     async fn s10_request_filter_postgres() {
         request_filter(Some(std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap())).await;
     }

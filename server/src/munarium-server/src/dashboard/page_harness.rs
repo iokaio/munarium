@@ -1454,7 +1454,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL via MUNARIUM_TEST_DATABASE_URL"]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
     async fn settings_postgres_harness_keeps_records_tenant_scoped() {
         let database_url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("test database URL");
         let tenant = format!("s16-{}", uuid::Uuid::new_v4());
@@ -1673,7 +1673,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL via MUNARIUM_TEST_DATABASE_URL"]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
     async fn s15_collection_actions_review_and_confirm_against_postgres() {
         let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").expect("test database URL");
         let tenant = format!("s15-{}", uuid::Uuid::new_v4());

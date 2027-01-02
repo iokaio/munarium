@@ -104,7 +104,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires disposable MUNARIUM_TEST_DATABASE_URL"]
+    #[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
     async fn operator_commands_bind_identity_and_advance_above_both_epochs() {
         use sqlx::Connection;
         let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap();

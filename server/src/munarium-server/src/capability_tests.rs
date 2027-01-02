@@ -356,7 +356,7 @@ async fn a_report_token_grants_neither_writes_nor_issuance() {
 }
 
 #[tokio::test]
-#[ignore = "requires disposable MUNARIUM_TEST_DATABASE_URL"]
+#[cfg_attr(not(munarium_test_database), ignore = "requires PostgreSQL")]
 async fn postgres_replica_history_and_tenant_observations() {
     let url = std::env::var("MUNARIUM_TEST_DATABASE_URL").unwrap();
     let mut cfg = config(Some(url));
