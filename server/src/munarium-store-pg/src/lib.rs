@@ -221,6 +221,9 @@ fn pg_pin(pin: Option<Seq>) -> Option<i64> {
 /// a long migration nor waiting for the lock counts as silence.
 async fn migrate(pool: &PgPool) -> Result<()> {
     let mut conn = pool.acquire().await.map_err(storage_err)?;
+    session::check_version(&mut conn)
+        .await
+        .map_err(storage_err)?;
     session::limit_idle_session(&mut conn, session::IDLE_TRANSACTION)
         .await
         .map_err(storage_err)?;

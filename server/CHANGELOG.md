@@ -7,6 +7,10 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- Server supports PostgreSQL 16 only. At startup it now logs
+  [a warning](docs/guides/server-1.7.md#check-the-version-of-postgresql) if the
+  database has another major version, and continues.
+
 - You can now limit how long Server keeps the questions, answers and evidence of
   sessions. Set [`MUNARIUM_SESSION_RETENTION_DAYS`](docs/guides/server-1.7.md#remove-old-turns).
   It also expires sessions that are idle for this time. `POST /v1/session-holds` keeps

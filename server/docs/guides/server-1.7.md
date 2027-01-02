@@ -51,6 +51,13 @@ You do not delete a route by hand. If you added your own route or policy
 because gRPC or requests of more than 15 seconds failed in 1.6, remove it
 afterwards. [Gateway](../../deploy/helm/munarium/README.md#gateway)
 
+## Check the version of PostgreSQL
+
+Server 1.7.0 is tested with PostgreSQL 16 only and supports no other major
+version. At each start on another one, the log has a warning that begins with
+`the database is PostgreSQL` and the version. Server continues. Plan a move to
+PostgreSQL 16 if you see it.
+
 ## Check database limits and connection poolers
 
 A Server that vanishes without closing its connections now loses its locks

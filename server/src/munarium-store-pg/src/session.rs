@@ -18,6 +18,32 @@ use std::time::Duration;
 /// else call [`allow_idle`].
 pub const IDLE_TRANSACTION: Duration = Duration::from_secs(60);
 
+/// The major version of PostgreSQL that Server is built and tested for.
+const SUPPORTED_MAJOR: i32 = 16;
+
+/// Log one warning if PostgreSQL has another major version. Server starts all
+/// the same, because an installation may already run on one.
+pub(crate) async fn check_version(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    let number: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
+        .fetch_one(conn)
+        .await?;
+    if let Some(warning) = version_warning(number) {
+        tracing::warn!("{warning}");
+    }
+    Ok(())
+}
+
+/// What to log for a `server_version_num` such as 160004, which is 16.4.
+fn version_warning(number: i32) -> Option<String> {
+    let major = number / 10_000;
+    (major != SUPPORTED_MAJOR).then(|| {
+        format!(
+            "the database is PostgreSQL {major}, but Server is tested only with PostgreSQL \
+             {SUPPORTED_MAJOR} and supports no other version. Server continues"
+        )
+    })
+}
+
 /// Pool options for a Server that connects to PostgreSQL itself.
 pub fn pool_options() -> PgPoolOptions {
     PgPoolOptions::new().after_connect(|conn, _| Box::pin(limit_connection(conn)))
@@ -135,4 +161,20 @@ pub async fn limit_idle_session(
     .fetch_one(conn)
     .await?;
     Ok(Duration::from_millis(millis as u64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_warning;
+
+    #[test]
+    fn only_another_major_version_gives_a_warning() {
+        assert_eq!(version_warning(160_000), None);
+        assert_eq!(version_warning(160_015), None);
+        for (number, name) in [(150_012, "PostgreSQL 15,"), (170_002, "PostgreSQL 17,")] {
+            let warning = version_warning(number).expect("a warning");
+            assert!(warning.contains(name), "{warning}");
+            assert!(warning.contains("only with PostgreSQL 16"), "{warning}");
+        }
+    }
 }
