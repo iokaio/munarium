@@ -629,6 +629,7 @@ Servers before 1.7.3 refuse the field.
 ## Statement support
 
 Runbook authors can [enable statement support](../server/docs/guides/statement-support.md).
+Read the warning there first. `supported` is a score, not a check of the statement.
 A completing turn may carry `completion.statement_support` in Python and Rust,
 `Completion.StatementSupport` in .NET or `completion().statementSupport()` in
 Java. Handle absence on older Servers or when checking is off. Offsets count

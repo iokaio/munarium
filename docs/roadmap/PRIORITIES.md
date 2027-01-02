@@ -209,7 +209,7 @@ Code Mode ships before tenant quotas exist. In 1.7.0 one credential may run one 
 |---|---|---|---:|
 | 1.7.1-B1 | [Baseline retrieval comparison](quality.md#work-units)<br>`QA2` · S | 1.7.0-A7 | 1 |
 | 1.7.1-B2 | [Lens/Server golden wire fixtures (Lens item 1)](architecture.md#1-the-wire-profile-has-no-machine-checked-contract)<br>Unnumbered · M | — | 2 |
-| 1.7.1-B3 | [Statement support, reranker evaluation first; conditional Lens support stage](core.md#work-units)<br>`C11` · M; optional Lens stage M<br>**Optional extra stage only if frozen results require it** | 1.7.0-A7, 1.7.1-B2 | 2 |
+| 1.7.1-B3 | [Statement support with a measured reranker](core.md#work-units)<br>`C11` · M<br>**The reranker missed the frozen criteria. The guide warns; the Lens stage is not built in 1.7** | 1.7.0-A7, 1.7.1-B2 | 2 |
 | 1.7.1-B4 | [Feedback and proposal records](core.md#work-units)<br>`C5` · S | — | 1 |
 | 1.7.1-B5 | [Repair crate layering and retrieval abstraction (Server item 6)](architecture.md#6-crate-dependencies-do-not-match-the-documented-layering)<br>Unnumbered · S | — | 1 |
 | 1.7.1-B6 | [Metadata retrieval filters](core.md#work-units)<br>`C13` · M | 1.7.1-B5 | 2 |
@@ -429,7 +429,7 @@ stated by a source page. This plan drops them:
 | 1.7.1 | How Server learns a model's context window | [Server limits](limits.md#decisions-needed) | 1.7.1-A6 |
 | 1.7.1 | The capability identifiers, and what each status means | [Operations](operations.md#capability-definitions-and-verification) | 1.7.1-A4 |
 | 1.7.1 | Which delegation proofs are acceptable, and the longest enforcement delay when the directory cannot be reached | [Identity](identity.md#delegated-access-and-scheduled-work) | 1.7.1-B8 |
-| 1.7.1 | Whether the optional Lens support stage is needed. Decide from the frozen results | [Core](core.md#work-units) | 1.7.1-B3 |
+| 1.7.1 | Decided: the reranker missed the frozen criteria. 1.7 keeps the warning; the Lens support stage is for a later release | [Core](core.md#work-units) | 1.7.1-B3 |
 | 1.7.2 | Certified answers match exact or normalized questions first. Semantic matching needs evidence | [Learning](learning.md#decisions-needed) | 1.7.2-B2 |
 | 1.7.3 | Whether PostgreSQL stores documents larger than 256 MiB | [Server limits](limits.md#decisions-needed) | 1.7.3-A1 |
 | 1.7.3 | Which customer sizes the load tests use, and the workloads and objectives for the baseline. A paid baseline needs cost authority | [Server limits](limits.md#decisions-needed), [scaling](scaling.md#decisions-needed) | 1.7.3-B1, 1.7.3-A4 |

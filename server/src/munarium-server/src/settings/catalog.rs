@@ -236,7 +236,7 @@ settings! {
     }
     "Inference and providers" => {
         INFERENCE: Choice, "disabled", Value, "Allows calls to configured inference endpoints for enrolled collections.";
-        STATEMENT_SUPPORT_LIMITS: Text, UNSET, Value, "JSON with model_revision, weak and supported minima for statement support. No default thresholds.";
+        STATEMENT_SUPPORT_LIMITS: Text, UNSET, Value, "JSON with model_revision, weak and supported minima for statement support. No default thresholds. Warning: With the local reranker, 9 of 20 unsupported statements were called supported. Do not use the result to release an answer or to skip a review.";
         INFERENCE_CONCURRENCY: UnsignedInteger, munarium_limits::Limit::InferenceCalls.default_text(), Value, "Maximum concurrent outbound inference requests per process.";
         MANAGED_PROVIDER_DIAGNOSTICS: Boolean, "false", Value, "Limits paid provider diagnostics to management callers and applied provider definitions.";
         SECRET_ANTHROPIC: Credential, UNSET, Secret, "Default Anthropic provider credential.";

@@ -380,9 +380,16 @@ called supported) and `retained_support` (fraction of the five supported
 statements classified weak or supported). It passes at most 5% false support
 and at least 80% retained support. Exit 0 means pass, 1 means miss and 2 means
 the input is invalid or incomplete. A missing score never counts as a match.
-Only a miss on an enrolled model would prompt consideration of a separate Lens
-stage. The fixed-score [tests](../../scripts/test_statement_support.py)
-exercise both thresholds. Accuracy with a real model remains unmeasured.
+A miss does not change the limits and is not repeated on the same pairs. The
+fixed-score [tests](../../scripts/test_statement_support.py) exercise both
+thresholds.
+
+One real model was measured once, on 2 January 2027:
+`gte-reranker-modernbert-base-int8` missed the threshold with 9 of 20
+unsupported statements called supported (5 of 5 supported ones were kept).
+The [guide](../../server/docs/guides/statement-support.md#what-was-measured)
+gives the rule for the limits and what follows from it. These pairs are now
+known for that model and cannot choose new limits for it.
 See [statement support](../../server/docs/guides/statement-support.md).
 
 ## Multi-collection answers

@@ -2432,7 +2432,8 @@ pub struct StatementLimitsDto {
 pub struct StatementResultDto {
     pub start: u32,
     pub end: u32,
-    /// supported, weak, unsupported, not_checked or not_statement.
+    /// supported, weak, unsupported, not_checked or not_statement. A score of
+    /// the configured model against its limits, not a check of the statement.
     pub result: String,
     pub passages: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2444,6 +2445,7 @@ pub struct StatementResultDto {
 }
 
 /// Counts and results for one completing turn, including unscored spans.
+/// `supported` is a score of the configured model, not a check of the statement.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct StatementSupportDto {
     pub mode: String,

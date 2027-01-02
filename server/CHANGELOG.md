@@ -700,7 +700,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 - Runbook versions can [check statement support](docs/guides/statement-support.md)
   after completion. Opt in to return per-sentence matches or withhold a weak,
-  unsupported or unchecked answer. Accuracy has not been measured.
+  unsupported or unchecked answer. The local reranker called 9 of 20
+  unsupported statements supported, so the result is no basis for releasing
+  an answer or skipping a review.
 
 - New inference attempts and the public `inference-stage-unavailable` detail
   keep two Lens reasons. `service_auth_required` replaces `unauthorized` for

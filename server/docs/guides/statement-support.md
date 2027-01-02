@@ -2,8 +2,11 @@
 
 A completing session turn can compare each statement with the document passages
 it cites. This measures relevance. A passage that discusses the right topic can
-still contradict a number, date or conclusion. Accuracy with an enrolled model
-has not been measured.
+still contradict a number, date or conclusion. The check is off by default.
+
+> **Warning.** With the local reranker, 9 of 20 unsupported statements were called supported.
+> Do not use the result to release an answer or to skip a review.
+> See [what was measured](#what-was-measured).
 
 A session turn has no citation limit of its own. The existing check uses
 the document passages in the prompt. A retrieved passage left out to fit
@@ -31,6 +34,10 @@ completion:
 | `off` or omitted | Original response. No support calls, receipt or change to the prompt. |
 | `disclose` | Unchanged final answer plus `completion.statement_support`. |
 | `refuse` | Answer and receipt only if every statement is `supported`. Any `weak`, `unsupported` or `not_checked` result gives `statement-support-refused` (HTTP 424, gRPC `FAILED_PRECONDITION`). |
+
+`supported` is a score of the configured model. It is not a check that the
+passage says the same. `refuse` therefore holds back answers with a low score.
+An answer that passes it can still be wrong.
 
 A different mode fails runbook parsing. Use `complete: true`. Retrieval-only
 turns, stateless collection questions and `/v1.2/answers` have no support stage.
@@ -85,6 +92,32 @@ the lower minimum are `weak`, and lower scores are `unsupported`.
 | `timeout` | The deadline expired, including time waiting for a permit. |
 | `unreachable` | The endpoint or a dependency was unavailable after applicable retries. |
 | `invalid_response` | The reply failed validation. |
+
+## What was measured
+
+On 2 January 2027 the reranker that Lens ships for processors,
+`gte-reranker-modernbert-base-int8` (upstream revision
+`f7481e6055501a30fb19d090657df9ec1f79ab2c`), scored the
+[31 fictional pairs](../../../docs/benchmark/README.md#statement-support) once.
+It missed the threshold that was set before the run.
+
+| | Result | Needed |
+| --- | --- | --- |
+| Unsupported statements called `supported` | 9 of 20 | at most 1 |
+| Supported statements called `supported` or `weak` | 5 of 5 | at least 4 |
+
+Six other pairs chose the limits by a rule that was also set before the run.
+It takes the highest score of an unsupported and the lowest score of a supported
+statement among the six. If the second is higher, `weak` lies one third and
+`supported` two thirds of the way between them. If not, as here, `weak` is the
+second score and `supported` the next number above the first.
+
+Among the 25 measured pairs, five unsupported statements scored above the
+lowest supported one. We assume, without having measured it, that a reranker
+scores whether two texts are about the same thing and not whether one supports
+the other. The set is small and fictional. It shows a gross failure and gives no
+error rate for your documents. Another reranker needs its own measurement with
+pairs that were not used before.
 
 ## Read the receipt
 

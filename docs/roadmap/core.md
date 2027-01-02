@@ -494,8 +494,11 @@ A runbook version can now [check each statement](../../server/docs/guides/statem
 against its cited document passages with the enrolled reranker. Checking is
 off by default. A runbook can return the results or refuse the answer if any
 statement is `weak`, `unsupported` or `not_checked`. A `supported` result means
-a relevance match. Accuracy remains unmeasured. The separate Lens stage is
-conditional on a miss against the [frozen criteria](../benchmark/README.md#statement-support).
+a relevance match. The local reranker missed the
+[frozen criteria](../benchmark/README.md#statement-support): it called 9 of 20
+unsupported statements supported. Release 1.7 therefore carries a warning and
+no separate Lens stage. A stage with a model trained for support and
+contradiction is planned for a later release.
 
 **Value.** Compliance and legal users need to know which sentences rest on
 evidence.
@@ -563,7 +566,8 @@ semantic indexes are not served in datastore mode
   [model family is configurable](architecture.md#3-the-model-family-is-wired-in)
   (M, priority 2).
 - **Lens support-check stage.** A third stage for the statement check
-  above, if the reranker alone is not accurate enough (M, priority 3).
+  above. The reranker alone is not accurate enough. Not built in 1.7; a later
+  release plans it with new measuring pairs (M, priority 3).
 
 ## Work units
 
@@ -615,4 +619,5 @@ The maintainer decided these on 9 December 2026.
    `curation` set.
 8. **Operator writes.** No operator action is reachable over MCP in this roadmap.
 9. **Statement support check.** Measure the enrolled reranker first on a
-   frozen evaluation set, and add a Lens stage only if it falls short.
+   frozen evaluation set. Measured, and it fell short. The Lens stage is not
+   built in 1.7.
