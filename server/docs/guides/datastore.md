@@ -90,7 +90,7 @@ on malformed input. Environment changes require container recreation.
 | `MUNARIUM_DATASTORE_ARTIFACT_CONTAINER` | `indexes` | Separate artifact container/bucket for cloud storage; provision it and grant access |
 | `MUNARIUM_DATASTORE_ARTIFACT_PREFIX` | `v1` | Object-key prefix for published artifacts; keep consistent across readers and builders |
 | `MUNARIUM_DATASTORE_ARTIFACT_ROOT` | `<LOCAL_ROOT>/l2` | Durable directory for the `file` artifact store; explicit value allows a separate volume |
-| `MUNARIUM_DATASTORE_STAGING_ROOT` | `<LOCAL_ROOT>/staging` | Build workspace; explicit value allows separate temporary storage |
+| `MUNARIUM_DATASTORE_STAGING_ROOT` | `<LOCAL_ROOT>/staging` | Build workspace; explicit value allows separate temporary storage. Only a process that builds needs it |
 | `MUNARIUM_DATASTORE_VECTOR_APPROX_THRESHOLD` | `4096` | Direct builds and copies of PostgreSQL indexes (backfill, rebuild) with vectors select DiskANN when the chunk count is **at least** this threshold and `vector-diskann` is compiled in. `off` forces exact vectors; numeric values are clamped to at least 1; malformed values warn and select exact. Does not change already sealed artifacts. A version that already has an exact copy keeps it |
 | `MUNARIUM_DATASTORE_PART_PASSAGES` | `500000` | Largest number of passages in one part of an [index in parts](#indexes-in-parts). `off` gives every new version one complete artifact. A value that is neither a positive number nor `off` makes the build fail |
 

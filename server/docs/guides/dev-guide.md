@@ -5457,6 +5457,8 @@ server answers 400 *"a mirror build needs MUNARIUM_DATASTORE_STAGING_ROOT
 constructs the mirror before it looks anything up, so a server with no
 datastore configuration cannot answer "what artifacts does this version
 have?" (the honest answer is "none"); `[gap]`, recorded 2026-09-02.
+Closed in 1.7: status, verify, bind and promote no longer ask for a build
+workspace.
 
 What this chapter does **not** show, because a local server with no
 artifact store cannot: a build, a verify, a bind, a promote, an activation,

@@ -212,7 +212,15 @@ pub(crate) fn artifact_store_factory(
 }
 
 impl AppState {
-    /// A tenant-scoped mirror-build context.
+    /// The artifact catalog of a tenant. Status, verify, bind and promote need
+    /// no build context, and so no staging directory: a Server that only
+    /// answers requests has none.
+    pub(crate) fn artifact_catalog(&self, tenant_id: &str) -> Result<ArtifactCatalog> {
+        let pool = crate::postgres_only::INDEX_ARTIFACTS.pool(self)?;
+        Ok(ArtifactCatalog::new(pool.clone(), tenant_id))
+    }
+
+    /// A tenant-scoped mirror-build context. It asks for the staging directory.
     pub fn mirror_context(&self, tenant_id: &str) -> Result<MirrorContext> {
         let pool = crate::postgres_only::INDEX_ARTIFACTS.pool(self)?;
         mirror_context(
@@ -490,9 +498,8 @@ pub async fn op_artifact_status(
     tenant_id: &str,
     index_version_id: &str,
 ) -> Result<dto::IndexArtifactStatusDto> {
-    let ctx = state.mirror_context(tenant_id)?;
-    let artifacts = ctx
-        .catalog
+    let catalog = state.artifact_catalog(tenant_id)?;
+    let artifacts = catalog
         .artifacts_for_version(index_version_id)
         .await?
         .into_iter()
@@ -513,7 +520,7 @@ pub async fn op_artifact_status(
         BindingSlot::Shadow,
         BindingSlot::Serving,
     ] {
-        if let Some(b) = ctx.catalog.binding(index_version_id, slot).await? {
+        if let Some(b) = catalog.binding(index_version_id, slot).await? {
             bindings.push(dto::IndexArtifactBindingDto {
                 slot: slot.as_str().to_string(),
                 artifact_id: b.artifact_id,
@@ -540,8 +547,9 @@ pub async fn op_verify_artifacts(
     tenant_id: &str,
     index_version_id: &str,
 ) -> Result<Vec<dto::IndexArtifactVerifyDto>> {
-    let ctx = state.mirror_context(tenant_id)?;
-    let rows = ctx.catalog.artifacts_for_version(index_version_id).await?;
+    let catalog = state.artifact_catalog(tenant_id)?;
+    let stores = artifact_store_factory(&state.config.source_store)?;
+    let rows = catalog.artifacts_for_version(index_version_id).await?;
     if rows.is_empty() {
         return Err(KernelError::NotFound {
             kind: "index artifact",
@@ -551,7 +559,7 @@ pub async fn op_verify_artifacts(
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let store = ctx.stores.store_for_prefix(&row.artifact_uri)?;
+        let store = stores.store_for_prefix(&row.artifact_uri)?;
         let artifact_id = row.artifact_id.clone();
         // Opening an artifact is CPU- and IO-bound synchronous work: hashing
         // every component and materializing a lexical index. It runs on the
@@ -633,10 +641,10 @@ pub async fn op_bind_artifact(
                 .into(),
         ));
     }
-    let ctx = state.mirror_context(tenant_id)?;
+    let catalog = state.artifact_catalog(tenant_id)?;
     let bound = match req.expected_generation {
         None => {
-            ctx.catalog
+            catalog
                 .bind_new(
                     index_version_id,
                     slot,
@@ -647,7 +655,7 @@ pub async fn op_bind_artifact(
                 .await?
         }
         Some(expected) => {
-            ctx.catalog
+            catalog
                 .rebind(
                     index_version_id,
                     slot,
@@ -691,9 +699,8 @@ pub async fn op_promote_artifact(
     actor: &str,
 ) -> Result<dto::IndexArtifactBindingDto> {
     check_promotion(state, tenant_id, index_version_id).await?;
-    let ctx = state.mirror_context(tenant_id)?;
-    let bound = ctx
-        .catalog
+    let bound = state
+        .artifact_catalog(tenant_id)?
         .promote_staged(
             index_version_id,
             req.expected_staged_generation,
@@ -738,14 +745,13 @@ pub(crate) async fn check_promotion(
         }
     }
 
-    let ctx = state.mirror_context(tenant_id)?;
+    let catalog = state.artifact_catalog(tenant_id)?;
 
     // The staged-open half of the fleet gate needs the staged ARTIFACT id,
     // read before the CAS. A rebind between this read and the CAS is caught
     // by the CAS itself (the caller supplied the staged generation), so the
     // read does not need its own lock.
-    let staged = ctx
-        .catalog
+    let staged = catalog
         .binding(index_version_id, BindingSlot::Staged)
         .await?
         .ok_or_else(|| {
@@ -954,6 +960,100 @@ mod tests {
     fn a_cloud_artifact_store_over_a_non_cloud_source_store_is_refused() {
         assert!(artifact_object_store(&crate::config::SourceStoreConfig::Pg, "indexes").is_err());
         assert!(artifact_object_store(&crate::config::SourceStoreConfig::Mem, "indexes").is_err());
+    }
+
+    /// A Server that only answers requests has no staging directory. It reads,
+    /// verifies, binds and promotes a sealed index. Only a build asks for one.
+    /// A child process holds the environment without the two variables.
+    #[tokio::test]
+    async fn only_a_build_needs_the_staging_directory() {
+        const CHILD: &str = "NO_STAGING_TEST_CHILD";
+        let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+            eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+            return;
+        };
+        if std::env::var_os(CHILD).is_none() {
+            let artifacts = tempfile::tempdir().unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "datastore_builds::tests::only_a_build_needs_the_staging_directory",
+                ])
+                .env(CHILD, "1")
+                .env("MUNARIUM_DATASTORE_ARTIFACT_STORE", "file")
+                .env("MUNARIUM_DATASTORE_ARTIFACT_ROOT", artifacts.path())
+                .env_remove("MUNARIUM_DATASTORE_STAGING_ROOT")
+                .env_remove("MUNARIUM_DATASTORE_LOCAL_ROOT")
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+
+        let tenant = format!("no-staging-{}", uuid::Uuid::new_v4().simple());
+        let auth = crate::config::AuthMode::Static(Vec::new());
+        let mut config = crate::providers_api::usage_tests::test_config(Some(url), auth, false);
+        config.source_store = crate::config::SourceStoreConfig::Pg;
+        let state = AppState::new(config).await.unwrap();
+        let catalog = state.artifact_catalog(&tenant).unwrap();
+        catalog
+            .insert_sealed(&munarium_store_pg::artifacts::NewArtifact {
+                index_version_id: "v1".into(),
+                artifact_id: "artifact-a".into(),
+                engine_id: "test".into(),
+                format_version: 1,
+                artifact_uri: "example".into(),
+                artifact_plan: serde_json::json!({}),
+                artifact_plan_sha256: "a".repeat(64),
+                artifact_manifest: serde_json::json!({}),
+                bytes_len: 1,
+                file_count: 1,
+                built_by: None,
+                attempt_id: None,
+                parts: Vec::new(),
+            })
+            .await
+            .unwrap();
+        catalog
+            .mark_verified("v1", "artifact-a", "test")
+            .await
+            .unwrap();
+
+        let bind = dto::IndexArtifactBindRequest {
+            slot: "staged".into(),
+            artifact_id: "artifact-a".into(),
+            expected_generation: None,
+            reason: None,
+        };
+        op_bind_artifact(&state, &tenant, "v1", &bind, "test")
+            .await
+            .unwrap();
+        let status = op_artifact_status(&state, &tenant, "v1").await.unwrap();
+        assert_eq!(status.bindings.len(), 1);
+        // Nothing is stored under this name: verify answers, and says so.
+        let verified = op_verify_artifacts(&state, &tenant, "v1").await.unwrap();
+        assert!(!verified[0].verified);
+        let promote = dto::IndexArtifactPromoteRequest {
+            expected_staged_generation: 1,
+            expected_serving_generation: 0,
+            reason: None,
+        };
+        let serving = op_promote_artifact(&state, &tenant, "v1", &promote, "test")
+            .await
+            .unwrap();
+        assert_eq!(serving.slot, "serving");
+
+        let refused = op_rebuild_artifact(&state, &tenant, "v1")
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, KernelError::InvalidInput(_)), "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("MUNARIUM_DATASTORE_STAGING_ROOT"),
+            "{refused}"
+        );
     }
 
     #[tokio::test]

@@ -7,6 +7,16 @@ for registry availability, digests and public signing instructions. The detailed
 
 ## 1.7.3 (unreleased)
 
+- A Server without a build workspace refused to read, verify, bind and promote
+  index artifacts with 400, and the console's promotion failed. A Server that
+  only answers requests has no such directory, so a chart installation with
+  search Servers could not promote an index. Only a build asks for it now.
+
+- Helm chart: `searchServers.enabled` needs `builder.enabled=true` and
+  `builder.staging.sizeLimit`, and the render fails without them. The serving,
+  builder, search and migration pods no longer get a variable for each Service
+  of the namespace (`enableServiceLinks: false`).
+
 - `POST /v1.2/search` now returns the `execution` object that `/v1/search`
   returns: with `disclose_execution: true`, and for a collection with inference
   stages also without it. Before, it returned none.

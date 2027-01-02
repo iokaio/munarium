@@ -133,6 +133,7 @@ spec:
         {{- end }}
       {{- end }}
       {{- end }}
+      enableServiceLinks: false
       containers:
         - name: munarium-server
           image: "{{ required "image.repository is required: name the image to run, for example docker.io/iokaio/munarium" .Values.image.repository }}:{{ .Values.image.tag }}"

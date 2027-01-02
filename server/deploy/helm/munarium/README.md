@@ -125,7 +125,7 @@ digest value; use a Helm post-renderer to replace the image with
 | `builder.replicas` | `1` | builder pods, independent of `replicas`; a non-negative integer |
 | `builder.resources` / `builder.strategy` | `{}` / `{}` | the builder container's resources and the builder Deployment's update strategy, rendered verbatim when set |
 | `builder.shutdownGraceSecs` / `builder.terminationGracePeriodSeconds` | `20` / `30` | the builders' `MUNARIUM_SHUTDOWN_GRACE_SECS` (drain bound) and the pod termination grace. The render fails unless `1 <= shutdownGraceSecs < terminationGracePeriodSeconds` |
-| `builder.staging.sizeLimit` | `""` | a size such as `64Gi` mounts a disk-backed `emptyDir` of that size for the build workspace (`MUNARIUM_DATASTORE_STAGING_ROOT=/var/munarium/staging`) and adds the same size to the builder's [`/tmp`](#temporary-disk) for scratch. Empty mounts no build workspace |
+| `builder.staging.sizeLimit` | `""` | a size such as `64Gi` mounts a disk-backed `emptyDir` of that size for the build workspace (`MUNARIUM_DATASTORE_STAGING_ROOT=/var/munarium/staging`) and adds the same size to the builder's [`/tmp`](#temporary-disk) for scratch. Empty mounts no build workspace. Required with `searchServers.enabled` |
 | `compute.enabled` | `false` | 1.7.0: renders the optional [compute worker](#compute-worker) for Code Mode and gives the serving pods the connection and queue settings. Off renders nothing for it |
 | `compute.image.repository` / `compute.image.tag` / `compute.image.digest` | _(required)_ / `""` / `""` | the worker image, built from `server/compute/Dockerfile`. An empty tag means the chart's app version, because the worker must match Server and a release gives both one version. The chart names no repository while no worker image is published. If you build the worker yourself, set the tag or the digest of your build. A digest (`sha256:...`) replaces the tag |
 | `compute.replicas` | `1` | worker pods. Queue mode derives concurrency from available resources |
@@ -135,7 +135,7 @@ digest value; use a Helm post-renderer to replace the image with
 | `compute.terminationGracePeriodSeconds` | automatic | 60 seconds by default and at minimum |
 | `compute.queue.name` | `default` | [Shared queue](#shared-compute-queue) on Server and worker |
 | `compute.nodeSelector` | Linux on AMD64 | the tested platform. ARM64 is not offered yet |
-| `searchServers.enabled` | `false` | 1.7.0: renders the optional [search Servers](#search-servers), which hold the search indexes for the other pods. Off renders nothing for them |
+| `searchServers.enabled` | `false` | 1.7.0: renders the optional [search Servers](#search-servers), which hold the search indexes for the other pods. Needs the builder group with a build workspace. Off renders nothing for them |
 | `searchServers.replicas` | `2` | search Servers. Each one holds all indexes. With groups, the number in each group |
 | `searchServers.groups` | `null` | `{ name, members: [{ name, replicas }] }` divides the parts of every index over [groups](#groups-of-search-servers), one StatefulSet `munarium-search-<name>` each. `replicas` is optional |
 | `searchServers.groupsBefore` | `null` | the groups that the release runs now, while `groups` has others, or `{ all: true }` if it has none |
@@ -302,7 +302,7 @@ with a memory ledger or memory source store. The binary default is 1.
 
 | Setting | Rendered on every pod |
 |---|---|
-| omitted or `auto` | `replicas`, or `autoscaling.maxReplicas` with the autoscaler, plus `builder.replicas` when `builder.enabled` (at least 1). A serving pod that also builds through an override is one process, and each separate builder is one more |
+| omitted or `auto` | `replicas`, or `autoscaling.maxReplicas` with the autoscaler, plus `builder.replicas` when `builder.enabled` (at least 1). A serving pod that also builds through an override is one process, and each separate builder is one more. With [search Servers](#search-servers) an override does not replace the builder group |
 | a positive integer | that integer, even when it differs from `replicas` |
 
 **Upgrade from an earlier release.** Charts before 1.7.0 rendered no count when
@@ -577,6 +577,11 @@ The chart then also sets `MUNARIUM_RETRIEVAL_MODE=datastore` on all pods. A
 collection is still searched in PostgreSQL until its
 [rollout](../../../docs/guides/datastore.md) selects the Datastore.
 
+Only a [builder](#builder-group) with a build workspace makes the indexes: set
+`builder.enabled=true` and `builder.staging.sizeLimit`, also if an override
+lets serving pods build. Without both the render fails. `builder.replicas` may
+be 0 for a time.
+
 1. Create the two Secrets. The certificate in `munarium-search-tls` lists
    `munarium-search-0.munarium-search`, `munarium-search-1.munarium-search` and
    so on, one name for each replica. The one in `munarium-search-client-tls`
@@ -586,6 +591,22 @@ collection is still searched in PostgreSQL until its
    need to wait for them, but its searches get 503 until one is ready.
 3. Check `search_servers` in `GET /v1/reports/scale`, or the Health page of the
    console.
+
+To search a collection there for the first time, wait until a builder has built
+its index, and then:
+
+1. Activate it: `POST /v1/collections/{id}/activate-index` with
+   `index_version_id` and `"expected_active": null`. The collection is still
+   searched in PostgreSQL.
+2. Prewarm it: `PUT /v1/retrieval-rollout` with `"scope_kind": "collection"`,
+   `scope_id`, `"serving": "postgres"` and `"prewarm_staged": true`. The search
+   Servers fetch the index.
+3. Promote it: `POST /v1/index-artifacts/{index_version_id}/promote` with
+   `expected_staged_generation`, the generation of the `staged` binding in
+   `GET /v1/index-artifacts/{index_version_id}`. Server refuses until every live
+   search Server has the index open, so try again after a minute.
+4. Route it: `PUT /v1/retrieval-rollout` with `"serving": "datastore"` and
+   `expected_generation`, the generation that step 2 returned.
 
 An update replaces one search Server at a time and waits until it is ready. Its
 disk stays, so it does not fetch the indexes again. A node drain also stops
@@ -652,7 +673,9 @@ NetworkPolicy if pod-to-pod access to its REST port must also be refused.
 
 The serving group is unchanged by enabling the builder group; the chart never
 sets `MUNARIUM_DATASTORE_BUILDER` on it. A serving pod builds only if an
-override enables the worker there. With `providerReplicaCount: auto`, every
+override enables the worker there. With [search Servers](#search-servers) the
+chart requires the builder group and `builder.staging.sizeLimit` all the same.
+With `providerReplicaCount: auto`, every
 pod in both groups sees `replicas + builder.replicas`, so two serving pods
 and one builder each see 3. Size PostgreSQL connections for both groups: each
 builder pod has its own `MUNARIUM_DB_MAX_CONNS` pool

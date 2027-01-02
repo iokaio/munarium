@@ -4,6 +4,14 @@
 {{- $spread := $s.topologySpreadConstraints }}
 {{- $disk := $s.disk | default dict }}
 {{- $zones := include "munarium.zones" . }}
+{{- /* A serving pod has no build workspace, so the builders need one. */}}
+{{- $workspace := "" }}
+{{- if include "munarium.builderEnabled" . }}
+{{- $workspace = (.Values.builder.staging | default dict).sizeLimit }}
+{{- end }}
+{{- if not $workspace }}
+{{- fail "searchServers.enabled needs builder.enabled=true and builder.staging.sizeLimit: only a builder with a build workspace can make the indexes" }}
+{{- end }}
 {{- if and $zones (not (kindIs "invalid" $spread)) }}
 {{- fail "zones.enabled conflicts with searchServers.topologySpreadConstraints. Set it to null to use the chart rule" }}
 {{- end }}
@@ -116,6 +124,7 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      enableServiceLinks: false
       containers:
         - name: munarium-search
           image: "{{ required "image.repository is required: name the image to run, for example docker.io/iokaio/munarium" .Values.image.repository }}:{{ .Values.image.tag }}"

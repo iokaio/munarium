@@ -75,6 +75,7 @@ spec:
         fsGroup: 65532
         {{- end }}
         seccompProfile: { type: RuntimeDefault }
+      enableServiceLinks: false
       containers:
         - name: munarium-builder
           image: "{{ required "image.repository is required: name the image to run, for example docker.io/iokaio/munarium" .Values.image.repository }}:{{ .Values.image.tag }}"

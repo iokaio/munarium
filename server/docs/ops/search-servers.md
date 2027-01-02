@@ -68,6 +68,7 @@ With groups, `MUNARIUM_SEARCH_GROUPS` takes the place of
 [groups replace](#change-the-groups) search Servers that hold all indexes.
 
 It needs no `MUNARIUM_DATASTORE_LOCAL_ROOT`, unless it also builds indexes.
+The status, verification, binding and promotion of an index work without it.
 
 A process with a missing or wrong setting does not start, and the message names
 the setting.

@@ -125,7 +125,8 @@ mcp:
 # Its pods are labelled `app: munarium-builder`, so no Service or gateway route
 # selects them; they report plane `builder` to the fleet table and run no
 # direct gRPC listener. The serving group is unchanged: it builds only if an
-# override enables the worker there. On SIGTERM a builder stops claiming and
+# override enables the worker there. searchServers.enabled needs this group and
+# staging.sizeLimit all the same. On SIGTERM a builder stops claiming and
 # finishes or releases its claim within `shutdownGraceSecs`, which must stay
 # below `terminationGracePeriodSeconds`. Not supported with platform-v1, which
 # requires exactly one Server process.

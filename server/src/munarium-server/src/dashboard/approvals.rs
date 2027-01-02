@@ -360,9 +360,8 @@ impl Command {
                 expected_serving_generation,
             } => {
                 let binding = state
-                    .mirror_context(tenant)
+                    .artifact_catalog(tenant)
                     .map_err(failure)?
-                    .catalog
                     .promote_staged_in(
                         tx,
                         &index_version_id,

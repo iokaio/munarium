@@ -486,7 +486,8 @@ class LegacyUpgradeTests(unittest.TestCase):
             # v1.4 render is reproduced only with both explicit opt-outs. The
             # only differences are Server's opt-out entry with its comment, the
             # dropped capabilities, temporary disk, stated count, gateway routes,
-            # startup probe and the migrate job that runs before an upgrade.
+            # startup probe, the Service variables that a pod no longer gets and
+            # the migrate job that runs before an upgrade.
             pinned = ["--set", "image.tag=1.4.0"]
             for extra in (
                 pinned,
@@ -505,6 +506,7 @@ class LegacyUpgradeTests(unittest.TestCase):
                 expected = without_dropped_capabilities(without_tls_opt_out(expected))
                 expected = without_replica_count(without_temporary_disk(expected))
                 expected = without_shutdown_delay(without_http2_name(expected))
+                expected = without_service_link_opt_out(expected)
                 self.assertEqual(without_routes(expected), without_routes(before.stdout), extra)
                 self.assertNotEqual(render(*extra).stdout, before.stdout, "TLS is the default")
 
@@ -573,6 +575,14 @@ def without_shutdown_delay(rendered: str) -> str:
     return rendered
 
 
+def without_service_link_opt_out(rendered: str) -> str:
+    """The render without the line that keeps Service variables out of a pod."""
+    line = "      enableServiceLinks: false\n"
+    if rendered.count(line) != 1:
+        raise AssertionError(f"expected one {line!r} in the render")
+    return rendered.replace(line, "", 1)
+
+
 def without_dropped_capabilities(rendered: str) -> str:
     """The render without the line that lets Server run in a Restricted namespace."""
     line = "            capabilities: { drop: [ALL] }\n"
@@ -611,8 +621,10 @@ COMPUTE_ENV = [
 
 @unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
 class SearchServerTests(unittest.TestCase):
+    # Only a builder with a build workspace makes the indexes that they hold.
+    BUILDS = ["--set", "builder.enabled=true,builder.staging.sizeLimit=8Gi"]
     ON = ["--set", "searchServers.enabled=true,sourceStore.account=acc",
-          "--set", "searchServers.artifactStore=indexes,searchServers.disk.size=10Gi"]
+          "--set", "searchServers.artifactStore=indexes,searchServers.disk.size=10Gi", *BUILDS]
 
     def test_others_hold_the_indexes_only_when_asked(self):
         default = render()
@@ -646,7 +658,7 @@ class SearchServerTests(unittest.TestCase):
         s3 = ["--set", "sourceStore.s3.bucket=docs,sourceStore.s3.endpoint=http://store:9000",
               "--set", "sourceStore.s3.secretName=store-keys"]
         on = ["--set", "searchServers.enabled=true,searchServers.artifactStore=indexes",
-              "--set", "searchServers.disk.size=10Gi", *s3]
+              "--set", "searchServers.disk.size=10Gi", *self.BUILDS, *s3]
         docs = documents(*on)
         for doc in (named(docs, "StatefulSet", "munarium-search"),
                     named(docs, "Deployment", "munarium-server")):
@@ -739,7 +751,7 @@ class SearchServerTests(unittest.TestCase):
             self.assertIn(said, out.stderr)
 
     def test_zone_mode_puts_the_copies_of_a_part_in_two_zones(self):
-        zones = ["--set", "zones.enabled=true,cell.instances=3"]
+        zones = ["--set", "zones.enabled=true,cell.instances=3,builder.replicas=2"]
         rule = ["- maxSkew: 1", "minDomains: 2", "topologyKey: topology.kubernetes.io/zone",
                 "whenUnsatisfiable: DoNotSchedule", "nodeTaintsPolicy: Honor",
                 "matchLabelKeys: [controller-revision-hash]"]
@@ -765,6 +777,15 @@ class SearchServerTests(unittest.TestCase):
             out = render(*self.ON, *zones, *args)
             self.assertNotEqual(out.returncode, 0, args)
             self.assertIn(said, out.stderr)
+
+    def test_somebody_must_be_able_to_build(self):
+        for args in (["--set", "builder.enabled=false"], ["--set", "builder=null"],
+                     ["--set", "builder.staging.sizeLimit="], ["--set", "builder.staging=null"]):
+            out = render(*self.ON, *args)
+            self.assertNotEqual(out.returncode, 0, args)
+            self.assertIn("needs builder.enabled=true and builder.staging.sizeLimit", out.stderr)
+        # The builders may be stopped for a while.
+        documents(*self.ON, "--set", "builder.replicas=0")
 
     def test_an_incomplete_setting_stops_the_install(self):
         for option in ("sourceStore.account", "searchServers.artifactStore",
@@ -1121,6 +1142,8 @@ class RestrictedPodTests(unittest.TestCase):
         for name, doc in zip(names, sorted(found, key=lambda d: re.search(r"^  name: (.+)$", d, re.MULTILINE)[1])):
             with self.subTest(workload=name):
                 self.assertEqual(restricted_gaps(doc), [])
+                # Kubernetes would add a variable for each Service of the namespace.
+                self.assertIn("\n      enableServiceLinks: false\n", doc)
         large = self.workloads(LARGE)
         self.assertEqual(len(large), len(found))
         self.assertEqual(sum("_LARGE, value: enabled" in doc for doc in large), 2)
