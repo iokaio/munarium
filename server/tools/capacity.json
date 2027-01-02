@@ -105,6 +105,7 @@
         "document": 100,
         "lists": 1500
       },
+      "query_mix": {"rare": 50, "tenth": 40, "common": 10},
       "objectives": {
         "success_per_mille": 999,
         "light_p95_ms": 250,
@@ -144,6 +145,7 @@
         "document": 700,
         "lists": 15300
       },
+      "query_mix": {"rare": 50, "tenth": 40, "common": 10},
       "objectives": {
         "success_per_mille": 999,
         "light_p95_ms": 250,
@@ -183,6 +185,7 @@
         "document": 3000,
         "lists": 81000
       },
+      "query_mix": {"rare": 50, "tenth": 40, "common": 10},
       "objectives": {
         "success_per_mille": 999,
         "light_p95_ms": 250,
@@ -222,6 +225,7 @@
         "document": 10000,
         "lists": 240000
       },
+      "query_mix": {"rare": 50, "tenth": 40, "common": 10},
       "objectives": {
         "success_per_mille": 999,
         "light_p95_ms": 250,

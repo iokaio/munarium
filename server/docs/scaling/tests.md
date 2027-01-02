@@ -58,7 +58,10 @@ has the commands and the receipt. One invocation is one run: the mix, or one
 run of one variant.
 
 - **It does:** build the fixture, with several local writing processes if
-  asked, or use a built one from its file; run the mix against as many
+  asked, or use a built one from its file; draw the words of searches and
+  turns in the shares of the case, which are assumed, or ask every time for
+  words of every passage (`--queries common`, which decides nothing); run the
+  mix against as many
   Servers as `--servers` names; in a run with a loss, count every ten seconds,
   read back what it wrote and say what the run shows of the loss; spread the
   collections over the

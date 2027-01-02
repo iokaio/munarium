@@ -80,6 +80,8 @@ class StandIn(ThreadingHTTPServer):
         replaced=False,
     ):
         super().__init__(("127.0.0.1", 0), Handler)
+        # The words of each search and turn, with the collection of a search.
+        self.asked = []
         self.faults = {
             "search": refuse_search,
             "ids": refusal_ids,
@@ -246,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
     def passage(self, col, query=""):
         # The document that the query names by its folio, else the first.
         rows = self.server.documents[col]
-        asked = re.search(r"folio (\d+)", query)
+        asked = re.search(r"(\d{6}) [0-9a-f]{64}$", query)
         found = [r for r in rows if asked and r[0] == int(asked[1])]
         if self.server.faults["latest"] and col in self.server.bindings:
             # An index may rank any of its documents first.
@@ -550,6 +552,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.problem(503, "overloaded", record=False if ids else None)
             if body["collection"] not in server.documents:
                 return self.problem(404, "not-found")
+            server.asked.append((body["collection"], body["query"]))
             hit, envelope = self.passage(body["collection"], body["query"])
             # The nth search in a collection with learned vectors is answered
             # from its earlier index.
@@ -695,6 +698,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, row)
         elif path.endswith("/turns"):
             session = path.split("/")[3]
+            server.asked.append((None, body["query"]))
             n = server.number("turn")
             with server.lock:
                 row = server.sessions[session]
@@ -914,7 +918,7 @@ class Run:
                 for j, col in enumerate(cols):
                     # With a file the numbers are the ones of a build.
                     at = plan.starts[i] + j
-                    tenant.ingest(col, built[at] if self.fixture else 10 * i + j)
+                    tenant.ingest(col, built[at] if self.fixture else at)
                     for d in range(1, self.documents):
                         tenant.ingest(col, 1000 + 100 * i + 10 * j + d)
                 self.runbooks(tenant)
@@ -3456,8 +3460,15 @@ class Loss(unittest.TestCase):
         with self.assertRaises(cap.Broken):
             cap.check_loss(counted, counted, replaced=True)
         left_out = {"phase": "peak", "kind": "append", "what": "kind"}
+        # Nor does a run with the words of the worst case say anything of the
+        # peak, also when a time of the peak is missed.
+        worst = {"what": "queries", "reason": cap.WORST_WORDS}
+        slow = {"phase": "peak", "kind": "search", "what": "time"}
+        for entries in ([left_out], [worst], [slow, worst]):
+            conditions = verdict(missing=entries)["conditions"]
+            self.assertEqual(conditions["peak_meets_objectives"], "open")
         self.assertEqual(
-            verdict(missing=[left_out])["conditions"]["peak_meets_objectives"], "open"
+            verdict(missing=[slow])["conditions"]["peak_meets_objectives"], "not met"
         )
 
     def test_the_level_states_its_own_number_of_servers(self):
@@ -3465,6 +3476,104 @@ class Loss(unittest.TestCase):
         self.assertEqual(cap.servers(case), 1)
         self.assertEqual(cap.servers(dict(case, servers=3)), 3)
         self.assertEqual(cap.servers(dict(case, servers=3, variant="servers-2")), 2)
+
+
+class Words(unittest.TestCase):
+    def test_the_seed_fixes_the_words_in_the_shares_of_the_case(self):
+        def drawn(seed, count):
+            level = types.SimpleNamespace(
+                case={"seed": seed, "query_mix": small(10, 3)["query_mix"]},
+                client=types.SimpleNamespace(local=types.SimpleNamespace()),
+                held=[{"c0": [1, 2, 3]}],
+                tenants=[types.SimpleNamespace(seed=seed)],
+            )
+            rows = []
+            for n in range(count):
+                text = cap.Level.words_of(level, "search", 0, n, ["c0"])
+                rows.append((level.client.local.words, text))
+            return rows
+
+        rows = drawn(7, 100)
+        self.assertEqual(
+            Counter(kind for kind, _ in rows), {"rare": 50, "tenth": 40, "common": 10}
+        )
+        self.assertEqual(rows, drawn(7, 100))
+        self.assertNotEqual(rows, drawn(8, 100))
+        for kind, text in rows:
+            # Every form names one document by its folio and route.
+            number = int(re.search(r"(\d{6}) [0-9a-f]{64}$", text)[1])
+            self.assertIn(number, (1, 2, 3))
+            full = cap.words(7, number)
+            rare = full.removeprefix("folio ")
+            if kind == "tenth":
+                self.assertRegex(text, rf"^\d {rare}$")
+            else:
+                self.assertEqual(text, {"rare": rare, "common": full}[kind])
+
+    def test_only_documents_of_the_build_are_named(self):
+        # 7 was uploaded after the build, by a run on the same fixture.
+        sources = dict.fromkeys(("c0/2.docx", "c0/7.docx"))
+        level = types.SimpleNamespace(
+            case={"documents": 3},
+            tenants=[types.SimpleNamespace(cols=["c0"], sources=sources)],
+        )
+        cap.Level.hold(level)
+        self.assertEqual(level.held, [{"c0": [2]}])
+
+    def test_the_words_of_one_document_must_find_it(self):
+        def level(found):
+            tenant = types.SimpleNamespace(
+                cols=["c0", "private"],
+                learned=[],
+                seed=7,
+                readers=[(None, "u", 0)],
+                manager=("m", "m", 0),
+                reader=lambda uid, life: ("token", uid, 0),
+                path=lambda col, n: f"{col}/{n}.docx",
+                call=lambda actor, path, body: {"hits": [{"source_path": found}]},
+            )
+            return types.SimpleNamespace(
+                tenants=[tenant],
+                held=[{"c0": [4]}],
+                client=types.SimpleNamespace(drain=lambda actor: None),
+            )
+
+        cap.Level.find_named(level("c0/4.docx"))
+        with self.assertRaisesRegex(cap.Broken, "answer"):
+            cap.Level.find_named(level("c0/5.docx"))
+
+    def test_the_windows_ask_for_the_mixture_and_the_receipt_says_so(self):
+        run = Run(small(10, 3))
+        asked = run.receipt["level"]["words"]
+        self.assertEqual((asked["queries"], asked["basis"]), ("mix", "assumed"))
+        self.assertEqual(asked["mix_per_cent"], small(10, 3)["query_mix"])
+        for kind in ("search", "turn_retrieval", "turn_answer"):
+            rows = run.rows(kind=kind)
+            self.assertTrue(rows and all(r["words"] in cap.WORD_KINDS for r in rows))
+            seen = asked["windows"]["sustained"][kind]
+            self.assertEqual(
+                sum(stats["completed"] for stats in seen.values()),
+                len(run.rows(kind=kind, phase="sustained")),
+            )
+        # A search of a window names a document of the collection that it asks.
+        named = 0
+        for col, text in run.server.asked:
+            found = re.search(r"(\d{6}) [0-9a-f]{64}$", text)
+            if col and found and not text.startswith("folio "):
+                numbers = [row[0] for row in run.server.documents[col]]
+                self.assertIn(int(found[1]), numbers)
+                named += 1
+        self.assertGreater(named, 0)
+
+    def test_the_words_of_every_passage_are_reported_and_decide_nothing(self):
+        run = Run(dict(small(10, 3), queries="common"))
+        level = run.receipt["level"]
+        self.assertEqual({r["words"] for r in run.rows(kind="search")}, {"every"})
+        self.assertFalse(level["shown"])
+        self.assertIn(
+            {"what": "queries", "reason": cap.WORST_WORDS}, level["not_reached"]
+        )
+        self.assertEqual(run.receipt["state"], "complete")
 
 
 class ShortRuns(unittest.TestCase):
@@ -3498,10 +3607,12 @@ class ShortRuns(unittest.TestCase):
         self.assertTrue(all(server.log[request][1] == 200 for request in made))
         self.assertEqual(
             server.seen,
-            # Two searches more than the windows hold: before the windows, one
-            # for each of the two documents that all users may read.
+            # Three searches more than the windows hold, before the windows:
+            # one for each of the two documents that all users may read, and one
+            # for the words of a document of the collection without learned
+            # vectors.
             {
-                "search": 66,
+                "search": 67,
                 "append": 11,
                 # Two reads more as well: after the build, one for each
                 # lineage.
@@ -3586,11 +3697,12 @@ class ShortRuns(unittest.TestCase):
         self.assertEqual(len(receipt["raw"]), 12 + 8)
         self.assertEqual(
             server.seen,
-            # The two reads are those of the lineages after the build. Half of
+            # The two reads are those of the lineages after the build, and one
+            # search asks for the words of a document before the windows. Half of
             # the searches go to the collection with learned vectors, which is
             # built with the fixture and once more in the sustained window.
             dict.fromkeys(server.seen, 0)
-            | {"search": 20, "read": 2, "learned": 2, "taught": 10},
+            | {"search": 21, "read": 2, "learned": 2, "taught": 10},
         )
         named = {e["variant"]: e for e in run.named(what="variant")}
         self.assertEqual(list(named), list(cap.VARIANTS))
@@ -3642,7 +3754,7 @@ class ShortRuns(unittest.TestCase):
     def test_refusals_errors_and_a_missing_record_are_not_successes(self):
         case = small(4, 2, tenants=2)
         run = Run(
-            case, refuse_search=5, fail_append=2, unrecorded_read=30, pending_read=31
+            case, refuse_search=7, fail_append=2, unrecorded_read=30, pending_read=31
         )
         receipt, server = run.receipt, run.server
         self.assertEqual((run.exit, receipt["failure"]), (1, "audit"))
@@ -3654,8 +3766,8 @@ class ShortRuns(unittest.TestCase):
         refused = [r for r in searches if r["outcome"] == "refused"]
         self.assertEqual(len(searches), 16 + 16)
         self.assertEqual(len(refused), server.refused)
-        # Every fifth search is refused; four were sent before the windows.
-        self.assertEqual(server.refused, (4 + 32) // 5)
+        # Every seventh search is refused; six were sent before the windows.
+        self.assertEqual(server.refused, (6 + 32) // 7)
         failed = [r for r in run.rows(kind="append") if r["outcome"] == "failed"]
         self.assertEqual([r["status"] for r in failed], [500])
         self.assertTrue(failed[0]["audited"])
@@ -3670,7 +3782,7 @@ class ShortRuns(unittest.TestCase):
         self.assertEqual(
             total,
             {
-                "search": len(searches) - 7,
+                "search": len(searches) - 5,
                 "append": len(run.rows(kind="append")) - 1,
                 "fact_read": len(reads) - 2,
             },
@@ -3870,8 +3982,9 @@ class ShortRuns(unittest.TestCase):
         self.assertEqual(receipt["originals"], {"cited": 8, "opened": 8})
         paths = [p for p, status in run.server.log.values() if "/originals/" in p]
         self.assertEqual((len(paths), len(set(paths))), (11, 8))
-        # The searches that gave the citations are outside the windows.
-        self.assertEqual(run.server.seen["search"], len(run.rows(kind="search")) + 8)
+        # The searches that gave the citations are outside the windows, as is
+        # the one for the words of a document.
+        self.assertEqual(run.server.seen["search"], len(run.rows(kind="search")) + 9)
 
     def test_an_original_without_a_citation_is_not_started(self):
         level = cap.Level.__new__(cap.Level)

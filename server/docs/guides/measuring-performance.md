@@ -1133,7 +1133,7 @@ what it finds settles nothing: `read_back` is then `open`.
 | `ran_to_the_end` | the run completed |
 | `answers_right` | no check of an answer failed and no read by key differed |
 | `read_back` | everything acknowledged was read back and no audit record is lost, neither of the windows nor of the reading back; `open` without a record, or while a list or `unread` has entries |
-| `peak_meets_objectives` | every kind met its rate and time objective in the whole peak window; `open` for a run with other sizes, windows or kinds than the level's |
+| `peak_meets_objectives` | every kind met its rate and time objective in the whole peak window; `open` for a run with other sizes, windows or kinds than the level's, and for every run with `--queries common` |
 
 `loss.verdict` is `not passed` when one condition is `not met`, and otherwise
 `open`. The runner never says `passed`, because it does not see the machines
@@ -1249,6 +1249,31 @@ fixture with learned vectors is used again only by a run whose stand-in
 listens at the port of the run that built it. Any other run is refused as
 `fixture with learned vectors from another address of the stand-in` before
 it sends anything. Name the port in the run that builds a fixture you keep.
+
+The words of the searches and turns decide much of their cost: a word that
+few passages hold is found at once, and a word that every passage holds makes
+the search rank every passage. The case therefore states shares
+(`query_mix`), which are assumed and not measured on a deployment:
+
+| Share | Words | Passages that hold them |
+|---|---|---|
+| 50 % `rare` | a document's folio number and route | at most the ten of that document |
+| 40 % `tenth` | the same and the number of one passage | that number is in a tenth of all |
+| 10 % `common` | the same and `folio` | `folio` is in every one |
+
+The seed of the case fixes, for each tenant and kind of request, the sequence
+of these kinds and of the documents that they name. The load program's workers
+take the sequence's places in the order in which they take up the requests, so
+a run with another order, or with other open sessions, gives a scheduled
+request other words. A request that is then not sent has used its place: the
+shares are exact over each whole ten places, and those of the requests sent can
+differ. Only documents of the build are named. Before the windows the run asks each public
+collection without learned vectors for the folio and route of one of its
+documents, and ends unless that document is among the hits. A level passes only on all its searches together. The receipt gives
+the shares under `level.words` and, for each window, the times of searches and
+turns apart for each kind of words. `--queries common` asks every time for
+`orchard cedar harvest`, three words that every passage holds. That worst case
+is worth running and reporting; such a run shows no level and decides nothing.
 
 `--document-kb N` and `--turn-collections N` set another value for a run.
 The receipt then names each under `not_reached` with the stated and the run

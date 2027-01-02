@@ -20,6 +20,7 @@ import multiprocessing.connection
 import os
 import platform
 import queue
+import random
 import re
 import secrets
 import tempfile
@@ -296,8 +297,12 @@ def check_levels(rows):
         "peak_factor",
     )
     for row in rows.values():
-        keys(row, (*plain, "vectors_in_largest", "mix", "objectives"))
+        keys(row, (*plain, "vectors_in_largest", "mix", "query_mix", "objectives"))
         keys(row["mix"], KINDS)
+        keys(row["query_mix"], WORD_KINDS)
+        shares = row["query_mix"].values()
+        if any(type(v) is not int or v < 0 for v in shares) or sum(shares) != 100:
+            raise ValueError("invalid shares of words")
         keys(row["objectives"], LEVEL_OBJECTIVES)
         for value in (*(row[k] for k in plain), *row["mix"].values()):
             if type(value) is not int or value < 1:
@@ -1265,8 +1270,11 @@ def loss_verdict(case, data, missing):
         read = "met"
     conditions["read_back"] = read
 
-    # Every objective of every kind in the whole peak window.
-    if data["state"] != "complete" or any(
+    # Every objective of every kind in the whole peak window. A run with the
+    # words of the worst case says nothing of it, whether it met them or not.
+    if any(e.get("what") == "queries" for e in missing):
+        conditions["peak_meets_objectives"] = "open"
+    elif data["state"] != "complete" or any(
         e.get("phase") == "peak" and e.get("what") != "kind" for e in missing
     ):
         conditions["peak_meets_objectives"] = "not met"
@@ -1285,6 +1293,15 @@ def loss_verdict(case, data, missing):
 
 SEARCH = "/v1.2/search"
 QUERY = "orchard cedar harvest"
+# The words of one search or turn of a level, by how many passages hold them:
+# a document's folio and route are in at most its ten passages, the number of a
+# passage is in a tenth of all, and "folio" is in every one. `every` is QUERY,
+# whose three words are each in every passage.
+WORD_KINDS = ("rare", "tenth", "common")
+WORST_WORDS = (
+    "every search and turn asked for words of every passage: the worst case, "
+    "which is reported and decides nothing"
+)
 # What a turn says of the scores of a collection with too few passages among
 # its first ones.
 FEW = ("not_applicable", "too_few_candidates")
@@ -2606,6 +2623,9 @@ class Level:
         self.opened = [set() for _ in tenants]
         self.order = {k: [itertools.count() for _ in tenants] for k in KINDS}
         self.numbers = itertools.count(case["documents"])
+        # The documents of each collection as the windows find them, which are
+        # the ones that their words may name.
+        self.held = []
         # Before the keys of this run's appends, so that a later run on the
         # same fixture writes other keys.
         self.mark = ""
@@ -2619,6 +2639,60 @@ class Level:
         cycles = case["mix"]["session"] * case["peak_factor"] / 3000
         self.behind = max(1, math.ceil(cycles * 5))
         self.lag = self.behind + 8 + math.ceil(cycles * 30)
+
+    def hold(self):
+        """Note the documents that the words of the windows may name: those
+        of the build. A later upload, of this run or an earlier one on the same
+        fixture, has a number above them and may be in no index version."""
+        self.held = []
+        for t in self.tenants:
+            numbers = {col: [] for col in t.cols}
+            for path in sorted(t.sources):
+                col, name = path.rsplit("/", 1)
+                number = int(name.split(".")[0])
+                if number < self.case["documents"]:
+                    numbers[col].append(number)
+            self.held.append(numbers)
+
+    def find_named(self):
+        """Before the windows, ask every public collection without learned
+        vectors for the folio and route of one of its documents. Only that
+        document holds them, so it must be among the hits: an answer that takes
+        no note of the words ends the run. The windows do not check this, as
+        learned vectors and scores may rank other passages first."""
+        for i, t in enumerate(self.tenants):
+            actor = t.reader(t.readers[0][1], 3600)
+            for col in t.cols[:-1]:
+                if col in t.learned:
+                    continue
+                number = self.held[i][col][0]
+                query = words(t.seed, number).removeprefix("folio ")
+                body = {"collection": col, "query": query, "top_k": 4}
+                hits = t.call(actor, SEARCH, body).get("hits", [])
+                named = t.path(col, number)
+                require(any(h.get("source_path") == named for h in hits), "answer")
+            self.client.drain(t.manager)
+
+    def words_of(self, kind, i, n, cols):
+        """The words of the nth request of a kind of tenant `i`, which searches
+        `cols`. The seed of the case fixes them: each block of requests holds
+        the kinds of words in the shares of the case, in an order of its own."""
+        if self.case.get("queries") == "common":
+            self.client.local.words = "every"
+            return QUERY
+        mix = self.case["query_mix"]
+        unit = math.gcd(*mix.values())
+        block = [k for k in WORD_KINDS for _ in range(mix[k] // unit)]
+        name = f"{self.case['seed']}/{kind}/{i}"
+        random.Random(f"{name}/{n // len(block)}").shuffle(block)
+        which = self.client.local.words = block[n % len(block)]
+        draw = random.Random(f"{name}/one/{n}")
+        number = draw.choice(self.held[i][draw.choice(cols)])
+        full = words(self.tenants[i].seed, number)
+        rare = full.removeprefix("folio ")
+        if which == "common":
+            return full
+        return rare if which == "rare" else f"{draw.randrange(10)} {rare}"
 
     def place(self, j):
         """The hot tenant gets its share, spread evenly; the others take turns."""
@@ -3084,12 +3158,12 @@ class Level:
             with self.lock:
                 self.slots[i].pop(cycle - self.lag, None)
 
-    def turn(self, t, slot, complete):
+    def turn(self, t, slot, complete, query=QUERY):
         start = clock()
         result = t.call(
             slot["actor"],
             f"/v1/sessions/{slot['id']}/turns",
-            {"query": QUERY, "complete": complete},
+            {"query": query, "complete": complete},
         )
         elapsed = (clock() - start) * 1000
         number = result.get("ordinal")
@@ -3119,10 +3193,15 @@ class Level:
         return elapsed
 
     def turn_answer(self, t, i, n, held):
-        return self.turn(t, held[0], True)
+        return self.asked_turn("turn_answer", t, i, n, held[0], True)
 
     def turn_retrieval(self, t, i, n, held):
-        return self.turn(t, held[0], False)
+        return self.asked_turn("turn_retrieval", t, i, n, held[0], False)
+
+    def asked_turn(self, kind, t, i, n, slot, complete):
+        # The words name a document that the users of the turn may read.
+        cols = [c for c in t.groups[slot["group"]] if c != t.cols[-1]]
+        return self.turn(t, slot, complete, self.words_of(kind, i, n, cols))
 
     def used(self, learned):
         """Say of the request of this thread whether learned vectors
@@ -3130,9 +3209,11 @@ class Level:
         self.client.local.learned = learned
 
     def search(self, t, i, n, held):
+        col = t.cols[n % (len(t.cols) - 1)]
         return t.search(
             t.readers[n % len(t.readers)],
-            t.cols[n % (len(t.cols) - 1)],
+            col,
+            query=self.words_of("search", i, n, [col]),
             timed=True,
             mark=self.used,
         )
@@ -3274,12 +3355,15 @@ class Level:
         def go():
             self.client.local.trace = trace = []
             self.client.local.learned = False
+            self.client.local.words = None
             try:
                 return getattr(self, row["kind"])(self.tenants[i], i, n, held)
             finally:
                 self.client.local.trace = None
                 if self.client.local.learned:
                     row["learned"] = True
+                if self.client.local.words:
+                    row["words"] = self.client.local.words
                 self.proof[row["id"]] = trace
 
         try:
@@ -3415,6 +3499,8 @@ def level_scenarios(
     windows = data.setdefault("bytes", {"fixture": None})["windows"] = {}
     try:
         windows["stored_before"] = [stored(client, t) for t in tenants]
+        level.hold()
+        level.find_named()
         states = [append_state(origin) for origin in servers]
         if loss:
             level.wrote = {"appends": {}, "documents": []}
@@ -3664,6 +3750,23 @@ def level_grade(case, data):
             for phase in ("sustained", "peak")
         }
         data["vectors"] = learned
+    queries = case.get("queries", "mix")
+    if queries == "common":
+        missing.append({"what": "queries", "reason": WORST_WORDS})
+    asked = {
+        "queries": queries,
+        "mix_per_cent": case["query_mix"],
+        "basis": "assumed",
+        "windows": {},
+    }
+    for phase in ("sustained", "peak"):
+        asked["windows"][phase] = by_kind = {}
+        for kind in ("search", "turn_retrieval", "turn_answer"):
+            mine = [r for r in rows if r["phase"] == phase and r.get("kind") == kind]
+            by_kind[kind] = {
+                word: summary([r for r in mine if r.get("words") == word])
+                for word in sorted({r["words"] for r in mine if "words" in r})
+            }
     if min(arranged(case).cols) - 1 < case["turn_collections"]:
         missing.append({"what": "fixture", "reason": TURN_LIMIT})
     if data.get("fixture", {}).get("reused"):
@@ -3697,6 +3800,7 @@ def level_grade(case, data):
         "variant": run,
         "shown": complete and not missing and "missed" not in outcomes.values(),
         "windows": windows,
+        "words": asked,
         "not_reached": missing,
         "notes": [*NOTES, *([VECTOR_NOTE] if case["vector_collections"] else [])],
     }
@@ -5142,6 +5246,13 @@ def main():
         help="level cases: processes that write the fixture side by side",
     )
     parser.add_argument(
+        "--queries",
+        choices=("mix", "common"),
+        help="level cases: the words of searches and turns. `mix` (the default) "
+        "draws them in the shares of the case; `common` asks every time for "
+        "words of every passage, the worst case, which shows no level",
+    )
+    parser.add_argument(
         "--stand-in-port",
         type=int,
         help="level cases: the loopback port of the stand-in. Learned vectors "
@@ -5206,9 +5317,10 @@ def main():
     shape += (args.tenant_prefix, args.fixture)
     shape += (args.document_kb, args.turn_collections, args.stand_in_port)
     shape += (args.stand_in_host, args.servers, args.progress, args.loss_record)
+    shape += (args.queries,)
     if args.stand_in_port is not None and not 0 < args.stand_in_port < 65536:
         parser.error("invalid port")
-    if args.name in NAMES and (shape != (1, *[None] * 12) or args.generators != 1):
+    if args.name in NAMES and (shape != (1, *[None] * 13) or args.generators != 1):
         parser.error("these options belong to the level cases only")
     try:
         if args.name in LEVELS:
@@ -5230,6 +5342,8 @@ def main():
                     case["servers"] = args.servers
             if args.loss_record:
                 case["loss"] = True
+            if args.queries == "common":
+                case["queries"] = "common"
             return record(args.output, case, args, runner=level_execute)
         return record(args.output, load(args.name), args)
     except (ValueError, OSError):
