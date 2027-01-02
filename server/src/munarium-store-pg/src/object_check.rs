@@ -9,6 +9,7 @@
 use crate::storage_err;
 use munarium_core::Result;
 use sqlx::{postgres::PgPoolOptions, PgPool};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// In the order of the check.
@@ -58,8 +59,8 @@ pub struct NamedObject {
     pub bytes_len: i64,
     /// The store that the row records. Only originals record one.
     pub backend: Option<String>,
-    /// Why the object may be absent by right. It can still be there, except
-    /// after [`ERASED`].
+    /// Why the object may be absent by right. It can still be there. After
+    /// [`ERASED`] it must not be.
     pub released: Option<String>,
     /// Registered for an upload that may never have arrived.
     pub awaited: bool,
@@ -115,6 +116,37 @@ pub async fn page(
 pub async fn again(pool: &PgPool, kind: Kind, key: &RowKey) -> Result<Option<NamedObject>> {
     let row = read(pool, kind, "=", key, 1).await?;
     Ok(row.into_iter().next())
+}
+
+/// Those of these names, each a tenant and a path, that a row whose bytes are
+/// not erased gives to its object. No index leads to the evidence of a path,
+/// so ask once for many.
+pub async fn still_named(
+    pool: &PgPool,
+    kind: Kind,
+    tenants: &[String],
+    paths: &[String],
+) -> Result<HashSet<(String, String)>> {
+    let sql = match kind {
+        Kind::Original => {
+            "SELECT s.tenant_id, s.filename
+               FROM unnest($1::text[], $2::text[]) AS o(tenant, path)
+               JOIN sources s ON s.tenant_id = o.tenant AND s.filename = o.path
+               LEFT JOIN source_retention r
+                 ON r.tenant_id = s.tenant_id AND r.source_id = s.source_id
+              WHERE r.cleanup_state IS DISTINCT FROM 'completed'"
+        }
+        Kind::Evidence => {
+            "SELECT e.tenant_id, e.blob_path
+               FROM unnest($1::text[], $2::text[]) AS o(tenant, path)
+               JOIN evidence_artifacts e ON e.tenant_id = o.tenant AND e.blob_path = o.path
+              WHERE e.state <> 'purged' AND e.purged_at IS NULL"
+        }
+        Kind::SearchArtifact => return Ok(HashSet::new()),
+    };
+    let named = sqlx::query_as(sql).bind(tenants).bind(paths);
+    let named: Vec<(String, String)> = named.fetch_all(pool).await.map_err(storage_err)?;
+    Ok(named.into_iter().collect())
 }
 
 async fn read(

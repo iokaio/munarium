@@ -94,7 +94,9 @@ for registry availability, digests and public signing instructions. The detailed
 
 - The new operator command `munarium-server object-check` tells after a restore
   whether the object store holds every original, sealed evidence object and search
-  artifact file that the database names. See
+  artifact file that the database names, and whether erased bytes are there again.
+  `DELETE /v1/evidence/{id}` now removes the bytes of evidence that was already
+  purged, in case an older copy of the store brought them back. See
   [Check every object](docs/ops/backup-restore.md#check-every-object).
 
 - A REST, gRPC, MCP or console request whose body stops arriving is now refused

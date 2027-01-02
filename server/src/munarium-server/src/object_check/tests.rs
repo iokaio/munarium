@@ -117,10 +117,19 @@ async fn each_state_of_an_original_has_its_own_verdict() {
     let awaited = quick.look(Kind::Evidence, &gone, None).await;
     assert_eq!(awaited, Verdict::NeverArrived);
     gone.released = Some("erased".into());
-    assert_eq!(
-        quick.look(original, &gone, None).await,
-        Verdict::NotRequired("erased".into())
-    );
+    for check in [&quick, &full] {
+        assert_eq!(
+            check.look(original, &gone, None).await,
+            Verdict::NotRequired("erased".into())
+        );
+        // There again, whatever its bytes are.
+        let mut back = row("a.txt", b"wrong");
+        back.released = Some("erased".into());
+        assert_eq!(
+            check.look(original, &back, None).await,
+            Verdict::NotErased(5)
+        );
+    }
     // A denial alone removes nothing from an object store.
     let mut denied = row("a.txt", b"right");
     denied.released = Some("denied".into());
@@ -281,6 +290,32 @@ fn an_interrupted_page_is_counted_and_listed_once() {
     assert!(Report::open(other.path(), digest).is_err(), "another mode");
 }
 
+/// Nothing is lost, so only the exit status tells the operator to act.
+#[test]
+fn erased_objects_that_are_there_again_need_action() {
+    let mut state = state();
+    let key = RowKey::default();
+    let mut page = Page::new();
+    let verdict = Verdict::NotErased(5);
+    page.add(Kind::Evidence, &key, None, &verdict).unwrap();
+    let at = Position {
+        kind: Kind::Evidence,
+        row: key,
+    };
+    assert_eq!(outcome(&state), 0);
+    let dir = tempfile::tempdir().unwrap();
+    let mut report = Report::open(dir.path(), state.clone()).unwrap();
+    report.commit(page, at).unwrap();
+    state = report.state.clone();
+    drop(report);
+    assert_eq!((outcome(&state), state.losses()), (3, 0));
+    let list = std::fs::read_to_string(dir.path().join("objects.jsonl")).unwrap();
+    assert!(
+        list.contains("\"result\":\"not-erased\",\"found_bytes\":5"),
+        "{list}"
+    );
+}
+
 /// Two tenants with the same names, every right to be absent, one loss of
 /// each kind, and a check that goes on behind its first page.
 #[tokio::test]
@@ -339,6 +374,7 @@ async fn a_restored_catalog_is_compared_with_the_store() {
         ("ev-expired", "committed", Some("2020-01-01Z"), false, false),
         ("ev-held", "committed", Some("2020-01-01Z"), true, false),
         ("ev-purged", "purged", None, false, false),
+        ("ev-purged-and-back", "purged", None, false, true),
         ("ev-awaited", "pending", None, false, false),
     ] {
         let key = SourceKey::new("demo", &format!("evidence/{id}"), &hash).unwrap();
@@ -361,6 +397,19 @@ async fn a_restored_catalog_is_compared_with_the_store() {
         .await
         .unwrap();
     }
+    // The object of an erased row that a live row names too.
+    sqlx::query(
+        "INSERT INTO evidence_artifacts(tenant_id,evidence_id,state,manifest,domain_key,
+            logical_result_hash,artifact_hash,bytes_len,media_type,kind,access_level,
+            purged_at,blob_path)
+         SELECT tenant_id,'ev-purged-and-shared','purged',manifest,'ev-purged-and-shared',
+            logical_result_hash,artifact_hash,bytes_len,media_type,kind,access_level,
+            now(),blob_path
+           FROM evidence_artifacts WHERE tenant_id='demo' AND evidence_id='ev-there'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 
     let reader = rows::connect(url, 2).await.unwrap();
     assert!(
@@ -387,13 +436,18 @@ async fn a_restored_catalog_is_compared_with_the_store() {
     assert_eq!(evidence.never_arrived, 1);
     assert_eq!(
         evidence.not_required,
-        [("erased".to_string(), 1), ("expired".to_string(), 1)].into()
+        [("erased".to_string(), 2), ("expired".to_string(), 1)].into()
     );
+    assert_eq!(evidence.not_erased, 1);
     assert_eq!(outcome(&state), 1);
 
     let list = std::fs::read_to_string(dir.path().join("first/objects.jsonl")).unwrap();
-    assert_eq!(list.lines().count(), 8);
-    for name in ["there", "denied", "ev-there"] {
+    assert_eq!(list.lines().count(), 10);
+    let back: Vec<_> = list.lines().filter(|l| l.contains("not-erased")).collect();
+    assert_eq!(back.len(), 1, "{list}");
+    assert!(back[0].contains("\"ev-purged-and-back\""), "{list}");
+    // No line for what is there, and no file name of an original.
+    for name in ["there", "gone", "denied-and-held", "ev-there"] {
         assert!(!list.contains(&format!("\"{name}\"")), "{list}");
     }
 

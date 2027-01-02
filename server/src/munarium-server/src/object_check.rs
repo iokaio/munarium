@@ -32,7 +32,8 @@ const USAGE: &str =
 presence compares sizes. digest also reads every object.
 The same command goes on with an unfinished report.
 Exit status: 0 everything is there, 1 something is lost, 2 wrong use or settings,
-3 nothing lost so far but the check is incomplete or some objects were not checkable.";
+3 nothing lost so far, but something is left to do: the check is incomplete, some
+objects were not checkable, or erased objects are there again.";
 
 /// Looks at once for each processor. A look at the size waits for the store
 /// almost all the time, a digest keeps a processor busy.
@@ -106,7 +107,7 @@ fn outcome(state: &State) -> i32 {
     if let Ok(json) = serde_json::to_string_pretty(state) {
         println!("{json}");
     }
-    match (state.losses(), state.not_checkable()) {
+    match (state.losses(), state.not_checkable() + state.not_erased()) {
         (1.., _) => 1,
         (0, 1..) => 3,
         (0, 0) => 0,
@@ -295,6 +296,7 @@ impl Check {
             // none: the page does not count and is read again later.
             self.stores_answer().await.map_err(Stop::incomplete)?;
         }
+        self.excuse_live(kind, &looks, &mut verdicts).await?;
         let mut page = Page::new();
         for (at, verdict) in &verdicts {
             let Look { row, component } = &looks[*at];
@@ -303,6 +305,32 @@ impl Check {
                 .map_err(Stop::incomplete)?;
         }
         Ok(page)
+    }
+
+    /// An erased row can share the name of its object with a live one. Then
+    /// the bytes belong to the live row and must stay.
+    async fn excuse_live(
+        &self,
+        kind: Kind,
+        looks: &[Look],
+        verdicts: &mut BTreeMap<usize, Verdict>,
+    ) -> Result<(), Stop> {
+        let back = verdicts.iter_mut().filter(|(_, v)| is_back(v));
+        let back: Vec<_> = back.map(|(at, v)| (&looks[*at].row, v)).collect();
+        if back.is_empty() {
+            return Ok(());
+        }
+        let names = back.iter().map(|(r, _)| (r.tenant.clone(), r.path.clone()));
+        let (tenants, paths): (Vec<_>, Vec<_>) = names.unzip();
+        let live = rows::still_named(&self.pool, kind, &tenants, &paths)
+            .await
+            .map_err(|_| Stop::incomplete("the database does not answer"))?;
+        for ((row, verdict), name) in back.into_iter().zip(tenants.into_iter().zip(paths)) {
+            if live.contains(&name) {
+                *verdict = Verdict::NotRequired(row.released.clone().unwrap_or_default());
+            }
+        }
+        Ok(())
     }
 
     async fn judge(&self, kind: Kind, look: &Look) -> Result<Verdict, Stop> {
@@ -315,7 +343,7 @@ impl Check {
                 second = true;
                 continue;
             }
-            if !verdict.is_loss() {
+            if !verdict.is_loss() && !is_back(&verdict) {
                 return Ok(verdict);
             }
             let now = rows::again(&self.pool, kind, &row.key()).await;
@@ -333,10 +361,9 @@ impl Check {
     }
 
     async fn look(&self, kind: Kind, row: &NamedObject, component: Option<&Component>) -> Verdict {
-        if row.released.as_deref() == Some(rows::ERASED) {
-            return Verdict::NotRequired(rows::ERASED.into());
-        }
-        let digest = self.mode == Mode::Digest;
+        let erased = row.released.as_deref() == Some(rows::ERASED);
+        // Bytes that must not be there need no comparison.
+        let digest = self.mode == Mode::Digest && !erased;
         let (want, sha256, found) = match (kind, component, &self.search_artifacts) {
             (Kind::SearchArtifact, Some(c), Some(place)) => {
                 let found = place.component(&row.path, &c.path, c.bytes_len, digest);
@@ -376,6 +403,7 @@ impl Check {
         };
         let verdict = match found {
             Err(_) => return UNREADABLE,
+            Ok(Found::Bytes { len, .. }) if erased => return Verdict::NotErased(len),
             Ok(Found::Nothing) => Verdict::Missing,
             Ok(Found::Bytes { len, .. }) if len != want => Verdict::WrongSize { want, found: len },
             Ok(Found::Bytes {
@@ -408,6 +436,10 @@ impl Check {
 }
 
 const UNREADABLE: Verdict = Verdict::NotCheckable("read-failed");
+
+fn is_back(verdict: &Verdict) -> bool {
+    matches!(verdict, Verdict::NotErased(_))
+}
 
 async fn collect(
     tasks: &mut JoinSet<(usize, Result<Verdict, Stop>)>,
@@ -467,11 +499,13 @@ fn progress(state: &State) -> String {
         let free: u64 = c.not_required.values().sum();
         let unknown: u64 = c.not_checkable.values().sum();
         text += &format!(
-            " {} present={} lost={} not_required={free} never_arrived={} not_checkable={unknown};",
+            " {} present={} lost={} not_required={free} never_arrived={} not_erased={} \
+             not_checkable={unknown};",
             kind.as_str(),
             c.present,
             c.losses(),
-            c.never_arrived
+            c.never_arrived,
+            c.not_erased
         );
     }
     text

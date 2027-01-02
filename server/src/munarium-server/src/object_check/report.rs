@@ -36,6 +36,8 @@ pub(super) enum Verdict {
     /// Absent, and the row gives this reason for it.
     NotRequired(String),
     NeverArrived,
+    /// There, although the row records that Server removed the bytes.
+    NotErased(u64),
     NotCheckable(&'static str),
 }
 
@@ -59,6 +61,8 @@ pub(super) struct Counts {
     pub not_required: BTreeMap<String, u64>,
     /// Registered for an upload that never finished.
     pub never_arrived: u64,
+    /// Erased by right, and there again.
+    pub not_erased: u64,
     /// By reason.
     pub not_checkable: BTreeMap<String, u64>,
 }
@@ -75,6 +79,7 @@ impl Counts {
             Verdict::WrongDigest { .. } => self.wrong_digest += 1,
             Verdict::NotRequired(why) => *self.not_required.entry(why.clone()).or_default() += 1,
             Verdict::NeverArrived => self.never_arrived += 1,
+            Verdict::NotErased(_) => self.not_erased += 1,
             Verdict::NotCheckable(why) => {
                 *self.not_checkable.entry((*why).into()).or_default() += 1
             }
@@ -118,6 +123,10 @@ impl State {
     pub(super) fn not_checkable(&self) -> u64 {
         let counts = self.counts.values();
         counts.flat_map(|c| c.not_checkable.values()).sum()
+    }
+
+    pub(super) fn not_erased(&self) -> u64 {
+        self.counts.values().map(|c| c.not_erased).sum()
     }
 
     /// Anything that makes the counts of two runs differ.
@@ -192,6 +201,10 @@ impl<'a> Line<'a> {
                 line.reason = Some(why);
             }
             Verdict::NeverArrived => line.result = "never-arrived",
+            Verdict::NotErased(found) => {
+                line.result = "not-erased";
+                line.found_bytes = Some(*found);
+            }
             Verdict::NotCheckable(why) => {
                 line.result = "not-checkable";
                 line.reason = Some(why);
@@ -331,6 +344,7 @@ fn merge(into: &mut Counts, page: Counts) {
     into.wrong_size += page.wrong_size;
     into.wrong_digest += page.wrong_digest;
     into.never_arrived += page.never_arrived;
+    into.not_erased += page.not_erased;
     for (why, n) in page.not_required {
         *into.not_required.entry(why).or_default() += n;
     }

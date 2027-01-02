@@ -2538,6 +2538,31 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_replayed_purge_removes_bytes_that_came_back() {
+        let st = state().await;
+        let id = seal_with_retention(&st, Some("2020-01-01T00:00:00Z"), false).await;
+        let tenant = "tenant-default";
+        let path = format!("evidence/{id}");
+        let key = munarium_core::sources::SourceKey::new(tenant, &path, "").unwrap();
+        assert!(crate::evidence_api::op_purge(&st, tenant, &id)
+            .await
+            .unwrap());
+        st.source_store()
+            .put(&key, "text/csv", CSV.as_bytes())
+            .await
+            .unwrap();
+
+        assert!(!crate::evidence_api::op_purge(&st, tenant, &id)
+            .await
+            .unwrap());
+        let gone = st.source_store().get(&key).await;
+        assert!(matches!(
+            gone,
+            Err(munarium_core::KernelError::NotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
     async fn a_second_sweep_purges_nothing_twice() {
         // N-replica safety, in the small: the mark is conditional, so a second
         // sweep over the same artifact claims nothing.

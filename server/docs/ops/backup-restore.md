@@ -80,10 +80,11 @@ The window does not protect everything:
   without a hold and [deny-and-erase](source-retention.md) of an original in
   PostgreSQL remove the bytes without regard to the window. Copies can still hold
   them: earlier versions and snapshots of the object store and, for bytes that are
-  stored in PostgreSQL, base backups and the WAL archive. Remove these copies under
-  your own erasure procedure. After a restore to a time before the erasure, apply it
-  again from your exported records. A denial alone does not remove bytes from object
-  storage.
+  stored in PostgreSQL, base backups and the WAL archive. They hold an erased object
+  until they expire, so keep them no longer than your duty to erase permits, or
+  remove the object from them under your own procedure. After a restore to a time
+  before the erasure, apply it again from your exported records. A denial alone does
+  not remove bytes from object storage.
 - **A replaced original.** An upload to an existing path overwrites the object. A
   restore to a time before the upload needs the earlier bytes. Turn on object
   versions in the bucket, or take snapshots of the directory, and keep them for
@@ -391,16 +392,17 @@ page that it finished. Each new check needs a new directory.
 |---|---|
 | `missing` | The row names an object that is not there |
 | `wrong-size`, `wrong-digest` | Other bytes are there, for example after a later upload to the same path |
-| `not-required` | The object is absent, and the row gives a reason for it. `erased`: Server removed the bytes. `denied`: Server refuses readers this original. `expired`: the lifetime of the evidence has passed, so its cleanup can have removed the bytes. Server answers readers of expired evidence as long as its bytes are there. For this absent object they get an error. `retired`, `failed`: the search artifact is out of use. `optional`: the index can do without this file. `removed`: the row went away during the check |
+| `not-required` | The object is absent, and the row gives a reason for it. `erased`: Server removed the bytes, or the object that is there belongs to another row. `denied`: Server refuses readers this original. `expired`: the lifetime of the evidence has passed, so its cleanup can have removed the bytes. Server answers readers of expired evidence as long as its bytes are there. For this absent object they get an error. `retired`, `failed`: the search artifact is out of use. `optional`: the index can do without this file. `removed`: the row went away during the check |
+| `not-erased` | Server removed the bytes, and they are there again. For evidence, the object store came back from an older copy than the database. For an original, tables of the database come from different backups. [Erase them again](#erased-bytes-that-came-back) |
 | `never-arrived` | The row was registered for an evidence upload that did not finish |
 | `not-checkable` | `other-store`: the row names a store that is not configured, as during a move of originals. `read-failed`: the store does not give this one object. `manifest`: `manifest.json` is there, but the copy of it in the database does not have the digest that is the ID of the artifact, so the other files are not known. `store-not-open`, `row-keeps-changing`, `row`: run the check again, and report it if it stays |
 
 | Exit status | Meaning |
 |---|---|
-| 0 | Everything that is required is there |
+| 0 | Everything that is required is there, and nothing that was erased |
 | 1 | At least one object is missing or has other bytes |
 | 2 | Wrong arguments or settings. Nothing was checked |
-| 3 | No loss was found, but the check did not finish or some objects were not checkable |
+| 3 | No loss was found, but you have something to do: the check did not finish, some objects were not checkable, or erased objects are there again. The counts tell which |
 
 If nearly everything is missing, check the bucket, the prefix and the mount first.
 For each lost original, bring back the object version or the snapshot from before
@@ -408,6 +410,22 @@ the restore time and run the check again. Evidence that was erased after the
 restore time is `missing` until you [apply the erasure again](#after-a-restore).
 Apply exported denials and holds before the last check, because they decide what
 is still required. Objects that exist without a row are not reported.
+
+### Erased bytes that came back
+
+If you restore the object store from an older copy than the database, it holds
+objects again that were erased in between. Readers still get no evidence that was
+erased, but its bytes are there. For each `not-erased` line of `evidence`, send
+`DELETE /v1/evidence/{id}` with a management token of its tenant. Server removes
+the bytes again and answers `"purged": false`, because the row was purged before.
+A legal hold refuses the call. So does a move of these bytes to another store that
+is still open, because both places can hold them: find out first which copies of the
+database and the stores belong together. Then run the check again in a new directory.
+
+Server erases originals only in PostgreSQL, where the bytes and the record of the
+erasure come back together. If the check names an `original` as `not-erased`, tables
+of this database come from different backups. Restore the whole database again
+from one backup.
 
 ## Rehearse a restore
 

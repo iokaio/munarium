@@ -889,12 +889,42 @@ pub const PURGE_BATCH: usize = 500;
 /// artifact keeps resolving — as `evidence-expired`, an honest statement about
 /// retention, rather than `not-found`, which would read as though the citation
 /// had been fabricated.
+///
+/// A purged artifact goes through the same steps and answers `false`. Its bytes
+/// can be there again if the object store came back from an older copy than the
+/// database, and no sweep looks at a purged row.
 pub async fn op_purge(state: &AppState, tenant: &str, evidence_id: &str) -> ApiResult<bool> {
     munarium_store_pg::original_writers::run(
         state.pg_pool(),
         purge_admitted(state, tenant, evidence_id),
     )
     .await
+}
+
+/// The bytes of a move are at two places until the old one is retired. A later
+/// cleanup finishes a live row. It passes over a purged row, so that one is not
+/// accepted here.
+async fn refuse_second_location(
+    state: &AppState,
+    tenant: &str,
+    evidence_id: &str,
+    purged: bool,
+) -> ApiResult<()> {
+    use munarium_store_pg::evidence::{manual_move_purge_pending, move_purge_pending};
+    let Some(pool) = state.pg_pool() else {
+        return Ok(());
+    };
+    if purged && move_purge_pending(pool, tenant, evidence_id).await? {
+        return Err(ApiError::Mesh(KernelError::InvalidInput(
+            "the evidence is purged, but a move of its bytes is still open. The database and \
+             the object stores do not belong together; reconcile them before you delete again"
+                .into(),
+        )));
+    }
+    if !purged && manual_move_purge_pending(pool, tenant, evidence_id).await? {
+        return Err(ApiError::Custom(CustomError::evidence_delete_retry()));
+    }
+    Ok(())
 }
 
 async fn purge_admitted(state: &AppState, tenant: &str, evidence_id: &str) -> ApiResult<bool> {
@@ -912,33 +942,21 @@ async fn purge_admitted(state: &AppState, tenant: &str, evidence_id: &str) -> Ap
     {
         return Err(ApiError::Custom(CustomError::evidence_on_hold(evidence_id)));
     }
-    if artifact.state == EvidenceState::Purged {
-        return Ok(false);
-    }
+    let purged = artifact.state == EvidenceState::Purged;
     let key = SourceKey::new(
         tenant,
         &artifact.blob_path,
         trim_hash(&artifact.manifest.artifact_hash),
     )
     .map_err(ApiError::Mesh)?;
-    if let Some(pool) = state.pg_pool() {
-        if munarium_store_pg::evidence::manual_move_purge_pending(pool, tenant, evidence_id).await?
-        {
-            return Err(ApiError::Custom(CustomError::evidence_delete_retry()));
-        }
-    }
+    refuse_second_location(state, tenant, evidence_id, purged).await?;
     munarium_store_pg::original_writers::before_io(
         state.pg_pool(),
         &key,
         state.source_store().store_identity(),
     )
     .await?;
-    if let Some(pool) = state.pg_pool() {
-        if munarium_store_pg::evidence::manual_move_purge_pending(pool, tenant, evidence_id).await?
-        {
-            return Err(ApiError::Custom(CustomError::evidence_delete_retry()));
-        }
-    }
+    refuse_second_location(state, tenant, evidence_id, purged).await?;
 
     state.source_store().delete(&key).await?;
     state.evidence_tables.discard(&key);

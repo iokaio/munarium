@@ -57,6 +57,9 @@ munarium-store-pg/src/object_check.rs read evidence_grants 1: joined on the tena
 munarium-store-pg/src/object_check.rs read index_artifacts 1: the check after a restore compares the rows of all tenants with the object store
 munarium-store-pg/src/object_check.rs read source_retention 1: joined on the tenant of each source that the check after a restore reads
 munarium-store-pg/src/object_check.rs read sources 1: the check after a restore compares the rows of all tenants with the object store
+munarium-store-pg/src/object_check.rs still_named evidence_artifacts 1: the check after a restore looks for live rows that name an erased object, joined on the tenant of each object
+munarium-store-pg/src/object_check.rs still_named source_retention 1: the check after a restore looks for live rows that name an erased object, joined on the tenant of each object
+munarium-store-pg/src/object_check.rs still_named sources 1: the check after a restore looks for live rows that name an erased object, joined on the tenant of each object
 munarium-store-pg/src/original_moves.rs blockers evidence_artifacts 1: operator comparison covers all tenants in the selected catalog
 munarium-store-pg/src/original_moves.rs blockers source_retention 1: operator comparison covers all tenants in the selected catalog
 munarium-store-pg/src/original_moves.rs extra original_move_locations 1: operator comparison covers all tenants in the selected catalog
