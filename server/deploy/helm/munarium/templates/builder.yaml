@@ -3,6 +3,7 @@
 {{- $hasSetPolicy := ne (.Values.mcp | default dict).setPolicy nil -}}
 {{- $mcpPolicy := (.Values.mcp | default dict).generationPolicy -}}
 {{- $tls := include "munarium.tlsEnabled" . -}}
+{{- $search := include "munarium.searchEnabled" . -}}
 {{- $b := .Values.builder }}
 {{- $replicas := include "munarium.builderReplicas" . }}
 {{- $graceValue := dig "shutdownGraceSecs" 20 $b }}
@@ -65,7 +66,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
-        {{- if $tls }}
+        {{- if or $tls $search }}
         fsGroup: 65532
         {{- end }}
         seccompProfile: { type: RuntimeDefault }
@@ -82,6 +83,9 @@ spec:
             - { name: ops, containerPort: 9090 }
           env:
             {{- include "munarium.serverEnv" . | nindent 12 }}
+            {{- with include "munarium.searchClientEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
             # The builder role (SCALE-2): run the build-job worker, report as
             # plane `builder`, take no direct gRPC traffic, and bound the drain.
             - { name: MUNARIUM_DATASTORE_BUILDER, value: enabled }
@@ -101,6 +105,9 @@ spec:
             httpGet: { path: /readyz, port: 8080{{ include "munarium.probeScheme" . }} }
           volumeMounts:
             {{- include "munarium.scratchMount" . | nindent 12 }}
+            {{- if $search }}
+            - { name: search-tls, mountPath: /etc/munarium/search, readOnly: true }
+            {{- end }}
             {{- if $hasSetPolicy }}
             - { name: mcp-set-policy, mountPath: /etc/munarium/mcp-sets, readOnly: true }
             {{- end }}
@@ -116,6 +123,9 @@ spec:
       # Build workspace, if sized. Disk-backed, lost with the pod.
       volumes:
         {{- include "munarium.scratchVolume" (list . $staging.sizeLimit) | nindent 8 }}
+        {{- if $search }}
+        {{- include "munarium.searchTlsVolume" (list . (include "munarium.searchClientSecret" .)) | nindent 8 }}
+        {{- end }}
         {{- if $hasSetPolicy }}
         - name: mcp-set-policy
           configMap:

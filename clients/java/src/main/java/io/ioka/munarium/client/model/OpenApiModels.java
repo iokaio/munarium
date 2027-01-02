@@ -668,7 +668,8 @@ public final class OpenApiModels {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record CollectionIndexActivateResponse(
             @JsonProperty("activated") Boolean activated,
-            @JsonProperty("active") String active) {}
+            @JsonProperty("active") String active,
+            @JsonProperty("waits") Boolean waits) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record CollectionInferenceDto(
@@ -1703,6 +1704,12 @@ public final class OpenApiModels {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record LiveSearchServer(
+            @JsonProperty("instance_id") String instanceId,
+            @JsonProperty("ready") Boolean ready,
+            @JsonProperty("zone") String zone) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record LockAnchorRequest(
             @JsonProperty("evidence") JsonNode evidence,
             @JsonProperty("key") String key,
@@ -2516,6 +2523,7 @@ public final class OpenApiModels {
             @JsonProperty("observed_replicas") Long observedReplicas,
             @JsonProperty("replica_count") Long replicaCount,
             @JsonProperty("replica_membership") ReplicaMembership replicaMembership,
+            @JsonProperty("search_servers") SearchServersReport searchServers,
             @JsonProperty("sizing") Sizing sizing,
             @JsonProperty("version") String version) {
         public ScaleReport {
@@ -2596,6 +2604,18 @@ public final class OpenApiModels {
     public record SearchResponse(
             @JsonProperty("envelope") ProvenanceEnvelopeDto envelope,
             @JsonProperty("hits") List<SearchHitDto> hits) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record SearchServersReport(
+            @JsonProperty("listed") Long listed,
+            @JsonProperty("live") List<LiveSearchServer> live,
+            @JsonProperty("status") String status,
+            @JsonProperty("waiting") List<WaitingVersion> waiting,
+            @JsonProperty("warnings") List<String> warnings) {
+        public SearchServersReport {
+            checkUnsigned(listed);
+        }
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record SearchStageDto(
@@ -3146,6 +3166,14 @@ public final class OpenApiModels {
             @JsonProperty("groups") List<List<String>> groups,
             @JsonProperty("revision") Long revision,
             @JsonProperty("sampling") Sampling sampling) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record WaitingVersion(
+            @JsonProperty("activates") Boolean activates,
+            @JsonProperty("index_version_id") String indexVersionId,
+            @JsonProperty("scope_id") String scopeId,
+            @JsonProperty("scope_kind") String scopeKind,
+            @JsonProperty("seconds") Double seconds) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record WithdrawAnswer(

@@ -1,6 +1,7 @@
 {{- $hasSetPolicy := ne (.Values.mcp | default dict).setPolicy nil -}}
 {{- $mcpPolicy := (.Values.mcp | default dict).generationPolicy -}}
 {{- $tls := include "munarium.tlsEnabled" . -}}
+{{- $search := include "munarium.searchEnabled" . -}}
 {{- $q := include "munarium.queue" . | fromJson -}}
 {{- $compute := include "munarium.computeEnabled" . -}}
 {{- $console := .Values.console | default dict -}}
@@ -91,7 +92,7 @@ spec:
         # distroless nonroot uid/gid.
         runAsUser: 65532
         runAsGroup: 65532
-        {{- if or $tls $compute }}
+        {{- if or $tls $compute $search }}
         # The certificate Secret is mounted group-readable for this group.
         fsGroup: 65532
         {{- end }}
@@ -115,6 +116,9 @@ spec:
             - { name: ops, containerPort: 9090 }
           env:
             {{- include "munarium.serverEnv" . | nindent 12 }}
+            {{- with include "munarium.searchClientEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- if $federated }}
             - { name: MUNARIUM_CONSOLE_AUTH, value: {{ $auth }} }
             - { name: MUNARIUM_CONSOLE_OIDC_ISSUER, value: {{ required (printf "console.%s.issuer is required" $auth) $identity.issuer | quote }} }
@@ -167,6 +171,9 @@ spec:
           {{- end }}
           volumeMounts:
             {{- include "munarium.scratchMount" . | nindent 12 }}
+            {{- if $search }}
+            - { name: search-tls, mountPath: /etc/munarium/search, readOnly: true }
+            {{- end }}
             {{- if $hasSetPolicy }}
             - { name: mcp-set-policy, mountPath: /etc/munarium/mcp-sets, readOnly: true }
             {{- end }}
@@ -187,6 +194,9 @@ spec:
             {{- end }}
       volumes:
         {{- include "munarium.scratchVolume" (list . nil) | nindent 8 }}
+        {{- if $search }}
+        {{- include "munarium.searchTlsVolume" (list . (include "munarium.searchClientSecret" .)) | nindent 8 }}
+        {{- end }}
         {{- if $hasSetPolicy }}
         - name: mcp-set-policy
           configMap:

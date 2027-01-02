@@ -663,6 +663,7 @@ public sealed record CollectionIndexActivateResponse
 {
     [JsonPropertyName("activated")] public required bool Activated { get; init; }
     [JsonPropertyName("active")] public string? Active { get; init; }
+    [JsonPropertyName("waits")] public bool? Waits { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
@@ -1772,6 +1773,14 @@ public sealed record LiveReplica
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record LiveSearchServer
+{
+    [JsonPropertyName("instance_id")] public required string InstanceId { get; init; }
+    [JsonPropertyName("ready")] public required bool Ready { get; init; }
+    [JsonPropertyName("zone")] public string? Zone { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record LockAnchorRequest
 {
     [JsonPropertyName("evidence")] public JsonElement? Evidence { get; init; }
@@ -2578,6 +2587,7 @@ public sealed record ScaleReport
     [JsonPropertyName("observed_replicas")] public uint? ObservedReplicas { get; init; }
     [JsonPropertyName("replica_count")] public required uint ReplicaCount { get; init; }
     [JsonPropertyName("replica_membership")] public required ReplicaMembership ReplicaMembership { get; init; }
+    [JsonPropertyName("search_servers")] public SearchServersReport? SearchServers { get; init; }
     [JsonPropertyName("sizing")] public Sizing? Sizing { get; init; }
     [JsonPropertyName("version")] public required string Version { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
@@ -2649,6 +2659,16 @@ public sealed record SearchResponse
 {
     [JsonPropertyName("envelope")] public required ProvenanceEnvelopeDto Envelope { get; init; }
     [JsonPropertyName("hits")] public required List<SearchHitDto> Hits { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
+public sealed record SearchServersReport
+{
+    [JsonPropertyName("listed")] public uint? Listed { get; init; }
+    [JsonPropertyName("live")] public required List<LiveSearchServer> Live { get; init; }
+    [JsonPropertyName("status")] public required string Status { get; init; }
+    [JsonPropertyName("waiting")] public required List<WaitingVersion> Waiting { get; init; }
+    [JsonPropertyName("warnings")] public required List<string> Warnings { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
@@ -3212,6 +3232,16 @@ public sealed record VocabularyUpdate
     [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
+public sealed record WaitingVersion
+{
+    [JsonPropertyName("activates")] public required bool Activates { get; init; }
+    [JsonPropertyName("index_version_id")] public required string IndexVersionId { get; init; }
+    [JsonPropertyName("scope_id")] public required string ScopeId { get; init; }
+    [JsonPropertyName("scope_kind")] public required string ScopeKind { get; init; }
+    [JsonPropertyName("seconds")] public required double Seconds { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
+}
+
 public sealed record WithdrawAnswer
 {
     [JsonPropertyName("reason")] public required string Reason { get; init; }
@@ -3406,6 +3436,7 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(LimitRow))]
 [JsonSerializable(typeof(LineageResponse))]
 [JsonSerializable(typeof(LiveReplica))]
+[JsonSerializable(typeof(LiveSearchServer))]
 [JsonSerializable(typeof(LockAnchorRequest))]
 [JsonSerializable(typeof(MatrixDataViewDto))]
 [JsonSerializable(typeof(MatrixReportResponse))]
@@ -3491,6 +3522,7 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(SearchLegDto))]
 [JsonSerializable(typeof(SearchRequest))]
 [JsonSerializable(typeof(SearchResponse))]
+[JsonSerializable(typeof(SearchServersReport))]
 [JsonSerializable(typeof(SearchStageDto))]
 [JsonSerializable(typeof(SectionDto))]
 [JsonSerializable(typeof(ServedModel))]
@@ -3543,6 +3575,7 @@ public sealed record WorkloadBinding
 [JsonSerializable(typeof(VocabularySearchResponse))]
 [JsonSerializable(typeof(VocabularySettings))]
 [JsonSerializable(typeof(VocabularyUpdate))]
+[JsonSerializable(typeof(WaitingVersion))]
 [JsonSerializable(typeof(WithdrawAnswer))]
 [JsonSerializable(typeof(WorkloadBinding))]
 public partial class OpenApiJsonContext : JsonSerializerContext { }

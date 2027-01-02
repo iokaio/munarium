@@ -95,6 +95,8 @@ impl PgRetrieval {
             shape_ref,
         )
         .await?;
+        munarium_store_pg::search_servers::end(&mut **tx, &self.tenant_id, "shape", shape_ref)
+            .await?;
         sqlx::query(
             "UPDATE index_versions SET active = false, deactivated_at = now()
               WHERE tenant_id = $1 AND shape_ref = $2 AND active AND collection_id IS NULL",

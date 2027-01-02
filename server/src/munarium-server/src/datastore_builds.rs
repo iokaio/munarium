@@ -28,7 +28,7 @@ use munarium_retrieval::build_metrics::{
 use munarium_retrieval::mirror::{
     ArtifactStoreFactory, LocalStoreFactory, MirrorContext, MirrorOutcome,
 };
-use munarium_retrieval::RequiredVersionsPolicy;
+use munarium_retrieval::{Activation, RequiredVersionsPolicy};
 use munarium_store_pg::artifacts::{ArtifactCatalog, BindingSlot};
 use munarium_store_pg::attempts::BuildAttempts;
 use munarium_store_pg::jobs::{JobFence, JobSignal};
@@ -735,6 +735,25 @@ pub(crate) async fn check_promotion(
         }
     }
 
+    let gate = state.server_role().gate(env);
+    let holders = gate
+        .holders(pool, tenant_id, index_version_id, &staged.artifact_id)
+        .await?;
+    if !gate.admits(holders) {
+        return Err(KernelError::InvalidInput(format!(
+            "{} of {} live search Servers have the staged artifact open. Promotion waits until all have; try again in a minute",
+            holders.open, holders.live
+        )));
+    }
+    if holders.live < i64::from(gate.listed) {
+        tracing::warn!(
+            index_version_id,
+            live = holders.live,
+            listed = gate.listed,
+            "an artifact is promoted while search Servers are missing"
+        );
+    }
+
     Ok(())
 }
 
@@ -1115,7 +1134,7 @@ pub(crate) async fn op_activate_collection_index(
 ) -> munarium_core::Result<dto::CollectionIndexActivateResponse> {
     ctx.require_rw()?;
     let retrieval = state.retrieval_for(&ctx.tenant_id)?;
-    let activated = retrieval
+    let activation = retrieval
         .activate_collection_index_cas(
             collection_id,
             &req.index_version_id,
@@ -1123,7 +1142,11 @@ pub(crate) async fn op_activate_collection_index(
         )
         .await?;
     let active = retrieval.active_collection_index(collection_id).await?;
-    Ok(dto::CollectionIndexActivateResponse { activated, active })
+    Ok(dto::CollectionIndexActivateResponse {
+        activated: activation == Activation::Active,
+        waits: activation == Activation::Waits,
+        active,
+    })
 }
 
 /// POST /v1/index-artifacts/{index_version_id}/bind

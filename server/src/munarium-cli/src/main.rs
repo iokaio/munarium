@@ -920,7 +920,7 @@ fn main() {
                         .unwrap_or_else(|e| die(&e.to_string())),
                 );
                 println!("{}", pretty(&body));
-                if body["activated"].as_bool() == Some(false) {
+                if body["activated"] == false && body["waits"] != true {
                     std::process::exit(3);
                 }
             }

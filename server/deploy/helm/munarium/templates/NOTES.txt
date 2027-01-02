@@ -16,9 +16,13 @@ only behind a load balancer that terminates TLS.
 {{- $builders = include "munarium.builderReplicas" . | int }}
 {{- $extra = add $extra (include "munarium.surge" (list $builders .Values.builder.strategy)) | int }}
 {{- end }}
-{{- $all := add $serving $builders $extra }}
+{{- $searches := 0 }}
+{{- if include "munarium.searchEnabled" . }}
+{{- $searches = include "munarium.searchReplicas" . | int }}
+{{- end }}
+{{- $all := add $serving $builders $searches $extra }}
 
-Up to {{ $all }} Server processes can run at the same time: {{ $serving }} serving, {{ $builders }} building
+Up to {{ $all }} Server processes can run at the same time: {{ $serving }} serving, {{ $builders }} building{{ if $searches }}, {{ $searches }} for searches{{ end }}
 and {{ $extra }} more during an update. Each opens a pool of connections and
 one connection for its heartbeat.
 One more connection renews all its leases and is open only while a run executes.
@@ -33,6 +37,13 @@ not start until the Secrets "{{ dig "tls" "secretName" "munarium-compute-tls" .V
 "{{ dig "tls" "clientSecretName" "munarium-compute-client-tls" .Values.compute }}" exist (keys ca.crt, tls.crt and tls.key).
 Its NetworkPolicy only has an effect if the cluster's network plugin enforces
 network policies. Check that before you turn Code Mode on for a tenant.
+{{- end }}
+{{- if include "munarium.searchEnabled" . }}
+
+Separate Servers hold the search indexes. They and the Server pods do not start
+until the Secrets "{{ dig "tls" "secretName" "munarium-search-tls" .Values.searchServers }}" and "{{ include "munarium.searchClientSecret" . }}"
+exist (keys ca.crt, tls.crt and tls.key). The first one needs a name for each of
+them, from munarium-search-0.munarium-search on.
 {{- end }}
 {{- if .Values.gateway.enabled }}
 {{- if include "munarium.gatewayTlsEnabled" . }}

@@ -11,7 +11,9 @@ for registry availability, digests and public signing instructions. The detailed
   `MUNARIUM_SERVER_ROLE=search` on them and `serving` on the Servers that answer
   requests. Rights are decided and checked only by the serving Servers, and the
   connection needs a certificate on both sides. Without the setting, one Server
-  does both as before, without a network call. See
+  does both as before, without a network call. A new version of an index becomes
+  active by itself as soon as every running search Server has it open, and the
+  Helm chart can run them with `searchServers.enabled`. See
   [Search Servers](docs/ops/search-servers.md).
 
 - Fact reads with `limit` or `scope_prefix` no longer read every claim of the

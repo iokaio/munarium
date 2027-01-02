@@ -1456,7 +1456,10 @@ impl PgRetrieval {
                            -- prior approved index rollback restores are kept.
                            SELECT p FROM collection_inference_bindings b,
                                   unnest(ARRAY[b.prior_index_id, b.semantic_index_id]) AS p
-                            WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL)
+                            WHERE b.tenant_id = $1 AND b.collection_id = $2 AND p IS NOT NULL
+                           UNION ALL
+                           SELECT index_version_id FROM index_version_waits
+                            WHERE tenant_id = $1)
                      ORDER BY built_at DESC OFFSET $3)
               ORDER BY v.id
                 FOR UPDATE SKIP LOCKED",

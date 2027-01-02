@@ -20,6 +20,8 @@ pub struct Scope {
 pub struct Target {
     pub version: String,
     pub serving: bool,
+    /// It waits until the search Servers have it open.
+    pub waiting: bool,
     pub sources: Vec<Source>,
 }
 
@@ -42,14 +44,20 @@ pub async fn scopes(pool: &PgPool, horizon: i64) -> Result<Vec<Scope>> {
                WHERE r.denied
            ), required AS (
                SELECT s.tenant_id,s.scope_kind,s.scope_id,s.required_versions_policy,s.serving,
-                      v.id AS version, v.active, v.built_at
+                      v.id AS version, v.active, v.built_at,
+                      NOT (v.active OR (s.required_versions_policy='active_pinned_and_horizon'
+                          AND v.activated_at IS NOT NULL
+                          AND coalesce(v.deactivated_at,v.built_at)>now()-make_interval(secs=>$1)))
+                          AS waiting
                FROM retrieval_rollout s
                LEFT JOIN index_versions v ON v.tenant_id=s.tenant_id
                  AND ((s.scope_kind='collection' AND v.collection_id=s.scope_id)
                    OR (s.scope_kind='shape' AND v.collection_id IS NULL AND v.shape_ref=s.scope_id))
                  AND (v.active OR (s.required_versions_policy='active_pinned_and_horizon'
                     AND v.activated_at IS NOT NULL
-                    AND coalesce(v.deactivated_at,v.built_at)>now()-make_interval(secs=>$1)))
+                    AND coalesce(v.deactivated_at,v.built_at)>now()-make_interval(secs=>$1))
+                    OR (v.tenant_id,v.id) IN (
+                        SELECT w.tenant_id,w.index_version_id FROM index_version_waits w))
                  AND NOT EXISTS (
                      SELECT FROM denied d WHERE d.tenant_id=v.tenant_id
                          AND d.collection_id=v.collection_id
@@ -58,7 +66,7 @@ pub async fn scopes(pool: &PgPool, horizon: i64) -> Result<Vec<Scope>> {
                WHERE s.serving='datastore' OR s.prewarm_staged
            )
            SELECT v.tenant_id,v.scope_kind,v.scope_id,v.required_versions_policy,
-                  v.serving='datastore' AS selected,v.version,slot.name='serving' AS serving_slot,
+                  v.serving='datastore' AS selected,v.version,slot.name='serving' AS serving_slot,coalesce(v.waiting,false) AS waiting,
                   a.index_version_id,a.artifact_id,a.engine_id,a.artifact_uri,a.state,
                   coalesce(p.generation,0) AS generation,p.active_incident_id
            FROM required v
@@ -112,6 +120,7 @@ pub async fn scopes(pool: &PgPool, horizon: i64) -> Result<Vec<Scope>> {
             _ => scope.targets.push_mut(Target {
                 version,
                 serving,
+                waiting: row.get("waiting"),
                 sources: Vec::new(),
             }),
         };
@@ -147,6 +156,8 @@ pub struct Observation {
 pub struct Heartbeat<'a> {
     pub environment: &'a str,
     pub node: &'a str,
+    pub role: &'a str,
+    pub zone: Option<&'a str>,
     pub plane: String,
     pub revision: String,
     pub mode: &'a str,
@@ -169,14 +180,15 @@ impl Heartbeat<'_> {
               (environment_id,node_id,plane,deployment_revision,retrieval_mode,
                compiled_engines,format_min,format_max,admission_state,blocking_scope_hashes,
                l1_used_bytes,l1_budget_bytes,local_root_health,started_at,last_seen_at,
-               residency_boot,residency_confirmed_at)
-            VALUES ($1,$2,$3,$4,$5,$6,1,1,$7,$8,$9,0,'ok',now(),now(),$10,now())
+               residency_boot,residency_confirmed_at,server_role,zone)
+            VALUES ($1,$2,$3,$4,$5,$6,1,1,$7,$8,$9,0,'ok',now(),now(),$10,now(),$13,$14)
             ON CONFLICT (environment_id,node_id) DO UPDATE SET
                plane=excluded.plane,deployment_revision=excluded.deployment_revision,
                retrieval_mode=excluded.retrieval_mode,compiled_engines=excluded.compiled_engines,
                admission_state=excluded.admission_state,blocking_scope_hashes=excluded.blocking_scope_hashes,
                l1_used_bytes=excluded.l1_used_bytes,l1_budget_bytes=0,local_root_health='ok',
-               last_seen_at=now(),residency_boot=$10,residency_confirmed_at=now()
+               last_seen_at=now(),residency_boot=$10,residency_confirmed_at=now(),
+               server_role=excluded.server_role,zone=excluded.zone
             WHERE $11::jsonb IS NOT NULL OR
                 (n.residency_boot=$10 AND n.last_seen_at=n.residency_confirmed_at)
             RETURNING true
@@ -213,7 +225,7 @@ impl Heartbeat<'_> {
         .bind(self.environment).bind(self.node).bind(&self.plane).bind(&self.revision)
         .bind(self.mode).bind(&self.engines).bind(self.admission).bind(&self.blocking)
         .bind(self.used).bind(self.boot).bind(observations.map(sqlx::types::Json))
-        .bind(self.stale_after).fetch_one(pool).await.map_err(storage_err)?;
+        .bind(self.stale_after).bind(self.role).bind(self.zone).fetch_one(pool).await.map_err(storage_err)?;
         if !written {
             return Err(munarium_core::KernelError::Storage(
                 "residency reporter changed".into(),

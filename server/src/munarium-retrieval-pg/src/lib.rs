@@ -67,8 +67,10 @@ pub mod export;
 mod extraction_cache;
 pub use extraction_cache::cache_reservation;
 mod filter_sources;
+mod search_waits;
 mod shape_activation;
 pub use filter_sources::{DocumentDates, FilterSource, SourceFilter};
+pub use search_waits::Scope;
 pub mod index_build_metrics;
 pub mod provenance;
 pub mod required;
@@ -1284,6 +1286,8 @@ impl PgRetrieval {
                 SELECT id FROM index_versions
                  WHERE tenant_id = $1 AND shape_ref = $2 AND NOT active
                    AND collection_id IS NULL
+                   AND id NOT IN (SELECT index_version_id FROM index_version_waits
+                                   WHERE tenant_id = $1)
                  ORDER BY built_at DESC OFFSET $3
              )
             "#,

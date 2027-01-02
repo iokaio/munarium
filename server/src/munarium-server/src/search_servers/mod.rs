@@ -8,11 +8,14 @@
 //! for the artifacts that it verified on its own disk.
 mod client;
 mod holder;
+pub(crate) mod report;
 #[cfg(test)]
 mod tests;
 mod wire;
 
 use std::net::SocketAddr;
+
+use munarium_store_pg::search_servers::Gate;
 
 pub(crate) use client::SearchServers;
 pub(crate) use holder::listen;
@@ -24,6 +27,7 @@ pub(crate) const REQUEST_BYTES: usize =
 const REPLY_BYTES: usize = crate::rest::MAX_SOURCE_BYTES + 64 * 1024;
 
 const ROLE: &str = "MUNARIUM_SERVER_ROLE";
+const ZONE: &str = "MUNARIUM_SERVER_ZONE";
 const SERVERS: &str = "MUNARIUM_SEARCH_SERVERS";
 const ADDR: &str = "MUNARIUM_SEARCH_ADDR";
 const CLIENT: &str = "MUNARIUM_SEARCH_CLIENT_NAME";
@@ -32,6 +36,14 @@ const FILES: [&str; 3] = [
     "MUNARIUM_SEARCH_CERT_FILE",
     "MUNARIUM_SEARCH_KEY_FILE",
 ];
+
+/// The failure domain of this process, as the operator names it.
+pub(crate) fn zone() -> Option<String> {
+    std::env::var(ZONE)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
 
 /// What this process does.
 #[derive(Clone, Debug, Default)]
@@ -143,6 +155,19 @@ impl Role {
             Self::Combined => "combined",
             Self::Serving(_) => "serving",
             Self::Search(_) => "search",
+        }
+    }
+
+    /// What a new index version needs before it becomes active.
+    pub(crate) fn gate(&self, environment: String) -> Gate {
+        let listed = match self {
+            Self::Serving(calls) => calls.servers.len(),
+            Self::Combined | Self::Search(_) => 0,
+        };
+        Gate {
+            environment,
+            stale_after: crate::storage_api::STALE_AFTER_SECS as f64,
+            listed: u32::try_from(listed).unwrap_or(u32::MAX),
         }
     }
 

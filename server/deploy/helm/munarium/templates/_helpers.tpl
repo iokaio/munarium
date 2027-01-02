@@ -5,8 +5,8 @@ database, without the extra pods of an update. Every Server group renders it.
 
 providerReplicaCount omitted, null, "" or "auto": the serving replicas, or the
 most that the autoscaler may start, plus the builder replicas when that group
-is enabled (SCALE-2). A serving pod that also builds (through an override) is
-one process and counts once. The count is at least 1.
+is enabled (SCALE-2) and the search Servers. A serving pod that also builds
+(through an override) is one process and counts once. The count is at least 1.
 A positive integer: that fixed number, even when it differs from replicas.
 Anything else fails the render rather than starting pods that refuse to boot.
 */}}
@@ -22,6 +22,9 @@ Anything else fails the render rather than starting pods that refuse to boot.
 {{- $builders := 0 -}}
 {{- if include "munarium.builderEnabled" . -}}
 {{- $builders = include "munarium.builderReplicas" . | int -}}
+{{- end -}}
+{{- if include "munarium.searchEnabled" . -}}
+{{- $builders = add $builders (include "munarium.searchReplicas" . | int) | int -}}
 {{- end -}}
 {{- max 1 (add (include "munarium.maxReplicas" . | int) $builders) -}}
 {{- else if regexMatch "^[1-9][0-9]*$" $v -}}
@@ -267,6 +270,45 @@ it in the middle of an upgrade.
 {{- dig "secretName" "munarium-server-tls" (.Values.tls | default dict) -}}
 {{- end -}}
 
+{{/* The two parts that a search Server has in common with the others. */}}
+{{- define "munarium.databaseEnv" -}}
+{{- $pooler := .Values.database | default dict -}}
+{{- with $pooler.poolerSecretName -}}
+- name: MUNARIUM_DATABASE_URL
+  valueFrom:
+    secretKeyRef: { name: {{ . | quote }}, key: {{ $pooler.poolerSecretKey | default "uri" | quote }} }
+# PostgreSQL itself, for migrations.
+- name: MUNARIUM_DATABASE_DIRECT_URL
+{{- else -}}
+- name: MUNARIUM_DATABASE_URL
+{{- end }}
+  valueFrom:
+    secretKeyRef: { name: munarium-cell-a-app, key: uri } # CNPG-generated app secret
+{{- end -}}
+
+{{- define "munarium.sourceEnv" -}}
+# The most Server processes that may share the database.
+- { name: MUNARIUM_REPLICA_COUNT, value: {{ include "munarium.providerReplicaCount" . | quote }} }
+{{- if .Values.sourceStore.account }}
+- { name: MUNARIUM_SOURCE_STORE, value: az }
+- { name: MUNARIUM_AZURE_STORAGE_ACCOUNT, value: {{ .Values.sourceStore.account | quote }} }
+- { name: MUNARIUM_AZURE_BLOB_CONTAINER, value: {{ .Values.sourceStore.container | quote }} }
+- { name: MUNARIUM_BLOB_AUTH, value: managed_identity }
+- { name: MUNARIUM_AZURE_CLIENT_ID, value: {{ .Values.workloadIdentity.clientId | quote }} }
+{{- else }}
+# No blob account configured: keep document bytes in Postgres so a
+# plain `helm install` works with no Azure.
+- { name: MUNARIUM_SOURCE_STORE, value: pg }
+{{- end }}
+{{- if include "munarium.searchEnabled" . }}
+{{- if empty .Values.sourceStore.account }}
+{{- fail "searchServers.enabled needs sourceStore.account: the indexes stay in the same storage account" }}
+{{- end }}
+- { name: MUNARIUM_RETRIEVAL_MODE, value: datastore }
+- { name: MUNARIUM_DATASTORE_ARTIFACT_STORE, value: {{ required "searchServers.artifactStore is required with searchServers.enabled: the container or bucket that keeps the indexes" .Values.searchServers.artifactStore | quote }} }
+{{- end }}
+{{- end -}}
+
 {{/*
 The environment every Server group shares: store, database, auth, logging, the
 budget for temporary files, the provider replica count, source store, Matrix
@@ -278,18 +320,7 @@ compute settings, the builder group its role settings.
 {{- with (include "munarium.queue" . | fromJson) }}
 - { name: MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID, value: {{ .environment | quote }} }
 {{- end }}
-{{- $pooler := .Values.database | default dict }}
-{{- with $pooler.poolerSecretName }}
-- name: MUNARIUM_DATABASE_URL
-  valueFrom:
-    secretKeyRef: { name: {{ . | quote }}, key: {{ $pooler.poolerSecretKey | default "uri" | quote }} }
-# PostgreSQL itself, for migrations.
-- name: MUNARIUM_DATABASE_DIRECT_URL
-{{- else }}
-- name: MUNARIUM_DATABASE_URL
-{{- end }}
-  valueFrom:
-    secretKeyRef: { name: munarium-cell-a-app, key: uri } # CNPG-generated app secret
+{{ include "munarium.databaseEnv" . }}
 - { name: MUNARIUM_AUTH_MODE, value: static }
 - { name: MUNARIUM_STATIC_TOKENS, value: {{ .Values.staticTokens | quote }} }
 - { name: MUNARIUM_LOG, value: info }
@@ -319,19 +350,7 @@ compute settings, the builder group its role settings.
 {{- if (.Values.mcp | default dict).generationPolicy }}
 - { name: MUNARIUM_MCP_GENERATION_POLICY, value: /etc/munarium/mcp-generation/policy.json }
 {{- end }}
-# The most Server processes that may share the database.
-- { name: MUNARIUM_REPLICA_COUNT, value: {{ include "munarium.providerReplicaCount" . | quote }} }
-{{- if .Values.sourceStore.account }}
-- { name: MUNARIUM_SOURCE_STORE, value: az }
-- { name: MUNARIUM_AZURE_STORAGE_ACCOUNT, value: {{ .Values.sourceStore.account | quote }} }
-- { name: MUNARIUM_AZURE_BLOB_CONTAINER, value: {{ .Values.sourceStore.container | quote }} }
-- { name: MUNARIUM_BLOB_AUTH, value: managed_identity }
-- { name: MUNARIUM_AZURE_CLIENT_ID, value: {{ .Values.workloadIdentity.clientId | quote }} }
-{{- else }}
-# No blob account configured: keep document bytes in Postgres so a
-# plain `helm install` works with no Azure.
-- { name: MUNARIUM_SOURCE_STORE, value: pg }
-{{- end }}
+{{ include "munarium.sourceEnv" . }}
 {{- if .Values.matrix.baseUrl }}
 - { name: MUNARIUM_MATRIX_BASE_URL, value: {{ .Values.matrix.baseUrl | quote }} }
 {{- end }}
@@ -343,6 +362,53 @@ compute settings, the builder group its role settings.
 - { name: MUNARIUM_DOCINTEL_ENDPOINT, value: {{ .Values.docIntel.endpoint | quote }} }
 - { name: MUNARIUM_DOCINTEL_AUTH, value: managed_identity }
 {{- end }}
+{{- end -}}
+
+{{/*
+"true" when separate Servers hold the search indexes (1.7.0), else "". Values
+carried from an earlier release have no `searchServers` key.
+*/}}
+{{- define "munarium.searchEnabled" -}}
+{{- $s := .Values.searchServers -}}
+{{- if and (kindIs "map" $s) (eq (toString (index $s "enabled")) "true") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- define "munarium.searchReplicas" -}}
+{{- $replicas := dig "replicas" 2 .Values.searchServers -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString $replicas)) -}}
+{{- fail (printf "searchServers.replicas must be a positive integer; got %v" $replicas) -}}
+{{- end -}}
+{{- int $replicas -}}
+{{- end -}}
+
+{{/* A Server that answers requests and leaves the indexes to the others. */}}
+{{- define "munarium.searchClientEnv" -}}
+{{- if include "munarium.searchEnabled" . -}}
+{{- $origins := list -}}
+{{- range until (include "munarium.searchReplicas" . | int) -}}
+{{- $origins = append $origins (printf "https://munarium-search-%d.munarium-search:50053" .) -}}
+{{- end -}}
+# Other Servers hold the search indexes, over mutual TLS.
+- { name: MUNARIUM_SERVER_ROLE, value: serving }
+- { name: MUNARIUM_SEARCH_SERVERS, value: {{ join "," $origins | quote }} }
+- { name: MUNARIUM_SEARCH_CA_FILE, value: /etc/munarium/search/ca.crt }
+- { name: MUNARIUM_SEARCH_CERT_FILE, value: /etc/munarium/search/tls.crt }
+- { name: MUNARIUM_SEARCH_KEY_FILE, value: /etc/munarium/search/tls.key }
+{{- end -}}
+{{- end -}}
+
+{{/* Takes a list of the context and the name of the Secret. */}}
+{{- define "munarium.searchTlsVolume" -}}
+- name: search-tls
+  secret:
+    secretName: {{ index . 1 | quote }}
+    defaultMode: 0440
+{{- end -}}
+
+{{- define "munarium.searchClientSecret" -}}
+{{- dig "tls" "clientSecretName" "munarium-search-client-tls" .Values.searchServers -}}
 {{- end -}}
 
 {{- define "munarium.mcpPolicyMount" -}}

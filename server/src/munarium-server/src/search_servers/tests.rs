@@ -316,8 +316,15 @@ async fn a_search_server_answers_only_the_named_certificate() {
             "{fault:?}: {refused:?}"
         );
     }
-    // Replaced files are used for the next connection.
-    let calls = servers(&good, &[&origin]);
+    // Files that are replaced in place count for the next connection.
+    let replaced = files(dir.path(), "bad", &pki, pki.leaf(LeafFault::WrongName));
+    let calls = servers(&replaced, &[&origin]);
+    let refused = calls.search(query("tenant-a", &artifacts)).await;
+    assert!(
+        matches!(refused, Err(Unanswered::NotHeld(_))),
+        "{refused:?}"
+    );
+    files(dir.path(), "bad", &pki, pki.leaf(LeafFault::None));
     calls.search(query("tenant-a", &artifacts)).await.unwrap();
 }
 
@@ -413,4 +420,168 @@ async fn a_serving_server_answers_through_a_search_server() {
         matches!(missing, KernelError::DatastoreUnavailable(_)),
         "{missing}"
     );
+}
+
+/// Two search Servers as the table of live Servers shows them.
+#[tokio::test]
+async fn a_version_waits_until_every_live_search_server_has_it_open() {
+    use munarium_retrieval::{Activation, Retrieval, RetrievalMode};
+    use munarium_store_pg::{search_servers as store, warmer};
+    let Ok(url) = std::env::var("MUNARIUM_TEST_DATABASE_URL") else {
+        eprintln!("SKIPPED: MUNARIUM_TEST_DATABASE_URL is unset");
+        return;
+    };
+    let fleet = Fleet::new(url, "search-waits").await;
+    let (pool, collection) = (fleet.pool(), format!("c-{}", fleet.tenant));
+    for (sql, active) in [
+        (
+            "INSERT INTO collections(tenant_id,id,name,shape_ref) VALUES($1,$2,$2,$3)",
+            None,
+        ),
+        (
+            "INSERT INTO retrieval_rollout(tenant_id,scope_kind,scope_id,serving,changed_by)
+          VALUES($1,'collection',$2,'datastore',$3)",
+            None,
+        ),
+        (
+            "INSERT INTO index_versions(tenant_id,id,shape_ref,manifest,active,collection_id)
+          VALUES($1,$3,'notes@1','{}',true,$2)",
+            Some("first"),
+        ),
+        (
+            "INSERT INTO index_versions(tenant_id,id,shape_ref,manifest,active,collection_id)
+          VALUES($1,$3,'notes@1','{}',false,$2)",
+            Some(fleet.version.as_str()),
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(&fleet.tenant)
+            .bind(&collection)
+            .bind(active.unwrap_or("notes@1"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let gate = |listed| store::Gate {
+        environment: fleet.tenant.clone(),
+        stale_after: 60.0,
+        listed,
+    };
+    let holder = fleet.replica_with(DamageGuard::new(DamageMode::Off, "search-waits"));
+    let retrieval = |listed| {
+        let pg = fleet.state.retrieval_for(&fleet.tenant).unwrap();
+        Retrieval::new(pg.reference().clone(), RetrievalMode::Datastore)
+            .with_serving(holder.parts.serving_plane(&pool, &fleet.tenant))
+            .with_search_gate(Arc::new(gate(listed)))
+    };
+    let activate = || async {
+        retrieval(2)
+            .activate_collection_index_cas(&collection, &fleet.version, Some("first"))
+            .await
+            .unwrap()
+    };
+    let active = || async {
+        retrieval(2)
+            .active_collection_index(&collection)
+            .await
+            .unwrap()
+    };
+    let complete = || async {
+        crate::datastore_serving::activate_waiting(&pool, &gate(0), |_| Ok(retrieval(0)))
+            .await
+            .unwrap();
+    };
+    let report = |node: &'static str, state: &'static str| {
+        let (pool, environment) = (pool.clone(), fleet.tenant.clone());
+        let observation = warmer::Observation {
+            tenant: fleet.tenant.clone(),
+            version: fleet.version.clone(),
+            artifact: fleet.artifact.clone(),
+            engine: "tantivy".into(),
+            state,
+            bytes: None,
+        };
+        async move {
+            warmer::Heartbeat {
+                environment: &environment,
+                node,
+                role: "search",
+                zone: Some("a"),
+                plane: "search".into(),
+                revision: "test".into(),
+                mode: "datastore",
+                engines: vec!["tantivy".into()],
+                admission: "ready",
+                blocking: vec![],
+                used: 1,
+                boot: uuid::Uuid::new_v4(),
+                stale_after: 60.0,
+            }
+            .publish(&pool, Some(&[observation]))
+            .await
+            .unwrap();
+        }
+    };
+
+    // No search Server lives: nothing could answer.
+    assert_eq!(activate().await, Activation::Waits);
+    complete().await;
+    assert_eq!(active().await.as_deref(), Some("first"));
+    // The search Servers read from the wait what they have to open, and it
+    // makes none of them unready.
+    let scopes = warmer::scopes(&pool, 0).await.unwrap();
+    let mine = scopes.iter().find(|s| s.id == collection).unwrap();
+    let target = |v: &str| mine.targets.iter().find(|t| t.serving && t.version == v);
+    assert!(target(&fleet.version).unwrap().waiting);
+    assert!(!target("first").unwrap().waiting);
+
+    report("one", "open").await;
+    report("two", "hydrating").await;
+    complete().await;
+    assert_eq!(active().await.as_deref(), Some("first"));
+    report("two", "open").await;
+    complete().await;
+    assert_eq!(active().await.as_deref(), Some(fleet.version.as_str()));
+    assert!(store::waiting(&pool, &fleet.tenant)
+        .await
+        .unwrap()
+        .is_empty());
+    let live = gate(2).live(&pool).await.unwrap();
+    let warnings = report::warnings(Some(3), &live);
+    assert!(
+        warnings[0].starts_with("2 of 3 search Servers report"),
+        "{warnings:?}"
+    );
+    assert!(warnings[1].contains("are in a,"), "{warnings:?}");
+
+    // A lost search Server stops nothing. Another version in use ends a wait.
+    for sql in [
+        "UPDATE index_versions SET active=false WHERE tenant_id=$1",
+        "UPDATE index_versions SET active=true WHERE tenant_id=$1 AND id='first'",
+    ] {
+        let done = sqlx::query(sql).bind(&fleet.tenant).execute(&pool).await;
+        assert!(done.unwrap().rows_affected() > 0);
+    }
+    report("one", "hydrating").await;
+    assert_eq!(activate().await, Activation::Waits);
+    sqlx::query("UPDATE retrieval_node_snapshots SET residency_confirmed_at=now()-interval '1 hour' WHERE environment_id=$1 AND node_id='one'")
+        .bind(&fleet.tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE index_versions SET active=false WHERE tenant_id=$1 AND id='first'")
+        .bind(&fleet.tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+    complete().await;
+    assert_eq!(active().await, None);
+    assert!(store::waiting(&pool, &fleet.tenant)
+        .await
+        .unwrap()
+        .is_empty());
+    let now = retrieval(2)
+        .activate_collection_index_cas(&collection, &fleet.version, None)
+        .await;
+    assert_eq!(now.unwrap(), Activation::Active);
 }

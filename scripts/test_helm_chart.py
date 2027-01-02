@@ -526,6 +526,41 @@ COMPUTE_ENV = [
 
 
 @unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
+class SearchServerTests(unittest.TestCase):
+    ON = ["--set", "searchServers.enabled=true,sourceStore.account=acc",
+          "--set", "searchServers.artifactStore=indexes,searchServers.disk.size=10Gi"]
+
+    def test_others_hold_the_indexes_only_when_asked(self):
+        default = render()
+        self.assertNotIn("munarium-search", default.stdout)
+        self.assertEqual(render("--set", "searchServers=null").stdout, default.stdout)
+        docs = documents(*self.ON, *BUILDER, "--set", "searchServers.replicas=3")
+        holder = named(docs, "StatefulSet", "munarium-search")
+        for text in ("replicas: 3", "MUNARIUM_SERVER_ROLE, value: search", 'storage: "10Gi"',
+                     "topologyKey: kubernetes.io/hostname", 'secretName: "munarium-search-tls"'):
+            self.assertIn(text, holder)
+        # It gets no credentials of the API.
+        self.assertNotIn("MUNARIUM_STATIC_TOKENS", holder)
+        self.assertIn("maxUnavailable: 1", named(docs, "PodDisruptionBudget", "munarium-search"))
+        origins = ",".join(f"https://munarium-search-{i}.munarium-search:50053" for i in range(3))
+        for group in ("munarium-server", "munarium-builder"):
+            doc = named(docs, "Deployment", group)
+            for text in ("MUNARIUM_SERVER_ROLE, value: serving", f'"{origins}"',
+                         "MUNARIUM_RETRIEVAL_MODE, value: datastore",
+                         'secretName: "munarium-search-client-tls"', "fsGroup: 65532"):
+                self.assertIn(text, doc)
+        # Every process has connections to the database.
+        self.assertEqual({n for d in docs for n in replica_env(d)}, {"6"})
+
+    def test_an_incomplete_setting_stops_the_install(self):
+        for option in ("sourceStore.account", "searchServers.artifactStore",
+                       "searchServers.disk.size"):
+            out = render(*self.ON, "--set", option + "=")
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn(option, out.stderr)
+
+
+@unittest.skipUnless(HELM, "helm is not installed; chart rendering unavailable")
 class ComputeWorkerTests(unittest.TestCase):
     def test_default_disabled_and_absent_values_render_nothing_for_it(self):
         default = render()
@@ -856,17 +891,17 @@ class RestrictedPodTests(unittest.TestCase):
     controller create the pods for `Cluster` and `Gateway`."""
 
     def workloads(self, compute: list[str] = COMPUTE) -> list[str]:
-        docs = documents(*BUILDER, *compute, "--set", "metrics.scrapeAnnotations=true")
+        docs = documents(*BUILDER, *compute, *SearchServerTests.ON, "--set", "metrics.scrapeAnnotations=true")
         return [d for d in docs if "\n      containers:\n" in d]
 
     def test_every_pod_has_the_settings_that_restricted_asks_for(self):
         found = self.workloads()
         names = sorted(re.search(r"^  name: (.+)$", d, re.MULTILINE)[1] for d in found)
-        self.assertEqual(names, ["munarium-builder", "munarium-compute", "munarium-server"])
+        self.assertEqual(names, ["munarium-builder", "munarium-compute", "munarium-search", "munarium-server"])
         # A template with a pod that these values leave out would escape the check.
         templates = (CHART / "templates").glob("*.yaml")
         with_pods = [t.name for t in templates if "containers:" in t.read_text(encoding="utf-8")]
-        self.assertEqual(sorted(with_pods), ["builder.yaml", "compute.yaml", "deployment.yaml"])
+        self.assertEqual(sorted(with_pods), ["builder.yaml", "compute.yaml", "deployment.yaml", "search.yaml"])
         for name, doc in zip(names, sorted(found, key=lambda d: re.search(r"^  name: (.+)$", d, re.MULTILINE)[1])):
             with self.subTest(workload=name):
                 self.assertEqual(restricted_gaps(doc), [])

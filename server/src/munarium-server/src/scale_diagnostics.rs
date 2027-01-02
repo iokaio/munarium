@@ -196,6 +196,10 @@ pub struct ScaleReport {
     pub sizing: Option<crate::sizing::Sizing>,
     /// The live replicas and the warning when they exceed `replica_count`.
     pub replica_membership: ReplicaMembership,
+    /// The Servers that hold the search indexes for others. Omitted if none
+    /// does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_servers: Option<crate::search_servers::report::SearchServersReport>,
 }
 
 /// The live count for `observed_replicas`: null unless the read succeeded,
@@ -394,6 +398,7 @@ pub async fn op_scale_report(state: &AppState, tenant: &str) -> ScaleReport {
         memory: crate::memory_plan::MemoryPlan::of(state),
         sizing: state.sizing.get().cloned(),
         replica_membership: membership,
+        search_servers: crate::search_servers::report::read(state, tenant).await,
     }
 }
 
@@ -603,6 +608,11 @@ pub fn health_section(report: &ScaleReport) -> String {
     } else {
         String::new()
     };
+    let searches = report
+        .search_servers
+        .as_ref()
+        .map(crate::search_servers::report::health_section)
+        .unwrap_or_default();
     let rows: Vec<Vec<String>> = report
         .admission
         .iter()
@@ -618,7 +628,7 @@ pub fn health_section(report: &ScaleReport) -> String {
     format!(
         r#"<h2>replicas, pools and queue</h2><div class="tiles">{}{}{}{}{}{}{}</div>{note}
 {members}<div class="card">{}</div>
-<div class="notice">Configured count is this process's <code>MUNARIUM_REPLICA_COUNT</code>. Live replicas are the unexpired heartbeats in deployment environment <code>{}</code>; a v1.4 process writes none and is not counted, so fewer live than configured is expected while v1.4 processes still run. The build queue counts this tenant's jobs; <code>/metrics</code> carries every tenant's. Read the same data from <code>GET /v1/reports/scale</code>.</div>"#,
+<div class="notice">Configured count is this process's <code>MUNARIUM_REPLICA_COUNT</code>. Live replicas are the unexpired heartbeats in deployment environment <code>{}</code>; a v1.4 process writes none and is not counted, so fewer live than configured is expected while v1.4 processes still run. The build queue counts this tenant's jobs; <code>/metrics</code> carries every tenant's. Read the same data from <code>GET /v1/reports/scale</code>.</div>{searches}"#,
         tile("replicas", &live_value, &live_sub),
         tile(
             "builder",
@@ -675,6 +685,7 @@ mod tests {
             },
             sizing: None,
             replica_membership: membership,
+            search_servers: None,
         }
     }
 

@@ -1082,7 +1082,9 @@ pub(super) async fn collection_action_confirm(
                 match crate::datastore_builds::op_activate_collection_index(&state, &rw, &id, req)
                     .await
                 {
-                    Ok(result) if !result.activated => return refuse(FormRefusal::StalePlan),
+                    Ok(result) if !result.activated && !result.waits => {
+                        return refuse(FormRefusal::StalePlan)
+                    }
                     result => result.map(|result| serde_json::json!(result)),
                 }
             }

@@ -76,8 +76,9 @@ use munarium_core::retrieval::{
     SourceInfo,
 };
 use munarium_core::Result;
-use munarium_retrieval_pg::PgRetrieval;
+use munarium_retrieval_pg::{PgRetrieval, Scope};
 use munarium_store_pg::run_leases::RunLease;
+use munarium_store_pg::search_servers::{Gate, Holders};
 
 /// The cross-collection merge — the engine-neutral pooled fusion, adapted.
 ///
@@ -296,6 +297,36 @@ pub struct Retrieval {
     governor: Option<std::sync::Arc<dyn inference::InferenceGovernor>>,
     /// The initiating caller endpoint attempts are attributed to (I2).
     caller: Option<std::sync::Arc<str>>,
+    /// Search Servers that need a version open before it becomes active.
+    gate: Option<std::sync::Arc<Gate>>,
+}
+
+/// What an activation did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activation {
+    Active,
+    /// It becomes active as soon as every live search Server has it open.
+    Waits,
+    /// Another version is in use than the caller expected.
+    Changed,
+}
+
+impl Activation {
+    fn of(activated: bool) -> Self {
+        if activated {
+            Self::Active
+        } else {
+            Self::Changed
+        }
+    }
+
+    fn waits(recorded: bool) -> Self {
+        if recorded {
+            Self::Waits
+        } else {
+            Self::Changed
+        }
+    }
 }
 
 type CollectionFilter = dyn Fn(&CollectionInfo) -> bool + Send + Sync;
@@ -336,8 +367,15 @@ impl Retrieval {
             serving: None,
             governor: None,
             caller: None,
+            gate: None,
             collection_filter: None,
         }
+    }
+
+    /// Have every live search Server open a version before it becomes active.
+    pub fn with_search_gate(mut self, gate: std::sync::Arc<Gate>) -> Self {
+        self.gate = Some(gate);
+        self
     }
 
     /// Attach the datastore serving plane. Only meaningful in
@@ -873,16 +911,31 @@ impl Retrieval {
             .await
     }
 
+    /// Activates at once. If a search Server does not have the version open,
+    /// it opens it now and the caller tries again later.
     pub async fn activate_collection_index(
         &self,
         collection_id: &str,
         index_id: &str,
     ) -> Result<()> {
-        self.guard_activation("collection", collection_id, index_id)
-            .await?;
+        let scope = Scope::Collection(collection_id);
+        self.need_open(scope, index_id).await?;
         self.pg
             .activate_collection_index(collection_id, index_id)
             .await
+    }
+
+    async fn need_open(&self, scope: Scope<'_>, index_id: &str) -> Result<()> {
+        if let Some((gate, holders)) = self.guard_activation(scope, index_id).await? {
+            self.pg
+                .open_on_search_servers(&gate, scope, index_id)
+                .await?;
+            return Err(munarium_core::KernelError::InvalidInput(format!(
+                "{} of {} live search Servers have version {index_id} open. They open it now; try again in a minute",
+                holders.open, holders.live
+            )));
+        }
+        Ok(())
     }
 
     /// The same for a run, which has to hold its lease until the commit.
@@ -891,29 +944,43 @@ impl Retrieval {
         lease: &RunLease,
         collection_id: &str,
         index_id: &str,
-    ) -> Result<()> {
-        self.guard_activation("collection", collection_id, index_id)
-            .await?;
+    ) -> Result<Activation> {
+        let scope = Scope::Collection(collection_id);
+        if let Some((gate, _)) = self.guard_activation(scope, index_id).await? {
+            self.pg
+                .activate_when_held_under(lease, &gate, scope, index_id)
+                .await?;
+            return Ok(Activation::Waits);
+        }
         self.pg
             .activate_collection_index_under(lease, collection_id, index_id)
-            .await
+            .await?;
+        Ok(Activation::Active)
     }
 
     /// §7.3 logical activation, as a compare-and-swap: activate `index_id`
     /// only if the CURRENT active version is still `expected_active`.
-    /// `Ok(false)` is the superseded-build outcome — the pointer moved under
+    /// `Changed` is the superseded-build outcome — the pointer moved under
     /// this build, nothing was changed, and the built version stays valid.
     pub async fn activate_collection_index_cas(
         &self,
         collection_id: &str,
         index_id: &str,
         expected_active: Option<&str>,
-    ) -> Result<bool> {
-        self.guard_activation("collection", collection_id, index_id)
-            .await?;
-        self.pg
+    ) -> Result<Activation> {
+        let scope = Scope::Collection(collection_id);
+        if let Some((gate, _)) = self.guard_activation(scope, index_id).await? {
+            let waits = self
+                .pg
+                .activate_when_held(&gate, scope, index_id, expected_active)
+                .await?;
+            return Ok(Activation::waits(waits));
+        }
+        let activated = self
+            .pg
             .activate_collection_index_cas(collection_id, index_id, expected_active)
-            .await
+            .await?;
+        Ok(Activation::of(activated))
     }
 
     /// Serialize a reviewed activation with the version comparison.
@@ -933,12 +1000,20 @@ impl Retrieval {
         collection_id: &str,
         index_id: &str,
         expected_active: Option<&str>,
-    ) -> Result<bool> {
-        self.guard_activation("collection", collection_id, index_id)
-            .await?;
-        self.pg
+    ) -> Result<Activation> {
+        let scope = Scope::Collection(collection_id);
+        if let Some((gate, _)) = self.guard_activation(scope, index_id).await? {
+            let waits = self
+                .pg
+                .activate_when_held_in(tx, &gate, scope, index_id, expected_active)
+                .await?;
+            return Ok(Activation::waits(waits));
+        }
+        let activated = self
+            .pg
             .activate_collection_index_cas_in(tx, collection_id, index_id, expected_active)
-            .await
+            .await?;
+        Ok(Activation::of(activated))
     }
 
     /// Whether `scope` is one the rollout selector routes to the datastore
@@ -969,12 +1044,14 @@ impl Retrieval {
     /// routed by the same selector (`hybrid_search`) and so needs the same
     /// guard — an unguarded legacy activation on a datastore-served shape
     /// was the one way left to activate a version with no binding.
+    ///
+    /// `Some` if it then still has to wait for search Servers.
     async fn guard_activation(
         &self,
-        scope_kind: &str,
-        scope_id: &str,
+        scope: Scope<'_>,
         index_id: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<(std::sync::Arc<Gate>, Holders)>> {
+        let (scope_kind, scope_id) = (scope.kind(), scope.id());
         if scope_kind == "collection" {
             self.pg
                 .assert_collection_version_readable(scope_id, index_id)
@@ -983,7 +1060,7 @@ impl Retrieval {
             self.pg.assert_scope_readable(scope_kind, scope_id).await?;
         }
         if !self.scope_is_datastore_served(scope_kind, scope_id).await? {
-            return Ok(());
+            return Ok(None);
         }
         // scope_is_datastore_served answers true only with a plane; should
         // that ever change, fail closed with its own no-plane error rather
@@ -1017,13 +1094,29 @@ impl Retrieval {
                         )));
                     }
                 }
-                if verified {
-                    Ok(())
-                } else {
-                    Err(munarium_core::KernelError::InvalidInput(format!(
+                if !verified {
+                    return Err(munarium_core::KernelError::InvalidInput(format!(
                         "{scope_kind} {scope_id} is datastore-served and version {index_id}'s serving-bound artifact is not verified; re-verify or re-promote first"
-                    )))
+                    )));
                 }
+                let Some(gate) = &self.gate else {
+                    return Ok(None);
+                };
+                let holders = self.pg.holders(gate, index_id, &b.artifact_id).await?;
+                if !gate.admits(holders) {
+                    return Ok(Some((gate.clone(), holders)));
+                }
+                if holders.live < i64::from(gate.listed) {
+                    tracing::warn!(
+                        scope_kind,
+                        scope_id,
+                        index_id,
+                        live = holders.live,
+                        listed = gate.listed,
+                        "a version becomes active while search Servers are missing"
+                    );
+                }
+                Ok(None)
             }
         }
     }
@@ -1130,15 +1223,24 @@ impl Retrieval {
         shape_ref: &str,
         index_id: &str,
         expected_active: Option<&str>,
-    ) -> Result<bool> {
-        self.guard_activation("shape", shape_ref, index_id).await?;
-        self.pg
+    ) -> Result<Activation> {
+        let scope = Scope::Shape(shape_ref);
+        if let Some((gate, _)) = self.guard_activation(scope, index_id).await? {
+            let waits = self
+                .pg
+                .activate_when_held_in(tx, &gate, scope, index_id, expected_active)
+                .await?;
+            return Ok(Activation::waits(waits));
+        }
+        let activated = self
+            .pg
             .activate_index_cas_in(tx, shape_ref, index_id, expected_active)
-            .await
+            .await?;
+        Ok(Activation::of(activated))
     }
 
     pub async fn activate_index(&self, shape_ref: &str, index_id: &str) -> Result<()> {
-        self.guard_activation("shape", shape_ref, index_id).await?;
+        self.need_open(Scope::Shape(shape_ref), index_id).await?;
         self.pg.activate_index(shape_ref, index_id).await
     }
 
@@ -1147,11 +1249,18 @@ impl Retrieval {
         lease: &RunLease,
         shape_ref: &str,
         index_id: &str,
-    ) -> Result<()> {
-        self.guard_activation("shape", shape_ref, index_id).await?;
+    ) -> Result<Activation> {
+        let scope = Scope::Shape(shape_ref);
+        if let Some((gate, _)) = self.guard_activation(scope, index_id).await? {
+            self.pg
+                .activate_when_held_under(lease, &gate, scope, index_id)
+                .await?;
+            return Ok(Activation::Waits);
+        }
         self.pg
             .activate_index_under(lease, shape_ref, index_id)
-            .await
+            .await?;
+        Ok(Activation::Active)
     }
 
     pub async fn verify_index(&self, index_id: &str) -> Result<serde_json::Value> {

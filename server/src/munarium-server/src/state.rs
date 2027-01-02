@@ -1679,7 +1679,10 @@ impl AppState {
             == munarium_retrieval::RetrievalMode::Datastore
         {
             if let Some(parts) = self.datastore_parts() {
-                retrieval = retrieval.with_serving(parts.serving_plane(pool, tenant_id));
+                let gate = self.server_role().gate(self.deployment_environment_id());
+                retrieval = retrieval
+                    .with_serving(parts.serving_plane(pool, tenant_id))
+                    .with_search_gate(Arc::new(gate));
             }
             // No parts in datastore mode leaves `serving` unset, and the
             // coordinator FAILS CLOSED on every search: without the selector

@@ -44,6 +44,9 @@ stops, the others answer.
 | `MUNARIUM_DATASTORE_LOCAL_ROOT` | A directory for this process alone, on a volume that stays. After a restart the files are checked and used again |
 | `MUNARIUM_MAX_CONCURRENCY` | Searches at the same time. Above it the Server says that it is busy |
 
+`MUNARIUM_SERVER_ZONE` is optional. It names the zone, rack or data center. The
+scale report warns if all search Servers name the same one.
+
 It builds no indexes, so `MUNARIUM_DATASTORE_BUILDER` has no effect on it. It
 needs no API tokens, no `MUNARIUM_TLS` files and no published port except
 the one for searches, which only serving Servers should reach. Use
@@ -91,6 +94,62 @@ time and wait until it is ready. If it takes too long:
 - Run three search Servers instead of two, so that one can fail while another
   one is starting.
 
+## New versions of an index
+
+A new version becomes active only when every search Server that is running has
+it open. Until then the version in use answers. This also applies if a combined
+Server of the same environment activates it, so that you can change from
+combined to separate Servers one by one.
+
+- The activation answers `"activated": false, "waits": true`. A runbook step
+  `cutover` is done and shows `waits` instead of `activated`. Neither is an
+  error: the version becomes active by itself, usually within 15 seconds after
+  the last search Server has opened it.
+- If nobody runs, the version waits for the first one that does.
+- If fewer run than `MUNARIUM_SEARCH_SERVERS` names, the version becomes active
+  without the others. The log and the scale report warn. A search Server counts
+  as running until it has not reported for two minutes.
+- Another activation of the same collection replaces the one that waits. If a
+  different version became active meanwhile, the wait ends without a change.
+- The promotion of a rebuilt index, the enrollment of semantic search and its
+  rollback do not wait in the background. They are refused until the search
+  Servers have the index open, and the message says when to try again.
+
+`GET /v1/reports/scale` and the Health page of the console list the search
+Servers, their zones and the versions that wait.
+
+## Update Munarium
+
+Update the search Servers first, one at a time. Continue with the next one when
+`/readyz` is ready again. Then update the serving Servers. A new version of an
+index waits while a search Server restarts.
+
+## Without Kubernetes
+
+Two machines with a container runtime are enough for the search Servers. Put
+them in different racks, rooms or data centers, as far as you have them.
+
+1. Give each machine a fixed DNS name, a local disk with room for all indexes
+   and a certificate for that name.
+2. Run one container on each, with the settings above. Mount the disk at a path
+   for `MUNARIUM_DATASTORE_LOCAL_ROOT`, set `MUNARIUM_INSTANCE_ID` to the name
+   of the machine, and set `MUNARIUM_SERVER_ZONE` to its rack, room or data
+   center. Let the runtime restart the container after a failure and after a
+   restart of the machine.
+3. Allow connections to port 50053 only from the serving Servers, and to port
+   9090 only from your monitoring.
+4. Put both addresses into `MUNARIUM_SEARCH_SERVERS` of the serving Servers. No
+   load balancer stands between them: a serving Server chooses itself, and it
+   asks the other one if the first fails.
+5. Watch `/readyz` on port 9090 of each one. Munarium does not replace a lost
+   machine. Set up a new one with the same name. It fetches the indexes again
+   and then takes part by itself.
+
+With [Kubernetes](../../deploy/helm/munarium/README.md#search-servers), the
+chart does this. It leaves port 9090 open inside the cluster, as for the other
+Servers, because it cannot know where your monitoring runs. Add a network policy
+if you want to limit it.
+
 ## Replace certificates
 
 Replace the files in place. No restart is needed. Both sides read them again
@@ -116,12 +175,6 @@ searches comes first, and one that failed in the last five seconds comes last.
 A search Server fetches indexes in the background, never for a single search.
 An index that only an old session still uses is held as long as the
 [required versions](../guides/datastore.md) of its collection include it.
-
-A new version of an index can become active before every search Server holds it.
-Until one of them has fetched it, its searches get `datastore-unavailable`. So
-that a promotion waits for the search Servers, set `MUNARIUM_DEPLOYMENT_PLANE`
-to a name of their own, such as `search`, and declare how many of them must
-have the version open. See [Fleet gates](../guides/datastore.md#8-fleet-gates-operations-and-capacity).
 
 If the client of a request goes away, the search Server stops before the next
 part of the index. A question can have 8 MiB and an answer 256 MiB. Both count

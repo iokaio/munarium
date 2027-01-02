@@ -557,6 +557,7 @@ class CollectionIndexActivateRequest(_Model):
 class CollectionIndexActivateResponse(_Model):
     activated: bool
     active: str | None = None
+    waits: bool | None = None
 
 
 class CollectionInferenceDto(_Model):
@@ -1445,6 +1446,12 @@ class LiveReplica(_Model):
     version: str
 
 
+class LiveSearchServer(_Model):
+    instance_id: str
+    ready: bool
+    zone: str | None = None
+
+
 class LockAnchorRequest(_Model):
     evidence: Any | None = None
     key: str
@@ -2096,6 +2103,7 @@ class ScaleReport(_Model):
     observed_replicas: UInt32 | None = None
     replica_count: UInt32
     replica_membership: ReplicaMembership
+    search_servers: SearchServersReport | None = None
     sizing: Sizing | None = None
     version: str
 
@@ -2153,6 +2161,14 @@ class SearchRequest(_Model):
 class SearchResponse(_Model):
     envelope: ProvenanceEnvelopeDto
     hits: list[SearchHitDto]
+
+
+class SearchServersReport(_Model):
+    listed: UInt32 | None = None
+    live: list[LiveSearchServer]
+    status: str
+    waiting: list[WaitingVersion]
+    warnings: list[str]
 
 
 class SearchStageDto(_Model):
@@ -2609,6 +2625,14 @@ class VocabularyUpdate(_Model):
     groups: list[list[str]]
     revision: int
     sampling: Sampling | None = None
+
+
+class WaitingVersion(_Model):
+    activates: bool
+    index_version_id: str
+    scope_id: str
+    scope_kind: str
+    seconds: float
 
 
 class WithdrawAnswer(_Model):

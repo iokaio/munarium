@@ -2569,7 +2569,9 @@
         "started_at": "timestamptz",
         "last_seen_at": "timestamptz",
         "residency_boot": "uuid",
-        "residency_confirmed_at": "timestamptz"
+        "residency_confirmed_at": "timestamptz",
+        "server_role": "text",
+        "zone": "text"
       },
       "content": "Cache/work counters, hashed scope keys and process metadata; no intended source/query text.",
       "json_content": {},
@@ -2577,7 +2579,8 @@
       "policy": "catalog",
       "origins": [
         "src/munarium-store-pg/migrations/0026_index_artifacts.sql",
-        "src/munarium-store-pg/migrations/0157_warmer.sql"
+        "src/munarium-store-pg/migrations/0157_warmer.sql",
+        "src/munarium-store-pg/migrations/0161_search_servers.sql"
       ]
     },
     "index_artifact_residency_snapshots": {
@@ -2667,6 +2670,26 @@
       "policy": "catalog",
       "origins": [
         "src/munarium-store-pg/migrations/0154_index_version_bases.sql"
+      ]
+    },
+    "index_version_waits": {
+      "columns": {
+        "tenant_id": "text",
+        "scope_kind": "text",
+        "scope_id": "text",
+        "environment_id": "text",
+        "index_version_id": "text",
+        "expected_active": "text",
+        "activate": "boolean",
+        "listed": "integer",
+        "requested_at": "timestamptz"
+      },
+      "content": "Identifiers of an index version that waits until the search Servers have it open; no document text.",
+      "json_content": {},
+      "owner": "Tenant data/configuration owner; endpoint scopes govern authority and the database operator controls retained copies.",
+      "policy": "catalog",
+      "origins": [
+        "src/munarium-store-pg/migrations/0161_search_servers.sql"
       ]
     },
     "index_build_jobs": {

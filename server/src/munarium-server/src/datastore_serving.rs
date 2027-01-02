@@ -20,10 +20,11 @@ use munarium_retrieval::executor::{open_index, ArtifactExecutor, L0Cache, OpenFa
 use munarium_retrieval::holders::{HeldIndexes, IndexHolders};
 use munarium_retrieval::mirror::ArtifactStoreFactory;
 use munarium_retrieval::serving::ServingPlane;
-use munarium_retrieval::RequiredVersionsPolicy;
+use munarium_retrieval::{Activation, RequiredVersionsPolicy, Retrieval};
 use munarium_store_pg::artifact_damage::ArtifactDamageLedger;
 use munarium_store_pg::artifacts::{ArtifactCatalog, ArtifactState, BindingSlot};
 use munarium_store_pg::rollout::{RolloutChange, RolloutSelector};
+use munarium_store_pg::search_servers;
 
 use crate::datastore_builds::tenant_path_hash;
 use crate::error::ApiError;
@@ -428,9 +429,12 @@ impl Warmer {
         observations: &Observations,
     ) {
         let readiness = state.datastore_readiness();
+        let zone = crate::search_servers::zone();
         let heartbeat = Heartbeat {
             environment: &state.deployment_environment_id(),
             node: &state.config.instance_id,
+            role: state.server_role().as_str(),
+            zone: zone.as_deref(),
             plane: std::env::var("MUNARIUM_DEPLOYMENT_PLANE").unwrap_or_else(|_| "rest".into()),
             revision: std::env::var("MUNARIUM_DEPLOYMENT_REVISION")
                 .unwrap_or_else(|_| "local".into()),
@@ -514,7 +518,9 @@ pub(crate) async fn warm_once(
         }
         let damage = parts.damage_context(pool, tenant);
         for target in scope.targets {
-            let gate = scope.selected && target.serving;
+            // A version that waits for search Servers answers nobody yet.
+            let needed = target.serving && !target.waiting;
+            let gate = scope.selected && needed;
             let version = &target.version;
             let Some(head) = target.sources.first() else {
                 if gate {
@@ -594,7 +600,7 @@ pub(crate) async fn warm_once(
                 sources: Arc::new(sources),
                 observation,
                 gate: gate.then(|| format!("{scope_hash}:{}", short(version))),
-                residency: if target.serving {
+                residency: if needed {
                     Residency::ServingRequired
                 } else {
                     Residency::StagedPrewarm
@@ -759,6 +765,53 @@ pub async fn verify_repairs(parts: &Arc<DatastoreParts>, pool: &sqlx::PgPool) {
     }
 }
 
+/// Activate the versions that every live search Server has open now.
+pub(crate) async fn activate_waiting(
+    pool: &sqlx::PgPool,
+    gate: &search_servers::Gate,
+    retrieval: impl Fn(&str) -> Result<Retrieval>,
+) -> Result<()> {
+    for wait in gate.ready(pool).await? {
+        let retrieval = retrieval(&wait.tenant)?;
+        let expected = wait.expected_active.as_deref();
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+        let result = if wait.scope_kind == "collection" {
+            retrieval
+                .activate_collection_index_cas_in(&mut tx, &wait.scope_id, &wait.version, expected)
+                .await
+        } else {
+            retrieval
+                .activate_index_cas_in(&mut tx, &wait.scope_id, &wait.version, expected)
+                .await
+        };
+        match result {
+            Ok(Activation::Active) => {
+                tracing::info!(version = %wait.version, scope = %wait.scope_id, "a version that waited for the search Servers is active");
+                if wait.live < i64::from(wait.listed) {
+                    tracing::warn!(version = %wait.version, live = wait.live, listed = wait.listed, "a version became active while search Servers are missing");
+                }
+            }
+            // A new wait for the same version can have replaced this one.
+            Ok(Activation::Waits) => {}
+            Ok(Activation::Changed) => {
+                tracing::info!(version = %wait.version, scope = %wait.scope_id, "a version no longer waits: another one became active");
+                search_servers::forget(&mut *tx, &wait).await?;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, version = %wait.version, "a version that waited did not become active");
+                continue;
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(|e| KernelError::Storage(e.to_string()))?;
+    }
+    Ok(())
+}
+
 fn short(version: &str) -> String {
     version.chars().take(12).collect()
 }
@@ -785,6 +838,13 @@ pub fn spawn_warmer(state: &Arc<AppState>, parts: Arc<DatastoreParts>) {
             let Some(state) = weak.upgrade() else { return };
             if let Err(e) = warm_once(&state, &parts, &mut warmer).await {
                 tracing::warn!(error = %e, "datastore readiness sweep failed");
+            }
+            if let (Role::Search(_), Some(pool)) = (state.server_role(), state.pg_pool()) {
+                let gate = state.server_role().gate(state.deployment_environment_id());
+                let retrieval = |tenant: &str| state.retrieval_for(tenant);
+                if let Err(e) = activate_waiting(pool, &gate, retrieval).await {
+                    tracing::warn!(error = %e, "versions that wait for the search Servers were not read");
+                }
             }
             let readiness = state.datastore_readiness();
             if !readiness.admits()

@@ -16,6 +16,7 @@ use axum::{
     routing::get,
     Form, Router,
 };
+use munarium_retrieval::Activation;
 use munarium_store_pg::console_approvals::{self as store, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -313,7 +314,7 @@ impl Command {
                 index_version_id,
                 expected_active,
             } => {
-                if !state
+                let activation = state
                     .retrieval_for(tenant)
                     .map_err(failure)?
                     .activate_collection_index_cas_in(
@@ -323,9 +324,11 @@ impl Command {
                         expected_active.as_deref(),
                     )
                     .await
-                    .map_err(failure)?
-                {
-                    return Err(STALE);
+                    .map_err(failure)?;
+                match activation {
+                    Activation::Active => {}
+                    Activation::Waits => receipt["waits"] = json!(true),
+                    Activation::Changed => return Err(STALE),
                 }
             }
             Self::ActivateShape {
@@ -333,7 +336,7 @@ impl Command {
                 index_version_id,
                 expected_active,
             } => {
-                if !state
+                let activation = state
                     .retrieval_for(tenant)
                     .map_err(failure)?
                     .activate_index_cas_in(
@@ -343,9 +346,11 @@ impl Command {
                         expected_active.as_deref(),
                     )
                     .await
-                    .map_err(failure)?
-                {
-                    return Err(STALE);
+                    .map_err(failure)?;
+                match activation {
+                    Activation::Active => {}
+                    Activation::Waits => receipt["waits"] = json!(true),
+                    Activation::Changed => return Err(STALE),
                 }
             }
             Self::Promote {

@@ -840,6 +840,8 @@ pub struct CollectionIndexActivateResponse {
     pub activated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits: Option<bool>,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }
@@ -2250,6 +2252,16 @@ pub struct LiveReplica {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveSearchServer {
+    pub instance_id: String,
+    pub ready: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LockAnchorRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<serde_json::Value>,
@@ -3258,6 +3270,8 @@ pub struct ScaleReport {
     pub replica_count: u32,
     pub replica_membership: ReplicaMembership,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_servers: Option<SearchServersReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sizing: Option<Sizing>,
     pub version: String,
     #[serde(flatten)]
@@ -3353,6 +3367,18 @@ pub struct SearchRequest {
 pub struct SearchResponse {
     pub envelope: ProvenanceEnvelopeDto,
     pub hits: Vec<SearchHitDto>,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchServersReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listed: Option<u32>,
+    pub live: Vec<LiveSearchServer>,
+    pub status: String,
+    pub waiting: Vec<WaitingVersion>,
+    pub warnings: Vec<String>,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }
@@ -4101,6 +4127,17 @@ pub struct VocabularyUpdate {
     pub revision: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sampling: Option<Sampling>,
+    #[serde(flatten)]
+    pub additional_fields: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaitingVersion {
+    pub activates: bool,
+    pub index_version_id: String,
+    pub scope_id: String,
+    pub scope_kind: String,
+    pub seconds: f64,
     #[serde(flatten)]
     pub additional_fields: BTreeMap<String, serde_json::Value>,
 }

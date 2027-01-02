@@ -3616,8 +3616,12 @@ pub struct CollectionIndexActivateRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CollectionIndexActivateResponse {
     /// False = the CAS found a different active version; the pointer is
-    /// untouched and the built version stays valid.
+    /// untouched and the built version stays valid. Also false while `waits`.
     pub activated: bool,
+    /// The version becomes active by itself as soon as every live search
+    /// Server has it open. Another activation of the collection ends the wait.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
     /// The collection's active version AFTER this call, whichever way it went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<String>,

@@ -951,7 +951,7 @@ async fn a_repeated_candidate_reuses_the_resident_artifact() {
 // ---------------------------------------------------------------------------
 
 use munarium_retrieval::serving::ServingPlane;
-use munarium_retrieval::{Retrieval, RetrievalMode};
+use munarium_retrieval::{Activation, Retrieval, RetrievalMode};
 use munarium_store_pg::rollout::{RolloutChange, RolloutSelector};
 
 impl Harness {
@@ -2152,14 +2152,17 @@ async fn a_direct_build_lands_both_indexes_under_an_idx2_identity() {
 
     // CAS activation: succeeds against the recorded expectation…
     let retrieval = Retrieval::new(h.pg.clone(), RetrievalMode::Postgres);
-    assert!(retrieval
-        .activate_collection_index_cas(
-            &h.collection_id,
-            &outcome.index_version_id,
-            outcome.expected_active.as_deref(),
-        )
-        .await
-        .unwrap());
+    assert_eq!(
+        retrieval
+            .activate_collection_index_cas(
+                &h.collection_id,
+                &outcome.index_version_id,
+                outcome.expected_active.as_deref(),
+            )
+            .await
+            .unwrap(),
+        Activation::Active
+    );
 
     // …after which the version IS serving-required (it is active, and its
     // pins are now possible).
@@ -2259,10 +2262,13 @@ async fn a_superseded_direct_build_fails_its_cas_and_keeps_the_pointer() {
         .await
         .unwrap();
     let retrieval = Retrieval::new(h.pg.clone(), RetrievalMode::Postgres);
-    assert!(retrieval
-        .activate_collection_index_cas(&h.collection_id, &first.index_version_id, None)
-        .await
-        .unwrap());
+    assert_eq!(
+        retrieval
+            .activate_collection_index_cas(&h.collection_id, &first.index_version_id, None)
+            .await
+            .unwrap(),
+        Activation::Active
+    );
 
     // A stale expectation — recorded before the activation above — must not
     // clobber the pointer.
@@ -2270,7 +2276,11 @@ async fn a_superseded_direct_build_fails_its_cas_and_keeps_the_pointer() {
         .activate_collection_index_cas(&h.collection_id, &first.index_version_id, None)
         .await
         .unwrap();
-    assert!(!superseded, "the pointer moved; the CAS says superseded");
+    assert_eq!(
+        superseded,
+        Activation::Changed,
+        "the pointer moved; the CAS says superseded"
+    );
     assert_eq!(
         h.pg.current_active_collection_index(&h.collection_id)
             .await
@@ -2331,10 +2341,13 @@ async fn activation_on_a_datastore_scope_requires_the_serving_binding() {
         .promote_staged(&built.index_version_id, staged.generation, 0, "test", None)
         .await
         .unwrap();
-    assert!(retrieval
-        .activate_collection_index_cas(&h.collection_id, &built.index_version_id, None)
-        .await
-        .unwrap());
+    assert_eq!(
+        retrieval
+            .activate_collection_index_cas(&h.collection_id, &built.index_version_id, None)
+            .await
+            .unwrap(),
+        Activation::Active
+    );
 
     // And the datastore serves the direct-built, now-active version.
     let prepared = PgRetrieval::prepare_query(

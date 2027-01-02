@@ -178,7 +178,8 @@ impl PgRetrieval {
         .execute(&mut **tx)
         .await
         .map_err(storage_err)?;
-        Ok(())
+        munarium_store_pg::search_servers::end(&mut **tx, &self.tenant_id, "collection", collection)
+            .await
     }
 
     pub async fn lock_collection_activation(

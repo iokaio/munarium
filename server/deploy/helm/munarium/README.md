@@ -100,6 +100,14 @@ digest value; use a Helm post-renderer to replace the image with
 | `compute.terminationGracePeriodSeconds` | automatic | 60 seconds by default and at minimum |
 | `compute.queue.name` | `default` | [Shared queue](#shared-compute-queue) on Server and worker |
 | `compute.nodeSelector` | Linux on AMD64 | the tested platform. ARM64 is not offered yet |
+| `searchServers.enabled` | `false` | 1.7.0: renders the optional [search Servers](#search-servers), which hold the search indexes for the other pods. Off renders nothing for them |
+| `searchServers.replicas` | `2` | search Servers. Each one holds all indexes |
+| `searchServers.artifactStore` | _(required)_ | `MUNARIUM_DATASTORE_ARTIFACT_STORE`: the container that keeps the indexes, in the storage account of `sourceStore.account` |
+| `searchServers.disk.size` / `searchServers.disk.storageClassName` | _(required)_ / `""` | disk of each search Server. It stays when the pod is replaced |
+| `searchServers.resources` / `searchServers.concurrency` | `{}` / `null` | resources of each one, rendered verbatim, and its `MUNARIUM_MAX_CONCURRENCY` |
+| `searchServers.tls.secretName` / `searchServers.tls.clientSecretName` | `munarium-search-tls` / `munarium-search-client-tls` | Secrets with `ca.crt`, `tls.crt` and `tls.key`: the pair of the search Servers, and the pair with which the other pods identify themselves |
+| `searchServers.tls.clientName` | `munarium-serving` | `MUNARIUM_SEARCH_CLIENT_NAME`: the DNS name in the second certificate. A search Server refuses every other caller |
+| `searchServers.topologySpreadConstraints` / `searchServers.nodeSelector` | `null` / `{}` | `null` puts them on different machines, and in different zones where possible. A list replaces that |
 | `tls.enabled` | `true` | 1.6.0: HTTPS on Server's REST and direct gRPC listeners. Mounts the Secret below read-only at `/etc/munarium/tls` (mode `0440`, the pod's `fsGroup` 65532), sets `MUNARIUM_TLS_CERT_FILE` and `MUNARIUM_TLS_KEY_FILE`, and switches the probes to `scheme: HTTPS`, on both pod groups. Values without a `tls` key (as reused from a 1.5 release) render TLS too. `false` renders the explicit plaintext opt-out `MUNARIUM_TLS=disabled` and nothing else |
 | `tls.secretName` | `munarium-server-tls` | a `kubernetes.io/tls` Secret: `tls.crt` holds the leaf and then any intermediates, `tls.key` its key. The certificate must list the names callers use, such as `munarium-server`. `munarium-server tls-init --out <dir> --name munarium-server` generates a set; `kubectl create secret tls munarium-server-tls --cert <dir>/munarium-server.crt --key <dir>/munarium-server.key` installs it. Rotate by replacing the Secret and restarting |
 | `tls.publicUrl` | `""` | `MUNARIUM_CONSOLE_PUBLIC_URL`. With `tls.enabled=false` behind a load balancer that serves HTTPS, set its `https://` origin so the console keeps `Secure` cookies. An `http://` origin with `tls.enabled` fails the render |
@@ -376,6 +384,38 @@ Builders get the same budget and the same `/tmp`, although no Service leads to
 them. `builder.staging.sizeLimit` is added to the limit there, because a build
 also unpacks its text index into `/tmp`. So a builder can take up to twice that
 size and 17 GiB from its node.
+
+## Search Servers
+
+`searchServers.enabled: true` adds the StatefulSet `munarium-search` and lets
+the serving and builder pods ask it for every search. Read
+[Search Servers](../../../docs/ops/search-servers.md) first. It names what each
+kind of Server does, its certificates and what happens if one stops.
+
+The chart then also sets `MUNARIUM_RETRIEVAL_MODE=datastore` on all pods. A
+collection is still searched in PostgreSQL until its
+[rollout](../../../docs/guides/datastore.md) selects the Datastore.
+
+1. Create the two Secrets. The certificate in `munarium-search-tls` lists
+   `munarium-search-0.munarium-search`, `munarium-search-1.munarium-search` and
+   so on, one name for each replica. The one in `munarium-search-client-tls`
+   lists `munarium-serving`.
+2. Set the artifact container and the disk size, then upgrade the release. The
+   search Servers start together and fetch the indexes. A serving pod does not
+   need to wait for them, but its searches get 503 until one is ready.
+3. Check `search_servers` in `GET /v1/reports/scale`, or the Health page of the
+   console.
+
+An update replaces one search Server at a time and waits until it is ready. Its
+disk stays, so it does not fetch the indexes again. A node drain also stops
+only one at a time. To add a replica, first add its name to the certificate.
+
+The zone of each search Server comes from the label
+`topology.kubernetes.io/zone`, which newer Kubernetes versions copy from the
+node to the pod. Without it the report shows no zone and cannot warn if all are
+in the same one.
+
+This group has not yet run on a cluster. Only the rendered chart was tested.
 
 ## Builder group
 

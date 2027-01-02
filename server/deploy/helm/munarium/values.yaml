@@ -189,6 +189,40 @@ compute:
     kubernetes.io/os: linux
     kubernetes.io/arch: amd64
 
+# Separate Servers that hold the search indexes (1.7.0). Off by default: each
+# Server opens the indexes itself. Enabled, a StatefulSet `munarium-search`
+# keeps them on its own disks, the serving and builder pods ask it over mutual
+# TLS, and Server runs with MUNARIUM_RETRIEVAL_MODE=datastore. Read
+# docs/ops/search-servers.md before you turn it on.
+searchServers:
+  enabled: false
+  # Each one holds all indexes. Choose the resources so that one alone can
+  # answer all searches of the busiest time.
+  replicas: 2
+  # Container or bucket that keeps the indexes, next to the one of
+  # sourceStore (MUNARIUM_DATASTORE_ARTIFACT_STORE). Required.
+  artifactStore: ""
+  # Disk of each one. Required: room for every index that searches use, and
+  # for the new version of an index beside the old one.
+  disk:
+    size: ""
+    storageClassName: ""
+  resources: {}
+  # MUNARIUM_MAX_CONCURRENCY: searches at the same time on each one.
+  concurrency: null
+  # Both Secrets carry `ca.crt`, `tls.crt` and `tls.key`. The certificate in
+  # `secretName` lists munarium-search-0.munarium-search,
+  # munarium-search-1.munarium-search and so on. The one in `clientSecretName`
+  # lists `clientName`, and a search Server refuses every other caller.
+  tls:
+    secretName: munarium-search-tls
+    clientSecretName: munarium-search-client-tls
+    clientName: munarium-serving
+  # null spreads them over machines, and over zones where possible. A list
+  # replaces that, rendered verbatim.
+  topologySpreadConstraints: null
+  nodeSelector: {}
+
 # HTTPS on Server's REST listener (API, MCP, console) and direct gRPC
 # listener: MUNARIUM_TLS, 1.6.0. Enabled is the default and the recommended
 # deployment. `secretName` names a kubernetes.io/tls Secret: `tls.crt` holds

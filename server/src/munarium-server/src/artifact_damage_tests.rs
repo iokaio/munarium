@@ -136,7 +136,7 @@ pub(crate) struct Fleet {
     url: String,
     pub(crate) tenant: String,
     pub(crate) version: String,
-    artifact: String,
+    pub(crate) artifact: String,
     pub(crate) l2_root: tempfile::TempDir,
     l2_prefix: String,
     /// The component damaged by [`Fleet::corrupt`] and its original bytes.
@@ -1462,6 +1462,8 @@ async fn warmer_promotion_requires_a_current_report_from_the_same_process() {
     let mut heartbeat = Heartbeat {
         environment: &environment,
         node: "one",
+        role: "combined",
+        zone: None,
         plane: "rest".into(),
         revision: "test".into(),
         mode: "datastore",

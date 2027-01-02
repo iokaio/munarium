@@ -12,6 +12,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use munarium_api_types as dto;
 use munarium_core::{KernelError, Result};
+use munarium_retrieval::Activation;
 use munarium_runbooks::{parse_runbook, RunbookDoc, StepSpec, StepState};
 use munarium_store_pg::run_leases::{self, Approval, RunLease};
 use munarium_store_pg::runbooks::{self, Removal};
@@ -624,7 +625,7 @@ async fn execute(
                         retrieval
                             .activate_collection_index_under(lease, &info.id, &built)
                             .await
-                            .map(|_| serde_json::json!({ "activated": built }))
+                            .map(|activation| cutover_detail(activation, &built))
                     }
                     Err(e) => Err(e),
                 }
@@ -678,7 +679,7 @@ async fn execute(
                         retrieval
                             .activate_index_under(lease, shape, &built)
                             .await
-                            .map(|_| serde_json::json!({ "activated": built }))
+                            .map(|activation| cutover_detail(activation, &built))
                     }
                     StepSpec::RetireOld { keep_versions } => retrieval
                         .retire_old_under(lease, shape, *keep_versions)
@@ -724,6 +725,14 @@ async fn execute(
     }
     state.run_leases.finish(lease).await?;
     Ok("done".into())
+}
+
+/// A version that waits for the search Servers becomes active by itself.
+fn cutover_detail(activation: Activation, built: &str) -> serde_json::Value {
+    match activation {
+        Activation::Waits => serde_json::json!({ "waits": built }),
+        Activation::Active | Activation::Changed => serde_json::json!({ "activated": built }),
+    }
 }
 
 // ---------------------------------------------------------------------------

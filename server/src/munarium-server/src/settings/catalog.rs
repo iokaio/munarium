@@ -183,6 +183,7 @@ settings! {
         INDEX_RECIPE: Choice, "legacy", Value, "Selects the index recipe and explicit extraction-reuse version.";
         RETRIEVAL_MODE: Choice, "postgres", Value, "Selects PostgreSQL, mirror, shadow or Datastore retrieval.";
         SERVER_ROLE: Choice, "combined", Value, "What this process does: combined answers requests and opens the search indexes, serving leaves the indexes to search Servers, and search only holds them.";
+        SERVER_ZONE: Text, UNSET, Value, "Failure domain of this Server, such as a zone or a data center. The scale report warns if all search Servers name the same one.";
         SEARCH_SERVERS: List, UNSET, Value, "HTTPS origin of each search Server for the role serving.";
         SEARCH_ADDR: Address, "0.0.0.0:50053", Value, "Address on which the role search accepts searches.";
         SEARCH_CLIENT_NAME: Text, UNSET, Value, "Name in the certificate of the Servers that may ask a search Server.";

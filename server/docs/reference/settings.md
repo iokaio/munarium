@@ -208,6 +208,7 @@ At startup, Server logs unfamiliar `MUNARIUM_*` environment names at warning lev
 | `MUNARIUM_INDEX_RECIPE` | choice | legacy | no | yes | Selects the index recipe and explicit extraction-reuse version. |
 | `MUNARIUM_RETRIEVAL_MODE` | choice | postgres | no | yes | Selects PostgreSQL, mirror, shadow or Datastore retrieval. |
 | `MUNARIUM_SERVER_ROLE` | choice | combined | no | yes | What this process does: combined answers requests and opens the search indexes, serving leaves the indexes to search Servers, and search only holds them. |
+| `MUNARIUM_SERVER_ZONE` | text | unset | no | yes | Failure domain of this Server, such as a zone or a data center. The scale report warns if all search Servers name the same one. |
 | `MUNARIUM_SEARCH_SERVERS` | list | unset | no | yes | HTTPS origin of each search Server for the role serving. |
 | `MUNARIUM_SEARCH_ADDR` | address | 0.0.0.0:50053 | no | yes | Address on which the role search accepts searches. |
 | `MUNARIUM_SEARCH_CLIENT_NAME` | text | unset | no | yes | Name in the certificate of the Servers that may ask a search Server. |

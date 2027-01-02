@@ -11407,7 +11407,7 @@
         "properties": {
           "activated": {
             "type": "boolean",
-            "description": "False = the CAS found a different active version; the pointer is\nuntouched and the built version stays valid."
+            "description": "False = the CAS found a different active version; the pointer is\nuntouched and the built version stays valid. Also false while `waits`."
           },
           "active": {
             "type": [
@@ -11415,6 +11415,10 @@
               "null"
             ],
             "description": "The collection's active version AFTER this call, whichever way it went."
+          },
+          "waits": {
+            "type": "boolean",
+            "description": "The version becomes active by itself as soon as every live search\nServer has it open. Another activation of the collection ends the wait."
           }
         }
       },
@@ -15372,6 +15376,30 @@
           }
         }
       },
+      "LiveSearchServer": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "ready"
+        ],
+        "properties": {
+          "instance_id": {
+            "type": "string",
+            "description": "Its `MUNARIUM_INSTANCE_ID`, else its host name."
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Whether it has every index that searches need open."
+          },
+          "zone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its `MUNARIUM_SERVER_ZONE`."
+          }
+        }
+      },
       "LockAnchorRequest": {
         "type": "object",
         "required": [
@@ -18226,6 +18254,17 @@
             "$ref": "#/components/schemas/ReplicaMembership",
             "description": "The live replicas and the warning when they exceed `replica_count`."
           },
+          "search_servers": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SearchServersReport",
+                "description": "The Servers that hold the search indexes for others. Omitted if none\ndoes."
+              }
+            ]
+          },
           "sizing": {
             "oneOf": [
               {
@@ -18507,6 +18546,52 @@
             "items": {
               "$ref": "#/components/schemas/SearchHitDto"
             }
+          }
+        }
+      },
+      "SearchServersReport": {
+        "type": "object",
+        "description": "The search Servers of this environment.",
+        "required": [
+          "status",
+          "live",
+          "waiting",
+          "warnings"
+        ],
+        "properties": {
+          "listed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How many `MUNARIUM_SEARCH_SERVERS` names on the Server that answered.\nOmitted if that Server holds the indexes itself.",
+            "minimum": 0
+          },
+          "live": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveSearchServer"
+            },
+            "description": "Those that have reported lately."
+          },
+          "status": {
+            "type": "string",
+            "description": "`observed`, or `unavailable` when they could not be read."
+          },
+          "waiting": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WaitingVersion"
+            },
+            "description": "Index versions of this tenant that the search Servers open now."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What needs attention, in plain words."
           }
         }
       },
@@ -20972,6 +21057,36 @@
           }
         },
         "additionalProperties": false
+      },
+      "WaitingVersion": {
+        "type": "object",
+        "required": [
+          "scope_kind",
+          "scope_id",
+          "index_version_id",
+          "activates",
+          "seconds"
+        ],
+        "properties": {
+          "activates": {
+            "type": "boolean",
+            "description": "It becomes active by itself. If false, it is only opened."
+          },
+          "index_version_id": {
+            "type": "string"
+          },
+          "scope_id": {
+            "type": "string"
+          },
+          "scope_kind": {
+            "type": "string",
+            "description": "`collection` or `shape`."
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double"
+          }
+        }
       },
       "WithdrawAnswer": {
         "type": "object",

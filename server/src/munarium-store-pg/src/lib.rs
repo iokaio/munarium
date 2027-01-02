@@ -112,6 +112,7 @@ pub mod rollout;
 pub mod run_leases;
 pub mod runbook_runs;
 pub mod runbooks;
+pub mod search_servers;
 pub mod session;
 pub mod session_turns;
 mod snapshot;

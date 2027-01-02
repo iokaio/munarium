@@ -108,6 +108,9 @@ munarium-store-pg/src/partitions.rs ensure_ledger_partitions ledger_events 1: th
 munarium-store-pg/src/quota.rs outside quota_policies 1: a replica looks for quotas of tenants whose operator it does not know
 munarium-store-pg/src/run_leases.rs renew runbook_runs 1: renews only runs whose secret random token this Server holds, of any tenant
 munarium-store-pg/src/run_leases.rs take_interrupted runbook_runs 1: any Server continues the interrupted runs of all tenants, and each is taken by its tenant and id
+munarium-store-pg/src/search_servers.rs ready index_artifact_bindings 1: joined on the tenant of each version that waits
+munarium-store-pg/src/search_servers.rs ready index_artifact_residency_snapshots 1: compared with the tenant of each version that waits
+munarium-store-pg/src/search_servers.rs ready index_version_waits 1: a search Server serves all tenants and activates each version under its own tenant
 munarium-store-pg/src/source_retention.rs sweep source_retention 1: lists pending removals of all tenants, each one runs with its tenant
 munarium-store-pg/src/vocabulary_turns.rs take vocabulary_tenant_turns 2: the worker takes the next tenants that are due and then works on each by itself
 munarium-store-pg/src/warmer.rs publish index_artifact_residency_snapshots 2: withdraw or renew all tenant observations of this environment and node, using tenant in every artifact key
@@ -117,6 +120,7 @@ munarium-store-pg/src/warmer.rs scopes collection_sources 1: join denied sources
 munarium-store-pg/src/warmer.rs scopes index_artifact_bindings 1: match each selected version to both slots in its tenant
 munarium-store-pg/src/warmer.rs scopes index_artifact_members 1: resolve all parts of each selected head within its tenant
 munarium-store-pg/src/warmer.rs scopes index_artifacts 2: read the bound head and its sources within each selector's tenant
+munarium-store-pg/src/warmer.rs scopes index_version_waits 1: a search Server opens the waiting versions of all tenants, each under its own tenant
 munarium-store-pg/src/warmer.rs scopes index_versions 1: resolve every selected scope within its tenant for process readiness
 munarium-store-pg/src/warmer.rs scopes retrieval_rollout 1: a replica loads the indexes of every tenant it serves
 munarium-store-pg/src/warmer.rs scopes source_retention 1: collect denials of all tenants for the process-wide serving set

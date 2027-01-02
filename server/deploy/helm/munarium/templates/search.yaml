@@ -1,0 +1,172 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{- if include "munarium.searchEnabled" . }}
+{{- $s := .Values.searchServers }}
+{{- $spread := $s.topologySpreadConstraints }}
+{{- $disk := $s.disk | default dict }}
+# Servers that hold the search indexes for the others (search-servers.md). Each
+# keeps its disk, so a restart does not fetch the indexes again. They have no
+# API and no tokens.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: munarium-search
+  labels: { app: munarium-search }
+spec:
+  replicas: {{ include "munarium.searchReplicas" . }}
+  serviceName: munarium-search
+  # The first start fetches on all at once. An update stops one at a time and
+  # waits until it is ready again.
+  podManagementPolicy: Parallel
+  updateStrategy: { type: RollingUpdate }
+  selector:
+    matchLabels: { app: munarium-search }
+  template:
+    metadata:
+      {{- if .Values.metrics.scrapeAnnotations }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: "/metrics"
+      {{- end }}
+      labels:
+        app: munarium-search
+        {{- if .Values.workloadIdentity.clientId }}
+        azure.workload.identity/use: "true"
+        {{- end }}
+    spec:
+      {{- if .Values.workloadIdentity.clientId }}
+      serviceAccountName: munarium
+      {{- end }}
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The certificate and the disk belong to this group.
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        {{- if kindIs "invalid" $spread }}
+        # Different machines always, and different zones where there are some.
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: { matchLabels: { app: munarium-search } }
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app: munarium-search } }
+        {{- else }}
+        {{- range $spread }}
+        {{- toYaml (list (merge (deepCopy .) (dict "labelSelector" (dict "matchLabels" (dict "app" "munarium-search"))))) | nindent 8 }}
+        {{- end }}
+        {{- end }}
+      {{- with $s.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: munarium-search
+          image: "{{ required "image.repository is required: name the image to run, for example docker.io/iokaio/munarium" .Values.image.repository }}:{{ .Values.image.tag }}"
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          ports:
+            - { name: search, containerPort: 50053 }
+            - { name: ops, containerPort: 9090 }
+          env:
+            - { name: MUNARIUM_STORE, value: postgres }
+            {{- with (include "munarium.queue" . | fromJson) }}
+            - { name: MUNARIUM_DEPLOYMENT_ENVIRONMENT_ID, value: {{ .environment | quote }} }
+            {{- end }}
+            {{- include "munarium.databaseEnv" . | nindent 12 }}
+            {{- include "munarium.sourceEnv" . | nindent 12 }}
+            - { name: MUNARIUM_LOG, value: info }
+            - { name: MUNARIUM_SERVER_ROLE, value: search }
+            - { name: MUNARIUM_DEPLOYMENT_PLANE, value: search }
+            # Kubernetes 1.35 and later copies the zone of the node to the pod.
+            # Where it does not, the zone stays empty.
+            - name: MUNARIUM_SERVER_ZONE
+              valueFrom:
+                fieldRef: { fieldPath: "metadata.labels['topology.kubernetes.io/zone']" }
+            - { name: MUNARIUM_SEARCH_CLIENT_NAME, value: {{ dig "tls" "clientName" "munarium-serving" $s | quote }} }
+            - { name: MUNARIUM_SEARCH_CA_FILE, value: /etc/munarium/search/ca.crt }
+            - { name: MUNARIUM_SEARCH_CERT_FILE, value: /etc/munarium/search/tls.crt }
+            - { name: MUNARIUM_SEARCH_KEY_FILE, value: /etc/munarium/search/tls.key }
+            - { name: MUNARIUM_DATASTORE_LOCAL_ROOT, value: /var/munarium/indexes/files }
+            {{- with $s.concurrency }}
+            - { name: MUNARIUM_MAX_CONCURRENCY, value: {{ . | int64 | quote }} }
+            {{- end }}
+          livenessProbe:
+            httpGet: { path: /healthz, port: 9090 }
+          readinessProbe:
+            httpGet: { path: /readyz, port: 9090 }
+          {{- with $s.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- include "munarium.scratchMount" . | nindent 12 }}
+            - { name: indexes, mountPath: /var/munarium/indexes }
+            - { name: search-tls, mountPath: /etc/munarium/search, readOnly: true }
+      volumes:
+        {{- include "munarium.scratchVolume" (list . nil) | nindent 8 }}
+        {{- include "munarium.searchTlsVolume" (list . (dig "tls" "secretName" "munarium-search-tls" $s)) | nindent 8 }}
+  volumeClaimTemplates:
+    - metadata:
+        name: indexes
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $disk.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ required "searchServers.disk.size is required with searchServers.enabled: room for every index that searches use, twice while a new version replaces one" $disk.size | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: munarium-search
+spec:
+  # One name for each search Server. A Server that still opens one index can
+  # answer for the others, so its name does not wait until it is ready.
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: { app: munarium-search }
+  ports:
+    - { name: search, port: 50053, targetPort: 50053 }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: munarium-search
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: munarium-search }
+---
+# Only Servers that answer requests reach the searches. This holds only where
+# the cluster's network plugin enforces network policies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: munarium-search
+spec:
+  podSelector:
+    matchLabels: { app: munarium-search }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [munarium-server, munarium-builder] }
+      ports:
+        - { protocol: TCP, port: 50053 }
+    # Probes and metrics, open in the cluster as on the other Servers. They
+    # show no query text and no passage.
+    - ports:
+        - { protocol: TCP, port: 9090 }
+{{- end }}
