@@ -490,7 +490,11 @@ synchronous standby and commit setting before admitting traffic.
   this three-instance configuration. If one is being replaced, keep the
   endpoint closed, restore the missing replica or its connectivity and
   let the operator recheck quorum. Never promote an arbitrary survivor.
-- With no confirming standby, commits wait. **Do not cancel a waiting
+- With no confirming standby, commits wait, and with them every request,
+  reads included, because each reply commits an audit record. The three
+  instances leave two standbys, so the loss of one does not cause this
+  ([standbys](../../../docs/ops/clustering.md#standbys-and-the-loss-of-a-database-machine)).
+  **Do not cancel a waiting
   commit or weaken synchronous replication.** Cancellation can end the
   wait with a local commit and a warning before another zone has the
   write. Restore the synchronous peer. If disconnecting is unavoidable,
@@ -499,7 +503,9 @@ synchronous standby and commit setting before admitting traffic.
   The originals pause covers only uploads. A failover can undercount
   provider calls in the current minute because that temporary counter
   commits asynchronously.
-- Route requests to healthy serving pods. Use the other warm search copy
+- Route requests to healthy serving pods. Until Kubernetes marks a lost node
+  not ready, which took 40 to 46 seconds in a trial, the Service goes on sending
+  requests to the Server on it. Use the other warm search copy
   while a zonal disk is unavailable. Rebuild from a published version
   where necessary. Builders and workers recover eligible work through
   their leases. Check interrupted jobs and uncertain client results before

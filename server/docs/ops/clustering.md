@@ -290,6 +290,38 @@ database and destination stops deletion pending explicit operator
 reconciliation. Use a separate destination or read-only access for a
 restore rehearsal.
 
+## Standbys and the loss of a database machine
+
+With one synchronous standby and required durability, losing the standby stops
+every request, reads included, until the standby returns or you change the
+setting: each reply commits an audit record, and that commit waits for the
+standby. Where requests must go on through the loss of a database machine without
+giving up the second copy, run two standbys and require one of them (`ANY 1`).
+With one standby you choose between waiting (CloudNativePG `required`) and going
+on with a single copy (`preferred`).
+
+On an installation that has read replicas anyway, as large and extra large do,
+the second candidate can be one of them, so it costs no further machine. That
+replica then needs:
+
+- to stream directly from the primary and to be named in
+  `synchronous_standby_names`, for example `ANY 1 (standby, replica)`. Many
+  managed database services cannot name a read replica there;
+- the processors, memory, settings and disk of a standby, because the failover
+  manager may promote it, and because a commit may wait for its disk, which the
+  reads that it serves also use;
+- a failure domain other than those of the primary and the first standby;
+- to be a candidate of the failover manager. With `ANY 1` over two standbys,
+  either may be the only one that has a confirmed commit. After the loss of the
+  primary the manager must therefore reach both before it promotes one, unless
+  the other had left the synchronous set before. CloudNativePG `failoverQuorum`
+  records that set and the number required, and checks this.
+
+Whatever the database does, the loss of a machine that runs a Server delays
+requests for a while: the Kubernetes Service goes on sending requests to that
+Server until Kubernetes marks it not ready, which took 40 to 46 seconds in a
+trial. This applies to the loss of any such machine.
+
 ## Pool math
 
 ```

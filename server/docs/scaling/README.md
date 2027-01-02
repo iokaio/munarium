@@ -74,7 +74,10 @@ gives the calculations.
   standby, the originals in an object store or on a shared mount, one Code
   Mode worker of 8 processors on the shared queue, and separate builders.
 - **A failure** of a Server: the others keep serving. Of the primary:
-  protected reads and writes stop until the standby has taken over.
+  protected reads and writes stop until the standby has taken over. Of the
+  standby: if it is the only synchronous one and required, every request stops,
+  reads included, until it returns or you change the setting
+  ([standbys](../ops/clustering.md#standbys-and-the-loss-of-a-database-machine)).
 - **Ends** where every search still runs in PostgreSQL on the primary: about
   300 retrievals a second arrive at large (c: 200 searches, and 33 turns
   that each search three collections), and a search by learned vectors reads
@@ -96,7 +99,10 @@ gives the calculations.
   Fact reads have been tried this way, word search candidates not yet.
 - **A failure** of one search Server: the other carries all searches. Of the
   primary: as medium, and with the synchronous standby no acknowledged record
-  is lost.
+  is lost. Of the only synchronous standby: every request stops, reads included.
+  To keep serving, name one of the read replicas as a second synchronous
+  candidate
+  ([what it needs](../ops/clustering.md#standbys-and-the-loss-of-a-database-machine)).
 - **Ends** at the log and the size of the one primary, and at what two
   machines can hold of the index: about 69 GB of it, the codes and the graph
   of all collections, must stay in memory on each for full speed (c).
@@ -109,6 +115,9 @@ gives the calculations.
   Mode workers, and an object store over three zones.
 - **A failure** of a zone: each group of search Servers and the standby keep
   a copy in another zone, and the object store keeps every object readable.
+  Where the standby is the only synchronous one, the loss of its zone stops every
+  request; a replica in a third zone can be the second candidate
+  ([standbys](../ops/clustering.md#standbys-and-the-loss-of-a-database-machine)).
 - **Ends** at the one primary that takes the access decisions and the ledger
   of one tenant, and at the lock of one lineage. Whether one primary carries
   the largest tenant of this level is the greatest unknown of these pages;
